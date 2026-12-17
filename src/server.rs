@@ -41,6 +41,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/send", post(send_message))
         .route("/v1/sessions/{id}/upload", post(upload_image))
         .route("/v1/sessions/{id}/respond", post(respond_session))
+        .route("/v1/sessions/{id}/file", get(get_session_file))
         .route("/v1/images/{id}", get(get_image))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
@@ -551,6 +552,150 @@ async fn respond_session(
 #[derive(Deserialize)]
 struct ImageQuery {
     w: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct FileQuery {
+    path: String,
+    #[serde(default)]
+    raw: bool,
+}
+
+async fn get_session_file(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<FileQuery>,
+) -> Result<Response, (StatusCode, String)> {
+    let session = find_session(&id)
+        .await
+        .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
+    let mut cleaned = query.path.trim().to_string();
+    if let Some(stripped) = cleaned.strip_prefix("file://") {
+        cleaned = stripped.to_string();
+    }
+    if let Some((before, _)) = cleaned.split_once('#') {
+        cleaned = before.to_string();
+    }
+    if let Some(rest) = cleaned.strip_prefix("~/") {
+        if let Ok(home) = std::env::var("HOME") {
+            cleaned = format!("{home}/{rest}");
+        }
+    }
+    let resolved = {
+        let p = PathBuf::from(&cleaned);
+        if p.is_absolute() {
+            p
+        } else {
+            PathBuf::from(&session.cwd).join(p)
+        }
+    };
+    let meta = std::fs::metadata(&resolved).map_err(|_| {
+        (
+            StatusCode::NOT_FOUND,
+            format!("file not found: {}", resolved.display()),
+        )
+    })?;
+    if !meta.is_file() {
+        return Err((StatusCode::BAD_REQUEST, "not a regular file".into()));
+    }
+    let size = meta.len();
+    let name = resolved
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let mime = guess_mime(&resolved);
+
+    if query.raw {
+        if size > 50 * 1024 * 1024 {
+            return Err((
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "file too large (>50 MiB)".into(),
+            ));
+        }
+        let bytes = std::fs::read(&resolved)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let mut resp = Response::new(axum::body::Body::from(bytes));
+        resp.headers_mut().insert(
+            header::CONTENT_TYPE,
+            header::HeaderValue::from_str(mime)
+                .unwrap_or_else(|_| header::HeaderValue::from_static("application/octet-stream")),
+        );
+        if let Ok(cd) = header::HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")) {
+            resp.headers_mut().insert(header::CONTENT_DISPOSITION, cd);
+        }
+        return Ok(resp);
+    }
+
+    if mime.starts_with("image/") {
+        if let Some(img_ref) = state.images.register_file(&resolved, None) {
+            return Ok(Json(serde_json::json!({
+                "path": resolved.to_string_lossy(),
+                "name": name,
+                "size": size,
+                "mimeType": mime,
+                "isText": false,
+                "imageUrl": img_ref.url,
+            }))
+            .into_response());
+        }
+    }
+
+    const PREVIEW_LIMIT: usize = 256 * 1024;
+    let raw_bytes =
+        std::fs::read(&resolved).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let truncated = raw_bytes.len() > PREVIEW_LIMIT;
+    let slice = if truncated {
+        &raw_bytes[..PREVIEW_LIMIT]
+    } else {
+        &raw_bytes[..]
+    };
+    let looks_binary = slice.contains(&0);
+    if !looks_binary {
+        if let Ok(text) = std::str::from_utf8(slice) {
+            return Ok(Json(serde_json::json!({
+                "path": resolved.to_string_lossy(),
+                "name": name,
+                "size": size,
+                "mimeType": mime,
+                "isText": true,
+                "truncated": truncated,
+                "content": text,
+            }))
+            .into_response());
+        }
+    }
+
+    Ok(Json(serde_json::json!({
+        "path": resolved.to_string_lossy(),
+        "name": name,
+        "size": size,
+        "mimeType": mime,
+        "isText": false,
+    }))
+    .into_response())
+}
+
+fn guess_mime(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("svg") => "image/svg+xml",
+        Some("pdf") => "application/pdf",
+        Some("json") => "application/json",
+        Some("md" | "markdown") => "text/markdown",
+        Some(
+            "txt" | "log" | "rs" | "java" | "kt" | "nix" | "py" | "ts" | "tsx" | "js" | "sh"
+            | "zsh" | "toml" | "yaml" | "yml" | "xml" | "html" | "css" | "c" | "h" | "cpp" | "go",
+        ) => "text/plain",
+        _ => "application/octet-stream",
+    }
 }
 
 async fn get_image(
