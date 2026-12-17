@@ -278,18 +278,23 @@ async fn upload_image(
     let mime = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("image/png")
+        .unwrap_or("application/octet-stream")
         .to_string();
+    let filename = headers
+        .get("x-filename")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
     let images = state.images.clone();
-    let (img_ref, path) = tokio::task::spawn_blocking(move || images.save_upload(&mime, &body))
-        .await
-        .map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "worker join error".into(),
-            )
-        })?
-        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let (img_ref, path) =
+        tokio::task::spawn_blocking(move || images.save_upload(&mime, filename.as_deref(), &body))
+            .await
+            .map_err(|_| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "worker join error".into(),
+                )
+            })?
+            .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     Ok(Json(UploadResponse {
         id: img_ref.id,
         path: path.to_string_lossy().into_owned(),

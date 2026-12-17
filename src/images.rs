@@ -80,23 +80,33 @@ impl ImageStore {
         })
     }
 
-    /// Save an uploaded image from the phone to the upload directory and register it.
+    /// Save an uploaded file (image or arbitrary attachment) from the phone to the upload directory.
     pub fn save_upload(
         &self,
         mime_type: &str,
+        filename: Option<&str>,
         bytes: &[u8],
     ) -> Result<(ImageRef, PathBuf), String> {
         if bytes.is_empty() {
-            return Err("empty image upload".into());
+            return Err("empty file upload".into());
         }
-        if bytes.len() > 20 * 1024 * 1024 {
-            return Err("image exceeds 20 MiB limit".into());
+        if bytes.len() > 50 * 1024 * 1024 {
+            return Err("file exceeds 50 MiB limit".into());
         }
-        let mime = normalize_mime(mime_type);
-        let ext = extension_for_mime(&mime);
+        let mime = mime_type
+            .split(';')
+            .next()
+            .unwrap_or("application/octet-stream")
+            .trim()
+            .to_ascii_lowercase();
         let id = hash_bytes(bytes);
         let _ = fs::create_dir_all(&self.upload_dir);
-        let path = self.upload_dir.join(format!("{id}.{ext}"));
+        let safe_name = filename.and_then(sanitize_filename);
+        let disk_name = match safe_name {
+            Some(name) => format!("{id}_{name}"),
+            None => format!("{id}.{}", extension_for_mime(&mime)),
+        };
+        let path = self.upload_dir.join(disk_name);
         fs::write(&path, bytes).map_err(|e| format!("failed to write upload: {e}"))?;
         if let Ok(mut guard) = self.entries.write() {
             guard.insert(
@@ -112,7 +122,7 @@ impl ImageStore {
                 url: format!("/v1/images/{id}"),
                 id,
                 mime_type: mime,
-                alt: None,
+                alt: filename.map(str::to_string),
             },
             path,
         ))
@@ -203,9 +213,31 @@ fn mime_for_extension(ext: &str) -> Option<&'static str> {
 
 fn extension_for_mime(mime: &str) -> &'static str {
     match mime {
-        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
         "image/webp" => "webp",
         "image/gif" => "gif",
-        _ => "png",
+        "application/pdf" => "pdf",
+        "application/json" => "json",
+        "text/plain" => "txt",
+        "text/markdown" => "md",
+        _ => "bin",
     }
+}
+
+fn sanitize_filename(raw: &str) -> Option<String> {
+    let base = raw.rsplit(['/', '\\']).next()?.trim();
+    let cleaned: String = base
+        .chars()
+        .take(100)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_start_matches('.');
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
