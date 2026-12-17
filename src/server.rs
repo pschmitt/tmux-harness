@@ -355,11 +355,16 @@ fn trigger_usage_refresh(cache: Arc<Mutex<UsageCache>>) {
 }
 
 fn fetch_builtin_usage() -> Vec<AgentUsage> {
+    let (codexbar_items, agy_item) = std::thread::scope(|s| {
+        let cb = s.spawn(fetch_codexbar_usage);
+        let ag = s.spawn(fetch_agy_usage);
+        (cb.join().unwrap_or_default(), ag.join().ok().flatten())
+    });
     let mut by_id: HashMap<String, AgentUsage> = HashMap::new();
-    for item in fetch_codexbar_usage() {
+    for item in codexbar_items {
         by_id.insert(item.agent_id.clone(), item);
     }
-    if let Some(agy) = fetch_agy_usage() {
+    if let Some(agy) = agy_item {
         by_id.insert(agy.agent_id.clone(), agy);
     }
     by_id.into_values().collect()
