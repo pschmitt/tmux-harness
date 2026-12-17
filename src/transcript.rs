@@ -134,19 +134,37 @@ impl TranscriptParser {
             return Ok(Vec::new());
         }
         let escaped = sid.replace('\'', "''");
-        let sql = format!(
+        let sql_v2 = format!(
+            "SELECT COALESCE(p.message_id || ':' || p.ordinal, m.id) AS part_id, \
+                    m.id AS message_id, m.type AS msg_type, \
+                    COALESCE(p.time_created, m.time_created) AS time_created, \
+                    m.data AS msg_data, p.data AS part_data \
+             FROM session_message m LEFT JOIN session_part p ON p.message_id = m.id \
+             WHERE m.session_id = '{escaped}' \
+             ORDER BY m.seq ASC, COALESCE(p.ordinal, 0) ASC;"
+        );
+        let sql_v1 = format!(
             "SELECT p.id AS part_id, p.message_id, p.time_created, m.data AS msg_data, p.data AS part_data \
              FROM part p JOIN message m ON m.id = p.message_id \
              WHERE p.session_id = '{escaped}' \
              ORDER BY m.time_created ASC, p.time_created ASC, p.id ASC;"
         );
-        let output = std::process::Command::new("sqlite3")
-            .args(["-readonly", "-json", &db_path.to_string_lossy(), &sql])
-            .output()?;
-        if !output.status.success() {
-            return Ok(Vec::new());
+        let mut rows: Vec<Value> = Vec::new();
+        for sql in [sql_v2, sql_v1] {
+            if let Ok(output) = std::process::Command::new("sqlite3")
+                .args(["-readonly", "-json", &db_path.to_string_lossy(), &sql])
+                .output()
+            {
+                if output.status.success() {
+                    let parsed: Vec<Value> =
+                        serde_json::from_slice(&output.stdout).unwrap_or_default();
+                    if !parsed.is_empty() {
+                        rows = parsed;
+                        break;
+                    }
+                }
+            }
         }
-        let rows: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap_or_default();
         let prev_items = std::mem::take(&mut self.items);
         self.tool_index.clear();
         self.next_seq = 0;
@@ -173,14 +191,15 @@ impl TranscriptParser {
         let Ok(msg) = serde_json::from_str::<Value>(msg_str) else {
             return;
         };
-        let Ok(part) = serde_json::from_str::<Value>(part_str) else {
-            return;
-        };
         if msg.get("summary").and_then(Value::as_bool).unwrap_or(false) {
             return;
         }
-        let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
-        let ptype = part.get("type").and_then(Value::as_str).unwrap_or("");
+        let role = row
+            .get("msg_type")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| msg.get("role").and_then(Value::as_str))
+            .unwrap_or("");
         let part_id = row
             .get("part_id")
             .and_then(Value::as_str)
@@ -189,6 +208,32 @@ impl TranscriptParser {
             .get("time_created")
             .and_then(Value::as_i64)
             .map(|n| n.to_string());
+
+        // OpenCode v2 stores user message text directly in session_message.data without a session_part row.
+        if part_str.is_empty() {
+            if role == "user" {
+                let text = msg.get("text").and_then(Value::as_str).unwrap_or("").trim();
+                if !text.is_empty() {
+                    let id = part_id.unwrap_or_else(|| self.next_id("oc-u"));
+                    let images = extract_local_images(text, &self.images);
+                    self.push_item(
+                        ChatItem::User {
+                            id,
+                            timestamp: ts,
+                            text: text.to_string(),
+                            images,
+                        },
+                        changed,
+                    );
+                }
+            }
+            return;
+        }
+
+        let Ok(part) = serde_json::from_str::<Value>(part_str) else {
+            return;
+        };
+        let ptype = part.get("type").and_then(Value::as_str).unwrap_or("");
 
         match ptype {
             "text" => {
@@ -201,13 +246,14 @@ impl TranscriptParser {
                     return;
                 }
                 let id = part_id.unwrap_or_else(|| self.next_id("oc"));
+                let images = extract_local_images(text, &self.images);
                 if role == "user" {
                     self.push_item(
                         ChatItem::User {
                             id,
                             timestamp: ts,
                             text: text.to_string(),
-                            images: Vec::new(),
+                            images,
                         },
                         changed,
                     );
@@ -217,7 +263,7 @@ impl TranscriptParser {
                             id,
                             timestamp: ts,
                             markdown: text.to_string(),
-                            images: Vec::new(),
+                            images,
                         },
                         changed,
                     );
@@ -235,7 +281,7 @@ impl TranscriptParser {
                         ChatItem::Thinking {
                             id,
                             timestamp: ts,
-                            text: text.to_string(),
+                            text: truncate(text, 4000),
                         },
                         changed,
                     );
@@ -243,7 +289,8 @@ impl TranscriptParser {
             }
             "tool" => {
                 let name = part
-                    .get("tool")
+                    .get("name")
+                    .or_else(|| part.get("tool"))
                     .and_then(Value::as_str)
                     .unwrap_or("tool")
                     .to_string();
@@ -257,13 +304,27 @@ impl TranscriptParser {
                     "error" => ToolStatus::Error,
                     _ => ToolStatus::Running,
                 };
-                let input = state
-                    .and_then(|s| s.get("input"))
-                    .and_then(|v| serde_json::to_string_pretty(v).ok());
+                let input_val = state.and_then(|s| s.get("input"));
+                let input = input_val.and_then(|v| serde_json::to_string_pretty(v).ok());
                 let output = state
-                    .and_then(|s| s.get("output").or_else(|| s.get("error")))
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
+                    .and_then(|s| {
+                        s.get("output")
+                            .or_else(|| s.get("error"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .or_else(|| {
+                                s.get("content")
+                                    .and_then(Value::as_array)
+                                    .map(|arr| {
+                                        arr.iter()
+                                            .filter_map(|c| c.get("text").and_then(Value::as_str))
+                                            .collect::<Vec<_>>()
+                                            .join("\n")
+                                    })
+                                    .filter(|s| !s.is_empty())
+                            })
+                    })
+                    .map(|s| truncate(s.trim(), 8000));
                 let title = state
                     .and_then(|s| s.get("title"))
                     .and_then(Value::as_str)
@@ -271,7 +332,16 @@ impl TranscriptParser {
                 let summary = if !title.is_empty() {
                     title.to_string()
                 } else {
-                    name.clone()
+                    input_val
+                        .and_then(|v| {
+                            v.get("command")
+                                .or_else(|| v.get("path"))
+                                .or_else(|| v.get("file_path"))
+                                .or_else(|| v.get("pattern"))
+                                .and_then(Value::as_str)
+                                .map(|s| format!("{name} · {}", truncate(s.trim(), 80)))
+                        })
+                        .unwrap_or_else(|| name.clone())
                 };
                 let id = part_id.unwrap_or_else(|| self.next_id("oc-tc"));
                 self.push_item(

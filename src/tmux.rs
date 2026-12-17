@@ -873,17 +873,21 @@ fn opencode_db_path() -> Option<PathBuf> {
 fn resolve_opencode(cwd: &str) -> Option<(String, PathBuf)> {
     let db = opencode_db_path()?;
     let escaped = cwd.replace('\'', "''");
-    let sql = format!(
-        "SELECT id FROM session WHERE parent_id IS NULL AND directory = '{escaped}' ORDER BY time_updated DESC LIMIT 1;"
-    );
-    let out = Command::new("sqlite3")
-        .args(["-readonly", &db.to_string_lossy(), &sql])
-        .output()
-        .ok()?;
-    if out.status.success() {
-        let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !id.is_empty() {
-            return Some((id, db));
+    for table in ["session_v2", "session"] {
+        let sql = format!(
+            "SELECT id FROM {table} WHERE parent_id IS NULL AND directory = '{escaped}' ORDER BY time_updated DESC LIMIT 1;"
+        );
+        let Ok(out) = Command::new("sqlite3")
+            .args(["-readonly", &db.to_string_lossy(), &sql])
+            .output()
+        else {
+            continue;
+        };
+        if out.status.success() {
+            let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !id.is_empty() {
+                return Some((id, db));
+            }
         }
     }
     None
