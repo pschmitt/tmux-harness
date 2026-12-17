@@ -875,6 +875,7 @@ async fn handle_ws(
 
     let mut last_state: (Option<String>, Option<String>) = (None, None);
     let mut last_modal: Option<String> = None;
+    let mut last_pane_error: Option<String> = None;
     let (mut last_draft, mut last_attachments) = tmux::capture_pending_state(&pane_id, &images);
     let mut ignore_draft_until: Option<Instant> = None;
 
@@ -1080,19 +1081,28 @@ async fn handle_ws(
             }
             _ = tmux_tick.tick() => {
                 let p_state = pane_id.clone();
-                let (current_state, current_modal) = tokio::task::spawn_blocking(move || {
-                    (tmux::pane_state(&p_state), tmux::detect_open_modal(&p_state))
+                let (current_state, current_modal, current_pane_error) = tokio::task::spawn_blocking(move || {
+                    (
+                        tmux::pane_state(&p_state),
+                        tmux::detect_open_modal(&p_state),
+                        tmux::detect_pane_error(&p_state),
+                    )
                 })
                 .await
-                .unwrap_or(((None, None), None));
-                if current_state != last_state || current_modal != last_modal {
+                .unwrap_or(((None, None), None, None));
+                if current_state != last_state
+                    || current_modal != last_modal
+                    || current_pane_error != last_pane_error
+                {
                     last_state = current_state.clone();
                     last_modal = current_modal.clone();
+                    last_pane_error = current_pane_error.clone();
                     let frame = serde_json::json!({
                         "type": "state",
                         "state": current_state.0,
                         "prompt": current_state.1,
                         "modal": current_modal,
+                        "paneError": current_pane_error,
                     });
                     if socket
                         .send(WsMessage::Text(frame.to_string().into()))

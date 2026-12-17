@@ -751,6 +751,67 @@ pub fn detect_open_modal_from_capture(text: &str) -> Option<String> {
     Some("Menu open in terminal".into())
 }
 
+/// Detect whether the agent pane is currently displaying a usage/quota limit or API error
+/// (e.g. "You've hit your limit", "API Error: 529", "credit balance is too low", "token expired").
+pub fn detect_pane_error(pane_id: &str) -> Option<String> {
+    let output = Command::new("tmux")
+        .args(["capture-pane", "-p", "-t", pane_id, "-S", "-18"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    detect_pane_error_from_capture(&text)
+}
+
+pub fn detect_pane_error_from_capture(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let start = lines.len().saturating_sub(14);
+    for line in lines[start..].iter().rev() {
+        // Skip user input prompt lines or normal status bars so discussing errors doesn't false-trigger.
+        if line.starts_with('>') || line.starts_with('❯') || line.contains("/tasks") {
+            continue;
+        }
+        let lower = line.to_lowercase();
+        let is_quota = lower.contains("you've hit your limit")
+            || lower.contains("usage limit")
+            || lower.contains("quota exceeded")
+            || lower.contains("exceeded your current quota")
+            || lower.contains("out of extra usage")
+            || lower.contains("credit balance is too low")
+            || lower.contains("rate limit exceeded")
+            || lower.contains("rate_limit_error")
+            || lower.contains("weekly limit reached")
+            || lower.contains("5-hour limit reached")
+            || lower.contains("hit your usage limit");
+        let is_api_err = lower.starts_with("api error")
+            || lower.contains("api error:")
+            || lower.contains("overloaded_error")
+            || lower.contains("authentication_error")
+            || lower.contains("invalid x-api-key")
+            || lower.contains("invalid api key")
+            || lower.contains("oauth token has expired")
+            || lower.contains("token expired")
+            || lower.contains("529 overloaded")
+            || lower.contains("500 internal server error")
+            || lower.contains("502 bad gateway")
+            || lower.contains("503 service unavailable");
+        if is_quota || is_api_err {
+            let clean: String = line.chars().take(140).collect();
+            return Some(clean);
+        }
+    }
+    None
+}
+
 /// Spawn a new detached tmux window running the requested coding agent.
 pub fn create_session(
     agent: AgentKind,
