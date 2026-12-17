@@ -1,0 +1,361 @@
+use std::convert::Infallible;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::extract::{Path as AxumPath, Query, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
+
+use crate::images::ImageStore;
+use crate::model::{
+    HealthResponse, MessagesResponse, RespondRequest, SendRequest, SessionInfo, SessionsResponse,
+    UploadResponse,
+};
+use crate::tmux;
+use crate::transcript::TranscriptParser;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub host: String,
+    pub token: Option<Arc<String>>,
+    pub images: ImageStore,
+}
+
+pub fn router(state: AppState) -> Router {
+    let authed = Router::new()
+        .route("/v1/sessions", get(list_sessions))
+        .route("/v1/locate", get(locate_session))
+        .route("/v1/sessions/{id}/messages", get(get_messages))
+        .route("/v1/sessions/{id}/events", get(stream_events))
+        .route("/v1/sessions/{id}/send", post(send_message))
+        .route("/v1/sessions/{id}/upload", post(upload_image))
+        .route("/v1/sessions/{id}/respond", post(respond_session))
+        .route("/v1/images/{id}", get(get_image))
+        .layer(middleware::from_fn_with_state(state.clone(), require_auth));
+
+    Router::new()
+        .route("/v1/health", get(health))
+        .merge(authed)
+        .with_state(state)
+}
+
+async fn require_auth(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    if let Some(expected) = &state.token {
+        let provided = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "));
+        if provided != Some(expected.as_str()) {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+    }
+    Ok(next.run(req).await)
+}
+
+async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+    Json(HealthResponse {
+        ok: true,
+        host: state.host,
+        version: env!("CARGO_PKG_VERSION"),
+    })
+}
+
+async fn list_sessions(State(state): State<AppState>) -> Json<SessionsResponse> {
+    let sessions = tokio::task::spawn_blocking(tmux::discover_sessions)
+        .await
+        .unwrap_or_default();
+    Json(SessionsResponse {
+        host: state.host,
+        sessions,
+    })
+}
+
+#[derive(Deserialize)]
+struct LocateQuery {
+    window: Option<String>,
+    session: Option<String>,
+}
+
+async fn locate_session(Query(query): Query<LocateQuery>) -> Result<Json<SessionInfo>, StatusCode> {
+    let sessions = tokio::task::spawn_blocking(tmux::discover_sessions)
+        .await
+        .unwrap_or_default();
+    let found = sessions.into_iter().find(|s| {
+        let win_ok = query
+            .window
+            .as_deref()
+            .is_none_or(|w| s.window_id == w || s.window_index.to_string() == w);
+        let sess_ok = query
+            .session
+            .as_deref()
+            .is_none_or(|ts| s.tmux_session == ts);
+        win_ok && sess_ok
+    });
+    found.map(Json).ok_or(StatusCode::NOT_FOUND)
+}
+
+#[derive(Deserialize)]
+struct MessagesQuery {
+    limit: Option<usize>,
+    before: Option<usize>,
+}
+
+async fn get_messages(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<MessagesQuery>,
+) -> Result<Json<MessagesResponse>, StatusCode> {
+    let session = find_session(&id).await.ok_or(StatusCode::NOT_FOUND)?;
+    let images = state.images.clone();
+    let kind = session.agent;
+    let path = PathBuf::from(&session.transcript_path);
+    let limit = query.limit.unwrap_or(50).clamp(1, 500);
+    let before = query.before;
+
+    let (items, next_cursor, total, byte_offset) = tokio::task::spawn_blocking(move || {
+        let mut parser = TranscriptParser::new(kind, images);
+        let _ = parser.read_new(&path);
+        let total = parser.items.len();
+        let end = before.map_or(total, |b| b.min(total));
+        let start = end.saturating_sub(limit);
+        let slice = parser.items[start..end].to_vec();
+        let next_cursor = (start > 0).then_some(start);
+        (slice, next_cursor, total, parser.byte_offset)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Json(MessagesResponse {
+        session,
+        items,
+        next_cursor,
+        total,
+        byte_offset,
+    }))
+}
+
+#[derive(Deserialize)]
+struct EventsQuery {
+    offset: Option<u64>,
+}
+
+async fn stream_events(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<EventsQuery>,
+) -> Result<Sse<impl futures_core::Stream<Item = Result<Event, Infallible>>>, StatusCode> {
+    let session = find_session(&id).await.ok_or(StatusCode::NOT_FOUND)?;
+    let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(64);
+    let images = state.images.clone();
+    let path = PathBuf::from(&session.transcript_path);
+    let pane_id = session.pane_id.clone();
+    let kind = session.agent;
+    let initial_offset = query.offset.unwrap_or(0);
+
+    tokio::spawn(async move {
+        let mut parser = TranscriptParser::new(kind, images);
+        // Prime parser up to current EOF so tool_index is populated; only emit after initial_offset.
+        let _ = parser.read_new(&path);
+        if initial_offset == 0 {
+            // Send the last 50 items if caller didn't pre-load with /messages.
+            let start = parser.items.len().saturating_sub(50);
+            for item in &parser.items[start..] {
+                if let Ok(data) = serde_json::to_string(item) {
+                    if tx
+                        .send(Ok(Event::default().event("item").data(data)))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+        let mut last_state: (Option<String>, Option<String>) = (None, None);
+        let mut tick = tokio::time::interval(Duration::from_millis(250));
+        loop {
+            tick.tick().await;
+            if tx.is_closed() {
+                break;
+            }
+            if let Ok(changed) = parser.read_new(&path) {
+                for item in changed {
+                    if let Ok(data) = serde_json::to_string(&item) {
+                        if tx
+                            .send(Ok(Event::default().event("item").data(data)))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
+            let current_state = tmux::pane_state(&pane_id);
+            if current_state != last_state {
+                last_state = current_state.clone();
+                let payload = serde_json::json!({
+                    "state": current_state.0,
+                    "prompt": current_state.1,
+                });
+                if tx
+                    .send(Ok(Event::default()
+                        .event("state")
+                        .data(payload.to_string())))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+    });
+
+    Ok(Sse::new(ReceiverStream::new(rx)).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("ping"),
+    ))
+}
+
+async fn send_message(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<SendRequest>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let session = find_session(&id)
+        .await
+        .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
+    let mut parts = Vec::new();
+    for img_id in &req.images {
+        if let Some(path) = state.images.file_path(img_id) {
+            parts.push(path.to_string_lossy().into_owned());
+        }
+    }
+    if !req.text.trim().is_empty() {
+        parts.push(req.text.trim().to_string());
+    }
+    if parts.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "empty message".into()));
+    }
+    let combined = parts.join("\n");
+    let pane_id = session.pane_id;
+    tokio::task::spawn_blocking(move || tmux::send_text(&pane_id, &combined))
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "worker join error".into(),
+            )
+        })?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn upload_image(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<UploadResponse>, (StatusCode, String)> {
+    let _session = find_session(&id)
+        .await
+        .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
+    let mime = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("image/png")
+        .to_string();
+    let images = state.images.clone();
+    let (img_ref, path) = tokio::task::spawn_blocking(move || images.save_upload(&mime, &body))
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "worker join error".into(),
+            )
+        })?
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(UploadResponse {
+        id: img_ref.id,
+        path: path.to_string_lossy().into_owned(),
+        url: img_ref.url,
+        mime_type: img_ref.mime_type,
+    }))
+}
+
+async fn respond_session(
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<RespondRequest>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let session = find_session(&id)
+        .await
+        .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
+    let pane_id = session.pane_id;
+    tokio::task::spawn_blocking(move || {
+        tmux::send_response(&pane_id, &req.action, req.text.as_deref())
+    })
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "worker join error".into(),
+        )
+    })?
+    .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct ImageQuery {
+    w: Option<u32>,
+}
+
+async fn get_image(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<ImageQuery>,
+) -> Result<Response, StatusCode> {
+    let images = state.images.clone();
+    let id_clone = id.clone();
+    let w = query.w;
+    let (bytes, mime) = tokio::task::spawn_blocking(move || images.get(&id_clone, w))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "public, max-age=86400".to_string()),
+            (header::ETAG, format!("\"{id}\"")),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn find_session(id: &str) -> Option<SessionInfo> {
+    let id = id.to_string();
+    tokio::task::spawn_blocking(move || {
+        tmux::discover_sessions()
+            .into_iter()
+            .find(|s| s.id == id || s.window_id == id || s.pane_id == id)
+    })
+    .await
+    .ok()
+    .flatten()
+}

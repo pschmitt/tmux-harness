@@ -1,0 +1,211 @@
+use std::collections::HashMap;
+use std::fs;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use image::ImageFormat;
+use sha2::{Digest, Sha256};
+
+use crate::model::ImageRef;
+
+#[derive(Clone)]
+enum ImageSource {
+    Memory { bytes: Arc<[u8]>, mime: String },
+    File { path: PathBuf, mime: String },
+}
+
+#[derive(Clone)]
+pub struct ImageStore {
+    entries: Arc<RwLock<HashMap<String, ImageSource>>>,
+    upload_dir: PathBuf,
+}
+
+impl ImageStore {
+    pub fn new(upload_dir: PathBuf) -> Self {
+        let _ = fs::create_dir_all(&upload_dir);
+        Self {
+            entries: Arc::new(RwLock::new(HashMap::new())),
+            upload_dir,
+        }
+    }
+
+    /// Register a base64-encoded image from a transcript and return a lightweight reference.
+    pub fn register_base64(
+        &self,
+        mime_type: &str,
+        data: &str,
+        alt: Option<String>,
+    ) -> Option<ImageRef> {
+        let bytes = STANDARD.decode(data.trim()).ok()?;
+        let id = hash_bytes(&bytes);
+        let mime = normalize_mime(mime_type);
+        self.entries.write().ok()?.insert(
+            id.clone(),
+            ImageSource::Memory {
+                bytes: Arc::from(bytes),
+                mime: mime.clone(),
+            },
+        );
+        Some(ImageRef {
+            url: format!("/v1/images/{id}"),
+            id,
+            mime_type: mime,
+            alt,
+        })
+    }
+
+    /// Register an existing local image file referenced in a transcript (e.g., screenshot path).
+    pub fn register_file(&self, path: &Path, alt: Option<String>) -> Option<ImageRef> {
+        if !path.is_file() {
+            return None;
+        }
+        let mime = mime_for_extension(path.extension()?.to_str()?)?;
+        let canonical = path.canonicalize().ok()?;
+        let id = hash_bytes(canonical.to_string_lossy().as_bytes());
+        self.entries.write().ok()?.insert(
+            id.clone(),
+            ImageSource::File {
+                path: canonical,
+                mime: mime.to_string(),
+            },
+        );
+        Some(ImageRef {
+            url: format!("/v1/images/{id}"),
+            id,
+            mime_type: mime.to_string(),
+            alt,
+        })
+    }
+
+    /// Save an uploaded image from the phone to the upload directory and register it.
+    pub fn save_upload(
+        &self,
+        mime_type: &str,
+        bytes: &[u8],
+    ) -> Result<(ImageRef, PathBuf), String> {
+        if bytes.is_empty() {
+            return Err("empty image upload".into());
+        }
+        if bytes.len() > 20 * 1024 * 1024 {
+            return Err("image exceeds 20 MiB limit".into());
+        }
+        let mime = normalize_mime(mime_type);
+        let ext = extension_for_mime(&mime);
+        let id = hash_bytes(bytes);
+        let _ = fs::create_dir_all(&self.upload_dir);
+        let path = self.upload_dir.join(format!("{id}.{ext}"));
+        fs::write(&path, bytes).map_err(|e| format!("failed to write upload: {e}"))?;
+        if let Ok(mut guard) = self.entries.write() {
+            guard.insert(
+                id.clone(),
+                ImageSource::File {
+                    path: path.clone(),
+                    mime: mime.clone(),
+                },
+            );
+        }
+        Ok((
+            ImageRef {
+                url: format!("/v1/images/{id}"),
+                id,
+                mime_type: mime,
+                alt: None,
+            },
+            path,
+        ))
+    }
+
+    /// Look up the on-disk path of an uploaded image by ID.
+    pub fn file_path(&self, id: &str) -> Option<PathBuf> {
+        let guard = self.entries.read().ok()?;
+        match guard.get(id)? {
+            ImageSource::File { path, .. } => Some(path.clone()),
+            ImageSource::Memory { .. } => None,
+        }
+    }
+
+    /// Read image bytes, optionally downscaling to fit within `max_width` pixels.
+    pub fn get(&self, id: &str, max_width: Option<u32>) -> Option<(Vec<u8>, String)> {
+        let source = self.entries.read().ok()?.get(id)?.clone();
+        let (raw, mime) = match source {
+            ImageSource::Memory { bytes, mime } => (bytes.to_vec(), mime),
+            ImageSource::File { path, mime } => (fs::read(&path).ok()?, mime),
+        };
+        let Some(width) = max_width.filter(|&w| w >= 64 && w <= 4096) else {
+            return Some((raw, mime));
+        };
+        if let Some(resized) = downscale(&raw, width) {
+            return Some((resized, "image/jpeg".to_string()));
+        }
+        Some((raw, mime))
+    }
+}
+
+fn downscale(raw: &[u8], max_width: u32) -> Option<Vec<u8>> {
+    let img = image::load_from_memory(raw).ok()?;
+    if img.width() <= max_width {
+        return None;
+    }
+    let resized = img.resize(
+        max_width,
+        max_width * 4,
+        image::imageops::FilterType::Triangle,
+    );
+    let mut out = Cursor::new(Vec::new());
+    resized
+        .to_rgb8()
+        .write_to(&mut out, ImageFormat::Jpeg)
+        .ok()?;
+    Some(out.into_inner())
+}
+
+fn hash_bytes(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(24);
+    for byte in &digest[..12] {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn normalize_mime(mime: &str) -> String {
+    let base = mime
+        .split(';')
+        .next()
+        .unwrap_or("image/png")
+        .trim()
+        .to_ascii_lowercase();
+    match base.as_str() {
+        "image/png" | "image/jpeg" | "image/jpg" | "image/webp" | "image/gif" => {
+            if base == "image/jpg" {
+                "image/jpeg".to_string()
+            } else {
+                base
+            }
+        }
+        _ => "image/png".to_string(),
+    }
+}
+
+fn mime_for_extension(ext: &str) -> Option<&'static str> {
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        _ => None,
+    }
+}
+
+fn extension_for_mime(mime: &str) -> &'static str {
+    match mime {
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "png",
+    }
+}

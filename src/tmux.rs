@@ -1,0 +1,410 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde_json::Value;
+
+use crate::model::{AgentKind, SessionInfo};
+
+struct RawPane {
+    tmux_session: String,
+    window_id: String,
+    window_index: u32,
+    window_name: String,
+    pane_id: String,
+    pane_pid: u32,
+    cwd: String,
+    state: Option<String>,
+    prompt: Option<String>,
+}
+
+/// Discover all live tmux panes running Claude Code, Codex, or Antigravity (`agy`).
+pub fn discover_sessions() -> Vec<SessionInfo> {
+    let panes = list_panes();
+    if panes.is_empty() {
+        return Vec::new();
+    }
+    let children_map = build_process_tree();
+    let mut sessions = Vec::new();
+    for pane in panes {
+        if let Some((kind, sid, transcript)) =
+            find_pane_agent(pane.pane_pid, &pane.cwd, &children_map)
+        {
+            sessions.push(SessionInfo {
+                id: format!("{}:{sid}", kind.as_str()),
+                agent: kind,
+                tmux_session: pane.tmux_session,
+                window_id: pane.window_id,
+                window_index: pane.window_index,
+                window_name: pane.window_name,
+                pane_id: pane.pane_id,
+                cwd: pane.cwd,
+                state: pane.state,
+                prompt: pane.prompt,
+                transcript_path: transcript.to_string_lossy().into_owned(),
+            });
+        }
+    }
+    sessions
+}
+
+/// Read the current `@agb_state` and `@agb_prompt` of a single tmux pane.
+pub fn pane_state(pane_id: &str) -> (Option<String>, Option<String>) {
+    let output = Command::new("tmux")
+        .args([
+            "display-message",
+            "-p",
+            "-t",
+            pane_id,
+            "#{@agb_state}\t#{@agb_prompt}",
+        ])
+        .output();
+    let Ok(out) = output else {
+        return (None, None);
+    };
+    if !out.status.success() {
+        return (None, None);
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.trim_end_matches(['\r', '\n']);
+    let mut parts = line.splitn(2, '\t');
+    let state = parts
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let prompt = parts
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    (state, prompt)
+}
+
+/// Send a user prompt (possibly multiline) into a live tmux pane via load-buffer + paste-buffer + Enter.
+pub fn send_text(pane_id: &str, text: &str) -> Result<(), String> {
+    if !text.is_empty() {
+        let mut child = Command::new("tmux")
+            .args(["load-buffer", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("failed to spawn tmux load-buffer: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write;
+            stdin
+                .write_all(text.as_bytes())
+                .map_err(|e| format!("failed to write tmux buffer: {e}"))?;
+        }
+        let status = child
+            .wait()
+            .map_err(|e| format!("tmux load-buffer failed: {e}"))?;
+        if !status.success() {
+            return Err("tmux load-buffer returned non-zero".into());
+        }
+        let paste = Command::new("tmux")
+            .args(["paste-buffer", "-d", "-p", "-t", pane_id])
+            .status()
+            .map_err(|e| format!("tmux paste-buffer failed: {e}"))?;
+        if !paste.success() {
+            return Err("tmux paste-buffer returned non-zero".into());
+        }
+    }
+    let enter = Command::new("tmux")
+        .args(["send-keys", "-t", pane_id, "Enter"])
+        .status()
+        .map_err(|e| format!("tmux send-keys Enter failed: {e}"))?;
+    if !enter.success() {
+        return Err("tmux send-keys Enter returned non-zero".into());
+    }
+    Ok(())
+}
+
+/// Send an approval or response key sequence into a live tmux pane.
+pub fn send_response(pane_id: &str, action: &str, text: Option<&str>) -> Result<(), String> {
+    match action {
+        "approve" => send_keys(pane_id, &["y", "Enter"]),
+        "deny" => send_keys(pane_id, &["n", "Enter"]),
+        "escape" => send_keys(pane_id, &["Escape"]),
+        "keys" => {
+            if let Some(t) = text {
+                send_text(pane_id, t)
+            } else {
+                Ok(())
+            }
+        }
+        other => Err(format!("unknown response action: {other}")),
+    }
+}
+
+fn send_keys(pane_id: &str, keys: &[&str]) -> Result<(), String> {
+    let mut cmd = Command::new("tmux");
+    cmd.args(["send-keys", "-t", pane_id]);
+    cmd.args(keys);
+    let status = cmd
+        .status()
+        .map_err(|e| format!("tmux send-keys failed: {e}"))?;
+    if !status.success() {
+        return Err("tmux send-keys returned non-zero".into());
+    }
+    Ok(())
+}
+
+fn list_panes() -> Vec<RawPane> {
+    let output = Command::new("tmux")
+        .args([
+            "list-panes",
+            "-a",
+            "-F",
+            "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{@agb_state}\t#{@agb_prompt}",
+        ])
+        .output();
+    let Ok(out) = output else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut panes = Vec::new();
+    for line in text.lines() {
+        let fields: Vec<&str> = line.splitn(9, '\t').collect();
+        if fields.len() < 7 {
+            continue;
+        }
+        let Ok(window_index) = fields[2].parse::<u32>() else {
+            continue;
+        };
+        let Ok(pane_pid) = fields[5].parse::<u32>() else {
+            continue;
+        };
+        let state = fields
+            .get(7)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let prompt = fields
+            .get(8)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        panes.push(RawPane {
+            tmux_session: fields[0].to_string(),
+            window_id: fields[1].to_string(),
+            window_index,
+            window_name: fields[3].to_string(),
+            pane_id: fields[4].to_string(),
+            pane_pid,
+            cwd: fields[6].to_string(),
+            state,
+            prompt,
+        });
+    }
+    panes
+}
+
+fn build_process_tree() -> HashMap<u32, Vec<u32>> {
+    let mut tree: HashMap<u32, Vec<u32>> = HashMap::new();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return tree;
+    };
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if let Some(ppid) = read_ppid(pid) {
+            tree.entry(ppid).or_default().push(pid);
+        }
+    }
+    tree
+}
+
+fn read_ppid(pid: u32) -> Option<u32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after_comm = stat.rsplit_once(')')?.1;
+    after_comm.split_whitespace().nth(1)?.parse().ok()
+}
+
+fn find_pane_agent(
+    root_pid: u32,
+    cwd: &str,
+    tree: &HashMap<u32, Vec<u32>>,
+) -> Option<(AgentKind, String, PathBuf)> {
+    let mut stack = vec![root_pid];
+    while let Some(pid) = stack.pop() {
+        let comm = fs::read_to_string(format!("/proc/{pid}/comm"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if matches!(comm.as_str(), "claude" | ".claude-wrapped") || is_version_name(&comm) {
+            if let Some((sid, path)) = resolve_claude(pid, cwd) {
+                return Some((AgentKind::Claude, sid, path));
+            }
+        } else if matches!(comm.as_str(), "codex" | ".codex-wrapped") {
+            if let Some((sid, path)) = resolve_codex(pid) {
+                return Some((AgentKind::Codex, sid, path));
+            }
+        } else if comm == "agy" || comm.starts_with("antigravity") {
+            if let Some((sid, path)) = resolve_agy(pid) {
+                return Some((AgentKind::Agy, sid, path));
+            }
+        }
+        if let Some(children) = tree.get(&pid) {
+            stack.extend(children.iter().copied());
+        }
+    }
+    None
+}
+
+fn is_version_name(comm: &str) -> bool {
+    let parts: Vec<&str> = comm.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn proc_env(pid: u32, key: &str) -> Option<String> {
+    let raw = fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let prefix = format!("{key}=");
+    for item in raw.split(|&b| b == 0) {
+        if let Ok(s) = std::str::from_utf8(item) {
+            if let Some(val) = s.strip_prefix(&prefix) {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn resolve_claude(pid: u32, cwd: &str) -> Option<(String, PathBuf)> {
+    let home = std::env::var("HOME").ok()?;
+    let cfg = proc_env(pid, "CLAUDE_CONFIG_DIR")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("{home}/.claude"));
+    let session_meta = PathBuf::from(&cfg)
+        .join("sessions")
+        .join(format!("{pid}.json"));
+    let sid = fs::read_to_string(&session_meta)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| {
+            v.get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })?;
+
+    let encoded_cwd = encode_claude_cwd(cwd);
+    let direct = PathBuf::from(&cfg)
+        .join("projects")
+        .join(&encoded_cwd)
+        .join(format!("{sid}.jsonl"));
+    if direct.is_file() {
+        return Some((sid, direct));
+    }
+    // Fallback: search projects/*/<sid>.jsonl
+    let projects = PathBuf::from(&cfg).join("projects");
+    if let Ok(dirs) = fs::read_dir(&projects) {
+        for dir in dirs.flatten() {
+            let candidate = dir.path().join(format!("{sid}.jsonl"));
+            if candidate.is_file() {
+                return Some((sid, candidate));
+            }
+        }
+    }
+    None
+}
+
+fn encode_claude_cwd(cwd: &str) -> String {
+    cwd.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+fn resolve_codex(pid: u32) -> Option<(String, PathBuf)> {
+    let fds = fs::read_dir(format!("/proc/{pid}/fd")).ok()?;
+    for entry in fds.flatten() {
+        let Ok(target) = fs::read_link(entry.path()) else {
+            continue;
+        };
+        let name = target.file_name()?.to_string_lossy();
+        if name.starts_with("rollout-") && name.ends_with(".jsonl") {
+            let sid =
+                extract_uuid(&name).unwrap_or_else(|| name.trim_end_matches(".jsonl").to_string());
+            return Some((sid, target));
+        }
+    }
+    None
+}
+
+fn resolve_agy(pid: u32) -> Option<(String, PathBuf)> {
+    // Check open file descriptors for a brain/<conv-id>/... path first.
+    if let Ok(fds) = fs::read_dir(format!("/proc/{pid}/fd")) {
+        for entry in fds.flatten() {
+            let Ok(target) = fs::read_link(entry.path()) else {
+                continue;
+            };
+            if let Some((sid, transcript)) = agy_transcript_from_path(&target) {
+                return Some((sid, transcript));
+            }
+        }
+    }
+    // Fallback: most recently modified transcript in ~/.gemini/antigravity-cli/brain/
+    let home = std::env::var("HOME").ok()?;
+    let brain = PathBuf::from(home).join(".gemini/antigravity-cli/brain");
+    let mut best: Option<(std::time::SystemTime, String, PathBuf)> = None;
+    for entry in fs::read_dir(brain).ok()?.flatten() {
+        let id = entry.file_name().to_string_lossy().into_owned();
+        let transcript = entry.path().join(".system_generated/logs/transcript.jsonl");
+        let Ok(meta) = fs::metadata(&transcript) else {
+            continue;
+        };
+        let Ok(mtime) = meta.modified() else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(t, _, _)| mtime > *t) {
+            best = Some((mtime, id, transcript));
+        }
+    }
+    best.map(|(_, id, path)| (id, path))
+}
+
+fn agy_transcript_from_path(path: &Path) -> Option<(String, PathBuf)> {
+    let s = path.to_string_lossy();
+    let idx = s.find("/brain/")?;
+    let rest = &s[idx + "/brain/".len()..];
+    let id = rest.split('/').next()?.to_string();
+    if id.is_empty() {
+        return None;
+    }
+    let root = &s[..idx + "/brain/".len()];
+    let transcript = PathBuf::from(root)
+        .join(&id)
+        .join(".system_generated/logs/transcript.jsonl");
+    transcript.is_file().then_some((id, transcript))
+}
+
+fn extract_uuid(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 36 {
+        return None;
+    }
+    for i in (0..=bytes.len() - 36).rev() {
+        let slice = &text[i..i + 36];
+        let b = slice.as_bytes();
+        if b[8] == b'-'
+            && b[13] == b'-'
+            && b[18] == b'-'
+            && b[23] == b'-'
+            && slice
+                .bytes()
+                .enumerate()
+                .all(|(j, ch)| matches!(j, 8 | 13 | 18 | 23) || ch.is_ascii_hexdigit())
+        {
+            return Some(slice.to_string());
+        }
+    }
+    None
+}
