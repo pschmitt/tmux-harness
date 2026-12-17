@@ -201,6 +201,8 @@ pub struct RespondRequest {
 pub struct CreateSessionRequest {
     pub agent: AgentKind,
     #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
     pub cwd: Option<String>,
     #[serde(default)]
     pub tmux_session: Option<String>,

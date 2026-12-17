@@ -746,6 +746,7 @@ pub fn detect_open_modal_from_capture(text: &str) -> Option<String> {
 /// Spawn a new detached tmux window running the requested coding agent.
 pub fn create_session(
     agent: AgentKind,
+    command: Option<&str>,
     cwd: Option<&str>,
     tmux_session: Option<&str>,
     window_name: Option<&str>,
@@ -764,12 +765,16 @@ pub fn create_session(
         home
     };
 
-    let cmd = match agent {
+    let default_cmd = match agent {
         AgentKind::Claude => "claude",
         AgentKind::Codex => "codex",
         AgentKind::Agy => "agy",
         AgentKind::Opencode => "opencode",
     };
+    let cmd = command
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_cmd);
 
     let default_name = Path::new(&final_cwd)
         .file_name()

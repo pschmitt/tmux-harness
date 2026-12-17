@@ -120,6 +120,7 @@ async fn create_session(
     let session = tokio::task::spawn_blocking(move || {
         tmux::create_session(
             req.agent,
+            req.command.as_deref(),
             req.cwd.as_deref(),
             req.tmux_session.as_deref(),
             req.window_name.as_deref(),
