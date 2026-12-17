@@ -89,6 +89,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         host: host.clone(),
         token,
         images: ImageStore::new(upload_dir),
+        usage_cache: Arc::new(std::sync::Mutex::new(server::UsageCache::default())),
     };
 
     let app = server::router(state);

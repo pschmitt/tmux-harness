@@ -236,3 +236,21 @@ pub struct DirsResponse {
     pub parent: Option<String>,
     pub entries: Vec<DirEntryInfo>,
 }
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentUsage {
+    pub agent_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary_percent: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secondary_percent: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reset: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageResponse {
+    pub usage: Vec<AgentUsage>,
+}

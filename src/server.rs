@@ -1,6 +1,6 @@
 use std::convert::Infallible;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
@@ -20,8 +20,8 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use crate::images::ImageStore;
 use crate::model::{
-    CreateSessionRequest, DirEntryInfo, DirsResponse, HealthResponse, MessagesResponse,
-    RespondRequest, SendRequest, SessionInfo, SessionsResponse, UploadResponse,
+    AgentUsage, CreateSessionRequest, DirEntryInfo, DirsResponse, HealthResponse, MessagesResponse,
+    RespondRequest, SendRequest, SessionInfo, SessionsResponse, UploadResponse, UsageResponse,
 };
 use crate::tmux;
 use crate::transcript::TranscriptParser;
@@ -31,13 +31,25 @@ pub struct AppState {
     pub host: String,
     pub token: Option<Arc<String>>,
     pub images: ImageStore,
+    pub usage_cache: Arc<Mutex<UsageCache>>,
+}
+
+#[derive(Default)]
+pub struct UsageCache {
+    pub fetched_at: Option<Instant>,
+    pub refreshing: bool,
+    pub items: Vec<AgentUsage>,
 }
 
 pub fn router(state: AppState) -> Router {
+    // Warm usage cache asynchronously on startup so the first UI open is instant.
+    trigger_usage_refresh(state.usage_cache.clone());
+
     let authed = Router::new()
         .route("/v1/sessions", get(list_sessions))
         .route("/v1/sessions/new", post(create_session))
         .route("/v1/dirs", get(list_dirs))
+        .route("/v1/usage", get(get_usage))
         .route("/v1/locate", get(locate_session))
         .route("/v1/sessions/{id}/messages", get(get_messages))
         .route("/v1/sessions/{id}/events", get(stream_events))
@@ -221,6 +233,102 @@ async fn list_dirs(
         )
     })?;
     Ok(Json(resp))
+}
+
+async fn get_usage(State(state): State<AppState>) -> Json<UsageResponse> {
+    let (items, stale) = {
+        let guard = state.usage_cache.lock().unwrap();
+        let stale = guard
+            .fetched_at
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(180));
+        (guard.items.clone(), stale)
+    };
+    if stale {
+        trigger_usage_refresh(state.usage_cache.clone());
+    }
+    Json(UsageResponse { usage: items })
+}
+
+fn trigger_usage_refresh(cache: Arc<Mutex<UsageCache>>) {
+    {
+        let mut guard = cache.lock().unwrap();
+        if guard.refreshing {
+            return;
+        }
+        guard.refreshing = true;
+    }
+    tokio::spawn(async move {
+        let fetched = tokio::task::spawn_blocking(fetch_codexbar_usage)
+            .await
+            .unwrap_or_default();
+        let mut guard = cache.lock().unwrap();
+        if !fetched.is_empty() {
+            guard.items = fetched;
+        }
+        guard.fetched_at = Some(Instant::now());
+        guard.refreshing = false;
+    });
+}
+
+fn fetch_codexbar_usage() -> Vec<AgentUsage> {
+    let Ok(output) = std::process::Command::new("codexbar")
+        .args(["usage", "--format", "json", "--json-only"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let Ok(entries) = serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let provider = entry
+            .get("provider")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let account = entry
+            .get("account")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let agent_id = match provider.as_str() {
+            "claude" if account == "work" => "claude-work",
+            "claude" => "claude",
+            "codex" => "codex",
+            "antigravity" => "agy",
+            _ => continue,
+        };
+        let usage = entry.get("usage");
+        let primary = usage
+            .and_then(|u| u.get("primary"))
+            .and_then(|p| p.get("usedPercent"))
+            .and_then(|v| v.as_f64())
+            .map(|v| v.round().clamp(0.0, 100.0) as u32);
+        let secondary = usage
+            .and_then(|u| u.get("secondary"))
+            .and_then(|p| p.get("usedPercent"))
+            .and_then(|v| v.as_f64())
+            .map(|v| v.round().clamp(0.0, 100.0) as u32);
+        let reset = usage
+            .and_then(|u| u.get("primary"))
+            .and_then(|p| p.get("resetDescription"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        if primary.is_none() && secondary.is_none() {
+            continue;
+        }
+        out.push(AgentUsage {
+            agent_id: agent_id.to_string(),
+            primary_percent: primary,
+            secondary_percent: secondary,
+            reset,
+        });
+    }
+    out
 }
 
 #[derive(Deserialize)]
