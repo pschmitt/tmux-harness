@@ -33,6 +33,18 @@ impl TranscriptParser {
     /// Read any newly appended lines from `path` starting at `self.byte_offset`.
     /// Returns the items that were added or updated.
     pub fn read_new(&mut self, path: &Path) -> std::io::Result<Vec<ChatItem>> {
+        self.read_new_after(path, self.byte_offset)
+    }
+
+    /// Read from `self.byte_offset` to EOF and return every item produced by JSONL lines
+    /// whose end offset is strictly greater than `emit_after_offset`.
+    /// This lets a reconnecting WebSocket prime `tool_index` / `next_seq` from byte 0
+    /// while replaying only items appended after the client's last seen byte offset.
+    pub fn read_new_after(
+        &mut self,
+        path: &Path,
+        emit_after_offset: u64,
+    ) -> std::io::Result<Vec<ChatItem>> {
         let mut file = File::open(path)?;
         let len = file.metadata()?.len();
         if len < self.byte_offset {
@@ -48,7 +60,8 @@ impl TranscriptParser {
         file.seek(SeekFrom::Start(self.byte_offset))?;
         let mut reader = BufReader::new(file);
         let mut line = String::new();
-        let mut changed = Vec::new();
+        let mut emitted = Vec::new();
+        let mut scratch = Vec::new();
         loop {
             line.clear();
             let n = reader.read_line(&mut line)?;
@@ -65,10 +78,14 @@ impl TranscriptParser {
                 continue;
             }
             if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-                self.ingest_value(&value, &mut changed);
+                scratch.clear();
+                self.ingest_value(&value, &mut scratch);
+                if self.byte_offset > emit_after_offset {
+                    emitted.extend(scratch.drain(..));
+                }
             }
         }
-        Ok(changed)
+        Ok(emitted)
     }
 
     /// Parse a single JSON value (also used by unit tests).
@@ -895,5 +912,29 @@ mod tests {
             ChatItem::User { text, .. } => assert_eq!(text, "Real prompt"),
             other => panic!("expected User, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn replays_only_items_after_initial_offset() {
+        let dir = std::env::temp_dir().join("tpp-chatd-test-replay");
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("replay.jsonl");
+        let line1 = "{\"type\":\"user\",\"message\":{\"content\":\"first\"}}\n";
+        let line2 = "{\"type\":\"user\",\"message\":{\"content\":\"second\"}}\n";
+        std::fs::write(&file, format!("{line1}{line2}")).unwrap();
+
+        let store = ImageStore::new(dir.join("imgs"));
+        let mut parser = TranscriptParser::new(AgentKind::Claude, store);
+        let replayed = parser.read_new_after(&file, line1.len() as u64).unwrap();
+        assert_eq!(parser.items.len(), 2);
+        assert_eq!(replayed.len(), 1);
+        match &replayed[0] {
+            ChatItem::User { id, text, .. } => {
+                assert_eq!(id, "u-1");
+                assert_eq!(text, "second");
+            }
+            other => panic!("expected User u-1, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

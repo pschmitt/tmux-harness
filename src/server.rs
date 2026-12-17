@@ -12,8 +12,10 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use notify::{RecursiveMode, Watcher};
 use serde::Deserialize;
 use tokio::sync::mpsc;
+use tokio::time::MissedTickBehavior;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::images::ImageStore;
@@ -143,11 +145,12 @@ async fn get_messages(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let pane_id_for_draft = session.pane_id.clone();
-    let pending_prompt =
-        tokio::task::spawn_blocking(move || tmux::capture_pending_prompt(&pane_id_for_draft))
-            .await
-            .ok()
-            .flatten();
+    let images_for_draft = state.images.clone();
+    let (pending_prompt, pending_attachments) = tokio::task::spawn_blocking(move || {
+        tmux::capture_pending_state(&pane_id_for_draft, &images_for_draft)
+    })
+    .await
+    .unwrap_or((None, Vec::new()));
 
     Ok(Json(MessagesResponse {
         session,
@@ -156,6 +159,7 @@ async fn get_messages(
         total,
         byte_offset,
         pending_prompt,
+        pending_attachments,
     }))
 }
 
@@ -281,30 +285,82 @@ async fn handle_ws(
     let path = PathBuf::from(&session.transcript_path);
     let pane_id = session.pane_id.clone();
     let mut parser = TranscriptParser::new(session.agent, images.clone());
-    let _ = parser.read_new(&path);
 
-    if initial_offset == 0 {
+    // Prime parser from byte 0 so tool_index / next_seq match GET /messages deterministically,
+    // and replay any items appended strictly after `initial_offset` (lossless across reconnects!).
+    let replayed = if initial_offset > 0 {
+        parser
+            .read_new_after(&path, initial_offset)
+            .unwrap_or_default()
+    } else {
+        let _ = parser.read_new(&path);
         let start = parser.items.len().saturating_sub(50);
-        for item in &parser.items[start..] {
-            let frame = serde_json::json!({"type": "item", "item": item});
-            if socket
-                .send(WsMessage::Text(frame.to_string().into()))
-                .await
-                .is_err()
-            {
-                return;
-            }
+        parser.items[start..].to_vec()
+    };
+
+    let current_offset = parser.byte_offset;
+    for item in replayed {
+        let frame = serde_json::json!({
+            "type": "item",
+            "item": item,
+            "byteOffset": current_offset,
+        });
+        if socket
+            .send(WsMessage::Text(frame.to_string().into()))
+            .await
+            .is_err()
+        {
+            return;
         }
     }
+    let ready_frame = serde_json::json!({
+        "type": "ready",
+        "byteOffset": current_offset,
+    });
+    if socket
+        .send(WsMessage::Text(ready_frame.to_string().into()))
+        .await
+        .is_err()
+    {
+        return;
+    }
+
+    // Kernel inotify watcher on the transcript's parent directory for <1ms wakeups on file writes.
+    let (fs_tx, mut fs_rx) = mpsc::channel::<()>(16);
+    let _watcher = {
+        let tx = fs_tx.clone();
+        let watch_dir = path
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let mut w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if res.is_ok() {
+                let _ = tx.try_send(());
+            }
+        })
+        .ok();
+        if let Some(ref mut watcher) = w {
+            let _ = watcher.watch(&watch_dir, RecursiveMode::NonRecursive);
+        }
+        w
+    };
 
     let mut last_state: (Option<String>, Option<String>) = (None, None);
-    let mut last_draft: Option<String> = tmux::capture_pending_prompt(&pane_id);
+    let (mut last_draft, mut last_attachments) = tmux::capture_pending_state(&pane_id, &images);
     let mut ignore_draft_until: Option<Instant> = None;
-    let mut tick = tokio::time::interval(Duration::from_millis(80));
+
+    // Decoupled tmux poll (350ms, Skip missed ticks) so tmux forks never stall transcript delivery.
+    let mut tmux_tick = tokio::time::interval(Duration::from_millis(350));
+    tmux_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    // Low-frequency fallback tick in case a filesystem misses an inotify event.
+    let mut fs_fallback = tokio::time::interval(Duration::from_secs(2));
+    fs_fallback.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut ping_tick = tokio::time::interval(Duration::from_secs(20));
+    ping_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     loop {
         tokio::select! {
+            biased;
             incoming = socket.recv() => {
                 let Some(Ok(msg)) = incoming else {
                     break;
@@ -353,6 +409,7 @@ async fn handle_ws(
                                     if !parts.is_empty() {
                                         let combined = parts.join("\n");
                                         last_draft = None;
+                                        last_attachments.clear();
                                         ignore_draft_until = Some(Instant::now() + Duration::from_millis(500));
                                         let p = pane_id.clone();
                                         let _ = tokio::task::spawn_blocking(move || {
@@ -387,10 +444,17 @@ async fn handle_ws(
                     _ => {}
                 }
             }
-            _ = tick.tick() => {
+            Some(()) = fs_rx.recv() => {
+                // Coalesce bursty writes arriving in the same microsecond.
+                while fs_rx.try_recv().is_ok() {}
                 if let Ok(changed) = parser.read_new(&path) {
+                    let offset = parser.byte_offset;
                     for item in changed {
-                        let frame = serde_json::json!({"type": "item", "item": item});
+                        let frame = serde_json::json!({
+                            "type": "item",
+                            "item": item,
+                            "byteOffset": offset,
+                        });
                         if socket
                             .send(WsMessage::Text(frame.to_string().into()))
                             .await
@@ -400,6 +464,27 @@ async fn handle_ws(
                         }
                     }
                 }
+            }
+            _ = fs_fallback.tick() => {
+                if let Ok(changed) = parser.read_new(&path) {
+                    let offset = parser.byte_offset;
+                    for item in changed {
+                        let frame = serde_json::json!({
+                            "type": "item",
+                            "item": item,
+                            "byteOffset": offset,
+                        });
+                        if socket
+                            .send(WsMessage::Text(frame.to_string().into()))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
+            _ = tmux_tick.tick() => {
                 let p_state = pane_id.clone();
                 let current_state = tokio::task::spawn_blocking(move || tmux::pane_state(&p_state))
                     .await
@@ -422,16 +507,20 @@ async fn handle_ws(
                 if ignore_draft_until.is_none_or(|t| Instant::now() >= t) {
                     ignore_draft_until = None;
                     let p_draft = pane_id.clone();
-                    let current_draft =
-                        tokio::task::spawn_blocking(move || tmux::capture_pending_prompt(&p_draft))
-                            .await
-                            .ok()
-                            .flatten();
-                    if current_draft != last_draft {
+                    let imgs_draft = images.clone();
+                    let (current_draft, current_attachments) =
+                        tokio::task::spawn_blocking(move || {
+                            tmux::capture_pending_state(&p_draft, &imgs_draft)
+                        })
+                        .await
+                        .unwrap_or((None, Vec::new()));
+                    if current_draft != last_draft || current_attachments != last_attachments {
                         last_draft = current_draft.clone();
+                        last_attachments = current_attachments.clone();
                         let frame = serde_json::json!({
                             "type": "draft",
                             "text": current_draft.unwrap_or_default(),
+                            "attachments": current_attachments,
                         });
                         if socket
                             .send(WsMessage::Text(frame.to_string().into()))

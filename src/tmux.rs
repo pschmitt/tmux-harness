@@ -5,7 +5,8 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
-use crate::model::{AgentKind, SessionInfo};
+use crate::images::ImageStore;
+use crate::model::{AgentKind, PendingAttachment, SessionInfo};
 
 struct RawPane {
     tmux_session: String,
@@ -82,6 +83,26 @@ pub fn pane_state(pane_id: &str) -> (Option<String>, Option<String>) {
     (state, prompt)
 }
 
+/// Capture any unsubmitted prompt text and pending attachments currently staged in a tmux pane.
+pub fn capture_pending_state(
+    pane_id: &str,
+    images: &ImageStore,
+) -> (Option<String>, Vec<PendingAttachment>) {
+    let Ok(output) = Command::new("tmux")
+        .args(["capture-pane", "-e", "-p", "-t", pane_id, "-S", "-30"])
+        .output()
+    else {
+        return (None, Vec::new());
+    };
+    if !output.status.success() {
+        return (None, Vec::new());
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let text = extract_pending_prompt(&raw);
+    let attachments = extract_pending_attachments(&raw, text.as_deref(), images);
+    (text, attachments)
+}
+
 /// Capture any unsubmitted prompt text currently typed into a Claude/Codex/Antigravity tmux pane.
 pub fn capture_pending_prompt(pane_id: &str) -> Option<String> {
     let output = Command::new("tmux")
@@ -93,6 +114,97 @@ pub fn capture_pending_prompt(pane_id: &str) -> Option<String> {
     }
     let raw = String::from_utf8_lossy(&output.stdout);
     extract_pending_prompt(&raw)
+}
+
+fn extract_pending_attachments(
+    raw: &str,
+    prompt_text: Option<&str>,
+    images: &ImageStore,
+) -> Vec<PendingAttachment> {
+    let mut out = Vec::new();
+    let plain_lines: Vec<String> = raw.lines().map(strip_ansi).collect();
+
+    // 1. Antigravity ("1 media attached (clipboard, 60 KB, image/png)") in bottom ~15 lines
+    for line in plain_lines.iter().rev().take(15) {
+        let trimmed = line.trim();
+        if let Some(idx) = trimmed.find("media attached") {
+            let start = trimmed[..idx]
+                .rfind(|c: char| !c.is_ascii_digit() && c != ' ')
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            let rest = trimmed[start..].trim();
+            let clean = rest
+                .split("(ctrl+o")
+                .next()
+                .unwrap_or(rest)
+                .trim()
+                .to_string();
+            let mime = if clean.contains("image/") {
+                Some("image/png".to_string())
+            } else {
+                None
+            };
+            if !clean.is_empty() && !out.iter().any(|a: &PendingAttachment| a.label == clean) {
+                out.push(PendingAttachment {
+                    label: clean,
+                    mime_type: mime,
+                    image_url: None,
+                });
+            }
+        }
+    }
+
+    // 2. Claude Code "[Image #N]" tokens and local file paths inside the pending prompt text
+    if let Some(text) = prompt_text {
+        let mut cursor = text;
+        while let Some(start) = cursor.find("[Image #") {
+            let after = &cursor[start + 1..];
+            if let Some(end) = after.find(']') {
+                let label = after[..end].to_string();
+                if !out.iter().any(|a| a.label == label) {
+                    out.push(PendingAttachment {
+                        label,
+                        mime_type: Some("image/*".into()),
+                        image_url: None,
+                    });
+                }
+                cursor = &after[end + 1..];
+            } else {
+                break;
+            }
+        }
+        for tok in text.split_whitespace() {
+            let candidate = tok.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | ','));
+            if !candidate.starts_with('/') {
+                continue;
+            }
+            let p = Path::new(candidate);
+            if !p.is_file() {
+                continue;
+            }
+            let name = p
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| candidate.to_string());
+            if out.iter().any(|a| a.label == name) {
+                continue;
+            }
+            if let Some(img) = images.register_file(p, None) {
+                out.push(PendingAttachment {
+                    label: name,
+                    mime_type: Some(img.mime_type),
+                    image_url: Some(img.url),
+                });
+            } else {
+                out.push(PendingAttachment {
+                    label: name,
+                    mime_type: None,
+                    image_url: None,
+                });
+            }
+        }
+    }
+    out
 }
 
 fn extract_pending_prompt(raw: &str) -> Option<String> {

@@ -130,6 +130,16 @@ pub struct SessionsResponse {
     pub sessions: Vec<SessionInfo>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingAttachment {
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_url: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessagesResponse {
@@ -141,6 +151,8 @@ pub struct MessagesResponse {
     pub byte_offset: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_attachments: Vec<PendingAttachment>,
 }
 
 fn default_true() -> bool {
