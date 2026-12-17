@@ -20,8 +20,8 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use crate::images::ImageStore;
 use crate::model::{
-    HealthResponse, MessagesResponse, RespondRequest, SendRequest, SessionInfo, SessionsResponse,
-    UploadResponse,
+    CreateSessionRequest, HealthResponse, MessagesResponse, RespondRequest, SendRequest,
+    SessionInfo, SessionsResponse, UploadResponse,
 };
 use crate::tmux;
 use crate::transcript::TranscriptParser;
@@ -36,6 +36,7 @@ pub struct AppState {
 pub fn router(state: AppState) -> Router {
     let authed = Router::new()
         .route("/v1/sessions", get(list_sessions))
+        .route("/v1/sessions/new", post(create_session))
         .route("/v1/locate", get(locate_session))
         .route("/v1/sessions/{id}/messages", get(get_messages))
         .route("/v1/sessions/{id}/events", get(stream_events))
@@ -112,6 +113,28 @@ async fn list_sessions(
     })
 }
 
+async fn create_session(
+    Json(req): Json<CreateSessionRequest>,
+) -> Result<Json<SessionInfo>, (StatusCode, String)> {
+    let session = tokio::task::spawn_blocking(move || {
+        tmux::create_session(
+            req.agent,
+            req.cwd.as_deref(),
+            req.tmux_session.as_deref(),
+            req.window_name.as_deref(),
+        )
+    })
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "worker join error".into(),
+        )
+    })?
+    .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(session))
+}
+
 #[derive(Deserialize)]
 struct LocateQuery {
     window: Option<String>,
@@ -154,8 +177,9 @@ async fn get_messages(
     let limit = query.limit.unwrap_or(50).clamp(1, 500);
     let before = query.before;
 
+    let sid_for_parser = session.id.clone();
     let (items, next_cursor, total, byte_offset) = tokio::task::spawn_blocking(move || {
-        let mut parser = TranscriptParser::new(kind, images);
+        let mut parser = TranscriptParser::new(kind, images).with_session_id(sid_for_parser);
         let _ = parser.read_new(&path);
         let total = parser.items.len();
         let end = before.map_or(total, |b| b.min(total));
@@ -204,8 +228,9 @@ async fn stream_events(
     let kind = session.agent;
     let initial_offset = query.offset.unwrap_or(0);
 
+    let sid_for_sse = session.id.clone();
     tokio::spawn(async move {
-        let mut parser = TranscriptParser::new(kind, images);
+        let mut parser = TranscriptParser::new(kind, images).with_session_id(sid_for_sse);
         // Prime parser up to current EOF so tool_index is populated; only emit after initial_offset.
         let _ = parser.read_new(&path);
         if initial_offset == 0 {
@@ -307,7 +332,8 @@ async fn handle_ws(
     let images = state.images.clone();
     let mut path = PathBuf::from(&session.transcript_path);
     let pane_id = session.pane_id.clone();
-    let mut parser = TranscriptParser::new(session.agent, images.clone());
+    let mut parser =
+        TranscriptParser::new(session.agent, images.clone()).with_session_id(&session.id);
 
     // Prime parser from byte 0 so tool_index / next_seq match GET /messages deterministically,
     // and replay any items appended strictly after `initial_offset` (lossless across reconnects!).
@@ -541,8 +567,8 @@ async fn handle_ws(
                 }
             }
             _ = fs_fallback.tick() => {
-                // If this was a brand-new pane with no transcript yet, re-check discovery to attach once created.
-                if path.as_os_str().is_empty() {
+                // If this was a brand-new pane with no transcript/session_id yet, re-check discovery to attach once created.
+                if path.as_os_str().is_empty() || !parser.has_session_id() {
                     let p_lookup = pane_id.clone();
                     if let Ok(Some(found)) = tokio::task::spawn_blocking(move || {
                         tmux::discover_sessions()
@@ -552,6 +578,7 @@ async fn handle_ws(
                     .await
                     {
                         path = PathBuf::from(found.transcript_path);
+                        parser.set_session_id(&found.id);
                     }
                 }
                 if !path.as_os_str().is_empty() {

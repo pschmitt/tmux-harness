@@ -12,6 +12,7 @@ use crate::model::{AgentKind, ChatItem, ImageRef, QuickOption, SessionInfo, Tool
 pub struct TranscriptParser {
     kind: AgentKind,
     images: ImageStore,
+    session_id: Option<String>,
     pub items: Vec<ChatItem>,
     tool_index: HashMap<String, usize>,
     next_seq: usize,
@@ -23,11 +24,31 @@ impl TranscriptParser {
         Self {
             kind,
             images,
+            session_id: None,
             items: Vec::new(),
             tool_index: HashMap::new(),
             next_seq: 0,
             byte_offset: 0,
         }
+    }
+
+    pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.set_session_id(&session_id.into());
+        self
+    }
+
+    pub fn set_session_id(&mut self, session_id: &str) {
+        let raw = session_id
+            .split_once(':')
+            .map_or(session_id, |(_, r)| r)
+            .to_string();
+        if !raw.is_empty() && !raw.starts_with("pane-") {
+            self.session_id = Some(raw);
+        }
+    }
+
+    pub fn has_session_id(&self) -> bool {
+        self.session_id.is_some()
     }
 
     /// Read any newly appended lines from `path` starting at `self.byte_offset`.
@@ -45,6 +66,9 @@ impl TranscriptParser {
         path: &Path,
         emit_after_offset: u64,
     ) -> std::io::Result<Vec<ChatItem>> {
+        if self.kind == AgentKind::Opencode {
+            return self.read_opencode_sqlite(path, emit_after_offset);
+        }
         let mut file = File::open(path)?;
         let len = file.metadata()?.len();
         if len < self.byte_offset {
@@ -94,6 +118,177 @@ impl TranscriptParser {
             AgentKind::Claude => self.ingest_claude(value, changed),
             AgentKind::Codex => self.ingest_codex(value, changed),
             AgentKind::Agy => self.ingest_agy(value, changed),
+            AgentKind::Opencode => self.ingest_opencode_row(value, changed),
+        }
+    }
+
+    fn read_opencode_sqlite(
+        &mut self,
+        db_path: &Path,
+        emit_after_offset: u64,
+    ) -> std::io::Result<Vec<ChatItem>> {
+        let Some(sid) = self.session_id.clone() else {
+            return Ok(Vec::new());
+        };
+        if !db_path.is_file() {
+            return Ok(Vec::new());
+        }
+        let escaped = sid.replace('\'', "''");
+        let sql = format!(
+            "SELECT p.id AS part_id, p.message_id, p.time_created, m.data AS msg_data, p.data AS part_data \
+             FROM part p JOIN message m ON m.id = p.message_id \
+             WHERE p.session_id = '{escaped}' \
+             ORDER BY m.time_created ASC, p.time_created ASC, p.id ASC;"
+        );
+        let output = std::process::Command::new("sqlite3")
+            .args(["-readonly", "-json", &db_path.to_string_lossy(), &sql])
+            .output()?;
+        if !output.status.success() {
+            return Ok(Vec::new());
+        }
+        let rows: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap_or_default();
+        let prev_items = std::mem::take(&mut self.items);
+        self.tool_index.clear();
+        self.next_seq = 0;
+        let mut scratch = Vec::new();
+        for row in &rows {
+            self.ingest_opencode_row(row, &mut scratch);
+        }
+        let mut emitted = Vec::new();
+        let floor = emit_after_offset as usize;
+        for (idx, item) in self.items.iter().enumerate() {
+            let changed_existing = prev_items.get(idx).is_some_and(|old| old != item);
+            let is_new = idx >= prev_items.len() && idx >= floor;
+            if is_new || changed_existing {
+                emitted.push(item.clone());
+            }
+        }
+        self.byte_offset = self.items.len() as u64;
+        Ok(emitted)
+    }
+
+    fn ingest_opencode_row(&mut self, row: &Value, changed: &mut Vec<ChatItem>) {
+        let msg_str = row.get("msg_data").and_then(Value::as_str).unwrap_or("");
+        let part_str = row.get("part_data").and_then(Value::as_str).unwrap_or("");
+        let Ok(msg) = serde_json::from_str::<Value>(msg_str) else {
+            return;
+        };
+        let Ok(part) = serde_json::from_str::<Value>(part_str) else {
+            return;
+        };
+        if msg.get("summary").and_then(Value::as_bool).unwrap_or(false) {
+            return;
+        }
+        let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
+        let ptype = part.get("type").and_then(Value::as_str).unwrap_or("");
+        let part_id = row
+            .get("part_id")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let ts = row
+            .get("time_created")
+            .and_then(Value::as_i64)
+            .map(|n| n.to_string());
+
+        match ptype {
+            "text" => {
+                let text = part
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if text.is_empty() {
+                    return;
+                }
+                let id = part_id.unwrap_or_else(|| self.next_id("oc"));
+                if role == "user" {
+                    self.push_item(
+                        ChatItem::User {
+                            id,
+                            timestamp: ts,
+                            text: text.to_string(),
+                            images: Vec::new(),
+                        },
+                        changed,
+                    );
+                } else {
+                    self.push_item(
+                        ChatItem::Assistant {
+                            id,
+                            timestamp: ts,
+                            markdown: text.to_string(),
+                            images: Vec::new(),
+                        },
+                        changed,
+                    );
+                }
+            }
+            "reasoning" => {
+                let text = part
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if !text.is_empty() {
+                    let id = part_id.unwrap_or_else(|| self.next_id("oc-th"));
+                    self.push_item(
+                        ChatItem::Thinking {
+                            id,
+                            timestamp: ts,
+                            text: text.to_string(),
+                        },
+                        changed,
+                    );
+                }
+            }
+            "tool" => {
+                let name = part
+                    .get("tool")
+                    .and_then(Value::as_str)
+                    .unwrap_or("tool")
+                    .to_string();
+                let state = part.get("state");
+                let st_str = state
+                    .and_then(|s| s.get("status"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("running");
+                let status = match st_str {
+                    "completed" => ToolStatus::Ok,
+                    "error" => ToolStatus::Error,
+                    _ => ToolStatus::Running,
+                };
+                let input = state
+                    .and_then(|s| s.get("input"))
+                    .and_then(|v| serde_json::to_string_pretty(v).ok());
+                let output = state
+                    .and_then(|s| s.get("output").or_else(|| s.get("error")))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let title = state
+                    .and_then(|s| s.get("title"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let summary = if !title.is_empty() {
+                    title.to_string()
+                } else {
+                    name.clone()
+                };
+                let id = part_id.unwrap_or_else(|| self.next_id("oc-tc"));
+                self.push_item(
+                    ChatItem::ToolCall {
+                        id,
+                        timestamp: ts,
+                        name,
+                        summary,
+                        input,
+                        output,
+                        status,
+                        images: Vec::new(),
+                    },
+                    changed,
+                );
+            }
+            _ => {}
         }
     }
 
@@ -792,7 +987,8 @@ pub fn summarize_session(session: &mut SessionInfo, images: &ImageStore) {
     let mut first_user: Option<String> = None;
 
     if !session.transcript_path.is_empty() {
-        let mut parser = TranscriptParser::new(session.agent, images.clone());
+        let mut parser =
+            TranscriptParser::new(session.agent, images.clone()).with_session_id(&session.id);
         if parser.read_new(Path::new(&session.transcript_path)).is_ok() {
             for item in &parser.items {
                 match item {

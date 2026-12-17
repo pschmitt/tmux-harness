@@ -525,6 +525,14 @@ fn find_pane_agent(
                 )
             });
             return Some((AgentKind::Agy, sid, path));
+        } else if matches!(comm.as_str(), "opencode" | ".opencode-wrapped") {
+            let (sid, path) = resolve_opencode(cwd).unwrap_or_else(|| {
+                (
+                    format!("pane-{}", pane_id.trim_start_matches('%')),
+                    opencode_db_path().unwrap_or_default(),
+                )
+            });
+            return Some((AgentKind::Opencode, sid, path));
         }
         if let Some(children) = tree.get(&pid) {
             stack.extend(children.iter().copied());
@@ -733,6 +741,128 @@ pub fn detect_open_modal_from_capture(text: &str) -> Option<String> {
         }
     }
     Some("Menu open in terminal".into())
+}
+
+/// Spawn a new detached tmux window running the requested coding agent.
+pub fn create_session(
+    agent: AgentKind,
+    cwd: Option<&str>,
+    tmux_session: Option<&str>,
+    window_name: Option<&str>,
+) -> Result<SessionInfo, String> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    let resolved_cwd = match cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) if raw == "~" => home.clone(),
+        Some(raw) if raw.starts_with("~/") => format!("{home}/{}", &raw[2..]),
+        Some(raw) => raw.to_string(),
+        None => home.clone(),
+    };
+    let dir_path = Path::new(&resolved_cwd);
+    let final_cwd = if dir_path.is_dir() {
+        resolved_cwd
+    } else {
+        home
+    };
+
+    let cmd = match agent {
+        AgentKind::Claude => "claude",
+        AgentKind::Codex => "codex",
+        AgentKind::Agy => "agy",
+        AgentKind::Opencode => "opencode",
+    };
+
+    let default_name = Path::new(&final_cwd)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(cmd);
+    let win_name = window_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_name);
+
+    let mut args = vec![
+        "new-window".to_string(),
+        "-d".to_string(),
+        "-P".to_string(),
+        "-F".to_string(),
+        "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}".to_string(),
+        "-c".to_string(),
+        final_cwd.clone(),
+        "-n".to_string(),
+        win_name.to_string(),
+    ];
+    if let Some(ts) = tmux_session.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("-t".to_string());
+        args.push(ts.to_string());
+    }
+    args.push(cmd.to_string());
+
+    let output = Command::new("tmux")
+        .args(&args)
+        .output()
+        .map_err(|e| format!("tmux new-window failed: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("tmux new-window failed: {}", stderr.trim()));
+    }
+    let line = String::from_utf8_lossy(&output.stdout);
+    let fields: Vec<&str> = line.trim().split('\t').collect();
+    if fields.len() < 5 {
+        return Err(format!("unexpected tmux output: {}", line.trim()));
+    }
+    let window_index = fields[2].parse::<u32>().unwrap_or(0);
+    let pane_id = fields[4].to_string();
+    let sid = format!("pane-{}", pane_id.trim_start_matches('%'));
+    let transcript_path = if agent == AgentKind::Opencode {
+        opencode_db_path()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    Ok(SessionInfo {
+        id: format!("{}:{sid}", agent.as_str()),
+        agent,
+        tmux_session: fields[0].to_string(),
+        window_id: fields[1].to_string(),
+        window_index,
+        window_name: fields[3].to_string(),
+        pane_id,
+        cwd: final_cwd,
+        state: Some("idle".into()),
+        prompt: None,
+        transcript_path,
+        title: None,
+        last_snippet: None,
+        options: Vec::new(),
+    })
+}
+
+fn opencode_db_path() -> Option<PathBuf> {
+    let home = std::env::var("HOME").ok()?;
+    let db = PathBuf::from(home).join(".local/share/opencode/opencode.db");
+    db.is_file().then_some(db)
+}
+
+fn resolve_opencode(cwd: &str) -> Option<(String, PathBuf)> {
+    let db = opencode_db_path()?;
+    let escaped = cwd.replace('\'', "''");
+    let sql = format!(
+        "SELECT id FROM session WHERE parent_id IS NULL AND directory = '{escaped}' ORDER BY time_updated DESC LIMIT 1;"
+    );
+    let out = Command::new("sqlite3")
+        .args(["-readonly", &db.to_string_lossy(), &sql])
+        .output()
+        .ok()?;
+    if out.status.success() {
+        let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !id.is_empty() {
+            return Some((id, db));
+        }
+    }
+    None
 }
 
 /// Focus the tmux window and pane of an agent session.

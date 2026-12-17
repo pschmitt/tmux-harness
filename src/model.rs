@@ -6,6 +6,7 @@ pub enum AgentKind {
     Claude,
     Codex,
     Agy,
+    Opencode,
 }
 
 impl AgentKind {
@@ -14,6 +15,7 @@ impl AgentKind {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Agy => "agy",
+            Self::Opencode => "opencode",
         }
     }
 }
@@ -192,6 +194,18 @@ pub struct RespondRequest {
     pub action: String,
     #[serde(default)]
     pub text: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateSessionRequest {
+    pub agent: AgentKind,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub tmux_session: Option<String>,
+    #[serde(default)]
+    pub window_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
