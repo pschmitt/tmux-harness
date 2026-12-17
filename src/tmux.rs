@@ -124,8 +124,8 @@ fn extract_pending_attachments(
     let mut out = Vec::new();
     let plain_lines: Vec<String> = raw.lines().map(strip_ansi).collect();
 
-    // 1. Antigravity ("1 media attached (clipboard, 60 KB, image/png)") in bottom ~15 lines
-    for line in plain_lines.iter().rev().take(15) {
+    // 1. Antigravity ("1 media attached (clipboard, 60 KB, image/png)") in bottom ~12 lines
+    for line in plain_lines.iter().rev().take(12) {
         let trimmed = line.trim();
         if let Some(idx) = trimmed.find("media attached") {
             let start = trimmed[..idx]

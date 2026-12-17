@@ -349,6 +349,23 @@ async fn handle_ws(
     let (mut last_draft, mut last_attachments) = tmux::capture_pending_state(&pane_id, &images);
     let mut ignore_draft_until: Option<Instant> = None;
 
+    // Immediately push any pending draft or staged attachment already present in the terminal
+    // so fresh connects and reconnects never open with an empty composer.
+    if last_draft.is_some() || !last_attachments.is_empty() {
+        let draft_frame = serde_json::json!({
+            "type": "draft",
+            "text": last_draft.as_deref().unwrap_or(""),
+            "attachments": last_attachments,
+        });
+        if socket
+            .send(WsMessage::Text(draft_frame.to_string().into()))
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
+
     // Decoupled tmux poll (350ms, Skip missed ticks) so tmux forks never stall transcript delivery.
     let mut tmux_tick = tokio::time::interval(Duration::from_millis(350));
     tmux_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
