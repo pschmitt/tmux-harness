@@ -670,6 +670,71 @@ fn agy_transcript_from_path(path: &Path) -> Option<(String, PathBuf)> {
     None
 }
 
+/// Detect whether an interactive TUI modal/picker (e.g. /model, /resume, /config, /permissions)
+/// is currently open in `pane_id`. Returns a short human-readable label when detected.
+pub fn detect_open_modal(pane_id: &str) -> Option<String> {
+    let output = Command::new("tmux")
+        .args(["capture-pane", "-p", "-t", pane_id, "-S", "-18"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    detect_open_modal_from_capture(&text)
+}
+
+pub fn detect_open_modal_from_capture(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    // Only inspect the bottom portion of the pane where modal footers and titles live.
+    let tail_start = lines.len().saturating_sub(14);
+    let tail = &lines[tail_start..];
+    let footer_start = lines.len().saturating_sub(4);
+    let footer = &lines[footer_start..];
+
+    let has_modal_footer = footer.iter().any(|l| {
+        let lower = l.to_lowercase();
+        lower.contains("esc to cancel")
+            || lower.contains("esc to exit")
+            || lower.contains("esc · cancel")
+            || lower.contains("enter to select")
+            || lower.contains("enter to confirm")
+            || lower.contains("↑/↓ to navigate")
+            || lower.contains("↑↓ to navigate")
+    });
+    if !has_modal_footer {
+        return None;
+    }
+
+    // Look for a recognizable modal title in the tail lines above the footer.
+    for line in tail {
+        let lower = line.to_lowercase();
+        if lower.contains("select model")
+            || lower.contains("choose a model")
+            || lower.contains("switch model")
+        {
+            return Some("Select model".into());
+        }
+        if lower.contains("resume") && lower.contains("session") {
+            return Some("Resume session".into());
+        }
+        if lower.contains("settings") || lower.contains("configuration") {
+            return Some("Settings".into());
+        }
+        if lower.contains("permissions") {
+            return Some("Permissions".into());
+        }
+    }
+    Some("Menu open in terminal".into())
+}
+
 /// Focus the tmux window and pane of an agent session.
 /// If another pane in that window is currently zoomed (hiding `pane_id`), unzoom it first.
 pub fn focus_pane(window_id: &str, pane_id: &str) -> Result<(), String> {

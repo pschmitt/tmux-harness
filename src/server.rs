@@ -371,6 +371,7 @@ async fn handle_ws(
     };
 
     let mut last_state: (Option<String>, Option<String>) = (None, None);
+    let mut last_modal: Option<String> = None;
     let (mut last_draft, mut last_attachments) = tmux::capture_pending_state(&pane_id, &images);
     let mut ignore_draft_until: Option<Instant> = None;
 
@@ -450,14 +451,46 @@ async fn handle_ws(
                                     }
                                     if !parts.is_empty() {
                                         let combined = parts.join("\n");
-                                        last_draft = None;
-                                        last_attachments.clear();
-                                        ignore_draft_until = Some(Instant::now() + Duration::from_millis(500));
-                                        let p = pane_id.clone();
-                                        let _ = tokio::task::spawn_blocking(move || {
-                                            tmux::send_text_opts(&p, &combined, true, clear_first)
+                                        let p_check = pane_id.clone();
+                                        let modal = tokio::task::spawn_blocking(move || {
+                                            tmux::detect_open_modal(&p_check)
                                         })
-                                        .await;
+                                        .await
+                                        .unwrap_or(None);
+                                        if let Some(label) = modal {
+                                            let err_frame = serde_json::json!({
+                                                "type": "error",
+                                                "code": "modal_open",
+                                                "message": format!("Interactive menu open in terminal ({label}) — close it first or tap Send Esc"),
+                                            });
+                                            let _ = socket
+                                                .send(WsMessage::Text(err_frame.to_string().into()))
+                                                .await;
+                                        } else {
+                                            last_draft = None;
+                                            last_attachments.clear();
+                                            ignore_draft_until = Some(Instant::now() + Duration::from_millis(500));
+                                            let p = pane_id.clone();
+                                            let res = tokio::task::spawn_blocking(move || {
+                                                tmux::send_text_opts(&p, &combined, true, clear_first)
+                                            })
+                                            .await;
+                                            let send_err = match res {
+                                                Ok(Ok(())) => None,
+                                                Ok(Err(e)) => Some(e),
+                                                Err(_) => Some("worker join error".into()),
+                                            };
+                                            if let Some(msg) = send_err {
+                                                let err_frame = serde_json::json!({
+                                                    "type": "error",
+                                                    "code": "send_failed",
+                                                    "message": msg,
+                                                });
+                                                let _ = socket
+                                                    .send(WsMessage::Text(err_frame.to_string().into()))
+                                                    .await;
+                                            }
+                                        }
                                     }
                                 }
                                 "respond" => {
@@ -543,15 +576,19 @@ async fn handle_ws(
             }
             _ = tmux_tick.tick() => {
                 let p_state = pane_id.clone();
-                let current_state = tokio::task::spawn_blocking(move || tmux::pane_state(&p_state))
-                    .await
-                    .unwrap_or((None, None));
-                if current_state != last_state {
+                let (current_state, current_modal) = tokio::task::spawn_blocking(move || {
+                    (tmux::pane_state(&p_state), tmux::detect_open_modal(&p_state))
+                })
+                .await
+                .unwrap_or(((None, None), None));
+                if current_state != last_state || current_modal != last_modal {
                     last_state = current_state.clone();
+                    last_modal = current_modal.clone();
                     let frame = serde_json::json!({
                         "type": "state",
                         "state": current_state.0,
                         "prompt": current_state.1,
+                        "modal": current_modal,
                     });
                     if socket
                         .send(WsMessage::Text(frame.to_string().into()))
@@ -622,6 +659,17 @@ async fn send_message(
     let pane_id = session.pane_id;
     let submit = req.submit;
     let clear_first = req.clear_first;
+    if submit {
+        let p_check = pane_id.clone();
+        if let Ok(Some(label)) =
+            tokio::task::spawn_blocking(move || tmux::detect_open_modal(&p_check)).await
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                format!("Interactive menu open in terminal ({label})"),
+            ));
+        }
+    }
     tokio::task::spawn_blocking(move || {
         tmux::send_text_opts(&pane_id, &combined, submit, clear_first)
     })
