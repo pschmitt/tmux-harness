@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -35,10 +36,17 @@ pub struct AppState {
 }
 
 #[derive(Default)]
+pub struct CustomUsageEntry {
+    pub usage: Option<AgentUsage>,
+    pub fetched_at: Option<Instant>,
+}
+
+#[derive(Default)]
 pub struct UsageCache {
     pub fetched_at: Option<Instant>,
     pub refreshing: bool,
     pub items: Vec<AgentUsage>,
+    pub custom: HashMap<String, CustomUsageEntry>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -49,7 +57,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions", get(list_sessions))
         .route("/v1/sessions/new", post(create_session))
         .route("/v1/dirs", get(list_dirs))
-        .route("/v1/usage", get(get_usage))
+        .route("/v1/usage", get(get_usage).post(post_usage))
         .route("/v1/locate", get(locate_session))
         .route("/v1/sessions/{id}/messages", get(get_messages))
         .route("/v1/sessions/{id}/events", get(stream_events))
@@ -249,6 +257,82 @@ async fn get_usage(State(state): State<AppState>) -> Json<UsageResponse> {
     Json(UsageResponse { usage: items })
 }
 
+#[derive(Deserialize)]
+struct UsageRequest {
+    #[serde(default)]
+    commands: HashMap<String, String>,
+}
+
+async fn post_usage(
+    State(state): State<AppState>,
+    Json(req): Json<UsageRequest>,
+) -> Json<UsageResponse> {
+    let base = get_usage(State(state.clone())).await.0.usage;
+    if req.commands.is_empty() {
+        return Json(UsageResponse { usage: base });
+    }
+    let mut by_id: HashMap<String, AgentUsage> =
+        base.into_iter().map(|u| (u.agent_id.clone(), u)).collect();
+
+    let mut to_run: Vec<(String, String)> = Vec::new();
+    {
+        let guard = state.usage_cache.lock().unwrap();
+        for (agent_id, cmd) in &req.commands {
+            let trimmed = cmd.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let cache_key = format!("{agent_id}\0{trimmed}");
+            if let Some(entry) = guard.custom.get(&cache_key) {
+                if entry
+                    .fetched_at
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(180))
+                {
+                    if let Some(u) = &entry.usage {
+                        by_id.insert(agent_id.clone(), u.clone());
+                    }
+                    continue;
+                }
+            }
+            to_run.push((agent_id.clone(), trimmed.to_string()));
+        }
+    }
+
+    if !to_run.is_empty() {
+        let fetched = tokio::task::spawn_blocking(move || {
+            to_run
+                .into_iter()
+                .map(|(agent_id, cmd)| {
+                    let parsed = run_custom_usage_command(&agent_id, &cmd);
+                    (agent_id, cmd, parsed)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+
+        let mut guard = state.usage_cache.lock().unwrap();
+        let now = Instant::now();
+        for (agent_id, cmd, parsed) in fetched {
+            let cache_key = format!("{agent_id}\0{cmd}");
+            if let Some(u) = parsed.clone() {
+                by_id.insert(agent_id, u);
+            }
+            guard.custom.insert(
+                cache_key,
+                CustomUsageEntry {
+                    usage: parsed,
+                    fetched_at: Some(now),
+                },
+            );
+        }
+    }
+
+    Json(UsageResponse {
+        usage: by_id.into_values().collect(),
+    })
+}
+
 fn trigger_usage_refresh(cache: Arc<Mutex<UsageCache>>) {
     {
         let mut guard = cache.lock().unwrap();
@@ -258,7 +342,7 @@ fn trigger_usage_refresh(cache: Arc<Mutex<UsageCache>>) {
         guard.refreshing = true;
     }
     tokio::spawn(async move {
-        let fetched = tokio::task::spawn_blocking(fetch_codexbar_usage)
+        let fetched = tokio::task::spawn_blocking(fetch_builtin_usage)
             .await
             .unwrap_or_default();
         let mut guard = cache.lock().unwrap();
@@ -268,6 +352,198 @@ fn trigger_usage_refresh(cache: Arc<Mutex<UsageCache>>) {
         guard.fetched_at = Some(Instant::now());
         guard.refreshing = false;
     });
+}
+
+fn fetch_builtin_usage() -> Vec<AgentUsage> {
+    let mut by_id: HashMap<String, AgentUsage> = HashMap::new();
+    for item in fetch_codexbar_usage() {
+        by_id.insert(item.agent_id.clone(), item);
+    }
+    if let Some(agy) = fetch_agy_usage() {
+        by_id.insert(agy.agent_id.clone(), agy);
+    }
+    by_id.into_values().collect()
+}
+
+fn fetch_agy_usage() -> Option<AgentUsage> {
+    let output = std::process::Command::new("agy")
+        .args(["usage", "--json"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let val = serde_json::from_slice::<serde_json::Value>(&output.stdout).ok()?;
+    parse_agy_usage_json("agy", &val)
+}
+
+fn parse_agy_usage_json(agent_id: &str, val: &serde_json::Value) -> Option<AgentUsage> {
+    let groups = val
+        .get("command")
+        .and_then(|c| c.get("data"))
+        .and_then(|d| d.get("groups"))
+        .and_then(|g| g.as_array())?;
+    let group = groups
+        .iter()
+        .find(|g| {
+            g.get("name")
+                .and_then(|n| n.as_str())
+                .is_some_and(|n| n.to_lowercase().contains("gemini"))
+        })
+        .or_else(|| groups.first())?;
+    let buckets = group.get("buckets").and_then(|b| b.as_array())?;
+    let mut primary: Option<u32> = None;
+    let mut secondary: Option<u32> = None;
+    let mut reset: Option<String> = None;
+    for b in buckets {
+        let Some(rem) = b.get("remaining_fraction").and_then(|v| v.as_f64()) else {
+            continue;
+        };
+        let used = ((1.0 - rem) * 100.0).round().clamp(0.0, 100.0) as u32;
+        let win = b
+            .get("window")
+            .and_then(|w| w.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if win == "5h" || win.contains("hour") {
+            primary = Some(used);
+            if reset.is_none() {
+                reset = b
+                    .get("reset_time")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+            }
+        } else if win == "weekly" || win.contains("week") {
+            secondary = Some(used);
+            if reset.is_none() {
+                reset = b
+                    .get("reset_time")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+            }
+        } else if primary.is_none() {
+            primary = Some(used);
+        } else if secondary.is_none() {
+            secondary = Some(used);
+        }
+    }
+    if primary.is_none() && secondary.is_none() {
+        return None;
+    }
+    Some(AgentUsage {
+        agent_id: agent_id.to_string(),
+        primary_percent: primary,
+        secondary_percent: secondary,
+        reset,
+    })
+}
+
+fn run_custom_usage_command(agent_id: &str, cmd: &str) -> Option<AgentUsage> {
+    let output = std::process::Command::new("sh")
+        .args(["-c", cmd])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        if let Some(agy) = parse_agy_usage_json(agent_id, &val) {
+            return Some(agy);
+        }
+        let target = if let Some(arr) = val.as_array() {
+            arr.first()
+        } else {
+            Some(&val)
+        };
+        if let Some(obj) = target {
+            if let Some(u) = obj.get("usage") {
+                let primary = u
+                    .get("primary")
+                    .and_then(|p| p.get("usedPercent"))
+                    .and_then(|v| v.as_f64())
+                    .map(|v| v.round().clamp(0.0, 100.0) as u32);
+                let secondary = u
+                    .get("secondary")
+                    .and_then(|p| p.get("usedPercent"))
+                    .and_then(|v| v.as_f64())
+                    .map(|v| v.round().clamp(0.0, 100.0) as u32);
+                if primary.is_some() || secondary.is_some() {
+                    let reset = u
+                        .get("primary")
+                        .and_then(|p| p.get("resetDescription"))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                    return Some(AgentUsage {
+                        agent_id: agent_id.to_string(),
+                        primary_percent: primary,
+                        secondary_percent: secondary,
+                        reset,
+                    });
+                }
+            }
+            let primary = obj
+                .get("primaryPercent")
+                .or_else(|| obj.get("primary_percent"))
+                .or_else(|| obj.get("percent"))
+                .or_else(|| obj.get("usedPercent"))
+                .or_else(|| obj.get("used"))
+                .and_then(|v| v.as_f64())
+                .map(|v| v.round().clamp(0.0, 100.0) as u32)
+                .or_else(|| {
+                    obj.get("remaining")
+                        .or_else(|| obj.get("remainingPercent"))
+                        .and_then(|v| v.as_f64())
+                        .map(|v| (100.0 - v).round().clamp(0.0, 100.0) as u32)
+                });
+            let secondary = obj
+                .get("secondaryPercent")
+                .or_else(|| obj.get("secondary_percent"))
+                .and_then(|v| v.as_f64())
+                .map(|v| v.round().clamp(0.0, 100.0) as u32);
+            if primary.is_some() || secondary.is_some() {
+                let reset = obj
+                    .get("reset")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                return Some(AgentUsage {
+                    agent_id: agent_id.to_string(),
+                    primary_percent: primary,
+                    secondary_percent: secondary,
+                    reset,
+                });
+            }
+        }
+    }
+
+    let mut nums: Vec<u32> = Vec::new();
+    for token in trimmed.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '%')) {
+        let t = token.trim_end_matches('%');
+        if t.is_empty() {
+            continue;
+        }
+        if let Ok(v) = t.parse::<f64>() {
+            if (0.0..=100.0).contains(&v) {
+                nums.push(v.round() as u32);
+                if nums.len() == 2 {
+                    break;
+                }
+            }
+        }
+    }
+    if nums.is_empty() {
+        return None;
+    }
+    Some(AgentUsage {
+        agent_id: agent_id.to_string(),
+        primary_percent: nums.first().copied(),
+        secondary_percent: nums.get(1).copied(),
+        reset: None,
+    })
 }
 
 fn fetch_codexbar_usage() -> Vec<AgentUsage> {
