@@ -20,8 +20,8 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use crate::images::ImageStore;
 use crate::model::{
-    CreateSessionRequest, HealthResponse, MessagesResponse, RespondRequest, SendRequest,
-    SessionInfo, SessionsResponse, UploadResponse,
+    CreateSessionRequest, DirEntryInfo, DirsResponse, HealthResponse, MessagesResponse,
+    RespondRequest, SendRequest, SessionInfo, SessionsResponse, UploadResponse,
 };
 use crate::tmux;
 use crate::transcript::TranscriptParser;
@@ -37,6 +37,7 @@ pub fn router(state: AppState) -> Router {
     let authed = Router::new()
         .route("/v1/sessions", get(list_sessions))
         .route("/v1/sessions/new", post(create_session))
+        .route("/v1/dirs", get(list_dirs))
         .route("/v1/locate", get(locate_session))
         .route("/v1/sessions/{id}/messages", get(get_messages))
         .route("/v1/sessions/{id}/events", get(stream_events))
@@ -133,6 +134,92 @@ async fn create_session(
     })?
     .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     Ok(Json(session))
+}
+
+#[derive(Deserialize, Default)]
+struct DirsQuery {
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+}
+
+async fn list_dirs(
+    Query(query): Query<DirsQuery>,
+) -> Result<Json<DirsResponse>, (StatusCode, String)> {
+    let raw_path = query.path;
+    let filter = query.q.unwrap_or_default().trim().to_lowercase();
+    let resp = tokio::task::spawn_blocking(move || {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+        let resolved = match raw_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some("~") => PathBuf::from(&home),
+            Some(p) if p.starts_with("~/") => PathBuf::from(format!("{home}/{}", &p[2..])),
+            Some(p) => PathBuf::from(p),
+            None => PathBuf::from(&home),
+        };
+        let target = if resolved.is_dir() {
+            resolved
+        } else {
+            PathBuf::from(&home)
+        };
+        let canonical = std::fs::canonicalize(&target).unwrap_or(target);
+        let current = canonical.to_string_lossy().into_owned();
+        let display_path = if current == home {
+            "~".to_string()
+        } else if let Some(rest) = current.strip_prefix(&format!("{home}/")) {
+            format!("~/{rest}")
+        } else {
+            current.clone()
+        };
+        let parent = canonical
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .filter(|p| p != &current);
+
+        let mut entries = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&canonical) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if !p.is_dir() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') && filter.is_empty() {
+                    continue;
+                }
+                if !filter.is_empty() && !name.to_lowercase().contains(&filter) {
+                    continue;
+                }
+                let is_git_repo = p.join(".git").exists()
+                    || p.join("HEAD").is_file() && p.join("objects").is_dir();
+                entries.push(DirEntryInfo {
+                    name,
+                    path: p.to_string_lossy().into_owned(),
+                    is_git_repo,
+                });
+            }
+        }
+        entries.sort_by(|a, b| {
+            b.is_git_repo
+                .cmp(&a.is_git_repo)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        entries.truncate(120);
+        DirsResponse {
+            current,
+            display_path,
+            parent,
+            entries,
+        }
+    })
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "worker join error".into(),
+        )
+    })?;
+    Ok(Json(resp))
 }
 
 #[derive(Deserialize)]
