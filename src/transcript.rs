@@ -835,9 +835,16 @@ pub fn summarize_session(session: &mut SessionInfo, images: &ImageStore) {
     }
 
     if let Some(prompt) = session.prompt.as_deref() {
-        let p = single_line_excerpt(prompt, 160);
-        if !p.is_empty() && matches!(session.state.as_deref(), Some("waiting" | "error")) {
-            last_snippet = Some(p);
+        let trimmed = prompt.trim();
+        let is_internal_xml = trimmed.starts_with("<task-notification")
+            || trimmed.starts_with("<system-reminder")
+            || trimmed.starts_with("<command-name")
+            || trimmed.starts_with("<local-command");
+        if !is_internal_xml {
+            let p = single_line_excerpt(trimmed, 160);
+            if !p.is_empty() && matches!(session.state.as_deref(), Some("waiting" | "error")) {
+                last_snippet = Some(p);
+            }
         }
     }
 
