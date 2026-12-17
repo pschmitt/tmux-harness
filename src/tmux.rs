@@ -224,6 +224,7 @@ pub fn send_text_opts(
 ) -> Result<(), String> {
     if clear_first {
         let _ = send_keys(pane_id, &["C-e", "C-u"]);
+        std::thread::sleep(std::time::Duration::from_millis(40));
     }
     if !text.is_empty() {
         let mut child = Command::new("tmux")

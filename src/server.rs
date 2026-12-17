@@ -320,11 +320,15 @@ async fn handle_ws(
                                         .unwrap_or("")
                                         .trim()
                                         .to_string();
+                                    let clear_first = val
+                                        .get("clearFirst")
+                                        .and_then(|v| v.as_bool())
+                                        .unwrap_or(false);
                                     last_draft = (!text.is_empty()).then_some(text.clone());
                                     ignore_draft_until = Some(Instant::now() + Duration::from_millis(450));
                                     let p = pane_id.clone();
                                     let _ = tokio::task::spawn_blocking(move || {
-                                        tmux::send_text_opts(&p, &text, false, true)
+                                        tmux::send_text_opts(&p, &text, false, clear_first)
                                     })
                                     .await;
                                 }
