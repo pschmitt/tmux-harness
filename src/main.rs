@@ -18,9 +18,13 @@ use crate::server::AppState;
 #[derive(Parser, Debug)]
 #[command(name = "tpp-chatd", version, about)]
 struct Args {
-    /// Address to listen on (e.g. 127.0.0.1:7502 or 0.0.0.0:7502).
+    /// Address to listen on (e.g. 127.0.0.1:7502 or 0.0.0.0:7502). Ignored when --socket is set.
     #[arg(long, env = "TPP_CHATD_LISTEN", default_value = "127.0.0.1:7502")]
     listen: SocketAddr,
+
+    /// Optional Unix domain socket path to listen on instead of TCP (mode 0600, no token needed).
+    #[arg(long, env = "TPP_CHATD_SOCKET")]
+    socket: Option<PathBuf>,
 
     /// Shared bearer token for API authentication.
     #[arg(long, env = "TPP_CHATD_TOKEN")]
@@ -58,7 +62,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => None,
     };
 
-    if !args.listen.ip().is_loopback() && token.is_none() {
+    if args.socket.is_none() && !args.listen.ip().is_loopback() && token.is_none() {
         return Err(
             "refusing to listen on a non-loopback address without --token or --token-file".into(),
         );
@@ -88,8 +92,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let app = server::router(state);
-    let listener = tokio::net::TcpListener::bind(args.listen).await?;
-    tracing::info!(%host, listen = %args.listen, "tpp-chatd listening");
-    axum::serve(listener, app).await?;
+    if let Some(socket_path) = args.socket {
+        if let Some(parent) = socket_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let _ = fs::remove_file(&socket_path);
+        let listener = tokio::net::UnixListener::bind(&socket_path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600));
+        }
+        tracing::info!(%host, socket = %socket_path.display(), "tpp-chatd listening on unix socket");
+        axum::serve(listener, app).await?;
+    } else {
+        let listener = tokio::net::TcpListener::bind(args.listen).await?;
+        tracing::info!(%host, listen = %args.listen, "tpp-chatd listening");
+        axum::serve(listener, app).await?;
+    }
     Ok(())
 }

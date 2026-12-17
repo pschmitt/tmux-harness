@@ -110,7 +110,8 @@ impl TranscriptParser {
         match kind {
             "user" => {
                 if let Some(text) = content.as_str() {
-                    let text = text.trim();
+                    let cleaned = strip_system_tags(text);
+                    let text = cleaned.trim();
                     if !text.is_empty() {
                         let imgs = extract_local_images(text, &self.images);
                         let id = self.next_id("u");
@@ -133,8 +134,10 @@ impl TranscriptParser {
                         match block.get("type").and_then(Value::as_str).unwrap_or("") {
                             "text" => {
                                 if let Some(t) = block.get("text").and_then(Value::as_str) {
-                                    if !t.trim().is_empty() {
-                                        text_parts.push(t.trim().to_string());
+                                    let cleaned = strip_system_tags(t);
+                                    let cleaned = cleaned.trim();
+                                    if !cleaned.is_empty() {
+                                        text_parts.push(cleaned.to_string());
                                     }
                                 }
                             }
@@ -682,6 +685,36 @@ fn extract_local_images(text: &str, images: &ImageStore) -> Vec<ImageRef> {
     found
 }
 
+/// Remove injected hook/system XML blocks (`<system-reminder>`, `<task-notification>`, etc.)
+/// so they do not clutter the chat thread as user bubbles.
+fn strip_system_tags(input: &str) -> String {
+    let mut text = input.to_string();
+    for tag in [
+        "system-reminder",
+        "task-notification",
+        "command-message",
+        "command-name",
+        "command-args",
+        "local-command-caveat",
+        "local-command-stdout",
+        "user-prompt-submit-hook",
+    ] {
+        let open = format!("<{tag}>");
+        let close = format!("</{tag}>");
+        while let Some(start) = text.find(&open) {
+            if let Some(rel_end) = text[start..].find(&close) {
+                text.replace_range(start..start + rel_end + close.len(), "");
+            } else {
+                text.truncate(start);
+                break;
+            }
+        }
+        // Also strip any stray closing tag if the opening tag was truncated earlier.
+        text = text.replace(&close, "");
+    }
+    text
+}
+
 fn truncate(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_string();
@@ -789,5 +822,34 @@ mod tests {
             &mut changed,
         );
         assert_eq!(agy.items.len(), 4);
+    }
+
+    #[test]
+    fn strips_claude_system_reminder_blocks() {
+        let store = ImageStore::new(std::env::temp_dir().join("tpp-chatd-test-strip"));
+        let mut parser = TranscriptParser::new(AgentKind::Claude, store);
+        let mut changed = Vec::new();
+
+        parser.ingest_value(
+            &json!({
+                "type": "user",
+                "message": { "content": "<task-notification>hook</task-notification>\n<system-reminder>noise</system-reminder>" }
+            }),
+            &mut changed,
+        );
+        assert!(parser.items.is_empty());
+
+        parser.ingest_value(
+            &json!({
+                "type": "user",
+                "message": { "content": "Real prompt\n<system-reminder>hidden</system-reminder>" }
+            }),
+            &mut changed,
+        );
+        assert_eq!(parser.items.len(), 1);
+        match &parser.items[0] {
+            ChatItem::User { text, .. } => assert_eq!(text, "Real prompt"),
+            other => panic!("expected User, got {other:?}"),
+        }
     }
 }
