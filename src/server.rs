@@ -79,10 +79,32 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
     })
 }
 
-async fn list_sessions(State(state): State<AppState>) -> Json<SessionsResponse> {
-    let sessions = tokio::task::spawn_blocking(tmux::discover_sessions)
-        .await
-        .unwrap_or_default();
+#[derive(Deserialize, Default)]
+struct SessionsQuery {
+    #[serde(default)]
+    summary: Option<String>,
+}
+
+async fn list_sessions(
+    State(state): State<AppState>,
+    Query(query): Query<SessionsQuery>,
+) -> Json<SessionsResponse> {
+    let images = state.images.clone();
+    let want_summary = matches!(
+        query.summary.as_deref().map(str::trim),
+        Some("1" | "true" | "yes")
+    );
+    let sessions = tokio::task::spawn_blocking(move || {
+        let mut sessions = tmux::discover_sessions();
+        if want_summary {
+            for session in &mut sessions {
+                crate::transcript::summarize_session(session, &images);
+            }
+        }
+        sessions
+    })
+    .await
+    .unwrap_or_default();
     Json(SessionsResponse {
         host: state.host,
         sessions,

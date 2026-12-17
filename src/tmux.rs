@@ -44,6 +44,9 @@ pub fn discover_sessions() -> Vec<SessionInfo> {
                 state: pane.state,
                 prompt: pane.prompt,
                 transcript_path: transcript.to_string_lossy().into_owned(),
+                title: None,
+                last_snippet: None,
+                options: Vec::new(),
             });
         }
     }

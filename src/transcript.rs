@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::images::ImageStore;
-use crate::model::{AgentKind, ChatItem, ImageRef, ToolStatus};
+use crate::model::{AgentKind, ChatItem, ImageRef, QuickOption, SessionInfo, ToolStatus};
 
 /// Incremental parser state for a single agent JSONL transcript.
 pub struct TranscriptParser {
@@ -785,6 +785,223 @@ fn truncate(text: &str, max_chars: usize) -> String {
     out
 }
 
+/// Populate `title`, `last_snippet`, and `options` on a `SessionInfo` from its transcript and state.
+pub fn summarize_session(session: &mut SessionInfo, images: &ImageStore) {
+    let mut last_assistant: Option<String> = None;
+    let mut last_snippet: Option<String> = None;
+    let mut first_user: Option<String> = None;
+
+    if !session.transcript_path.is_empty() {
+        let mut parser = TranscriptParser::new(session.agent, images.clone());
+        if parser.read_new(Path::new(&session.transcript_path)).is_ok() {
+            for item in &parser.items {
+                match item {
+                    ChatItem::User { text, .. } => {
+                        let cleaned = single_line_excerpt(text, 80);
+                        if !cleaned.is_empty() {
+                            if first_user.is_none() {
+                                first_user = Some(truncate_chars(&cleaned, 52));
+                            }
+                            last_snippet = Some(format!("You: {}", single_line_excerpt(text, 140)));
+                        }
+                    }
+                    ChatItem::Assistant { markdown, .. } => {
+                        let trimmed = markdown.trim();
+                        if !trimmed.is_empty() {
+                            last_assistant = Some(trimmed.to_string());
+                            let excerpt = single_line_excerpt(trimmed, 160);
+                            if !excerpt.is_empty() {
+                                last_snippet = Some(excerpt);
+                            }
+                        }
+                    }
+                    ChatItem::ToolCall {
+                        name,
+                        summary,
+                        status,
+                        ..
+                    } if *status == ToolStatus::Running => {
+                        let s = if summary.trim().is_empty() {
+                            format!("Running {name}…")
+                        } else {
+                            format!("{name}: {}", single_line_excerpt(summary, 120))
+                        };
+                        last_snippet = Some(s);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if let Some(prompt) = session.prompt.as_deref() {
+        let p = single_line_excerpt(prompt, 160);
+        if !p.is_empty() && matches!(session.state.as_deref(), Some("waiting" | "error")) {
+            last_snippet = Some(p);
+        }
+    }
+
+    session.title = first_user;
+    session.last_snippet = last_snippet;
+    session.options = detect_quick_options(
+        session.state.as_deref(),
+        session.prompt.as_deref(),
+        last_assistant.as_deref(),
+    );
+}
+
+fn single_line_excerpt(text: &str, max_chars: usize) -> String {
+    let mut parts = Vec::new();
+    for line in text.lines() {
+        let trimmed = line
+            .trim()
+            .trim_start_matches('#')
+            .trim_start_matches(['-', '*', '>'])
+            .trim();
+        if trimmed.is_empty() || trimmed.starts_with("```") {
+            continue;
+        }
+        parts.push(trimmed);
+        if parts.iter().map(|s| s.len()).sum::<usize>() >= max_chars {
+            break;
+        }
+    }
+    let joined = parts.join(" ").replace("**", "").replace('`', "");
+    truncate_chars(joined.trim(), max_chars)
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i >= max_chars {
+            out.push('…');
+            return out;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Extract up to 2 direct quick-answer buttons from the waiting prompt or last assistant message.
+pub fn detect_quick_options(
+    state: Option<&str>,
+    prompt: Option<&str>,
+    last_assistant: Option<&str>,
+) -> Vec<QuickOption> {
+    // 1. Look for explicit numbered options in the waiting prompt first, then the last assistant message.
+    for source in [prompt, last_assistant].into_iter().flatten() {
+        let numbered = extract_numbered_options(source);
+        if numbered.len() >= 2 {
+            return numbered.into_iter().take(2).collect();
+        }
+    }
+
+    // 2. Look for explicit yes/no prompts.
+    for source in [prompt, last_assistant].into_iter().flatten() {
+        let lower = source.to_lowercase();
+        if lower.contains("(y/n)")
+            || lower.contains("[y/n]")
+            || lower.contains("yes/no")
+            || lower.contains("yes or no")
+        {
+            return vec![
+                QuickOption {
+                    label: "Yes".into(),
+                    action: "send".into(),
+                    value: "yes".into(),
+                },
+                QuickOption {
+                    label: "No".into(),
+                    action: "send".into(),
+                    value: "no".into(),
+                },
+            ];
+        }
+    }
+
+    // 3. When waiting for tool/action approval, offer Approve / Deny.
+    if state == Some("waiting") {
+        return vec![
+            QuickOption {
+                label: "Approve".into(),
+                action: "respond".into(),
+                value: "approve".into(),
+            },
+            QuickOption {
+                label: "Deny".into(),
+                action: "respond".into(),
+                value: "deny".into(),
+            },
+        ];
+    }
+
+    Vec::new()
+}
+
+fn extract_numbered_options(text: &str) -> Vec<QuickOption> {
+    let lines: Vec<&str> = text.lines().collect();
+    // Inspect only the tail of the message where options are presented.
+    let start = lines.len().saturating_sub(14);
+    let mut found: Vec<(u32, String)> = Vec::new();
+    for line in &lines[start..] {
+        let trimmed = line.trim().trim_start_matches(['-', '*', '>', '•']).trim();
+        let Some((num, rest)) = parse_option_prefix(trimmed) else {
+            continue;
+        };
+        let clean = rest.replace("**", "").replace('`', "");
+        let clean = clean.trim();
+        if clean.is_empty() || clean.len() > 140 {
+            continue;
+        }
+        // Options must start at 1 and be sequential (1, 2, 3...) to avoid matching arbitrary lists.
+        let expected = (found.len() as u32) + 1;
+        if num == expected {
+            found.push((num, clean.to_string()));
+        } else if num == 1 {
+            found.clear();
+            found.push((1, clean.to_string()));
+        }
+    }
+    if found.len() < 2 || found.len() > 4 {
+        return Vec::new();
+    }
+    found
+        .into_iter()
+        .map(|(num, label)| {
+            // Shorten at sentence/colon boundary for compact notification buttons.
+            let short = label
+                .split([':', '—', '–', '('])
+                .next()
+                .unwrap_or(&label)
+                .trim();
+            let display = truncate_chars(short, 14);
+            QuickOption {
+                label: format!("{num} · {display}"),
+                action: "send".into(),
+                value: num.to_string(),
+            }
+        })
+        .collect()
+}
+
+fn parse_option_prefix(line: &str) -> Option<(u32, &str)> {
+    let bytes = line.as_bytes();
+    if bytes.len() < 3 {
+        return None;
+    }
+    // "[1] text"
+    if bytes[0] == b'[' && bytes[1].is_ascii_digit() && bytes[2] == b']' {
+        let num = (bytes[1] - b'0') as u32;
+        return Some((num, line[3..].trim()));
+    }
+    // "1. text" or "1) text"
+    if bytes[0].is_ascii_digit() && (bytes[1] == b'.' || bytes[1] == b')') && bytes[2] == b' ' {
+        let num = (bytes[0] - b'0') as u32;
+        return Some((num, line[3..].trim()));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -936,5 +1153,26 @@ mod tests {
             other => panic!("expected User u-1, got {other:?}"),
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detects_numbered_and_approval_quick_options() {
+        let numbered = detect_quick_options(
+            Some("done"),
+            None,
+            Some(
+                "Which approach do you want?\n1. Keep it simple: inline reply only\n2. Full Live Update with buttons",
+            ),
+        );
+        assert_eq!(numbered.len(), 2);
+        assert_eq!(numbered[0].value, "1");
+        assert_eq!(numbered[0].label, "1 · Keep it simple");
+        assert_eq!(numbered[1].value, "2");
+
+        let approval = detect_quick_options(Some("waiting"), Some("Allow bash tool?"), None);
+        assert_eq!(approval.len(), 2);
+        assert_eq!(approval[0].action, "respond");
+        assert_eq!(approval[0].value, "approve");
+        assert_eq!(approval[1].value, "deny");
     }
 }
