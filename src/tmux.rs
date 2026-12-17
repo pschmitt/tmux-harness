@@ -670,6 +670,55 @@ fn agy_transcript_from_path(path: &Path) -> Option<(String, PathBuf)> {
     None
 }
 
+/// Focus the tmux window and pane of an agent session.
+/// If another pane in that window is currently zoomed (hiding `pane_id`), unzoom it first.
+pub fn focus_pane(window_id: &str, pane_id: &str) -> Result<(), String> {
+    if !window_id.is_empty() {
+        let status = Command::new("tmux")
+            .args(["select-window", "-t", window_id])
+            .status()
+            .map_err(|e| format!("tmux select-window failed: {e}"))?;
+        if !status.success() {
+            return Err(format!("tmux select-window exited with {status}"));
+        }
+
+        // Check whether a *different* pane in this window is zoomed and hiding our target pane.
+        if let Ok(out) = Command::new("tmux")
+            .args([
+                "display-message",
+                "-p",
+                "-t",
+                window_id,
+                "#{window_zoomed_flag}\t#{pane_id}",
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let mut parts = text.trim().split('\t');
+                let zoomed = parts.next().unwrap_or("0") == "1";
+                let active_pane = parts.next().unwrap_or("");
+                if zoomed && !pane_id.is_empty() && active_pane != pane_id {
+                    let _ = Command::new("tmux")
+                        .args(["resize-pane", "-Z", "-t", window_id])
+                        .status();
+                }
+            }
+        }
+    }
+
+    if !pane_id.is_empty() {
+        let status = Command::new("tmux")
+            .args(["select-pane", "-t", pane_id])
+            .status()
+            .map_err(|e| format!("tmux select-pane failed: {e}"))?;
+        if !status.success() {
+            return Err(format!("tmux select-pane exited with {status}"));
+        }
+    }
+    Ok(())
+}
+
 fn extract_uuid(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     if bytes.len() < 36 {

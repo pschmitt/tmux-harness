@@ -43,6 +43,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/send", post(send_message))
         .route("/v1/sessions/{id}/upload", post(upload_image))
         .route("/v1/sessions/{id}/respond", post(respond_session))
+        .route("/v1/sessions/{id}/focus", post(focus_session))
         .route("/v1/sessions/{id}/file", get(get_session_file))
         .route("/v1/images/{id}", get(get_image))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth));
@@ -691,6 +692,24 @@ async fn respond_session(
         )
     })?
     .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn focus_session(AxumPath(id): AxumPath<String>) -> Result<StatusCode, (StatusCode, String)> {
+    let session = find_session(&id)
+        .await
+        .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
+    let window_id = session.window_id;
+    let pane_id = session.pane_id;
+    tokio::task::spawn_blocking(move || tmux::focus_pane(&window_id, &pane_id))
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "worker join error".into(),
+            )
+        })?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
