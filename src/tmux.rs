@@ -82,8 +82,149 @@ pub fn pane_state(pane_id: &str) -> (Option<String>, Option<String>) {
     (state, prompt)
 }
 
-/// Send a user prompt (possibly multiline) into a live tmux pane via load-buffer + paste-buffer + Enter.
+/// Capture any unsubmitted prompt text currently typed into a Claude/Codex/Antigravity tmux pane.
+pub fn capture_pending_prompt(pane_id: &str) -> Option<String> {
+    let output = Command::new("tmux")
+        .args(["capture-pane", "-e", "-p", "-t", pane_id, "-S", "-30"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    extract_pending_prompt(&raw)
+}
+
+fn extract_pending_prompt(raw: &str) -> Option<String> {
+    let lines: Vec<&str> = raw.lines().collect();
+    let plain: Vec<String> = lines.iter().map(|l| strip_ansi(l)).collect();
+
+    // Find horizontal rule lines (16+ box-drawing dashes) near the bottom of the pane.
+    let mut rules: Vec<usize> = Vec::new();
+    for (i, line) in plain.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.chars().count() >= 16 && trimmed.chars().all(|c| matches!(c, '─' | '━' | '-'))
+        {
+            rules.push(i);
+        }
+    }
+
+    // Walk rule pairs from bottom to top looking for the prompt box starting with ❯, >, or ›.
+    for pair in rules.windows(2).rev() {
+        let (top, bot) = (pair[0], pair[1]);
+        if bot <= top + 1 || bot - top > 12 {
+            continue;
+        }
+        let block_raw = &lines[top + 1..bot];
+        let block_plain = &plain[top + 1..bot];
+        let Some(first_idx) = block_plain.iter().position(|l| !l.trim().is_empty()) else {
+            continue;
+        };
+        let first_plain = block_plain[first_idx].trim_start();
+        let prompt_prefix = if first_plain.starts_with('❯') {
+            '❯'
+        } else if first_plain.starts_with('>') {
+            '>'
+        } else if first_plain.starts_with('›') {
+            '›'
+        } else {
+            continue;
+        };
+
+        // Ignore dim/gray ghost placeholder text (e.g. Claude's dim suggestion).
+        let raw_first = block_raw[first_idx];
+        if let Some(pos) = raw_first.find(prompt_prefix) {
+            let after_raw = &raw_first[pos + prompt_prefix.len_utf8()..];
+            if starts_with_dim_ansi(after_raw) {
+                return None;
+            }
+        }
+
+        let mut collected = Vec::new();
+        let first_rest = first_plain[prompt_prefix.len_utf8()..]
+            .trim_start_matches([' ', '\u{a0}'])
+            .trim_end();
+        if !first_rest.is_empty() {
+            collected.push(first_rest.to_string());
+        }
+        for extra in &block_plain[first_idx + 1..] {
+            let t = extra.trim();
+            if !t.is_empty() {
+                collected.push(t.to_string());
+            }
+        }
+        let joined = collected.join("\n").trim().to_string();
+        return (!joined.is_empty()).then_some(joined);
+    }
+    None
+}
+
+fn starts_with_dim_ansi(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut dim = false;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            let start = i + 2;
+            let mut end = start;
+            while end < bytes.len() && !(bytes[end] >= 0x40 && bytes[end] <= 0x7e) {
+                end += 1;
+            }
+            if end < bytes.len() && bytes[end] == b'm' {
+                let code = &s[start..end];
+                if code == "2" || code == "90" || code.starts_with("2;") || code.ends_with(";2") {
+                    dim = true;
+                } else if code == "0" || code == "22" || code == "39" {
+                    dim = false;
+                }
+            }
+            i = (end + 1).min(bytes.len());
+            continue;
+        }
+        let ch = s[i..].chars().next().unwrap_or(' ');
+        if ch == ' ' || ch == '\u{a0}' {
+            i += ch.len_utf8();
+            continue;
+        }
+        return dim;
+    }
+    false
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for ch in chars.by_ref() {
+                    if ('@'..='~').contains(&ch) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Send a user prompt (possibly multiline) into a live tmux pane via load-buffer + paste-buffer (+ optional Enter).
 pub fn send_text(pane_id: &str, text: &str) -> Result<(), String> {
+    send_text_opts(pane_id, text, true, false)
+}
+
+pub fn send_text_opts(
+    pane_id: &str,
+    text: &str,
+    submit: bool,
+    clear_first: bool,
+) -> Result<(), String> {
+    if clear_first {
+        let _ = send_keys(pane_id, &["C-e", "C-u"]);
+    }
     if !text.is_empty() {
         let mut child = Command::new("tmux")
             .args(["load-buffer", "-"])
@@ -112,12 +253,14 @@ pub fn send_text(pane_id: &str, text: &str) -> Result<(), String> {
             return Err("tmux paste-buffer returned non-zero".into());
         }
     }
-    let enter = Command::new("tmux")
-        .args(["send-keys", "-t", pane_id, "Enter"])
-        .status()
-        .map_err(|e| format!("tmux send-keys Enter failed: {e}"))?;
-    if !enter.success() {
-        return Err("tmux send-keys Enter returned non-zero".into());
+    if submit {
+        let enter = Command::new("tmux")
+            .args(["send-keys", "-t", pane_id, "Enter"])
+            .status()
+            .map_err(|e| format!("tmux send-keys Enter failed: {e}"))?;
+        if !enter.success() {
+            return Err("tmux send-keys Enter returned non-zero".into());
+        }
     }
     Ok(())
 }

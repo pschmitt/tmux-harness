@@ -139,12 +139,20 @@ async fn get_messages(
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
+    let pane_id_for_draft = session.pane_id.clone();
+    let pending_prompt =
+        tokio::task::spawn_blocking(move || tmux::capture_pending_prompt(&pane_id_for_draft))
+            .await
+            .ok()
+            .flatten();
+
     Ok(Json(MessagesResponse {
         session,
         items,
         next_cursor,
         total,
         byte_offset,
+        pending_prompt,
     }))
 }
 
@@ -249,20 +257,24 @@ async fn send_message(
     if !req.text.trim().is_empty() {
         parts.push(req.text.trim().to_string());
     }
-    if parts.is_empty() {
+    if parts.is_empty() && !(req.clear_first && !req.submit) {
         return Err((StatusCode::BAD_REQUEST, "empty message".into()));
     }
     let combined = parts.join("\n");
     let pane_id = session.pane_id;
-    tokio::task::spawn_blocking(move || tmux::send_text(&pane_id, &combined))
-        .await
-        .map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "worker join error".into(),
-            )
-        })?
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let submit = req.submit;
+    let clear_first = req.clear_first;
+    tokio::task::spawn_blocking(move || {
+        tmux::send_text_opts(&pane_id, &combined, submit, clear_first)
+    })
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "worker join error".into(),
+        )
+    })?
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -139,6 +139,12 @@ pub struct MessagesResponse {
     pub next_cursor: Option<usize>,
     pub total: usize,
     pub byte_offset: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_prompt: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -148,6 +154,10 @@ pub struct SendRequest {
     pub text: String,
     #[serde(default)]
     pub images: Vec<String>,
+    #[serde(default = "default_true")]
+    pub submit: bool,
+    #[serde(default)]
+    pub clear_first: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
