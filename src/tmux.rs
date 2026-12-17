@@ -246,7 +246,10 @@ fn find_pane_agent(
             if let Some((sid, path)) = resolve_codex(pid) {
                 return Some((AgentKind::Codex, sid, path));
             }
-        } else if comm == "agy" || comm.starts_with("antigravity") {
+        } else if matches!(comm.as_str(), "agy" | ".agy-wrapped")
+            || comm.starts_with("antigravity")
+            || comm.starts_with(".antigravity")
+        {
             if let Some((sid, path)) = resolve_agy(pid) {
                 return Some((AgentKind::Agy, sid, path));
             }
@@ -373,17 +376,46 @@ fn resolve_agy(pid: u32) -> Option<(String, PathBuf)> {
 
 fn agy_transcript_from_path(path: &Path) -> Option<(String, PathBuf)> {
     let s = path.to_string_lossy();
-    let idx = s.find("/brain/")?;
-    let rest = &s[idx + "/brain/".len()..];
-    let id = rest.split('/').next()?.to_string();
-    if id.is_empty() {
-        return None;
+    // Match <appDataDir>/brain/<id>/...
+    if let Some(idx) = s.find("/brain/") {
+        let rest = &s[idx + "/brain/".len()..];
+        let id = rest.split('/').next().unwrap_or("").to_string();
+        if !id.is_empty() {
+            let root = &s[..idx];
+            let transcript = PathBuf::from(root)
+                .join("brain")
+                .join(&id)
+                .join(".system_generated/logs/transcript.jsonl");
+            if transcript.is_file() {
+                return Some((id, transcript));
+            }
+        }
     }
-    let root = &s[..idx + "/brain/".len()];
-    let transcript = PathBuf::from(root)
-        .join(&id)
-        .join(".system_generated/logs/transcript.jsonl");
-    transcript.is_file().then_some((id, transcript))
+    // Match <appDataDir>/conversations/<id>.db(.wal/.shm) or <appDataDir>/presence/<id>.lock
+    for marker in ["/conversations/", "/presence/"] {
+        if let Some(idx) = s.find(marker) {
+            let rest = &s[idx + marker.len()..];
+            let file = rest.split('/').next().unwrap_or("");
+            let id = file
+                .strip_suffix(".db-wal")
+                .or_else(|| file.strip_suffix(".db-shm"))
+                .or_else(|| file.strip_suffix(".db"))
+                .or_else(|| file.strip_suffix(".lock"))
+                .unwrap_or("")
+                .to_string();
+            if !id.is_empty() {
+                let root = &s[..idx];
+                let transcript = PathBuf::from(root)
+                    .join("brain")
+                    .join(&id)
+                    .join(".system_generated/logs/transcript.jsonl");
+                if transcript.is_file() {
+                    return Some((id, transcript));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn extract_uuid(text: &str) -> Option<String> {

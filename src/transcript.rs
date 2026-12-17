@@ -457,16 +457,22 @@ impl TranscriptParser {
             .map(str::to_string);
         match step_type {
             "USER_INPUT" => {
-                if let Some(text) = v.get("content").and_then(Value::as_str) {
-                    let text = text.trim();
-                    if !text.is_empty() {
-                        let imgs = extract_local_images(text, &self.images);
+                // Skip SDK/system injected inputs (e.g. Concord watchers, background task wakeups).
+                if let Some(src) = v.get("source").and_then(Value::as_str) {
+                    if src != "USER_EXPLICIT" {
+                        return;
+                    }
+                }
+                if let Some(raw) = v.get("content").and_then(Value::as_str) {
+                    let imgs = extract_local_images(raw, &self.images);
+                    let cleaned = clean_agy_user_input(raw);
+                    if !cleaned.is_empty() || !imgs.is_empty() {
                         let id = self.next_id("u");
                         self.push_item(
                             ChatItem::User {
                                 id,
                                 timestamp: ts,
-                                text: text.to_string(),
+                                text: cleaned,
                                 images: imgs,
                             },
                             changed,
@@ -475,6 +481,7 @@ impl TranscriptParser {
                 }
             }
             "PLANNER_RESPONSE" => {
+                let step_done = v.get("status").and_then(Value::as_str) == Some("DONE");
                 if let Some(thinking) = v.get("thinking").and_then(Value::as_str) {
                     let t = thinking.trim();
                     if !t.is_empty() {
@@ -517,7 +524,14 @@ impl TranscriptParser {
                             .unwrap_or("tool")
                             .to_string();
                         let id = self.next_id("tc");
-                        let item = build_tool_or_diff(&id, ts.clone(), &name, call.get("args"));
+                        let mut item = build_tool_or_diff(&id, ts.clone(), &name, call.get("args"));
+                        if step_done {
+                            match &mut item {
+                                ChatItem::ToolCall { status, .. }
+                                | ChatItem::Diff { status, .. } => *status = ToolStatus::Ok,
+                                _ => {}
+                            }
+                        }
                         self.push_item(item, changed);
                     }
                 }
@@ -593,9 +607,39 @@ fn build_tool_or_diff(
     }
 }
 
+fn clean_agy_user_input(raw: &str) -> String {
+    if let (Some(start), Some(end)) = (raw.find("<USER_REQUEST>"), raw.find("</USER_REQUEST>")) {
+        let inner = &raw[start + "<USER_REQUEST>".len()..end];
+        return inner.trim().to_string();
+    }
+    let stripped = if let Some(idx) = raw.find("<ADDITIONAL_METADATA>") {
+        &raw[..idx]
+    } else {
+        raw
+    };
+    stripped.trim().to_string()
+}
+
+fn short_tool_name(name: &str) -> String {
+    let n = name.strip_prefix("default_api:").unwrap_or(name);
+    if let Some(rest) = n.strip_prefix("mcp__") {
+        let parts: Vec<&str> = rest.split("__").collect();
+        if parts.len() >= 2 {
+            let server = parts[0]
+                .strip_prefix("plugin_hm_")
+                .or_else(|| parts[0].strip_prefix("plugin_"))
+                .unwrap_or(parts[0]);
+            return format!("{server}/{}", parts[1..].join("/"));
+        }
+        return rest.to_string();
+    }
+    n.to_string()
+}
+
 fn summarize_tool(name: &str, input: Option<&Value>) -> String {
+    let display = short_tool_name(name);
     let Some(obj) = input.and_then(Value::as_object) else {
-        return name.to_string();
+        return display;
     };
     for key in [
         "toolSummary",
@@ -610,11 +654,11 @@ fn summarize_tool(name: &str, input: Option<&Value>) -> String {
         if let Some(val) = obj.get(key).and_then(Value::as_str) {
             let line = val.lines().next().unwrap_or("").trim();
             if !line.is_empty() {
-                return format!("{name}: {}", truncate(line, 120));
+                return format!("{display}: {}", truncate(line, 120));
             }
         }
     }
-    name.to_string()
+    display
 }
 
 fn format_unified_diff(old: &str, new: &str) -> String {
