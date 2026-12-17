@@ -194,6 +194,7 @@ async fn stream_events(
             }
         }
         let mut last_state: (Option<String>, Option<String>) = (None, None);
+        let mut last_draft: Option<String> = tmux::capture_pending_prompt(&pane_id);
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         loop {
             tick.tick().await;
@@ -223,6 +224,22 @@ async fn stream_events(
                 if tx
                     .send(Ok(Event::default()
                         .event("state")
+                        .data(payload.to_string())))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let current_draft = tmux::capture_pending_prompt(&pane_id);
+            if current_draft != last_draft {
+                last_draft = current_draft.clone();
+                let payload = serde_json::json!({
+                    "text": current_draft.unwrap_or_default(),
+                });
+                if tx
+                    .send(Ok(Event::default()
+                        .event("draft")
                         .data(payload.to_string())))
                     .await
                     .is_err()
