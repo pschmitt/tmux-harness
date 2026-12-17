@@ -282,13 +282,15 @@ async fn handle_ws(
     initial_offset: u64,
 ) {
     let images = state.images.clone();
-    let path = PathBuf::from(&session.transcript_path);
+    let mut path = PathBuf::from(&session.transcript_path);
     let pane_id = session.pane_id.clone();
     let mut parser = TranscriptParser::new(session.agent, images.clone());
 
     // Prime parser from byte 0 so tool_index / next_seq match GET /messages deterministically,
     // and replay any items appended strictly after `initial_offset` (lossless across reconnects!).
-    let replayed = if initial_offset > 0 {
+    let replayed = if path.as_os_str().is_empty() || !path.is_file() {
+        Vec::new()
+    } else if initial_offset > 0 {
         parser
             .read_new_after(&path, initial_offset)
             .unwrap_or_default()
@@ -483,20 +485,35 @@ async fn handle_ws(
                 }
             }
             _ = fs_fallback.tick() => {
-                if let Ok(changed) = parser.read_new(&path) {
-                    let offset = parser.byte_offset;
-                    for item in changed {
-                        let frame = serde_json::json!({
-                            "type": "item",
-                            "item": item,
-                            "byteOffset": offset,
-                        });
-                        if socket
-                            .send(WsMessage::Text(frame.to_string().into()))
-                            .await
-                            .is_err()
-                        {
-                            return;
+                // If this was a brand-new pane with no transcript yet, re-check discovery to attach once created.
+                if path.as_os_str().is_empty() {
+                    let p_lookup = pane_id.clone();
+                    if let Ok(Some(found)) = tokio::task::spawn_blocking(move || {
+                        tmux::discover_sessions()
+                            .into_iter()
+                            .find(|s| s.pane_id == p_lookup && !s.transcript_path.is_empty())
+                    })
+                    .await
+                    {
+                        path = PathBuf::from(found.transcript_path);
+                    }
+                }
+                if !path.as_os_str().is_empty() {
+                    if let Ok(changed) = parser.read_new(&path) {
+                        let offset = parser.byte_offset;
+                        for item in changed {
+                            let frame = serde_json::json!({
+                                "type": "item",
+                                "item": item,
+                                "byteOffset": offset,
+                            });
+                            if socket
+                                .send(WsMessage::Text(frame.to_string().into()))
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
                         }
                     }
                 }

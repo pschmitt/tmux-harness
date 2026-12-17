@@ -30,7 +30,7 @@ pub fn discover_sessions() -> Vec<SessionInfo> {
     let mut sessions = Vec::new();
     for pane in panes {
         if let Some((kind, sid, transcript)) =
-            find_pane_agent(pane.pane_pid, &pane.cwd, &children_map)
+            find_pane_agent(pane.pane_pid, &pane.cwd, &pane.pane_id, &children_map)
         {
             sessions.push(SessionInfo {
                 id: format!("{}:{sid}", kind.as_str()),
@@ -486,6 +486,7 @@ fn read_ppid(pid: u32) -> Option<u32> {
 fn find_pane_agent(
     root_pid: u32,
     cwd: &str,
+    pane_id: &str,
     tree: &HashMap<u32, Vec<u32>>,
 ) -> Option<(AgentKind, String, PathBuf)> {
     let mut stack = vec![root_pid];
@@ -495,20 +496,32 @@ fn find_pane_agent(
             .trim()
             .to_string();
         if matches!(comm.as_str(), "claude" | ".claude-wrapped") || is_version_name(&comm) {
-            if let Some((sid, path)) = resolve_claude(pid, cwd) {
-                return Some((AgentKind::Claude, sid, path));
-            }
+            let (sid, path) = resolve_claude(pid, cwd).unwrap_or_else(|| {
+                (
+                    format!("pane-{}", pane_id.trim_start_matches('%')),
+                    PathBuf::new(),
+                )
+            });
+            return Some((AgentKind::Claude, sid, path));
         } else if matches!(comm.as_str(), "codex" | ".codex-wrapped") {
-            if let Some((sid, path)) = resolve_codex(pid) {
-                return Some((AgentKind::Codex, sid, path));
-            }
+            let (sid, path) = resolve_codex(pid).unwrap_or_else(|| {
+                (
+                    format!("pane-{}", pane_id.trim_start_matches('%')),
+                    PathBuf::new(),
+                )
+            });
+            return Some((AgentKind::Codex, sid, path));
         } else if matches!(comm.as_str(), "agy" | ".agy-wrapped")
             || comm.starts_with("antigravity")
             || comm.starts_with(".antigravity")
         {
-            if let Some((sid, path)) = resolve_agy(pid) {
-                return Some((AgentKind::Agy, sid, path));
-            }
+            let (sid, path) = resolve_agy(pid).unwrap_or_else(|| {
+                (
+                    format!("pane-{}", pane_id.trim_start_matches('%')),
+                    PathBuf::new(),
+                )
+            });
+            return Some((AgentKind::Agy, sid, path));
         }
         if let Some(children) = tree.get(&pid) {
             stack.extend(children.iter().copied());
@@ -599,7 +612,8 @@ fn resolve_codex(pid: u32) -> Option<(String, PathBuf)> {
 }
 
 fn resolve_agy(pid: u32) -> Option<(String, PathBuf)> {
-    // Check open file descriptors for a brain/<conv-id>/... path first.
+    // Only match open file descriptors owned by THIS exact agy process so a fresh
+    // conversation never steals another pane's transcript ID.
     if let Ok(fds) = fs::read_dir(format!("/proc/{pid}/fd")) {
         for entry in fds.flatten() {
             let Ok(target) = fs::read_link(entry.path()) else {
@@ -610,24 +624,7 @@ fn resolve_agy(pid: u32) -> Option<(String, PathBuf)> {
             }
         }
     }
-    // Fallback: most recently modified transcript in ~/.gemini/antigravity-cli/brain/
-    let home = std::env::var("HOME").ok()?;
-    let brain = PathBuf::from(home).join(".gemini/antigravity-cli/brain");
-    let mut best: Option<(std::time::SystemTime, String, PathBuf)> = None;
-    for entry in fs::read_dir(brain).ok()?.flatten() {
-        let id = entry.file_name().to_string_lossy().into_owned();
-        let transcript = entry.path().join(".system_generated/logs/transcript.jsonl");
-        let Ok(meta) = fs::metadata(&transcript) else {
-            continue;
-        };
-        let Ok(mtime) = meta.modified() else {
-            continue;
-        };
-        if best.as_ref().is_none_or(|(t, _, _)| mtime > *t) {
-            best = Some((mtime, id, transcript));
-        }
-    }
-    best.map(|(_, id, path)| (id, path))
+    None
 }
 
 fn agy_transcript_from_path(path: &Path) -> Option<(String, PathBuf)> {
@@ -642,9 +639,7 @@ fn agy_transcript_from_path(path: &Path) -> Option<(String, PathBuf)> {
                 .join("brain")
                 .join(&id)
                 .join(".system_generated/logs/transcript.jsonl");
-            if transcript.is_file() {
-                return Some((id, transcript));
-            }
+            return Some((id, transcript));
         }
     }
     // Match <appDataDir>/conversations/<id>.db(.wal/.shm) or <appDataDir>/presence/<id>.lock
@@ -665,9 +660,7 @@ fn agy_transcript_from_path(path: &Path) -> Option<(String, PathBuf)> {
                     .join("brain")
                     .join(&id)
                     .join(".system_generated/logs/transcript.jsonl");
-                if transcript.is_file() {
-                    return Some((id, transcript));
-                }
+                return Some((id, transcript));
             }
         }
     }
