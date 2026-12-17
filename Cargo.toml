@@ -7,7 +7,7 @@ description = "Host daemon streaming Claude Code, Codex, and Antigravity transcr
 [workspace]
 
 [dependencies]
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 futures-core = "0.3"

@@ -1,9 +1,10 @@
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
+use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -36,6 +37,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/locate", get(locate_session))
         .route("/v1/sessions/{id}/messages", get(get_messages))
         .route("/v1/sessions/{id}/events", get(stream_events))
+        .route("/v1/sessions/{id}/ws", get(ws_session))
         .route("/v1/sessions/{id}/send", post(send_message))
         .route("/v1/sessions/{id}/upload", post(upload_image))
         .route("/v1/sessions/{id}/respond", post(respond_session))
@@ -255,6 +257,194 @@ async fn stream_events(
             .interval(Duration::from_secs(15))
             .text("ping"),
     ))
+}
+
+async fn ws_session(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<EventsQuery>,
+) -> Result<Response, StatusCode> {
+    let session = find_session(&id).await.ok_or(StatusCode::NOT_FOUND)?;
+    let initial_offset = query.offset.unwrap_or(0);
+    Ok(ws.on_upgrade(move |socket| handle_ws(socket, state, session, initial_offset)))
+}
+
+async fn handle_ws(
+    mut socket: WebSocket,
+    state: AppState,
+    session: SessionInfo,
+    initial_offset: u64,
+) {
+    let images = state.images.clone();
+    let path = PathBuf::from(&session.transcript_path);
+    let pane_id = session.pane_id.clone();
+    let mut parser = TranscriptParser::new(session.agent, images.clone());
+    let _ = parser.read_new(&path);
+
+    if initial_offset == 0 {
+        let start = parser.items.len().saturating_sub(50);
+        for item in &parser.items[start..] {
+            let frame = serde_json::json!({"type": "item", "item": item});
+            if socket
+                .send(WsMessage::Text(frame.to_string().into()))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    }
+
+    let mut last_state: (Option<String>, Option<String>) = (None, None);
+    let mut last_draft: Option<String> = tmux::capture_pending_prompt(&pane_id);
+    let mut ignore_draft_until: Option<Instant> = None;
+    let mut tick = tokio::time::interval(Duration::from_millis(80));
+    let mut ping_tick = tokio::time::interval(Duration::from_secs(20));
+
+    loop {
+        tokio::select! {
+            incoming = socket.recv() => {
+                let Some(Ok(msg)) = incoming else {
+                    break;
+                };
+                match msg {
+                    WsMessage::Text(txt) => {
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {
+                            let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                            match kind {
+                                "draft" => {
+                                    let text = val
+                                        .get("text")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .trim()
+                                        .to_string();
+                                    last_draft = (!text.is_empty()).then_some(text.clone());
+                                    ignore_draft_until = Some(Instant::now() + Duration::from_millis(450));
+                                    let p = pane_id.clone();
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        tmux::send_text_opts(&p, &text, false, true)
+                                    })
+                                    .await;
+                                }
+                                "send" => {
+                                    let text = val.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+                                    let clear_first = val
+                                        .get("clearFirst")
+                                        .and_then(|v| v.as_bool())
+                                        .unwrap_or(false);
+                                    let mut parts = Vec::new();
+                                    if let Some(arr) = val.get("images").and_then(|v| v.as_array()) {
+                                        for img_id in arr.iter().filter_map(|v| v.as_str()) {
+                                            if let Some(fp) = images.file_path(img_id) {
+                                                parts.push(fp.to_string_lossy().into_owned());
+                                            }
+                                        }
+                                    }
+                                    if !text.is_empty() {
+                                        parts.push(text.to_string());
+                                    }
+                                    if !parts.is_empty() {
+                                        let combined = parts.join("\n");
+                                        last_draft = None;
+                                        ignore_draft_until = Some(Instant::now() + Duration::from_millis(500));
+                                        let p = pane_id.clone();
+                                        let _ = tokio::task::spawn_blocking(move || {
+                                            tmux::send_text_opts(&p, &combined, true, clear_first)
+                                        })
+                                        .await;
+                                    }
+                                }
+                                "respond" => {
+                                    let action = val
+                                        .get("action")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let text = val
+                                        .get("text")
+                                        .and_then(|v| v.as_str())
+                                        .map(str::to_string);
+                                    if !action.is_empty() {
+                                        let p = pane_id.clone();
+                                        let _ = tokio::task::spawn_blocking(move || {
+                                            tmux::send_response(&p, &action, text.as_deref())
+                                        })
+                                        .await;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    WsMessage::Close(_) => break,
+                    _ => {}
+                }
+            }
+            _ = tick.tick() => {
+                if let Ok(changed) = parser.read_new(&path) {
+                    for item in changed {
+                        let frame = serde_json::json!({"type": "item", "item": item});
+                        if socket
+                            .send(WsMessage::Text(frame.to_string().into()))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+                let p_state = pane_id.clone();
+                let current_state = tokio::task::spawn_blocking(move || tmux::pane_state(&p_state))
+                    .await
+                    .unwrap_or((None, None));
+                if current_state != last_state {
+                    last_state = current_state.clone();
+                    let frame = serde_json::json!({
+                        "type": "state",
+                        "state": current_state.0,
+                        "prompt": current_state.1,
+                    });
+                    if socket
+                        .send(WsMessage::Text(frame.to_string().into()))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                if ignore_draft_until.is_none_or(|t| Instant::now() >= t) {
+                    ignore_draft_until = None;
+                    let p_draft = pane_id.clone();
+                    let current_draft =
+                        tokio::task::spawn_blocking(move || tmux::capture_pending_prompt(&p_draft))
+                            .await
+                            .ok()
+                            .flatten();
+                    if current_draft != last_draft {
+                        last_draft = current_draft.clone();
+                        let frame = serde_json::json!({
+                            "type": "draft",
+                            "text": current_draft.unwrap_or_default(),
+                        });
+                        if socket
+                            .send(WsMessage::Text(frame.to_string().into()))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
+            _ = ping_tick.tick() => {
+                if socket.send(WsMessage::Ping(Bytes::new())).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
 }
 
 async fn send_message(
