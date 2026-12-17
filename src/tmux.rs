@@ -707,40 +707,59 @@ pub fn detect_open_modal_from_capture(text: &str) -> Option<String> {
     let footer_start = lines.len().saturating_sub(4);
     let footer = &lines[footer_start..];
 
-    let has_modal_footer = footer.iter().any(|l| {
+    let has_nav_footer = footer.iter().any(|l| {
         let lower = l.to_lowercase();
-        lower.contains("esc to cancel")
-            || lower.contains("esc to exit")
-            || lower.contains("esc · cancel")
-            || lower.contains("enter to select")
+        lower.contains("enter to select")
             || lower.contains("enter to confirm")
             || lower.contains("↑/↓ to navigate")
             || lower.contains("↑↓ to navigate")
+            || lower.contains("space to toggle")
     });
-    if !has_modal_footer {
-        return None;
-    }
+    let has_esc_footer = footer.iter().any(|l| {
+        let lower = l.to_lowercase();
+        // Exclude normal working status bars (e.g. agy's "esc to cancel   Gemini 4 ... · /tasks")
+        if lower.contains("/tasks") || lower.contains("interrupt") {
+            return false;
+        }
+        lower.contains("esc to exit")
+            || lower.contains("esc · cancel")
+            || (lower.contains("esc to cancel") && !lower.contains('·'))
+    });
 
     // Look for a recognizable modal title in the tail lines above the footer.
+    let mut modal_title: Option<&'static str> = None;
     for line in tail {
         let lower = line.to_lowercase();
         if lower.contains("select model")
             || lower.contains("choose a model")
             || lower.contains("switch model")
         {
-            return Some("Select model".into());
+            modal_title = Some("Select model");
+            break;
         }
         if lower.contains("resume") && lower.contains("session") {
-            return Some("Resume session".into());
+            modal_title = Some("Resume session");
+            break;
         }
         if lower.contains("settings") || lower.contains("configuration") {
-            return Some("Settings".into());
+            modal_title = Some("Settings");
+            break;
         }
         if lower.contains("permissions") {
-            return Some("Permissions".into());
+            modal_title = Some("Permissions");
+            break;
         }
     }
-    Some("Menu open in terminal".into())
+
+    if has_nav_footer {
+        return Some(modal_title.unwrap_or("Menu open in terminal").into());
+    }
+    if has_esc_footer {
+        if let Some(title) = modal_title {
+            return Some(title.into());
+        }
+    }
+    None
 }
 
 /// Spawn a new detached tmux window running the requested coding agent.
