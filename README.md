@@ -29,6 +29,9 @@ the [design](docs/design.md).
   transcript files.
 - **Input.** Prompts, approvals, answers to questions and interrupts, through
   the agent's API or hook where it has one, and the pane otherwise.
+- **Session picker.** `tmux-harness pick` lists the agent sessions in a
+  full-screen terminal UI, for `tmux display-popup`: sorted by who needs you,
+  with a preview of the last reply, a filter and a way to send a line.
 - **Events, not polling.** One daemon per tmux server follows tmux through
   control mode and hooks, and serves an event stream on a Unix socket.
 
@@ -60,6 +63,7 @@ To reach it from another machine, forward the socket over SSH
 | Topic | |
 | --- | --- |
 | [Design](docs/design.md) | Goals, architecture, event sources, adapters, schema, API and plan |
+| [Session picker](docs/pick.md) | `tmux-harness pick`: keys, columns and the tmux binding |
 
 ## License
 

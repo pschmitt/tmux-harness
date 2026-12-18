@@ -1,6 +1,6 @@
 [package]
 name = "tmux-harness"
-description = "Command line client of tmux-harnessd; `tmux-harness hook` reports agent hook events"
+description = "Command line client of tmux-harnessd: `hook` reports agent hook events, `pick` is a session picker"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,4 +9,7 @@ publish.workspace = true
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
