@@ -11,6 +11,7 @@ use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::model::SessionInfo;
+use crate::overlay::Overlay;
 
 /// One event on the bus. Serialized as `{"type": "...", ...}` for the event
 /// stream clients subscribe to.
@@ -33,6 +34,8 @@ pub enum HubEvent {
 pub type RescanRequest = oneshot::Sender<()>;
 
 pub struct Hub {
+    /// What structured backends know about panes' sessions.
+    pub overlay: Overlay,
     sessions: RwLock<Vec<SessionInfo>>,
     events: broadcast::Sender<HubEvent>,
     rescan_tx: mpsc::UnboundedSender<RescanRequest>,
@@ -50,6 +53,7 @@ impl Hub {
         let (events, _) = broadcast::channel(1024);
         let (rescan_tx, rescan_rx) = mpsc::unbounded_channel();
         Self {
+            overlay: Overlay::default(),
             sessions: RwLock::new(Vec::new()),
             events,
             rescan_tx,

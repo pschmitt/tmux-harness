@@ -524,7 +524,9 @@ pub fn send_response(pane_id: &str, action: &str, text: Option<&str>) -> Result<
             Some(d) => send_keys(pane_id, &[deny_key(&d)]),
             None => send_keys(pane_id, &["n", "Enter"]),
         },
-        "escape" => send_keys(pane_id, &["Escape"]),
+        // `interrupt` stops the running turn: the Escape key, unless a structured
+        // backend (the Codex app-server) takes it first
+        "escape" | "interrupt" => send_keys(pane_id, &["Escape"]),
         other if other.starts_with("option:") => {
             let key = &other["option:".len()..];
             match key.as_bytes() {

@@ -2,6 +2,7 @@
 //! run as TUIs in tmux panes. No async runtime and no server: the daemon
 //! (`tmux-harnessd`) builds on this.
 
+pub mod codex_appserver;
 pub mod dialog;
 pub mod images;
 pub mod model;

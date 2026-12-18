@@ -1,0 +1,694 @@
+//! The Codex app-server backend: the daemon as a second client of the
+//! app-server the Codex TUIs attach to.
+//!
+//! One WebSocket-over-Unix-socket connection per `CODEX_HOME` that has a Codex
+//! pane in tmux and a control socket
+//! (`$CODEX_HOME/app-server-control/app-server-control.sock`). The protocol is
+//! [`ClientCore`]'s; this module owns the connections, reconnects with
+//! backoff, and applies the effects: the pane's session id and rollout, its
+//! state (through the registry's hook path), its approval dialog, and prompts
+//! and answers routed to the thread instead of the keys.
+//!
+//! Without a socket (embedded TUIs, `daemon_auto_start = false`, older Codex)
+//! nothing happens: the rollout tailing and the keys keep working. Every
+//! entry point that routes input returns `None` when the backend does not
+//! take it, and the caller falls back to the keys.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::Value;
+use tokio::net::UnixStream;
+use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio_tungstenite::tungstenite::Message;
+
+use tmux_harness_core::codex_appserver::{
+    ClientCore, Effect, PaneCand, Plan, codex_home_of_pane, hook_for_prompt, hook_for_status,
+    socket_path,
+};
+use tmux_harness_core::state::summarize;
+
+use crate::hub::{Hub, HubEvent};
+use crate::model::AgentKind;
+use crate::overlay::Binding;
+use crate::tmux;
+
+static BACKEND: OnceLock<Arc<Backend>> = OnceLock::new();
+
+/// How long a request to the app-server may take.
+const RPC_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a known `CODEX_HOME` of a pane is trusted.
+const HOME_TTL: Duration = Duration::from_secs(60);
+const NO_HOME_TTL: Duration = Duration::from_secs(10);
+
+/// Starts the backend. Call once, from within the runtime.
+pub fn spawn(hub: Arc<Hub>) {
+    let backend = Arc::new(Backend {
+        hub,
+        inner: Mutex::new(Inner::default()),
+        homes: Mutex::new(HashMap::new()),
+    });
+    if BACKEND.set(backend.clone()).is_ok() {
+        tokio::spawn(manage(backend));
+    }
+}
+
+/// Answers the open approval of the pane's Codex thread (`approve`, `deny`,
+/// `option:N`) or interrupts its turn (`interrupt`). `None` when the pane has
+/// no attached thread or the action is for the TUI (send the keys).
+pub async fn respond(pane_id: &str, action: &str) -> Option<Result<(), String>> {
+    let backend = BACKEND.get()?;
+    if action == "interrupt" {
+        return backend
+            .rpc(pane_id, false, |core| core.interrupt(pane_id))
+            .await;
+    }
+    backend.with_slot(pane_id, |b, slot| {
+        match slot.core.respond(pane_id, action) {
+            Ok(Some(effects)) => {
+                b.apply(slot, effects);
+                Some(Ok(()))
+            }
+            Ok(None) => None,
+            Err(e) => Some(Err(e)),
+        }
+    })?
+}
+
+/// Sends a prompt to the pane's Codex thread: a new turn when it is idle,
+/// steering when a turn runs. With `clear_first` the composer of the TUI is
+/// emptied first, since the text is not typed into it. `None` when the pane
+/// has no attached thread (send the keys).
+pub async fn prompt(pane_id: &str, text: &str, clear_first: bool) -> Option<Result<(), String>> {
+    let backend = BACKEND.get()?;
+    backend
+        .rpc(pane_id, clear_first, |core| core.prompt(pane_id, text))
+        .await
+}
+
+// ---------------------------------------------------------------------------
+
+struct Backend {
+    hub: Arc<Hub>,
+    inner: Mutex<Inner>,
+    /// Pane to its `CODEX_HOME`'s socket, as of when.
+    homes: Mutex<HashMap<String, (Option<PathBuf>, Instant)>>,
+}
+
+#[derive(Default)]
+struct Inner {
+    clients: HashMap<PathBuf, Slot>,
+    /// The socket each Codex pane of the last pass uses.
+    pane_sock: HashMap<String, PathBuf>,
+}
+
+/// One app-server socket.
+struct Slot {
+    core: ClientCore,
+    panes: Vec<PaneCand>,
+    /// Frames for the connection's writer; `None` while not connected.
+    tx: Option<mpsc::UnboundedSender<String>>,
+    running: bool,
+    retry_at: Instant,
+    backoff: Duration,
+    waiters: HashMap<u64, oneshot::Sender<Result<Value, String>>>,
+}
+
+impl Slot {
+    fn new() -> Self {
+        Self {
+            core: ClientCore::new(),
+            panes: Vec::new(),
+            tx: None,
+            running: false,
+            retry_at: Instant::now(),
+            backoff: Duration::from_secs(1),
+            waiters: HashMap::new(),
+        }
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A request in flight, or the reason there is none.
+enum Prepared {
+    Fallback,
+    Refuse(String),
+    Rpc {
+        id: u64,
+        frame: Value,
+        reply: oneshot::Receiver<Result<Value, String>>,
+    },
+}
+
+impl Backend {
+    /// Runs `f` on the connected slot of the pane's socket.
+    fn with_slot<R>(&self, pane: &str, f: impl FnOnce(&Backend, &mut Slot) -> R) -> Option<R> {
+        let mut inner = lock(&self.inner);
+        let sock = inner.pane_sock.get(pane)?.clone();
+        let slot = inner.clients.get_mut(&sock)?;
+        slot.tx.as_ref()?;
+        slot.core.now = unix_now();
+        Some(f(self, slot))
+    }
+
+    /// Plans a request for the pane, and sends it: `None` to fall back to
+    /// the keys, also when the server refuses it.
+    async fn rpc(
+        &self,
+        pane: &str,
+        clear_composer: bool,
+        plan: impl FnOnce(&mut ClientCore) -> Plan,
+    ) -> Option<Result<(), String>> {
+        let prepared = self.with_slot(pane, |_, slot| match plan(&mut slot.core) {
+            Plan::Fallback => Prepared::Fallback,
+            Plan::Refuse(why) => Prepared::Refuse(why),
+            Plan::Rpc(id, frame) => {
+                let (tx, reply) = oneshot::channel();
+                slot.waiters.insert(id, tx);
+                Prepared::Rpc { id, frame, reply }
+            }
+        })?;
+        let (id, frame, reply) = match prepared {
+            Prepared::Fallback => return None,
+            Prepared::Refuse(why) => return Some(Err(why)),
+            Prepared::Rpc { id, frame, reply } => (id, frame, reply),
+        };
+        if clear_composer {
+            let pane = pane.to_string();
+            let _ =
+                tokio::task::spawn_blocking(move || tmux::send_text_opts(&pane, "", false, true))
+                    .await;
+        }
+        let sent = self.with_slot(pane, |_, slot| {
+            slot.tx
+                .as_ref()
+                .is_some_and(|tx| tx.send(frame.to_string()).is_ok())
+        });
+        if sent != Some(true) {
+            self.forget(pane, id);
+            return None;
+        }
+        match tokio::time::timeout(RPC_TIMEOUT, reply).await {
+            Ok(Ok(Ok(_))) => Some(Ok(())),
+            Ok(Ok(Err(why))) => {
+                tracing::debug!(pane, %why, "codex app-server refused the request");
+                None
+            }
+            // The connection went away
+            Ok(Err(_)) => None,
+            Err(_) => {
+                self.forget(pane, id);
+                Some(Err("the Codex app-server did not answer".into()))
+            }
+        }
+    }
+
+    fn forget(&self, pane: &str, id: u64) {
+        self.with_slot(pane, |_, slot| slot.waiters.remove(&id));
+    }
+
+    // -- the effects ---------------------------------------------------------
+
+    fn apply(&self, slot: &mut Slot, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Send(frame) => {
+                    if let Some(tx) = &slot.tx {
+                        let _ = tx.send(frame.to_string());
+                    }
+                }
+                Effect::Reply { id, result } => {
+                    if let Some(waiter) = slot.waiters.remove(&id) {
+                        let _ = waiter.send(result.map_err(|e| e.message));
+                    }
+                }
+                Effect::Bind {
+                    pane_id,
+                    thread_id,
+                    path,
+                } => {
+                    let binding = Binding {
+                        agent: AgentKind::Codex,
+                        session_id: thread_id,
+                        transcript_path: path,
+                    };
+                    if self.hub.overlay.bind(&pane_id, binding) {
+                        self.refresh(&pane_id, false);
+                    }
+                }
+                Effect::Unbind { pane_id } => {
+                    self.hub.overlay.unbind(&pane_id);
+                    self.refresh(&pane_id, true);
+                    // Back to what the process tree says
+                    let hub = self.hub.clone();
+                    tokio::spawn(async move { hub.rescan().await });
+                }
+                Effect::Status {
+                    pane_id,
+                    status,
+                    initial,
+                } => {
+                    let Some(binding) = self.hub.overlay.binding(&pane_id) else {
+                        continue;
+                    };
+                    let current = self.hub.find(&pane_id).and_then(|s| s.state);
+                    if let Some(event) =
+                        hook_for_status(&status, current.as_deref(), initial, &binding.session_id)
+                    {
+                        self.hub.publish(HubEvent::Hook { pane_id, event });
+                    }
+                }
+                Effect::Prompt { pane_id, text } => {
+                    let Some(binding) = self.hub.overlay.binding(&pane_id) else {
+                        continue;
+                    };
+                    let known = self.hub.find(&pane_id).is_some_and(|s| {
+                        s.state.as_deref() == Some("working")
+                            && s.prompt.as_deref() == Some(summarize(&text, 160).as_str())
+                    });
+                    if !known {
+                        self.hub.publish(HubEvent::Hook {
+                            pane_id,
+                            event: hook_for_prompt(&text, &binding.session_id),
+                        });
+                    }
+                }
+                Effect::Dialog { pane_id, dialog } => {
+                    self.hub.overlay.set_dialog(&pane_id, dialog);
+                    self.refresh(&pane_id, true);
+                }
+            }
+        }
+    }
+
+    /// Publishes the pane's session again with what the overlay says now.
+    fn refresh(&self, pane_id: &str, dialog: bool) {
+        let Some(session) = self.hub.find(pane_id) else {
+            return;
+        };
+        let mut next = self.hub.overlay.apply(session);
+        if dialog {
+            next.dialog = self.hub.overlay.dialog(pane_id);
+        }
+        self.hub.upsert_session(next);
+    }
+
+    // -- the connections -----------------------------------------------------
+
+    /// The control socket of the pane's Codex, if it can be told.
+    fn socket_of(&self, pane_id: &str) -> Option<PathBuf> {
+        if let Some((sock, at)) = lock(&self.homes).get(pane_id) {
+            let ttl = if sock.is_some() {
+                HOME_TTL
+            } else {
+                NO_HOME_TTL
+            };
+            if at.elapsed() < ttl {
+                return sock.clone();
+            }
+        }
+        let sock = tmux::list_pane_rows(Some(pane_id))
+            .and_then(|rows| rows.first().map(|r| r.pane_pid))
+            .and_then(codex_home_of_pane)
+            .map(|home| socket_path(&home));
+        lock(&self.homes).insert(pane_id.to_string(), (sock.clone(), Instant::now()));
+        sock
+    }
+
+    /// Looks at the Codex panes: the sockets they use, connections to start
+    /// and to drop, the panes each connection serves. Blocking.
+    fn pass(self: &Arc<Self>) {
+        let sessions: Vec<_> = self
+            .hub
+            .sessions()
+            .into_iter()
+            .filter(|s| s.agent == AgentKind::Codex)
+            .collect();
+        let mut by_sock: HashMap<PathBuf, Vec<PaneCand>> = HashMap::new();
+        let mut pane_sock = HashMap::new();
+        for s in &sessions {
+            if let Some(sock) = self.socket_of(&s.pane_id) {
+                pane_sock.insert(s.pane_id.clone(), sock.clone());
+                by_sock.entry(sock).or_default().push(PaneCand {
+                    pane_id: s.pane_id.clone(),
+                    cwd: s.cwd.clone(),
+                });
+            }
+        }
+        lock(&self.homes).retain(|pane, _| sessions.iter().any(|s| s.pane_id == *pane));
+
+        let mut inner = lock(&self.inner);
+        inner.pane_sock = pane_sock;
+        for (sock, panes) in &by_sock {
+            let slot = inner.clients.entry(sock.clone()).or_insert_with(Slot::new);
+            slot.panes = panes.clone();
+            if slot.tx.is_some() {
+                slot.core.now = unix_now();
+                let effects = slot.core.set_panes(panes.clone());
+                self.apply(slot, effects);
+            } else if !slot.running && Instant::now() >= slot.retry_at && socket_exists(sock) {
+                slot.running = true;
+                tokio::spawn(run_client(self.clone(), sock.clone()));
+            }
+        }
+        for (sock, slot) in inner.clients.iter_mut() {
+            if !by_sock.contains_key(sock) {
+                slot.panes.clear();
+                // Dropping the sender ends the connection
+                slot.tx = None;
+            }
+        }
+        inner
+            .clients
+            .retain(|_, slot| slot.running || !slot.panes.is_empty());
+    }
+}
+
+fn socket_exists(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok()
+}
+
+/// Runs a pass when the registry's sessions change, and every 5 s.
+async fn manage(backend: Arc<Backend>) {
+    let mut events = backend.hub.subscribe();
+    let mut tick = tokio::time::interval(Duration::from_millis(500));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut dirty = true;
+    let mut last = Instant::now() - Duration::from_secs(60);
+    loop {
+        tokio::select! {
+            event = events.recv() => match event {
+                Ok(HubEvent::SessionAdded { .. } | HubEvent::SessionUpdated { .. } | HubEvent::SessionRemoved { .. })
+                | Err(broadcast::error::RecvError::Lagged(_)) => dirty = true,
+                Ok(HubEvent::Hook { .. }) => {}
+                Err(broadcast::error::RecvError::Closed) => return,
+            },
+            _ = tick.tick() => {
+                if dirty || last.elapsed() >= Duration::from_secs(5) {
+                    dirty = false;
+                    last = Instant::now();
+                    let backend = backend.clone();
+                    let _ = tokio::task::spawn_blocking(move || backend.pass()).await;
+                }
+            }
+        }
+    }
+}
+
+/// One connection's life: connect, serve, and note the backoff.
+async fn run_client(backend: Arc<Backend>, sock: PathBuf) {
+    let started = Instant::now();
+    match serve(&backend, &sock).await {
+        Ok(()) => tracing::debug!(sock = %sock.display(), "codex app-server connection closed"),
+        Err(e) => {
+            tracing::debug!(sock = %sock.display(), error = %e, "codex app-server connection failed")
+        }
+    }
+    let mut inner = lock(&backend.inner);
+    if let Some(slot) = inner.clients.get_mut(&sock) {
+        slot.running = false;
+        slot.backoff = if started.elapsed() > Duration::from_secs(30) {
+            Duration::from_secs(1)
+        } else {
+            (slot.backoff * 2).min(Duration::from_secs(60))
+        };
+        slot.retry_at = Instant::now() + slot.backoff;
+    }
+}
+
+async fn serve(backend: &Arc<Backend>, sock: &Path) -> Result<(), String> {
+    let stream = UnixStream::connect(sock).await.map_err(|e| e.to_string())?;
+    let (ws, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
+        .await
+        .map_err(|e| e.to_string())?;
+    let (mut sink, mut source) = ws.split();
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    {
+        let mut inner = lock(&backend.inner);
+        let Some(slot) = inner.clients.get_mut(sock) else {
+            return Ok(());
+        };
+        slot.core = ClientCore::new();
+        slot.core.now = unix_now();
+        slot.tx = Some(tx);
+        let panes = slot.panes.clone();
+        let mut effects = slot.core.start();
+        effects.extend(slot.core.set_panes(panes));
+        backend.apply(slot, effects);
+        tracing::info!(sock = %sock.display(), "attached to the codex app-server");
+    }
+
+    let mut ping = tokio::time::interval(Duration::from_secs(15));
+    let result = loop {
+        tokio::select! {
+            msg = source.next() => match msg {
+                Some(Ok(Message::Text(text))) => {
+                    let mut inner = lock(&backend.inner);
+                    if let Some(slot) = inner.clients.get_mut(sock) {
+                        slot.core.now = unix_now();
+                        let effects = slot.core.on_frame(text.as_str());
+                        backend.apply(slot, effects);
+                    }
+                }
+                Some(Ok(Message::Close(_))) | None => break Ok(()),
+                Some(Ok(_)) => {}
+                Some(Err(e)) => break Err(e.to_string()),
+            },
+            out = rx.recv() => match out {
+                Some(text) => {
+                    if let Err(e) = sink.send(Message::text(text)).await {
+                        break Err(e.to_string());
+                    }
+                }
+                // The pass dropped the connection: no pane needs it
+                None => break Ok(()),
+            },
+            _ = ping.tick() => {
+                if let Err(e) = sink.send(Message::Ping(Default::default())).await {
+                    break Err(e.to_string());
+                }
+            }
+        }
+    };
+
+    let mut inner = lock(&backend.inner);
+    if let Some(slot) = inner.clients.get_mut(sock) {
+        slot.tx = None;
+        let effects = slot.core.disconnected();
+        backend.apply(slot, effects);
+        // Dropping the senders tells the callers waiting for an answer
+        slot.waiters.clear();
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::SessionInfo;
+    use serde_json::json;
+    use tokio::net::UnixListener;
+
+    fn codex_session(pane: &str, cwd: &str) -> SessionInfo {
+        SessionInfo {
+            id: format!("codex:pane-{}", pane.trim_start_matches('%')),
+            agent: AgentKind::Codex,
+            tmux_session: "$1".into(),
+            window_id: "@1".into(),
+            window_index: 0,
+            window_name: "w".into(),
+            pane_id: pane.into(),
+            cwd: cwd.into(),
+            state: None,
+            since: None,
+            prompt: None,
+            transcript_path: String::new(),
+            title: None,
+            last_snippet: None,
+            options: Vec::new(),
+            dialog: None,
+        }
+    }
+
+    /// A fake app-server: one thread `t1` that asks for an approval once it
+    /// is resumed. Everything the client sends goes to `seen`.
+    async fn fake_server(listener: UnixListener, seen: mpsc::UnboundedSender<Value>) {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let thread = |path: Value| {
+            json!({"id": "t1", "cwd": "/home/user/p", "path": path, "ephemeral": false,
+                   "parentThreadId": null, "status": {"type": "idle"}})
+        };
+        while let Some(Ok(msg)) = ws.next().await {
+            let Message::Text(text) = msg else { continue };
+            let frame: Value = serde_json::from_str(text.as_str()).unwrap();
+            let _ = seen.send(frame.clone());
+            let id = frame.get("id").cloned();
+            let reply =
+                |result: Value| Message::text(json!({"id": id, "result": result}).to_string());
+            match frame.get("method").and_then(Value::as_str) {
+                Some("initialize") => ws
+                    .send(reply(json!({"codexHome": "/home/user/.codex"})))
+                    .await
+                    .unwrap(),
+                Some("thread/loaded/list") => ws
+                    .send(reply(json!({"data": ["t1"], "nextCursor": null})))
+                    .await
+                    .unwrap(),
+                Some("thread/read") => ws
+                    .send(reply(json!({"thread": thread(json!(null))})))
+                    .await
+                    .unwrap(),
+                Some("thread/resume") => {
+                    ws.send(reply(json!({"thread": thread(json!("/home/user/.codex/sessions/rollout-t1.jsonl"))}))).await.unwrap();
+                    for m in [
+                        json!({"method": "thread/status/changed", "params": {"threadId": "t1", "status": {"type": "active", "activeFlags": ["waitingOnApproval"]}}}),
+                        json!({"method": "item/commandExecution/requestApproval", "id": 5, "params": {
+                            "kind": "command", "threadId": "t1", "turnId": "u1", "itemId": "i1",
+                            "command": "touch a.txt", "cwd": "/home/user/p",
+                            "availableDecisions": ["accept", "cancel"]}}),
+                    ] {
+                        ws.send(Message::text(m.to_string())).await.unwrap();
+                    }
+                }
+                Some("turn/start") => ws.send(reply(json!({"turn": {"id": "u2"}}))).await.unwrap(),
+                Some("turn/interrupt") => ws.send(reply(json!({}))).await.unwrap(),
+                None if frame.get("result").is_some() => {
+                    for m in [
+                        json!({"method": "serverRequest/resolved", "params": {"threadId": "t1", "requestId": 5}}),
+                        json!({"method": "thread/status/changed", "params": {"threadId": "t1", "status": {"type": "idle"}}}),
+                    ] {
+                        ws.send(Message::text(m.to_string())).await.unwrap();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    async fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+        for _ in 0..200 {
+            if let Some(v) = f() {
+                return v;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    #[tokio::test]
+    async fn attaches_answers_approvals_and_sends_prompts() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("app-server-control.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let (seen_tx, mut seen) = mpsc::unbounded_channel();
+        let server = tokio::spawn(fake_server(listener, seen_tx));
+
+        let hub = Arc::new(Hub::new());
+        let mut events = hub.subscribe();
+        hub.upsert_session(codex_session("%1", "/home/user/p"));
+        let backend = Arc::new(Backend {
+            hub: hub.clone(),
+            inner: Mutex::new(Inner::default()),
+            homes: Mutex::new(HashMap::new()),
+        });
+        {
+            let mut inner = lock(&backend.inner);
+            let mut slot = Slot::new();
+            slot.panes = vec![PaneCand {
+                pane_id: "%1".into(),
+                cwd: "/home/user/p".into(),
+            }];
+            slot.running = true;
+            inner.clients.insert(sock.clone(), slot);
+            inner.pane_sock.insert("%1".into(), sock.clone());
+        }
+        assert!(BACKEND.set(backend.clone()).is_ok());
+        tokio::spawn(run_client(backend.clone(), sock.clone()));
+
+        // Bound by directory; the rollout path arrives with the resume
+        let session = until("the dialog", || {
+            hub.find("%1").filter(|s| s.dialog.is_some())
+        })
+        .await;
+        assert_eq!(session.id, "codex:t1");
+        assert_eq!(
+            session.transcript_path,
+            "/home/user/.codex/sessions/rollout-t1.jsonl"
+        );
+        let dialog = session.dialog.unwrap();
+        assert_eq!(dialog.detail[0], "touch a.txt");
+        assert_eq!(dialog.options.len(), 2);
+
+        // Hook events for the registry's state machine: the thread was idle
+        // when bound (no state yet), then it waits on the approval
+        let mut hooks = Vec::new();
+        while let Ok(ev) = events.try_recv() {
+            if let HubEvent::Hook { pane_id, event } = ev {
+                assert_eq!(pane_id, "%1");
+                hooks.push(event["hook_event_name"].as_str().unwrap().to_string());
+            }
+        }
+        assert_eq!(hooks, ["SessionStart", "PermissionRequest"]);
+
+        // The TUI is not asked: a prompt now is refused, option 2 cancels
+        assert!(matches!(prompt("%1", "hello", false).await, Some(Err(_))));
+        assert_eq!(respond("%1", "option:2").await, Some(Ok(())));
+        let answer = loop {
+            let f = seen.recv().await.unwrap();
+            if f.get("result").is_some() {
+                break f;
+            }
+        };
+        assert_eq!(answer, json!({"id": 5, "result": {"decision": "cancel"}}));
+        until("the dialog to close", || {
+            hub.find("%1").filter(|s| s.dialog.is_none())
+        })
+        .await;
+        // Not an approval answer: left to the keys
+        assert_eq!(respond("%1", "escape").await, None);
+
+        // Idle again: a prompt becomes a turn
+        until("idle", || {
+            let seen_idle = std::iter::from_fn(|| events.try_recv().ok()).any(
+                |e| matches!(e, HubEvent::Hook { event, .. } if event["hook_event_name"] == "Stop"),
+            );
+            seen_idle.then_some(())
+        })
+        .await;
+        assert_eq!(prompt("%1", "hello", false).await, Some(Ok(())));
+        let turn = loop {
+            let f = seen.recv().await.unwrap();
+            if f["method"] == "turn/start" {
+                break f;
+            }
+        };
+        assert_eq!(turn["params"]["threadId"], "t1");
+        assert_eq!(turn["params"]["input"][0]["text"], "hello");
+        // A pane the backend does not serve
+        assert_eq!(prompt("%9", "x", false).await, None);
+        assert_eq!(respond("%9", "approve").await, None);
+
+        // The connection goes away: the session keeps its id, nothing hangs
+        server.abort();
+        until("the connection to end", || {
+            (lock(&backend.inner).clients[&sock].tx.is_none()).then_some(())
+        })
+        .await;
+        assert_eq!(prompt("%1", "x", false).await, None);
+        assert_eq!(hub.find("%1").unwrap().id, "codex:t1");
+    }
+}
