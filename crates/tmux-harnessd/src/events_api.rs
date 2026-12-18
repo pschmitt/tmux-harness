@@ -30,6 +30,9 @@ fn snapshot(state: &AppState) -> Message {
         json!({
             "type": "snapshot",
             "host": state.host,
+            // Sessions carry `title`, `lastSnippet` and `options`, kept current
+            // by `session.updated`; clients of older daemons poll for them.
+            "summaries": true,
             "sessions": state.hub.sessions(),
         })
         .to_string()
@@ -68,5 +71,71 @@ async fn stream(mut socket: WebSocket, state: AppState) {
         if socket.send(frame).await.is_err() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::followers::{Followers, PaneWatchers};
+    use crate::hub::Hub;
+    use crate::images::ImageStore;
+    use crate::model::{AgentKind, SessionInfo};
+    use crate::server::UsageCache;
+    use crate::transcript::TranscriptSummary;
+
+    #[test]
+    fn snapshot_carries_summaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let images = ImageStore::new(dir.path().join("images"));
+        let hub = Arc::new(Hub::new());
+        let state = AppState {
+            host: "test".into(),
+            images: images.clone(),
+            usage_cache: Arc::new(std::sync::Mutex::new(UsageCache::default())),
+            followers: Followers::new(images.clone()),
+            panes: PaneWatchers::new(images, hub.clone()),
+            hub,
+        };
+        state.hub.upsert_session(SessionInfo {
+            id: "claude:s1".into(),
+            agent: AgentKind::Claude,
+            tmux_session: "$1".into(),
+            window_id: "@1".into(),
+            window_index: 0,
+            window_name: "w".into(),
+            pane_id: "%1".into(),
+            cwd: "/".into(),
+            state: Some("waiting".into()),
+            since: None,
+            prompt: Some("Allow this command?".into()),
+            transcript_path: String::new(),
+            title: None,
+            last_snippet: None,
+            options: Vec::new(),
+            dialog: None,
+        });
+        state.hub.set_pane_summary(
+            "%1",
+            Some(TranscriptSummary {
+                title: Some("Fix it".into()),
+                snippet: Some("Done.".into()),
+                last_assistant: None,
+            }),
+        );
+        let Message::Text(text) = snapshot(&state) else {
+            panic!("snapshot is a text frame");
+        };
+        let frame: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+        assert_eq!(frame["type"], "snapshot");
+        assert_eq!(frame["summaries"], true);
+        let session = &frame["sessions"][0];
+        assert_eq!(session["title"], "Fix it");
+        // The prompt outranks the transcript while the agent waits.
+        assert_eq!(session["lastSnippet"], "Allow this command?");
+        assert_eq!(session["options"][0]["value"], "approve");
+        assert_eq!(session["options"][1]["value"], "deny");
     }
 }

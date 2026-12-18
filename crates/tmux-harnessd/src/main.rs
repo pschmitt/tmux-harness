@@ -9,6 +9,7 @@ mod overlay;
 mod permissions;
 mod registry;
 mod server;
+mod summaries;
 #[cfg(test)]
 mod ws_tests;
 
@@ -89,6 +90,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     registry::spawn(state.hub.clone());
+    summaries::spawn(state.hub.clone(), state.followers.clone());
     codex::spawn(state.hub.clone());
     opencode::spawn(state.hub.clone());
     let app = server::router(state);

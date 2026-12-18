@@ -11,7 +11,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use tmux_harness_core::images::ImageStore;
 use tmux_harness_core::model::{AgentKind, ChatItem, SessionInfo};
-use tmux_harness_core::transcript::{TranscriptParser, summarize_session};
+use tmux_harness_core::transcript::{SummaryFold, TranscriptParser, summarize_session};
 
 use common::{assert_no_failures, check_golden, fixture_files, fixtures_dir, golden_path};
 
@@ -371,4 +371,48 @@ fn agy_errored_step_tool_calls_are_not_running() {
         }
         other => panic!("expected a tool call, got {other:?}"),
     }
+}
+
+/// A summary maintained from the batches a growing transcript emits (cut at arbitrary line
+/// counts, items changing in place) equals the summary of one full parse, for every fixture.
+#[test]
+fn incremental_summary_matches_full_parse() {
+    let dir = common::scratch_dir("summary-growing");
+    fs::create_dir_all(&dir).unwrap();
+    let mut failures = Vec::new();
+    for (kind, path) in file_fixtures() {
+        let data = fs::read(&path).unwrap();
+        let mut whole = TranscriptParser::new(kind, store("summary-whole"));
+        whole.read_new(&path).unwrap();
+        let mut full = SummaryFold::default();
+        full.ingest(&whole.items);
+
+        for lines_per_batch in [1usize, 3, 7] {
+            let grown = dir.join("t.jsonl");
+            fs::write(&grown, b"").unwrap();
+            let mut parser = TranscriptParser::new(kind, store("summary-live"));
+            let mut fold = SummaryFold::default();
+            let mut written = Vec::new();
+            for batch in data
+                .split_inclusive(|b| *b == b'\n')
+                .collect::<Vec<_>>()
+                .chunks(lines_per_batch)
+            {
+                for line in batch {
+                    written.extend_from_slice(line);
+                }
+                fs::write(&grown, &written).unwrap();
+                fold.ingest(&parser.read_new(&grown).unwrap());
+            }
+            if fold.summary() != full.summary() {
+                failures.push(format!(
+                    "{}: incremental summary ({lines_per_batch} lines per batch) differs: {:?} vs {:?}",
+                    path.display(),
+                    fold.summary(),
+                    full.summary()
+                ));
+            }
+        }
+    }
+    assert_no_failures(failures);
 }
