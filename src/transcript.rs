@@ -416,7 +416,23 @@ impl TranscriptParser {
 
         match kind {
             "user" => {
+                let is_compact_flag = v
+                    .get("isCompactSummary")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 if let Some(text) = content.as_str() {
+                    if is_compact_flag || is_compaction_summary_text(text) {
+                        let id = self.next_id("sys");
+                        self.push_item(
+                            ChatItem::System {
+                                id,
+                                timestamp: ts,
+                                text: "Context compacted".into(),
+                            },
+                            changed,
+                        );
+                        return;
+                    }
                     let cleaned = strip_system_tags(text);
                     let text = cleaned.trim();
                     if !text.is_empty() {
@@ -441,6 +457,18 @@ impl TranscriptParser {
                         match block.get("type").and_then(Value::as_str).unwrap_or("") {
                             "text" => {
                                 if let Some(t) = block.get("text").and_then(Value::as_str) {
+                                    if is_compact_flag || is_compaction_summary_text(t) {
+                                        let id = self.next_id("sys");
+                                        self.push_item(
+                                            ChatItem::System {
+                                                id,
+                                                timestamp: ts.clone(),
+                                                text: "Context compacted".into(),
+                                            },
+                                            changed,
+                                        );
+                                        return;
+                                    }
                                     let cleaned = strip_system_tags(t);
                                     let cleaned = cleaned.trim();
                                     if !cleaned.is_empty() {
@@ -648,6 +676,18 @@ impl TranscriptParser {
                 }
                 images.extend(extract_local_images(&text, &self.images));
                 if role == "user" {
+                    if is_compaction_summary_text(&text) {
+                        let id = self.next_id("sys");
+                        self.push_item(
+                            ChatItem::System {
+                                id,
+                                timestamp: ts,
+                                text: "Context compacted".into(),
+                            },
+                            changed,
+                        );
+                        return;
+                    }
                     let id = self.next_id("u");
                     self.push_item(
                         ChatItem::User {
@@ -771,6 +811,18 @@ impl TranscriptParser {
                     }
                 }
                 if let Some(raw) = v.get("content").and_then(Value::as_str) {
+                    if is_compaction_summary_text(raw) {
+                        let id = self.next_id("sys");
+                        self.push_item(
+                            ChatItem::System {
+                                id,
+                                timestamp: ts,
+                                text: "Context compacted".into(),
+                            },
+                            changed,
+                        );
+                        return;
+                    }
                     let imgs = extract_local_images(raw, &self.images);
                     let cleaned = clean_agy_user_input(raw);
                     if !cleaned.is_empty() || !imgs.is_empty() {
@@ -1038,6 +1090,16 @@ fn extract_local_images(text: &str, images: &ImageStore) -> Vec<ImageRef> {
 
 /// Remove injected hook/system XML blocks (`<system-reminder>`, `<task-notification>`, etc.)
 /// so they do not clutter the chat thread as user bubbles.
+fn is_compaction_summary_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.starts_with("This session is being continued from a previous conversation")
+        || trimmed.contains("If you need specific details from before compaction")
+        || trimmed.contains(
+            "The messages after this summary are the most recent messages from before compaction",
+        )
+        || trimmed.contains("<CONTEXT_SUMMARY>")
+}
+
 fn strip_system_tags(input: &str) -> String {
     let mut text = input.to_string();
     for tag in [

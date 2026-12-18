@@ -109,6 +109,12 @@ pub enum ChatItem {
         diff: String,
         status: ToolStatus,
     },
+    System {
+        id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        timestamp: Option<String>,
+        text: String,
+    },
 }
 
 impl ChatItem {
@@ -118,7 +124,8 @@ impl ChatItem {
             | Self::Assistant { id, .. }
             | Self::Thinking { id, .. }
             | Self::ToolCall { id, .. }
-            | Self::Diff { id, .. } => id,
+            | Self::Diff { id, .. }
+            | Self::System { id, .. } => id,
         }
     }
 }
