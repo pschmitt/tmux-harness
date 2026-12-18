@@ -212,17 +212,11 @@ impl PaneSnapshot {
 /// Poll modal, pane error, and optional pending draft in a SINGLE `tmux` process
 /// (instead of 3 separate forks per tick).
 pub fn poll_pane_snapshot(pane_id: &str, images: &ImageStore, include_draft: bool) -> PaneSnapshot {
-    let Ok(output) = Command::new("tmux")
-        .args(["capture-pane", "-e", "-p", "-t", pane_id, "-S", "-30"])
-        .output()
-    else {
+    let Some(output) = capture_with_cursor(pane_id) else {
         return PaneSnapshot::empty();
     };
-    if !output.status.success() {
-        return PaneSnapshot::empty();
-    }
-    let full = String::from_utf8_lossy(&output.stdout);
-    snapshot_from_capture(&full, (None, None), include_draft, images)
+    let (full, cursor) = split_cursor(&output);
+    snapshot_from_capture_at(full, cursor, (None, None), include_draft, images)
 }
 
 /// Analyse an ANSI pane capture (`capture-pane -e -p`): open modal, pane error and, when
@@ -230,6 +224,18 @@ pub fn poll_pane_snapshot(pane_id: &str, images: &ImageStore, include_draft: boo
 /// Split out of [`poll_pane_snapshot`] so captures can be tested without a tmux server.
 pub fn snapshot_from_capture(
     raw_pane: &str,
+    state: (Option<String>, Option<String>),
+    include_draft: bool,
+    images: &ImageStore,
+) -> PaneSnapshot {
+    snapshot_from_capture_at(raw_pane, None, state, include_draft, images)
+}
+
+/// Like [`snapshot_from_capture`], with the pane's cursor: `capture-pane` strips the spaces at
+/// the end of a line, and the cursor tells how many of them the draft ends with.
+pub fn snapshot_from_capture_at(
+    raw_pane: &str,
+    cursor: Option<PaneCursor>,
     state: (Option<String>, Option<String>),
     include_draft: bool,
     images: &ImageStore,
@@ -244,7 +250,7 @@ pub fn snapshot_from_capture(
     let pane_error = detect_pane_error_from_capture(&plain_pane);
     let queued = detect_queued(&plain_pane);
     let (draft, attachments) = if include_draft {
-        let text = extract_pending_prompt(raw_pane);
+        let text = extract_pending_prompt(raw_pane, cursor);
         let atts = extract_pending_attachments(raw_pane, text.as_deref(), images);
         (text, atts)
     } else {
@@ -277,32 +283,104 @@ pub fn capture_pending_state(
     pane_id: &str,
     images: &ImageStore,
 ) -> (Option<String>, Vec<PendingAttachment>) {
-    let Ok(output) = Command::new("tmux")
-        .args(["capture-pane", "-e", "-p", "-t", pane_id, "-S", "-30"])
-        .output()
-    else {
+    let Some(output) = capture_with_cursor(pane_id) else {
         return (None, Vec::new());
     };
-    if !output.status.success() {
-        return (None, Vec::new());
-    }
-    let raw = String::from_utf8_lossy(&output.stdout);
-    let text = extract_pending_prompt(&raw);
-    let attachments = extract_pending_attachments(&raw, text.as_deref(), images);
+    let (raw, cursor) = split_cursor(&output);
+    let text = extract_pending_prompt(raw, cursor);
+    let attachments = extract_pending_attachments(raw, text.as_deref(), images);
     (text, attachments)
 }
 
 /// Capture any unsubmitted prompt text currently typed into a Claude/Codex/Antigravity tmux pane.
 pub fn capture_pending_prompt(pane_id: &str) -> Option<String> {
+    let output = capture_with_cursor(pane_id)?;
+    let (raw, cursor) = split_cursor(&output);
+    extract_pending_prompt(raw, cursor)
+}
+
+/// Where a pane's cursor is: column and row in the visible pane, and the pane's height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaneCursor {
+    pub x: usize,
+    pub y: usize,
+    pub pane_height: usize,
+}
+
+const CURSOR_MARK: &str = "@@th-cursor@@ ";
+
+/// An ANSI capture of the pane's last lines, followed by a line with its cursor, from a single
+/// `tmux` process. Split it with [`split_cursor`].
+fn capture_with_cursor(pane_id: &str) -> Option<String> {
+    let format = format!("{CURSOR_MARK}#{{cursor_x}} #{{cursor_y}} #{{pane_height}}");
     let output = Command::new("tmux")
         .args(["capture-pane", "-e", "-p", "-t", pane_id, "-S", "-30"])
+        .arg(";")
+        .args(["display-message", "-p", "-t", pane_id, &format])
         .output()
         .ok()?;
-    if !output.status.success() {
-        return None;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The capture and the cursor of [`capture_with_cursor`]'s output.
+fn split_cursor(output: &str) -> (&str, Option<PaneCursor>) {
+    let body = output.trim_end_matches('\n');
+    let Some(start) = body.rfind(CURSOR_MARK) else {
+        return (output, None);
+    };
+    let mut nums = body[start + CURSOR_MARK.len()..]
+        .split_whitespace()
+        .map(|n| n.parse::<usize>().ok());
+    let cursor = match (
+        nums.next().flatten(),
+        nums.next().flatten(),
+        nums.next().flatten(),
+    ) {
+        (Some(x), Some(y), Some(pane_height)) => Some(PaneCursor { x, y, pane_height }),
+        _ => None,
+    };
+    (&output[..start], cursor)
+}
+
+/// Terminal columns a char takes (an approximation: wide East Asian and emoji ranges take two).
+fn char_width(c: char) -> usize {
+    match c as u32 {
+        0x0300..=0x036F | 0x200B..=0x200F | 0xFE00..=0xFE0F => 0,
+        0x1100..=0x115F
+        | 0x2E80..=0xA4CF
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE6F
+        | 0xFF00..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x1F300..=0x1F64F
+        | 0x1F900..=0x1F9FF
+        | 0x20000..=0x3FFFD => 2,
+        _ => 1,
     }
-    let raw = String::from_utf8_lossy(&output.stdout);
-    extract_pending_prompt(&raw)
+}
+
+fn display_width(s: &str) -> usize {
+    s.chars().map(char_width).sum()
+}
+
+/// The spaces the draft on a pane line ends with, which `capture-pane` strips: the distance
+/// between the end of the text on the line (not its box border or padding) and the cursor. Zero
+/// when the cursor sits elsewhere, in the border, or within the text.
+fn trailing_spaces(plain_line: &str, cursor_x: usize) -> usize {
+    let line = plain_line.trim_end();
+    let (body, border) = match line.strip_suffix(['│', '┃', '|']) {
+        Some(rest) => (rest.trim_end(), Some(display_width(rest))),
+        None => (line, None),
+    };
+    let end = display_width(body);
+    if cursor_x <= end || border.is_some_and(|b| cursor_x >= b) {
+        return 0;
+    }
+    cursor_x - end
 }
 
 fn extract_pending_attachments(
@@ -396,7 +474,7 @@ fn extract_pending_attachments(
     out
 }
 
-fn extract_pending_prompt(raw: &str) -> Option<String> {
+fn extract_pending_prompt(raw: &str, cursor: Option<PaneCursor>) -> Option<String> {
     let lines: Vec<&str> = raw.lines().collect();
     let plain: Vec<String> = lines.iter().map(|l| strip_ansi(l)).collect();
 
@@ -441,24 +519,40 @@ fn extract_pending_prompt(raw: &str) -> Option<String> {
             }
         }
 
+        // The row of the pane the cursor is on, as an index into `lines`.
+        let cursor_row = cursor
+            .filter(|c| c.pane_height <= lines.len() && c.y < c.pane_height)
+            .map(|c| lines.len() - c.pane_height + c.y);
         let mut collected = Vec::new();
+        // The cursor row of the last collected line, when the cursor is on it.
+        let mut cursor_on_last = None;
         let first_rest = first_plain[prompt_prefix.len_utf8()..]
             .trim_start_matches([' ', '\u{a0}'])
             .trim_end();
         if !first_rest.is_empty() {
             collected.push(first_rest.to_string());
+            cursor_on_last =
+                (cursor_row == Some(top + 1 + first_idx)).then_some(top + 1 + first_idx);
         }
-        for extra in &block_plain[first_idx + 1..] {
+        for (k, extra) in block_plain[first_idx + 1..].iter().enumerate() {
             let t = extra.trim();
             if !t.is_empty() {
                 collected.push(t.to_string());
+                let abs = top + 2 + first_idx + k;
+                cursor_on_last = (cursor_row == Some(abs)).then_some(abs);
             }
         }
-        let joined = collected.join("\n").trim().to_string();
+        let mut joined = collected.join("\n").trim().to_string();
+        // The spaces the user typed last: `capture-pane` cuts them off, the cursor stands behind.
+        if let (Some(row), Some(c)) = (cursor_on_last, cursor)
+            && !joined.is_empty()
+        {
+            joined.push_str(&" ".repeat(trailing_spaces(&plain[row], c.x)));
+        }
         if INPUT_HINTS.iter().any(|h| joined.starts_with(h)) {
             return None;
         }
-        return (!joined.is_empty()).then_some(joined);
+        return (!joined.trim().is_empty()).then_some(joined);
     }
     None
 }
@@ -1384,5 +1478,35 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert!(found);
+    }
+
+    #[test]
+    fn trailing_spaces_stand_between_the_text_and_the_cursor() {
+        assert_eq!(trailing_spaces("❯ fix the", 9), 0);
+        assert_eq!(trailing_spaces("❯ fix the", 10), 1);
+        assert_eq!(trailing_spaces("❯ fix the", 12), 3);
+        // Within the text.
+        assert_eq!(trailing_spaces("❯ fix the", 4), 0);
+        // A box: its padding and border are not spaces of the draft.
+        assert_eq!(trailing_spaces("│ > fix the       │", 13), 2);
+        assert_eq!(trailing_spaces("│ > fix the       │", 18), 0);
+        // Wide characters take two columns.
+        assert_eq!(trailing_spaces("❯ 日本 ", 7), 1);
+    }
+
+    #[test]
+    fn cursor_line_is_split_off_the_capture() {
+        let out = "a\nb\n@@th-cursor@@ 7 3 24\n";
+        let (capture, cursor) = split_cursor(out);
+        assert_eq!(capture, "a\nb\n");
+        assert_eq!(
+            cursor,
+            Some(PaneCursor {
+                x: 7,
+                y: 3,
+                pane_height: 24
+            })
+        );
+        assert_eq!(split_cursor("a\nb\n"), ("a\nb\n", None));
     }
 }

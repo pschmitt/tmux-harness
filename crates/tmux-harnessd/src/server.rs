@@ -1069,12 +1069,16 @@ async fn handle_ws(
                             let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
                             match kind {
                                 "draft" => {
+                                    // Spaces at the end of the draft are the user's: the
+                                    // pane's draft reports them back (see `PaneCursor`).
                                     let text = val
                                         .get("text")
                                         .and_then(|v| v.as_str())
                                         .unwrap_or("")
-                                        .trim()
+                                        .trim_start()
+                                        .trim_end_matches(['\n', '\r'])
                                         .to_string();
+                                    let text = if text.trim().is_empty() { String::new() } else { text };
                                     let clear_first = val
                                         .get("clearFirst")
                                         .and_then(|v| v.as_bool())
@@ -1297,8 +1301,14 @@ async fn send_message(
             parts.push(path.to_string_lossy().into_owned());
         }
     }
-    if !req.text.trim().is_empty() {
-        parts.push(req.text.trim().to_string());
+    // A draft keeps the spaces its last line ends with; a prompt that is sent does not need them.
+    let text = if req.submit {
+        req.text.trim()
+    } else {
+        req.text.trim_start().trim_end_matches(['\n', '\r'])
+    };
+    if !text.trim().is_empty() {
+        parts.push(text.to_string());
     }
     if parts.is_empty() && !(req.clear_first && !req.submit) {
         return Err((StatusCode::BAD_REQUEST, "empty message".into()));

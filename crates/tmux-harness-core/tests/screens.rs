@@ -12,7 +12,9 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use tmux_harness_core::images::ImageStore;
-use tmux_harness_core::tmux::{detect_open_modal_from_capture, snapshot_from_capture};
+use tmux_harness_core::tmux::{
+    PaneCursor, detect_open_modal_from_capture, snapshot_from_capture, snapshot_from_capture_at,
+};
 use tmux_harness_core::transcript::detect_quick_options;
 
 use common::{assert_no_failures, check_golden, fixture_files, fixtures_dir, golden_path};
@@ -162,4 +164,57 @@ fn queued_messages_hint_is_not_a_draft() {
     let snap = snapshot_from_capture(&idle, (None, None), true, &store());
     assert_eq!(snap.draft.as_deref(), Some("fix the bug"));
     assert!(!snap.queued);
+}
+
+/// `capture-pane` strips the spaces a line ends with; the draft gets them back from the cursor,
+/// which stands behind the last typed character.
+#[test]
+fn draft_keeps_its_trailing_spaces() {
+    let rule = "─".repeat(40);
+    let screen = format!("● Done\n\n{rule}\n❯ fix the\n{rule}\n  ? for shortcuts\n");
+    let draft = |cursor: Option<PaneCursor>| {
+        snapshot_from_capture_at(&screen, cursor, (None, None), true, &store()).draft
+    };
+    let at = |x, y, pane_height| Some(PaneCursor { x, y, pane_height });
+
+    assert_eq!(draft(None).as_deref(), Some("fix the"));
+    assert_eq!(draft(at(9, 3, 6)).as_deref(), Some("fix the"));
+    assert_eq!(draft(at(10, 3, 6)).as_deref(), Some("fix the "));
+    assert_eq!(draft(at(12, 3, 6)).as_deref(), Some("fix the   "));
+    // The capture reaches back into the scrollback: the row counts from the pane's top.
+    let with_history = format!("old 1\nold 2\n{screen}");
+    let snap = snapshot_from_capture_at(&with_history, at(10, 3, 6), (None, None), true, &store());
+    assert_eq!(snap.draft.as_deref(), Some("fix the "));
+    // The cursor in the middle of the text, on another row, or off the pane adds nothing.
+    assert_eq!(draft(at(5, 3, 6)).as_deref(), Some("fix the"));
+    assert_eq!(draft(at(10, 5, 6)).as_deref(), Some("fix the"));
+    assert_eq!(draft(at(10, 9, 6)).as_deref(), Some("fix the"));
+    assert_eq!(draft(at(10, 3, 99)).as_deref(), Some("fix the"));
+}
+
+#[test]
+fn multiline_draft_keeps_the_trailing_spaces_of_its_last_line() {
+    let rule = "─".repeat(40);
+    let screen = format!("{rule}\n❯ first line\n  second\n{rule}\n");
+    let cursor = Some(PaneCursor {
+        x: 10,
+        y: 2,
+        pane_height: 4,
+    });
+    let snap = snapshot_from_capture_at(&screen, cursor, (None, None), true, &store());
+    assert_eq!(snap.draft.as_deref(), Some("first line\nsecond  "));
+}
+
+/// An empty input line stays empty however far the cursor stands from its prompt.
+#[test]
+fn empty_input_line_is_no_draft_at_any_cursor() {
+    let rule = "─".repeat(40);
+    let screen = format!("{rule}\n❯ \n{rule}\n");
+    let cursor = Some(PaneCursor {
+        x: 4,
+        y: 1,
+        pane_height: 3,
+    });
+    let snap = snapshot_from_capture_at(&screen, cursor, (None, None), true, &store());
+    assert!(snap.draft.is_none());
 }
