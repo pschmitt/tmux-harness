@@ -76,6 +76,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/respond", post(respond_session))
         .route("/v1/sessions/{id}/focus", post(focus_session))
         .route("/v1/sessions/{id}/file", get(get_session_file))
+        .route("/v1/panes/{pane}/file", get(get_pane_file))
         .route("/v1/images/{id}", get(get_image))
         .merge(crate::hooks::routes())
         .merge(crate::events_api::routes())
@@ -1351,7 +1352,44 @@ async fn get_session_file(
     let session = find_session(&id)
         .await
         .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
-    let mut cleaned = query.path.trim().to_string();
+    serve_file(&state, &session.cwd, query)
+}
+
+/// The same as [`get_session_file`] for any tmux pane, agent or not; relative
+/// paths resolve against the pane's current directory.
+async fn get_pane_file(
+    State(state): State<AppState>,
+    AxumPath(pane): AxumPath<String>,
+    Query(query): Query<FileQuery>,
+) -> Result<Response, (StatusCode, String)> {
+    if !is_pane_id(&pane) {
+        return Err((StatusCode::BAD_REQUEST, "invalid pane id".into()));
+    }
+    let rows = tokio::task::spawn_blocking(move || tmux::list_pane_rows(Some(&pane)))
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "worker join error".into(),
+            )
+        })?
+        .ok_or((StatusCode::SERVICE_UNAVAILABLE, "tmux not available".into()))?;
+    let row = rows
+        .first()
+        .ok_or((StatusCode::NOT_FOUND, "pane not found".into()))?;
+    serve_file(&state, &row.cwd, query)
+}
+
+/// A tmux pane id: `%` and digits.
+fn is_pane_id(id: &str) -> bool {
+    id.strip_prefix('%')
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// The file a client named: `file://` and `#L1-L2` or `:12:3` suffixes
+/// removed, `~/` expanded, relative paths joined to `base`.
+fn resolve_file_path(raw: &str, base: &str) -> PathBuf {
+    let mut cleaned = raw.trim().to_string();
     if let Some(stripped) = cleaned.strip_prefix("file://") {
         cleaned = stripped.to_string();
     }
@@ -1374,14 +1412,22 @@ async fn get_session_file(
     {
         cleaned = format!("{home}/{rest}");
     }
-    let resolved = {
-        let p = PathBuf::from(&cleaned);
-        if p.is_absolute() {
-            p
-        } else {
-            PathBuf::from(&session.cwd).join(p)
-        }
-    };
+    let p = PathBuf::from(&cleaned);
+    if p.is_absolute() {
+        p
+    } else {
+        PathBuf::from(base).join(p)
+    }
+}
+
+/// Read a file for the preview (or the raw download), with the limits and
+/// the response shape shared by the session and pane endpoints.
+fn serve_file(
+    state: &AppState,
+    base: &str,
+    query: FileQuery,
+) -> Result<Response, (StatusCode, String)> {
+    let resolved = resolve_file_path(&query.path, base);
     let meta = std::fs::metadata(&resolved).map_err(|_| {
         (
             StatusCode::NOT_FOUND,
@@ -1528,4 +1574,38 @@ static HUB: std::sync::OnceLock<Arc<crate::hub::Hub>> = std::sync::OnceLock::new
 /// [`lookup_session`] for handlers that do not take the `AppState` (yet).
 async fn find_session(id: &str) -> Option<SessionInfo> {
     lookup_session(HUB.get()?, id).await
+}
+
+#[cfg(test)]
+mod file_path_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_absolute_relative_and_suffixes() {
+        assert_eq!(
+            resolve_file_path("/etc/hosts:12:3", "/w"),
+            PathBuf::from("/etc/hosts")
+        );
+        assert_eq!(
+            resolve_file_path("src/a.rs#L10-L20", "/w"),
+            PathBuf::from("/w/src/a.rs")
+        );
+        assert_eq!(
+            resolve_file_path("file:///tmp/x.txt", "/w"),
+            PathBuf::from("/tmp/x.txt")
+        );
+        assert_eq!(
+            resolve_file_path("  a.rs:7-9 ", "/w"),
+            PathBuf::from("/w/a.rs")
+        );
+    }
+
+    #[test]
+    fn checks_pane_ids() {
+        assert!(is_pane_id("%12"));
+        assert!(!is_pane_id("12"));
+        assert!(!is_pane_id("%"));
+        assert!(!is_pane_id("%1;x"));
+        assert!(!is_pane_id("main:0.1"));
+    }
 }

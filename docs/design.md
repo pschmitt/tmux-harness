@@ -98,6 +98,7 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | `POST /sessions/{id}/focus` | switch tmux to the session's window |
 | `GET /sessions/{id}/file` | a file the transcript mentions (`path:line` allowed) |
 | `GET /images/{id}` | images extracted from transcripts or uploaded |
+| `GET /panes/{pane}/file` | the same for any tmux pane, agent or not (`%` of the pane id URL-encoded as `%25`); relative paths resolve against the pane's current directory, `~/` against the daemon's home |
 
 **Wire protocol of the chat streams** (what the app depends on; the daemon's
 shared followers keep it byte-compatible). Frames are JSON objects with
