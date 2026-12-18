@@ -1941,6 +1941,7 @@ mod summary_tests {
             last_snippet: None,
             options: Vec::new(),
             dialog: None,
+            look: Default::default(),
         };
         apply_summary(&mut session, Some(&summary));
         assert_eq!(session.last_snippet.as_deref(), Some("All done."));

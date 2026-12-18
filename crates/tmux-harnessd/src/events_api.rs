@@ -116,6 +116,7 @@ mod tests {
             last_snippet: None,
             options: Vec::new(),
             dialog: None,
+            look: Default::default(),
         });
         state.hub.set_pane_summary(
             "%1",
