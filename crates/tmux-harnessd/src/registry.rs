@@ -154,7 +154,8 @@ impl Syncer {
             // No server: no sessions. The next tick asks again.
             return self.clear(hub);
         };
-        let fresh = build(&rows, &self.seen, &hub.sessions(), mode, tmux::inspect_pane);
+        let inspect = |row: &PaneRow| tmux::inspect_pane(row).map(|s| hub.overlay.apply(s));
+        let fresh = build(&rows, &self.seen, &hub.sessions(), mode, inspect);
         self.remember(&rows);
         hub.replace_sessions(fresh);
         self.scan_dialogs(hub);
@@ -174,6 +175,8 @@ impl Syncer {
             } else {
                 None
             };
+            // A backend's own dialog (Codex app-server) is the better source
+            let dialog = hub.overlay.dialog(&session.pane_id).or(dialog);
             let mut next = session.clone();
             if dialog.is_some() {
                 if !matches!(state, Some("waiting" | "error")) {
@@ -199,6 +202,9 @@ impl Syncer {
     /// A hook fired in `pane_id`: re-inspect the pane when it is unknown or the
     /// session starts or ends, then apply the event to the agent's state.
     fn hook(&mut self, hub: &Hub, pane_id: &str, event: &Value) {
+        if hub.overlay.is_foreign_hook(pane_id, event) {
+            return;
+        }
         let known = hub.find(pane_id).is_some();
         let restarts = matches!(
             event_name(event),
@@ -239,7 +245,7 @@ impl Syncer {
             Some(row) => {
                 self.seen
                     .insert(row.pane_id.clone(), (row.pane_pid, row.command.clone()));
-                match tmux::inspect_pane(row) {
+                match tmux::inspect_pane(row).map(|s| hub.overlay.apply(s)) {
                     Some(mut session) => {
                         // The registry's state outranks the options.
                         if let Some(k) = hub.find(pane_id) {

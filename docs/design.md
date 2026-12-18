@@ -137,8 +137,9 @@ without Enter; `{"type":"send","text","images":[ids],"clearFirst"}` sends
 (uploaded images as file paths, one per line before the text), refused with
 `modal_open` while a menu is open; `{"type":"respond","action","text"}` sends
 the keys of a quick option; `POST /sessions/{id}/respond` takes the same
-`action`. Actions: `approve`, `deny`, `escape`, `keys` (with `text`) and
-`option:N` (N a digit 1 to 9), which presses that digit in the pane: a numbered
+`action`. Actions: `approve`, `deny`, `escape`, `interrupt` (stops the running
+turn of a Codex thread attached through the app-server, else Escape), `keys`
+(with `text`) and `option:N` (N a digit 1 to 9), which presses that digit in the pane: a numbered
 dialog selects the option at once. With a numbered dialog open, `approve`
 means its first option and `deny` its "No" option (else the last one) instead
 of typing `y` or `n`.
@@ -347,7 +348,63 @@ to it as a second client. Both spikes were verified on 2026-12-18.
   `excludeTurns: true` subscribes to `turn/*`, `item/*` and
   `item/agentMessage/delta` without disturbing the TUI. Resume only works
   after the first prompt (before that there is no rollout). The thread id is
-  the rollout session id; the hook gives the pane.
+  the rollout session id.
+
+  **Implemented** (`tmux-harness-core`'s `codex_appserver` is the protocol
+  state machine, tested on recorded frames; `tmux-harnessd`'s `codex` owns the
+  connections):
+
+  - One connection per `CODEX_HOME` that has a Codex pane and a control
+    socket; `CODEX_HOME` is read from the environment of the Codex process in
+    the pane (default `~/.codex`). The daemon looks again every 5 s and when
+    the sessions change, reconnects with backoff (1 s doubling to 60 s) and
+    does nothing without a socket: embedded TUIs (`daemon_auto_start =
+    false`) and older Codex keep the rollout tailing and the keys.
+  - `initialize` (`experimentalApi`), `thread/loaded/list`, `thread/read` for
+    each loaded thread (directory, rollout path) and the broadcasts
+    `thread/started`, `thread/status/changed`, `thread/closed`,
+    `thread/name/updated` keep a table of threads. Helper (title) and
+    sub-agent threads are ignored.
+  - **Thread to pane.** The protocol does not say which TUI owns a thread, and
+    the TUI process holds no rollout file open (the app-server does), so
+    discovery alone yields `codex:pane-N`. The mapping is the working
+    directory, and only where it is unambiguous: a thread goes to the Codex
+    pane of its directory that has no thread yet, provided it is the only
+    such pane. A pane keeps its thread while it lives; a newer thread of the
+    same directory takes the pane over only if it is the only pane there and
+    the thread is 4 s old (the pane of a second TUI may not be discovered
+    yet). Two TUIs in one directory started at the same time stay unmapped
+    and use the fallbacks. Hooks are **not** used for the mapping: hooks run
+    in the app-server's environment, which names the pane of whoever started
+    the daemon, so a hook event may come from another pane. The registry drops
+    hook events whose `session_id` is not the thread bound to the pane.
+  - A bound pane gets the real session id (`codex:<thread id>`) and, once the
+    thread has one, the rollout as its transcript, so the chat view follows it
+    although the process tree could not find it.
+  - **Subscription.** `thread/resume` with `excludeTurns` for each bound
+    thread, retried (every 30 s, at once when the thread turns active) while
+    it fails with "no rollout found". Subscribed, the daemon sees `turn/*`,
+    `item/*` and approval requests, and the id of the running turn.
+  - **State.** `thread/status/changed` (active, idle, systemError, with the
+    `waitingOnApproval` and `waitingOnUserInput` flags) becomes a hook-shaped
+    event (`PreToolUse`, `Stop`, `StopFailure`, `PermissionRequest`,
+    `SessionStart`, a user message item as `UserPromptSubmit`, all marked
+    `"origin": "codex-app-server"`) that the registry applies with the same
+    transitions as real hooks, so `done` versus `idle`, the clock and the pane
+    options behave identically, whichever source speaks first; see
+    [State](#state).
+  - **Approvals.** The server requests `item/commandExecution/requestApproval`,
+    `item/fileChange/requestApproval` and `item/permissions/requestApproval`
+    become the pane's `dialog` (below); the other server requests are left to
+    the TUI.
+  - **Prompts and interrupts.** A prompt for a bound pane is `turn/start` on an
+    idle thread and `turn/steer` (with `expectedTurnId`) on a running turn;
+    with `clearFirst` the composer is emptied first, since the text is not
+    typed into it. The response action `interrupt` is `turn/interrupt`. Not
+    attached, no known turn id (the TUI started it before we subscribed) or an
+    error from the server: the keys, as before.
+  - The items of the stream (agent message deltas) are not used; the rollout
+    stays the transcript source.
 - **OpenCode** (2.5.1): every TUI uses one background server per user,
   described by `~/.local/state/opencode/service.json` (URL, pid, Basic auth
   password; the port changes on every start). `GET /api/event` (SSE, global,
@@ -380,7 +437,7 @@ offer.
 | Agent | State | Conversation | Prompts | Approvals and questions | Interrupt |
 | --- | --- | --- | --- | --- | --- |
 | Claude Code | hooks | transcript JSONL (path from the hook) | paste into the pane | blocking `PermissionRequest` hook; AskUserQuestion through `updatedInput.answers` | Escape |
-| Codex | app-server status, hooks | app-server items, rollout JSONL as fallback | `turn/start` | `item/*/requestApproval` server requests | `turn/interrupt` |
+| Codex | app-server status (implemented), hooks | rollout JSONL (path from the thread); app-server items later | `turn/start`, `turn/steer`; keys as fallback | `item/*/requestApproval` server requests (implemented); keys as fallback | `turn/interrupt` (`interrupt` action; Escape as fallback) |
 | OpenCode | server events | server messages | `POST /api/session/{id}/prompt` | `POST .../permission/{id}/reply` | `POST .../interrupt` |
 | agy | hooks | brain transcript JSONL | paste into the pane | screen rules plus keys | Escape |
 | others (gemini, ...) | hooks or screen rules | none at first | paste into the pane | screen rules plus keys | Escape |
@@ -401,6 +458,14 @@ Sources by precedence, highest first:
    minutes is re-checked against the lower sources;
 3. screen rules on a pane capture;
 4. OSC 7501 status written by the agent into the terminal, as a last resort.
+
+A backend does not keep a second state next to the hooks: its status events
+are applied through the same state machine as hook events (the Codex
+app-server's as `PreToolUse`, `Stop` and so on), so both sources agree on the
+transitions and an event of either simply moves the state. For a pane with a
+Codex thread bound, the registry ignores Codex hook events of other sessions
+(see [Structured backends](#structured-backends)). A dialog the backend holds
+outranks one read from the screen.
 
 OSC 7501 is a fallback because tmux does not pass the sequence on and control
 mode only delivers pane output for the attached session. Reading it needs a
@@ -499,9 +564,16 @@ stream.
 
   The hook's timeout is long (300-600 s), and it exits at once with no output
   when the daemon is not running.
-- **Codex approvals**: the daemon answers `item/commandExecution/requestApproval`
-  (and the other approval requests) as a second app-server client; the first
-  answer wins, a late one is ignored, the TUI dismisses its own prompt.
+- **Codex approvals**: the daemon answers `item/commandExecution/requestApproval`,
+  `item/fileChange/requestApproval` and `item/permissions/requestApproval` as a
+  second app-server client (implemented); the first answer wins, a late one is
+  ignored, the TUI dismisses its own prompt, and `serverRequest/resolved`
+  withdraws the dialog when the TUI was first. The options come from
+  `availableDecisions` (`accept`, `acceptWithExecpolicyAmendment`,
+  `acceptForSession`, network policy amendments, `decline`, `cancel`), in
+  order, keyed 1 to 9; `approve` is `accept`, `deny` is `decline`, else
+  `cancel`, and `option:N` the Nth decision. A permissions request grants
+  exactly what was asked, for the turn or the session, or nothing.
 - **OpenCode approvals**: `permission.asked` events and replies through the
   API; a late reply gets 404.
 - **Everything else**: screen rules find the dialog and the daemon sends the
@@ -537,6 +609,10 @@ hooks were installed work too; the state returns to none when the dialog
 closes. The pane poller of a connected client reports it within 750 ms. Quick
 options of a session summary are the first option (`Approve`) and the "No"
 option (`Deny`), as `respond` with `option:N`.
+
+A backend that holds the dialog itself (Codex's approval requests) supplies
+it directly, with options built from the request instead of read from the
+screen, and a response to it answers the request instead of pressing a key.
 
 Verified with Claude Code 2.1.346 (Bash, edit and "don't ask again" prompts;
 the digit alone answers, no Enter). The Codex approval dialog is covered by a
@@ -610,7 +686,7 @@ Targets for an idle host with a dozen agent panes and several clients:
    the transcript followers replace the per-connection polling and the
    `/proc` walks; the event API next to the old endpoints.
 3. **Structured backends.** Claude's `PermissionRequest` hook, Codex
-   app-server, OpenCode server.
+   app-server (done), OpenCode server.
 4. **Configuration and packaging.** The config file, a Nix flake with a Home
    Manager module and the systemd user unit, the switch of the hook
    configuration.

@@ -12,15 +12,15 @@ tmux-harness-core = { path = "../tmux-harness-core" }
 axum = { version = "0.8", features = ["ws"] }
 clap = { version = "4", features = ["derive", "env"] }
 futures-core = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 notify = { version = "8", default-features = false, features = ["macos_kqueue"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
+tokio-tungstenite = "0.28"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
-futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 tempfile = "3"
-tokio-tungstenite = "0.28"

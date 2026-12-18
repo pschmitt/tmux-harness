@@ -1108,14 +1108,22 @@ async fn handle_ws(
                                             sent.attachments.clear();
                                             ignore_draft_until = Some(Instant::now() + Duration::from_millis(500));
                                             let p = pane_id.clone();
-                                            let res = tokio::task::spawn_blocking(move || {
-                                                tmux::send_text_opts(&p, &combined, true, clear_first)
-                                            })
-                                            .await;
-                                            let send_err = match res {
-                                                Ok(Ok(())) => None,
-                                                Ok(Err(e)) => Some(e),
-                                                Err(_) => Some("worker join error".into()),
+                                            let c = combined.clone();
+                                            let send_err = if let Some(done) =
+                                                crate::codex::prompt(&pane_id, &c, clear_first).await
+                                            {
+                                                // Attached to a Codex thread: sent through the app-server
+                                                done.err()
+                                            } else {
+                                                match tokio::task::spawn_blocking(move || {
+                                                    tmux::send_text_opts(&p, &combined, true, clear_first)
+                                                })
+                                                .await
+                                                {
+                                                    Ok(Ok(())) => None,
+                                                    Ok(Err(e)) => Some(e),
+                                                    Err(_) => Some("worker join error".into()),
+                                                }
                                             };
                                             if let Some(msg) = send_err {
                                                 let err_frame = serde_json::json!({
@@ -1138,7 +1146,9 @@ async fn handle_ws(
                                         .get("text")
                                         .and_then(|v| v.as_str())
                                         .map(str::to_string);
-                                    if !action.is_empty() {
+                                    if !action.is_empty()
+                                        && crate::codex::respond(&pane_id, &action).await.is_none()
+                                    {
                                         let p = pane_id.clone();
                                         let _ = tokio::task::spawn_blocking(move || {
                                             tmux::send_response(&p, &action, text.as_deref())
@@ -1254,6 +1264,15 @@ async fn send_message(
             ));
         }
     }
+    // A Codex thread attached through the app-server takes the prompt there
+    if submit
+        && !combined.is_empty()
+        && let Some(done) = crate::codex::prompt(&pane_id, &combined, clear_first).await
+    {
+        return done
+            .map(|()| StatusCode::NO_CONTENT)
+            .map_err(|e| (StatusCode::CONFLICT, e));
+    }
     tokio::task::spawn_blocking(move || {
         tmux::send_text_opts(&pane_id, &combined, submit, clear_first)
     })
@@ -1313,6 +1332,12 @@ async fn respond_session(
         .await
         .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
     let pane_id = session.pane_id;
+    // A Codex thread attached through the app-server answers there
+    if let Some(done) = crate::codex::respond(&pane_id, &req.action).await {
+        return done
+            .map(|()| StatusCode::NO_CONTENT)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e));
+    }
     tokio::task::spawn_blocking(move || {
         tmux::send_response(&pane_id, &req.action, req.text.as_deref())
     })

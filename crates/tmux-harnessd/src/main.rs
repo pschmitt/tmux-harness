@@ -1,7 +1,9 @@
+mod codex;
 mod events_api;
 mod followers;
 mod hooks;
 mod hub;
+mod overlay;
 mod registry;
 mod server;
 #[cfg(test)]
@@ -84,6 +86,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     registry::spawn(state.hub.clone());
+    codex::spawn(state.hub.clone());
     let app = server::router(state);
     if let Some(parent) = socket_path.parent() {
         fs::create_dir_all(parent)?;

@@ -1,0 +1,1761 @@
+//! The Codex app-server protocol as a second client sees it, without I/O.
+//!
+//! Codex's TUI attaches to a shared app-server daemon per `CODEX_HOME`
+//! (`$CODEX_HOME/app-server-control/app-server-control.sock`, WebSocket over a
+//! Unix socket, JSON-RPC). [`ClientCore`] is the state machine of one such
+//! connection: it is fed the text frames the server sends and answers with
+//! [`Effect`]s (frames to send, and what changed for which tmux pane), so the
+//! protocol is tested on recorded frames. The daemon (`tmux-harnessd`) owns
+//! the socket and applies the effects.
+//!
+//! What it does, see `docs/design.md`:
+//!
+//! - tracks the threads of the server (`thread/loaded/list`, `thread/read`,
+//!   the broadcasts `thread/started`, `thread/status/changed`, `thread/closed`,
+//!   `thread/name/updated`);
+//! - maps a thread to the tmux pane of its TUI: the protocol does not say, so
+//!   it is the working directory, and only where that is unambiguous;
+//! - subscribes to the threads of mapped panes (`thread/resume` with
+//!   `excludeTurns`, retried until the rollout exists) to get turns, items
+//!   and approval requests;
+//! - turns approval requests into the pane's [`Dialog`] and answers them;
+//! - plans prompts (`turn/start`, `turn/steer`) and interrupts
+//!   (`turn/interrupt`).
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use crate::model::{Dialog, DialogOption};
+
+/// The control socket below a `CODEX_HOME`.
+pub fn socket_path(codex_home: &Path) -> PathBuf {
+    codex_home
+        .join("app-server-control")
+        .join("app-server-control.sock")
+}
+
+/// The `CODEX_HOME` of the Codex TUI running below the pane process `pane_pid`,
+/// from its environment; `~/.codex` (with the `HOME` of that process, else
+/// ours) when unset. `None` when no Codex process runs in the pane or its
+/// environment is not readable.
+pub fn codex_home_of_pane(pane_pid: u32) -> Option<PathBuf> {
+    let mut stack = vec![pane_pid];
+    let mut seen = HashSet::new();
+    while let Some(pid) = stack.pop() {
+        if !seen.insert(pid) {
+            continue;
+        }
+        let comm = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+        if matches!(comm.trim(), "codex" | ".codex-wrapped")
+            && let Some(home) = home_from_environ(&fs::read(format!("/proc/{pid}/environ")).ok()?)
+        {
+            return Some(home);
+        }
+        for task in fs::read_dir(format!("/proc/{pid}/task"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let children = fs::read_to_string(task.path().join("children")).unwrap_or_default();
+            stack.extend(
+                children
+                    .split_whitespace()
+                    .filter_map(|c| c.parse::<u32>().ok()),
+            );
+        }
+    }
+    None
+}
+
+/// `CODEX_HOME` (else `$HOME/.codex`) from the bytes of a `/proc/PID/environ`.
+fn home_from_environ(environ: &[u8]) -> Option<PathBuf> {
+    let var = |name: &str| {
+        environ
+            .split(|b| *b == 0)
+            .filter_map(|kv| std::str::from_utf8(kv).ok())
+            .find_map(|kv| kv.strip_prefix(name)?.strip_prefix('='))
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    var("CODEX_HOME").or_else(|| var("HOME").map(|h| h.join(".codex")))
+}
+
+// ---------------------------------------------------------------------------
+// Frames
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
+}
+
+/// A frame from the server.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Incoming {
+    Response {
+        id: Value,
+        result: Result<Value, RpcError>,
+    },
+    /// A server-to-client request (approvals): needs a response with this id.
+    Request {
+        id: Value,
+        method: String,
+        params: Value,
+    },
+    Notification {
+        method: String,
+        params: Value,
+    },
+}
+
+/// Parses one text frame; `None` for anything that is not JSON-RPC.
+pub fn parse_frame(text: &str) -> Option<Incoming> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let obj = v.as_object()?;
+    let method = obj.get("method").and_then(Value::as_str);
+    let params = obj.get("params").cloned().unwrap_or(Value::Null);
+    match (method, obj.get("id")) {
+        (Some(method), Some(id)) => Some(Incoming::Request {
+            id: id.clone(),
+            method: method.to_string(),
+            params,
+        }),
+        (Some(method), None) => Some(Incoming::Notification {
+            method: method.to_string(),
+            params,
+        }),
+        (None, Some(id)) => {
+            let result = match obj.get("error") {
+                Some(e) => Err(RpcError {
+                    code: e.get("code").and_then(Value::as_i64).unwrap_or(0),
+                    message: e
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                }),
+                None => Ok(obj.get("result").cloned().unwrap_or(Value::Null)),
+            };
+            Some(Incoming::Response {
+                id: id.clone(),
+                result,
+            })
+        }
+        (None, None) => None,
+    }
+}
+
+fn request(id: u64, method: &str, params: Value) -> Value {
+    json!({"id": id, "method": method, "params": params})
+}
+
+// ---------------------------------------------------------------------------
+// Threads
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThreadStatus {
+    NotLoaded,
+    Idle,
+    Active {
+        waiting_approval: bool,
+        waiting_input: bool,
+    },
+    SystemError,
+}
+
+impl ThreadStatus {
+    pub fn parse(v: &Value) -> Option<Self> {
+        Some(match v.get("type")?.as_str()? {
+            "notLoaded" => Self::NotLoaded,
+            "idle" => Self::Idle,
+            "systemError" => Self::SystemError,
+            "active" => {
+                let flag = |name: &str| {
+                    v.get("activeFlags")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| a.iter().any(|f| f.as_str() == Some(name)))
+                };
+                Self::Active {
+                    waiting_approval: flag("waitingOnApproval"),
+                    waiting_input: flag("waitingOnUserInput"),
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    pub fn is_active(&self) -> bool {
+        matches!(self, Self::Active { .. })
+    }
+
+    /// Needs the user: an approval or a question is open.
+    pub fn is_waiting(&self) -> bool {
+        matches!(
+            self,
+            Self::Active {
+                waiting_approval: true,
+                ..
+            } | Self::Active {
+                waiting_input: true,
+                ..
+            }
+        )
+    }
+}
+
+/// What a `Thread` object says about itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadMeta {
+    pub id: String,
+    pub cwd: Option<String>,
+    /// The rollout file; null until the first prompt.
+    pub path: Option<String>,
+    pub name: Option<String>,
+    /// Helper threads (titles) are ephemeral.
+    pub ephemeral: bool,
+    /// Sub-agent threads belong to another thread.
+    pub child: bool,
+}
+
+impl ThreadMeta {
+    pub fn parse(v: &Value) -> Option<Self> {
+        let text = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        Some(Self {
+            id: text("id")?,
+            cwd: text("cwd"),
+            path: text("path"),
+            name: text("name"),
+            ephemeral: v.get("ephemeral").and_then(Value::as_bool).unwrap_or(false),
+            child: v.get("parentThreadId").is_some_and(|p| !p.is_null()),
+        })
+    }
+
+    /// A thread a TUI in a pane can own.
+    fn eligible(&self) -> bool {
+        !self.ephemeral && !self.child && self.cwd.is_some()
+    }
+}
+
+/// A tmux pane that runs Codex and uses this server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaneCand {
+    pub pane_id: String,
+    pub cwd: String,
+}
+
+fn same_dir(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/') == b.trim_end_matches('/')
+}
+
+/// Seconds a new thread waits before it may take over a pane that already
+/// has a thread: the pane of a second TUI in the same directory may not be
+/// known yet, and must not lose to the first one.
+const REBIND_GRACE: u64 = 4;
+
+/// One thread of the assignment: id, directory, when it appeared.
+pub struct ThreadRef<'a> {
+    pub id: &'a str,
+    pub cwd: &'a str,
+    pub seen_at: u64,
+}
+
+/// The pane of every thread, given the current assignment `current` (pane to
+/// thread). A thread goes to the pane with its working directory, when that
+/// is unambiguous: exactly one pane of that directory has no thread. A pane
+/// keeps its thread while the thread lives; a newer thread of the same
+/// directory replaces it only when it is the only pane there and the thread
+/// is [`REBIND_GRACE`] old (the user ran `/new`, or the old one is gone).
+pub fn assign_threads(
+    threads: &[ThreadRef],
+    panes: &[PaneCand],
+    current: &HashMap<String, String>,
+    now: u64,
+) -> HashMap<String, String> {
+    let alive: HashSet<&str> = threads.iter().map(|t| t.id).collect();
+    let mut map: HashMap<String, String> = current
+        .iter()
+        .filter(|(pane, thread)| {
+            panes.iter().any(|p| p.pane_id == **pane) && alive.contains(thread.as_str())
+        })
+        .map(|(p, t)| (p.clone(), t.clone()))
+        .collect();
+    let mut unbound: Vec<&ThreadRef> = threads
+        .iter()
+        .filter(|t| !map.values().any(|b| b == t.id))
+        .collect();
+    unbound.sort_by_key(|t| (t.seen_at, t.id));
+    for t in unbound {
+        let same: Vec<&PaneCand> = panes.iter().filter(|p| same_dir(&p.cwd, t.cwd)).collect();
+        let free: Vec<&&PaneCand> = same
+            .iter()
+            .filter(|p| !map.contains_key(&p.pane_id))
+            .collect();
+        let target = match (free.as_slice(), same.as_slice()) {
+            ([one], _) => Some(one.pane_id.clone()),
+            ([], [only]) if now.saturating_sub(t.seen_at) >= REBIND_GRACE => {
+                Some(only.pane_id.clone())
+            }
+            _ => None,
+        };
+        if let Some(pane) = target {
+            map.insert(pane, t.id.to_string());
+        }
+    }
+    map
+}
+
+// ---------------------------------------------------------------------------
+// Approvals
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalKind {
+    Command,
+    FileChange,
+    Permissions,
+}
+
+/// A pending server-to-client approval request and what each option of its
+/// dialog answers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Approval {
+    pub request_id: Value,
+    pub thread_id: String,
+    pub kind: ApprovalKind,
+    pub dialog: Dialog,
+    /// The `result` to send for option `i` (key `i + 1`).
+    results: Vec<Value>,
+    approve: usize,
+    deny: usize,
+}
+
+impl Approval {
+    /// The `result` for a response action: `approve`, `deny` or `option:N`;
+    /// an error when the action does not name an option.
+    pub fn answer(&self, action: &str) -> Result<&Value, String> {
+        let index = match action {
+            "approve" => self.approve,
+            "deny" => self.deny,
+            other => match other.strip_prefix("option:").map(str::parse::<usize>) {
+                Some(Ok(n)) if (1..=self.results.len()).contains(&n) => n - 1,
+                Some(_) => return Err(format!("invalid option: {other}")),
+                None => return Err(format!("not an approval answer: {other}")),
+            },
+        };
+        Ok(&self.results[index])
+    }
+}
+
+/// Parses `item/commandExecution/requestApproval`,
+/// `item/fileChange/requestApproval` and `item/permissions/requestApproval`;
+/// `None` for any other server request.
+pub fn parse_approval(id: &Value, method: &str, params: &Value) -> Option<Approval> {
+    let kind = match method {
+        "item/commandExecution/requestApproval" => ApprovalKind::Command,
+        "item/fileChange/requestApproval" => ApprovalKind::FileChange,
+        "item/permissions/requestApproval" => ApprovalKind::Permissions,
+        _ => return None,
+    };
+    let thread_id = params.get("threadId")?.as_str()?.to_string();
+    let text = |k: &str| {
+        params
+            .get(k)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    let mut detail: Vec<String> = Vec::new();
+    let (title, question, choices) = match kind {
+        ApprovalKind::Command => {
+            let (title, question) = match text("kind") {
+                Some("writeStdin") => ("Terminal input", "Send input to the running command?"),
+                Some("humanCommand") => ("Approval required", "Do you want to proceed?"),
+                _ if params
+                    .get("networkApprovalContext")
+                    .is_some_and(|n| !n.is_null()) =>
+                {
+                    ("Network access", "Do you want to allow network access?")
+                }
+                _ => ("Command", "Do you want to run this command?"),
+            };
+            if let Some(net) = params
+                .get("networkApprovalContext")
+                .filter(|n| !n.is_null())
+            {
+                let host = net.get("host").and_then(Value::as_str).unwrap_or("?");
+                detail.push(host.to_string());
+            }
+            if let Some(cmd) = text("command") {
+                detail.extend(cmd.lines().map(str::to_string));
+            }
+            if let Some(cwd) = text("cwd") {
+                detail.push(format!("in {cwd}"));
+            }
+            if let Some(reason) = text("reason") {
+                detail.push(format!("Reason: {reason}"));
+            }
+            let decisions = match params.get("availableDecisions").and_then(Value::as_array) {
+                Some(list) if !list.is_empty() => list.clone(),
+                _ => vec![json!("accept"), json!("acceptForSession"), json!("cancel")],
+            };
+            (title, question, decisions)
+        }
+        ApprovalKind::FileChange => {
+            if let Some(reason) = text("reason") {
+                detail.push(format!("Reason: {reason}"));
+            }
+            if let Some(root) = text("grantRoot") {
+                detail.push(format!("Allow writes under {root}"));
+            }
+            (
+                "File changes",
+                "Do you want to apply these changes?",
+                vec![
+                    json!("accept"),
+                    json!("acceptForSession"),
+                    json!("decline"),
+                    json!("cancel"),
+                ],
+            )
+        }
+        ApprovalKind::Permissions => {
+            if let Some(cwd) = text("cwd") {
+                detail.push(format!("in {cwd}"));
+            }
+            if let Some(reason) = text("reason") {
+                detail.push(format!("Reason: {reason}"));
+            }
+            detail.extend(describe_permissions(params.get("permissions")));
+            (
+                "Permissions",
+                "Do you want to grant these permissions?",
+                Vec::new(),
+            )
+        }
+    };
+
+    let (labels, results): (Vec<String>, Vec<Value>) = if kind == ApprovalKind::Permissions {
+        let requested = params.get("permissions").cloned().unwrap_or(json!({}));
+        vec![
+            (
+                "Yes, for this turn".to_string(),
+                json!({"permissions": requested, "scope": "turn"}),
+            ),
+            (
+                "Yes, for the session".to_string(),
+                json!({"permissions": requested, "scope": "session"}),
+            ),
+            (
+                "No".to_string(),
+                json!({"permissions": {}, "scope": "turn"}),
+            ),
+        ]
+        .into_iter()
+        .unzip()
+    } else {
+        choices
+            .iter()
+            .map(|d| (decision_label(d), json!({"decision": d})))
+            .unzip()
+    };
+    // At most nine options: the keys are single digits
+    let labels: Vec<String> = labels.into_iter().take(9).collect();
+    let results: Vec<Value> = results.into_iter().take(9).collect();
+    if labels.is_empty() {
+        return None;
+    }
+    let (approve, deny) = if kind == ApprovalKind::Permissions {
+        (0, 2)
+    } else {
+        let is = |i: usize, name: &str| choices[i].as_str() == Some(name);
+        let pos = |name: &str| (0..labels.len()).find(|&i| is(i, name));
+        (
+            pos("accept").unwrap_or(0),
+            pos("decline")
+                .or_else(|| pos("cancel"))
+                .unwrap_or(labels.len() - 1),
+        )
+    };
+    let options = labels
+        .iter()
+        .enumerate()
+        .map(|(i, label)| DialogOption {
+            key: (i + 1).to_string(),
+            label: label.clone(),
+            selected: i == 0,
+        })
+        .collect();
+    Some(Approval {
+        request_id: id.clone(),
+        thread_id,
+        kind,
+        dialog: Dialog {
+            title: Some(title.to_string()),
+            question: question.to_string(),
+            detail,
+            options,
+        },
+        results,
+        approve,
+        deny,
+    })
+}
+
+fn describe_permissions(permissions: Option<&Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(p) = permissions else { return out };
+    if p.pointer("/network/enabled").and_then(Value::as_bool) == Some(true) {
+        out.push("Network access".to_string());
+    }
+    for (key, verb) in [("read", "Read"), ("write", "Write")] {
+        for path in p
+            .pointer(&format!("/fileSystem/{key}"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            out.push(format!("{verb} {path}"));
+        }
+    }
+    out
+}
+
+fn decision_label(decision: &Value) -> String {
+    match decision {
+        Value::String(s) => match s.as_str() {
+            "accept" => "Yes, proceed".into(),
+            "acceptForSession" => "Yes, and don't ask again this session".into(),
+            "decline" => "No, continue without it".into(),
+            "cancel" => "No, and stop the turn".into(),
+            other => other.to_string(),
+        },
+        Value::Object(o) => {
+            if let Some(a) = o.get("acceptWithExecpolicyAmendment") {
+                let words: Vec<&str> = a
+                    .get("execpolicy_amendment")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                format!(
+                    "Yes, and don't ask again for commands that start with `{}`",
+                    words.join(" ")
+                )
+            } else if let Some(a) = o.get("applyNetworkPolicyAmendment") {
+                let n = a.get("network_policy_amendment");
+                let host = n
+                    .and_then(|n| n.get("host"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("this host");
+                match n.and_then(|n| n.get("action")).and_then(Value::as_str) {
+                    Some("deny") => format!("No, and always block {host}"),
+                    _ => format!("Yes, and always allow {host}"),
+                }
+            } else {
+                "Other".into()
+            }
+        }
+        _ => "Other".into(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The client
+
+/// What the daemon must do after feeding the core.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    /// Write this frame to the socket.
+    Send(Value),
+    /// The answer to a request the caller made with [`Plan::Rpc`].
+    Reply {
+        id: u64,
+        result: Result<Value, RpcError>,
+    },
+    /// The pane belongs to this thread (and its rollout file, once known).
+    Bind {
+        pane_id: String,
+        thread_id: String,
+        path: Option<String>,
+    },
+    Unbind {
+        pane_id: String,
+    },
+    /// The status of the pane's thread, with open approvals folded in.
+    Status {
+        pane_id: String,
+        status: ThreadStatus,
+        /// The first status of a binding: what the pane shows may differ, a
+        /// change is a transition.
+        initial: bool,
+    },
+    /// A prompt the thread's turn started with.
+    Prompt {
+        pane_id: String,
+        text: String,
+    },
+    /// The approval dialog of the pane, or none.
+    Dialog {
+        pane_id: String,
+        dialog: Option<Dialog>,
+    },
+}
+
+/// What to do with a prompt or an interrupt.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Plan {
+    /// Not attached to a thread of this pane: use the keys.
+    Fallback,
+    /// Attached, but not now.
+    Refuse(String),
+    /// Send this frame and wait for the [`Effect::Reply`] with this id.
+    Rpc(u64, Value),
+}
+
+#[derive(Debug)]
+enum Pending {
+    Initialize,
+    Loaded,
+    Read(String),
+    Resume(String),
+}
+
+#[derive(Debug)]
+struct Thread {
+    meta: Option<ThreadMeta>,
+    status: ThreadStatus,
+    seen_at: u64,
+    subscribed: bool,
+    resuming: bool,
+    retry_resume_at: u64,
+    reading: bool,
+    retry_read_at: u64,
+    active_turn: Option<String>,
+    last_prompt: Option<String>,
+}
+
+impl Thread {
+    fn new(now: u64) -> Self {
+        Self {
+            meta: None,
+            status: ThreadStatus::Idle,
+            seen_at: now,
+            subscribed: false,
+            resuming: false,
+            retry_resume_at: 0,
+            reading: false,
+            retry_read_at: 0,
+            active_turn: None,
+            last_prompt: None,
+        }
+    }
+}
+
+/// What was last reported for a pane, so effects go out only on change.
+#[derive(Debug, Default)]
+struct Shown {
+    bind: Option<(String, Option<String>)>,
+    status: Option<ThreadStatus>,
+    dialog: Option<Dialog>,
+    prompt: Option<String>,
+}
+
+/// Seconds between attempts to resume a thread that has no rollout yet.
+const RESUME_RETRY: u64 = 30;
+
+/// The state of one connection to an app-server.
+#[derive(Debug, Default)]
+pub struct ClientCore {
+    next_id: u64,
+    pending: HashMap<u64, Pending>,
+    threads: HashMap<String, Thread>,
+    approvals: Vec<Approval>,
+    panes: Vec<PaneCand>,
+    bindings: HashMap<String, String>,
+    shown: HashMap<String, Shown>,
+    /// Unix seconds; the caller sets it before every call.
+    pub now: u64,
+}
+
+impl ClientCore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn rpc(&mut self, method: &str, params: Value, pending: Option<Pending>) -> (u64, Value) {
+        self.next_id += 1;
+        let id = self.next_id;
+        if let Some(p) = pending {
+            self.pending.insert(id, p);
+        }
+        (id, request(id, method, params))
+    }
+
+    /// The first frames of a connection.
+    pub fn start(&mut self) -> Vec<Effect> {
+        let (_, init) = self.rpc(
+            "initialize",
+            json!({
+                "clientInfo": {"name": "tmux-harness", "title": "tmux-harness", "version": env!("CARGO_PKG_VERSION")},
+                "capabilities": {"experimentalApi": true},
+            }),
+            Some(Pending::Initialize),
+        );
+        vec![Effect::Send(init)]
+    }
+
+    /// The panes that run Codex against this server, changed.
+    pub fn set_panes(&mut self, panes: Vec<PaneCand>) -> Vec<Effect> {
+        self.panes = panes;
+        self.finish()
+    }
+
+    /// The connection is gone: nothing is pending any more.
+    /// The dialogs go with it; the pane bindings stay with the daemon until
+    /// the next connection says otherwise.
+    pub fn disconnected(&mut self) -> Vec<Effect> {
+        self.shown
+            .iter()
+            .filter(|(_, s)| s.dialog.is_some())
+            .map(|(pane, _)| Effect::Dialog {
+                pane_id: pane.clone(),
+                dialog: None,
+            })
+            .collect()
+    }
+
+    pub fn on_frame(&mut self, text: &str) -> Vec<Effect> {
+        let Some(frame) = parse_frame(text) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        match frame {
+            Incoming::Response { id, result } => self.on_response(&id, result, &mut out),
+            Incoming::Request { id, method, params } => {
+                if let Some(a) = parse_approval(&id, &method, &params)
+                    && !self.approvals.iter().any(|p| p.request_id == id)
+                {
+                    self.thread(&a.thread_id);
+                    self.approvals.push(a);
+                }
+            }
+            Incoming::Notification { method, params } => self.on_notification(&method, &params),
+        }
+        out.extend(self.finish());
+        out
+    }
+
+    fn thread(&mut self, id: &str) -> &mut Thread {
+        let now = self.now;
+        self.threads
+            .entry(id.to_string())
+            .or_insert_with(|| Thread::new(now))
+    }
+
+    fn on_response(&mut self, id: &Value, result: Result<Value, RpcError>, out: &mut Vec<Effect>) {
+        let Some(n) = id.as_u64() else { return };
+        let Some(pending) = self.pending.remove(&n) else {
+            out.push(Effect::Reply { id: n, result });
+            return;
+        };
+        match (pending, result) {
+            (Pending::Initialize, Ok(_)) => {
+                out.push(Effect::Send(json!({"method": "initialized"})));
+                let (_, list) = self.rpc("thread/loaded/list", json!({}), Some(Pending::Loaded));
+                out.push(Effect::Send(list));
+            }
+            (Pending::Loaded, Ok(v)) => {
+                for id in v
+                    .get("data")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    self.thread(id);
+                }
+                if let Some(cursor) = v.get("nextCursor").and_then(Value::as_str) {
+                    let (_, next) = self.rpc(
+                        "thread/loaded/list",
+                        json!({"cursor": cursor}),
+                        Some(Pending::Loaded),
+                    );
+                    out.push(Effect::Send(next));
+                }
+            }
+            (Pending::Read(id), Ok(v)) => {
+                if let Some(t) = self.threads.get_mut(&id) {
+                    t.reading = false;
+                }
+                self.update_thread(v.get("thread"));
+            }
+            (Pending::Resume(id), Ok(v)) => {
+                if let Some(t) = self.threads.get_mut(&id) {
+                    t.resuming = false;
+                    t.subscribed = true;
+                }
+                self.update_thread(v.get("thread"));
+            }
+            (Pending::Read(id), Err(_)) => {
+                if let Some(t) = self.threads.get_mut(&id) {
+                    t.reading = false;
+                    t.retry_read_at = self.now + RESUME_RETRY;
+                }
+            }
+            (Pending::Resume(id), Err(_)) => {
+                // -32600 "no rollout found" until the first prompt
+                if let Some(t) = self.threads.get_mut(&id) {
+                    t.resuming = false;
+                    t.retry_resume_at = self.now + RESUME_RETRY;
+                }
+            }
+            (Pending::Initialize | Pending::Loaded, Err(_)) => {}
+        }
+    }
+
+    /// Takes a `Thread` object from a response or notification.
+    fn update_thread(&mut self, v: Option<&Value>) {
+        let Some(v) = v else { return };
+        let Some(meta) = ThreadMeta::parse(v) else {
+            return;
+        };
+        let status = v.get("status").and_then(ThreadStatus::parse);
+        let t = self.thread(&meta.id.clone());
+        if let Some(s) = status {
+            t.status = s;
+        }
+        t.meta = Some(meta);
+    }
+
+    fn on_notification(&mut self, method: &str, p: &Value) {
+        let thread_id = p.get("threadId").and_then(Value::as_str);
+        match (method, thread_id) {
+            ("thread/started", _) => self.update_thread(p.get("thread")),
+            ("thread/status/changed", Some(id)) => {
+                if let Some(status) = p.get("status").and_then(ThreadStatus::parse) {
+                    let t = self.thread(id);
+                    let became_active = status.is_active() && !t.status.is_active();
+                    t.status = status;
+                    if became_active {
+                        // The rollout exists once a turn runs
+                        t.retry_resume_at = 0;
+                        t.retry_read_at = 0;
+                    }
+                }
+            }
+            ("thread/closed", Some(id)) => {
+                self.threads.remove(id);
+                self.approvals.retain(|a| a.thread_id != id);
+            }
+            ("thread/name/updated", Some(id)) => {
+                let name = p.get("threadName").and_then(Value::as_str);
+                if let Some(meta) = self.thread(id).meta.as_mut() {
+                    meta.name = name.map(str::to_string);
+                }
+            }
+            ("turn/started", Some(id)) => {
+                let turn = p.pointer("/turn/id").and_then(Value::as_str);
+                self.thread(id).active_turn = turn.map(str::to_string);
+            }
+            ("turn/completed", Some(id)) => {
+                let turn = p.pointer("/turn/id").and_then(Value::as_str);
+                let t = self.thread(id);
+                if t.active_turn.as_deref() == turn {
+                    t.active_turn = None;
+                }
+            }
+            ("serverRequest/resolved", _) => {
+                if let Some(rid) = p.get("requestId") {
+                    self.approvals.retain(|a| a.request_id != *rid);
+                }
+            }
+            ("item/started", Some(id))
+                if p.pointer("/item/type") == Some(&json!("userMessage")) =>
+            {
+                let text: String = p
+                    .pointer("/item/content")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|c| c.get("type").and_then(Value::as_str) == Some("text"))
+                    .filter_map(|c| c.get("text").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !text.is_empty() {
+                    self.thread(id).last_prompt = Some(text);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The thread of a pane, if the pane has one that is loaded.
+    fn thread_of(&self, pane: &str) -> Option<(&String, &Thread)> {
+        let id = self.bindings.get(pane)?;
+        self.threads.get_key_value(id)
+    }
+
+    /// Everything derived from the state: the pane assignment, the
+    /// subscriptions and what changed for each pane.
+    fn finish(&mut self) -> Vec<Effect> {
+        let mut out = Vec::new();
+
+        // Threads whose directory we do not know yet
+        let unknown: Vec<String> = self
+            .threads
+            .iter()
+            .filter(|(_, t)| t.meta.is_none() && !t.reading && self.now >= t.retry_read_at)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in unknown {
+            self.read(&id, &mut out);
+        }
+
+        // Which pane owns which thread
+        let refs: Vec<ThreadRef> = self
+            .threads
+            .iter()
+            .filter_map(|(id, t)| {
+                let m = t.meta.as_ref().filter(|m| m.eligible())?;
+                (t.status != ThreadStatus::NotLoaded).then(|| ThreadRef {
+                    id,
+                    cwd: m.cwd.as_deref().unwrap_or_default(),
+                    seen_at: t.seen_at,
+                })
+            })
+            .collect();
+        let assigned = assign_threads(&refs, &self.panes, &self.bindings, self.now);
+        drop(refs);
+        for pane in self.bindings.keys().cloned().collect::<Vec<_>>() {
+            if !assigned.contains_key(&pane) {
+                self.shown.remove(&pane);
+                out.push(Effect::Unbind { pane_id: pane });
+            }
+        }
+        self.bindings = assigned;
+
+        // Subscribe to bound threads; refresh the rollout path
+        let mut bound: Vec<(String, String)> = self
+            .bindings
+            .iter()
+            .map(|(p, t)| (p.clone(), t.clone()))
+            .collect();
+        bound.sort();
+        for (_, thread_id) in &bound {
+            let t = self.threads.get_mut(thread_id).expect("bound threads live");
+            if !t.subscribed && !t.resuming && self.now >= t.retry_resume_at {
+                t.resuming = true;
+                let (_, frame) = self.rpc(
+                    "thread/resume",
+                    json!({"threadId": thread_id, "excludeTurns": true}),
+                    Some(Pending::Resume(thread_id.clone())),
+                );
+                out.push(Effect::Send(frame));
+            } else if t.status.is_active()
+                && t.meta.as_ref().is_some_and(|m| m.path.is_none())
+                && !t.reading
+                && self.now >= t.retry_read_at
+            {
+                self.read(thread_id, &mut out);
+            }
+        }
+
+        // What each pane shows
+        for (pane, thread_id) in bound {
+            let approval = self.approvals.iter().find(|a| a.thread_id == thread_id);
+            let t = &self.threads[&thread_id];
+            let bind = (
+                thread_id.clone(),
+                t.meta.as_ref().and_then(|m| m.path.clone()),
+            );
+            let status = if approval.is_some() {
+                ThreadStatus::Active {
+                    waiting_approval: true,
+                    waiting_input: false,
+                }
+            } else {
+                t.status.clone()
+            };
+            let dialog = approval.map(|a| a.dialog.clone());
+            let prompt = t.last_prompt.clone();
+            let shown = self.shown.entry(pane.clone()).or_default();
+            if shown.bind.as_ref() != Some(&bind) {
+                out.push(Effect::Bind {
+                    pane_id: pane.clone(),
+                    thread_id: bind.0.clone(),
+                    path: bind.1.clone(),
+                });
+                if shown.bind.as_ref().is_none_or(|(old, _)| *old != bind.0) {
+                    // A prompt that was there before is not news
+                    shown.prompt = prompt.clone();
+                    shown.status = None;
+                }
+                shown.bind = Some(bind);
+            }
+            if status != ThreadStatus::NotLoaded && shown.status.as_ref() != Some(&status) {
+                out.push(Effect::Status {
+                    pane_id: pane.clone(),
+                    status: status.clone(),
+                    initial: shown.status.is_none(),
+                });
+                shown.status = Some(status);
+            }
+            if shown.prompt != prompt
+                && let Some(text) = &prompt
+            {
+                out.push(Effect::Prompt {
+                    pane_id: pane.clone(),
+                    text: text.clone(),
+                });
+            }
+            shown.prompt = prompt;
+            if shown.dialog != dialog {
+                out.push(Effect::Dialog {
+                    pane_id: pane.clone(),
+                    dialog: dialog.clone(),
+                });
+                shown.dialog = dialog;
+            }
+        }
+        out
+    }
+
+    fn read(&mut self, id: &str, out: &mut Vec<Effect>) {
+        if let Some(t) = self.threads.get_mut(id) {
+            t.reading = true;
+        }
+        let (_, frame) = self.rpc(
+            "thread/read",
+            json!({"threadId": id, "includeTurns": false}),
+            Some(Pending::Read(id.to_string())),
+        );
+        out.push(Effect::Send(frame));
+    }
+
+    /// Answers the open approval of the pane's thread. `Ok(None)` when the
+    /// pane has none (use the keys), `Err` for an action that does not fit.
+    pub fn respond(&mut self, pane: &str, action: &str) -> Result<Option<Vec<Effect>>, String> {
+        let Some((thread_id, _)) = self.thread_of(pane) else {
+            return Ok(None);
+        };
+        let thread_id = thread_id.clone();
+        let Some(i) = self.approvals.iter().position(|a| a.thread_id == thread_id) else {
+            return Ok(None);
+        };
+        let result = match self.approvals[i].answer(action) {
+            Ok(r) => r.clone(),
+            // `escape` and `keys` are for the TUI
+            Err(e) if action.starts_with("option:") => return Err(e),
+            Err(_) => return Ok(None),
+        };
+        let approval = self.approvals.remove(i);
+        let mut out = vec![Effect::Send(
+            json!({"id": approval.request_id, "result": result}),
+        )];
+        out.extend(self.finish());
+        Ok(Some(out))
+    }
+
+    /// Plans a prompt: `turn/start` on an idle thread, `turn/steer` on a
+    /// running turn.
+    pub fn prompt(&mut self, pane: &str, text: &str) -> Plan {
+        let Some((thread_id, t)) = self.thread_of(pane) else {
+            return Plan::Fallback;
+        };
+        let (thread_id, status, turn) =
+            (thread_id.clone(), t.status.clone(), t.active_turn.clone());
+        if self.approvals.iter().any(|a| a.thread_id == thread_id) {
+            return Plan::Refuse("an approval is open in the terminal".into());
+        }
+        let input = json!([{"type": "text", "text": text, "text_elements": []}]);
+        match (&status, turn) {
+            (ThreadStatus::Idle | ThreadStatus::SystemError, _) => {
+                let (id, frame) = self.rpc(
+                    "turn/start",
+                    json!({"threadId": thread_id, "input": input}),
+                    None,
+                );
+                Plan::Rpc(id, frame)
+            }
+            (ThreadStatus::Active { .. }, Some(turn)) => {
+                let (id, frame) = self.rpc(
+                    "turn/steer",
+                    json!({"threadId": thread_id, "input": input, "expectedTurnId": turn}),
+                    None,
+                );
+                Plan::Rpc(id, frame)
+            }
+            // A running turn we do not know the id of, or an unloaded thread
+            _ => Plan::Fallback,
+        }
+    }
+
+    /// Plans `turn/interrupt` for the running turn of the pane's thread.
+    pub fn interrupt(&mut self, pane: &str) -> Plan {
+        let Some((thread_id, t)) = self.thread_of(pane) else {
+            return Plan::Fallback;
+        };
+        let (thread_id, turn) = (thread_id.clone(), t.active_turn.clone());
+        match turn {
+            Some(turn) => {
+                let (id, frame) = self.rpc(
+                    "turn/interrupt",
+                    json!({"threadId": thread_id, "turnId": turn}),
+                    None,
+                );
+                Plan::Rpc(id, frame)
+            }
+            None => Plan::Fallback,
+        }
+    }
+
+    /// The thread a pane is bound to.
+    pub fn bound_thread(&self, pane: &str) -> Option<&str> {
+        self.bindings.get(pane).map(String::as_str)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Session state
+
+/// The hook event that moves the registry's state machine the way `status`
+/// does. Feeding the status through the hook path keeps one state machine
+/// (tmux-agentbar's transitions, `done` versus `idle`) for both sources.
+///
+/// A change (`initial` false) always yields its event: the registry applies
+/// it idempotently, and the pane's state in the registry may lag behind the
+/// events just sent. The first status of a pane (`initial`) is compared with
+/// the pane's `current` state, so that binding to an idle thread does not
+/// turn a `done` session into `idle`; `None` when it would change nothing.
+pub fn hook_for_status(
+    status: &ThreadStatus,
+    current: Option<&str>,
+    initial: bool,
+    thread_id: &str,
+) -> Option<Value> {
+    let differs = |state: &str| !initial || current != Some(state);
+    let name = match status {
+        ThreadStatus::NotLoaded => return None,
+        s if s.is_waiting() => differs("waiting").then_some("PermissionRequest")?,
+        ThreadStatus::Active { .. } => differs("working").then_some("PreToolUse")?,
+        ThreadStatus::Idle if !initial => "Stop",
+        ThreadStatus::Idle => match current {
+            Some("working" | "waiting" | "error") => "Stop",
+            None | Some("unknown") => "SessionStart",
+            _ => return None,
+        },
+        ThreadStatus::SystemError => differs("error").then_some("StopFailure")?,
+    };
+    Some(json!({
+        "hook_event_name": name,
+        "session_id": thread_id,
+        "origin": "codex-app-server",
+    }))
+}
+
+/// The hook event for a prompt the thread started with.
+pub fn hook_for_prompt(text: &str, thread_id: &str) -> Value {
+    json!({
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": thread_id,
+        "prompt": text,
+        "origin": "codex-app-server",
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(v: Value) -> String {
+        v.to_string()
+    }
+
+    fn sent(effects: &[Effect]) -> Vec<&Value> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Send(v) => Some(v),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn parses_frames() {
+        assert_eq!(
+            parse_frame(r#"{"id":3,"result":{"a":1}}"#),
+            Some(Incoming::Response {
+                id: json!(3),
+                result: Ok(json!({"a": 1}))
+            })
+        );
+        assert_eq!(
+            parse_frame(r#"{"id":3,"error":{"code":-32600,"message":"no rollout found"}}"#),
+            Some(Incoming::Response {
+                id: json!(3),
+                result: Err(RpcError {
+                    code: -32600,
+                    message: "no rollout found".into()
+                })
+            })
+        );
+        assert!(matches!(
+            parse_frame(r#"{"method":"item/fileChange/requestApproval","id":7,"params":{}}"#),
+            Some(Incoming::Request { .. })
+        ));
+        assert!(matches!(
+            parse_frame(r#"{"method":"thread/closed","params":{"threadId":"t"}}"#),
+            Some(Incoming::Notification { .. })
+        ));
+        assert_eq!(parse_frame("nope"), None);
+        assert_eq!(parse_frame("[]"), None);
+    }
+
+    #[test]
+    fn codex_home_from_the_environment() {
+        let env = b"PATH=/bin\0CODEX_HOME=/home/user/.config/codex\0HOME=/home/user\0";
+        assert_eq!(
+            home_from_environ(env),
+            Some(PathBuf::from("/home/user/.config/codex"))
+        );
+        assert_eq!(
+            home_from_environ(b"HOME=/home/user\0"),
+            Some(PathBuf::from("/home/user/.codex"))
+        );
+        assert_eq!(home_from_environ(b"CODEX_HOME=\0"), None);
+        assert_eq!(
+            socket_path(Path::new("/h/.codex")),
+            Path::new("/h/.codex/app-server-control/app-server-control.sock")
+        );
+    }
+
+    #[test]
+    fn status_parses_flags() {
+        let s = |v: Value| ThreadStatus::parse(&v);
+        assert_eq!(s(json!({"type": "idle"})), Some(ThreadStatus::Idle));
+        assert_eq!(
+            s(json!({"type": "active", "activeFlags": ["waitingOnApproval"]})),
+            Some(ThreadStatus::Active {
+                waiting_approval: true,
+                waiting_input: false
+            })
+        );
+        assert!(
+            s(json!({"type": "active", "activeFlags": ["waitingOnUserInput"]}))
+                .unwrap()
+                .is_waiting()
+        );
+        assert!(
+            !s(json!({"type": "active", "activeFlags": []}))
+                .unwrap()
+                .is_waiting()
+        );
+        assert_eq!(s(json!({"type": "future"})), None);
+    }
+
+    fn pane(id: &str, cwd: &str) -> PaneCand {
+        PaneCand {
+            pane_id: id.into(),
+            cwd: cwd.into(),
+        }
+    }
+
+    fn tref<'a>(id: &'a str, cwd: &'a str, seen_at: u64) -> ThreadRef<'a> {
+        ThreadRef { id, cwd, seen_at }
+    }
+
+    #[test]
+    fn assigns_threads_by_directory_only_when_unambiguous() {
+        let none = HashMap::new();
+        let a = assign_threads(
+            &[tref("t1", "/p/a", 1)],
+            &[pane("%1", "/p/a/"), pane("%2", "/p/b")],
+            &none,
+            10,
+        );
+        assert_eq!(a, HashMap::from([("%1".into(), "t1".into())]));
+
+        // Two free panes in one directory: no guess
+        let a = assign_threads(
+            &[tref("t1", "/p/a", 1)],
+            &[pane("%1", "/p/a"), pane("%2", "/p/a")],
+            &none,
+            10,
+        );
+        assert!(a.is_empty());
+
+        // The second thread takes the pane that is still free
+        let cur = HashMap::from([("%1".to_string(), "t1".to_string())]);
+        let a = assign_threads(
+            &[tref("t1", "/p/a", 1), tref("t2", "/p/a", 5)],
+            &[pane("%1", "/p/a"), pane("%2", "/p/a")],
+            &cur,
+            6,
+        );
+        assert_eq!(a["%1"], "t1");
+        assert_eq!(a["%2"], "t2");
+    }
+
+    #[test]
+    fn a_new_thread_replaces_the_old_one_only_after_the_grace() {
+        let cur = HashMap::from([("%1".to_string(), "old".to_string())]);
+        let threads = [tref("old", "/p", 1), tref("new", "/p", 100)];
+        let panes = [pane("%1", "/p")];
+        // The pane of a second TUI may not be known yet
+        assert_eq!(assign_threads(&threads, &panes, &cur, 101)["%1"], "old");
+        assert_eq!(assign_threads(&threads, &panes, &cur, 104)["%1"], "new");
+        // Once the second pane shows up the new thread goes there instead
+        let panes = [pane("%1", "/p"), pane("%2", "/p")];
+        let a = assign_threads(&threads, &panes, &cur, 101);
+        assert_eq!((a["%1"].as_str(), a["%2"].as_str()), ("old", "new"));
+    }
+
+    #[test]
+    fn a_closed_thread_or_gone_pane_drops_the_binding() {
+        let cur = HashMap::from([("%1".to_string(), "t1".to_string())]);
+        assert!(assign_threads(&[], &[pane("%1", "/p")], &cur, 1).is_empty());
+        assert!(assign_threads(&[tref("t1", "/p", 0)], &[], &cur, 1).is_empty());
+    }
+
+    fn approval(method: &str, params: Value) -> Approval {
+        parse_approval(&json!(0), method, &params).unwrap()
+    }
+
+    #[test]
+    fn command_approval_becomes_a_dialog() {
+        let a = approval(
+            "item/commandExecution/requestApproval",
+            json!({
+                "kind": "command", "threadId": "t1", "turnId": "u1", "itemId": "i1",
+                "reason": "needs to write", "command": "touch a.txt", "cwd": "/home/user/p",
+                "proposedExecpolicyAmendment": ["touch", "a.txt"],
+                "availableDecisions": [
+                    "accept",
+                    {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["touch", "a.txt"]}},
+                    "cancel"
+                ],
+            }),
+        );
+        assert_eq!(a.dialog.title.as_deref(), Some("Command"));
+        assert_eq!(a.dialog.question, "Do you want to run this command?");
+        assert_eq!(
+            a.dialog.detail,
+            ["touch a.txt", "in /home/user/p", "Reason: needs to write"]
+        );
+        let labels: Vec<&str> = a.dialog.options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Yes, proceed",
+                "Yes, and don't ask again for commands that start with `touch a.txt`",
+                "No, and stop the turn"
+            ]
+        );
+        let keys: Vec<&str> = a.dialog.options.iter().map(|o| o.key.as_str()).collect();
+        assert_eq!(keys, ["1", "2", "3"]);
+        assert!(a.dialog.options[0].selected && !a.dialog.options[1].selected);
+
+        assert_eq!(a.answer("approve").unwrap(), &json!({"decision": "accept"}));
+        assert_eq!(
+            a.answer("option:2").unwrap(),
+            &json!({"decision": {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["touch", "a.txt"]}}})
+        );
+        // No decline offered: deny cancels
+        assert_eq!(a.answer("deny").unwrap(), &json!({"decision": "cancel"}));
+        assert_eq!(
+            a.answer("option:3").unwrap(),
+            &json!({"decision": "cancel"})
+        );
+        assert!(a.answer("option:4").is_err());
+        assert!(a.answer("option:0").is_err());
+        assert!(a.answer("escape").is_err());
+    }
+
+    #[test]
+    fn deny_prefers_decline() {
+        let a = approval(
+            "item/fileChange/requestApproval",
+            json!({"threadId": "t1", "turnId": "u", "itemId": "i", "reason": "extra write access", "grantRoot": "/home/user/p"}),
+        );
+        assert_eq!(a.kind, ApprovalKind::FileChange);
+        assert_eq!(a.dialog.title.as_deref(), Some("File changes"));
+        assert_eq!(a.dialog.options.len(), 4);
+        assert_eq!(a.answer("deny").unwrap(), &json!({"decision": "decline"}));
+        assert_eq!(a.answer("approve").unwrap(), &json!({"decision": "accept"}));
+        assert_eq!(
+            a.answer("option:2").unwrap(),
+            &json!({"decision": "acceptForSession"})
+        );
+    }
+
+    #[test]
+    fn permissions_request_grants_what_was_asked() {
+        let perms =
+            json!({"network": {"enabled": true}, "fileSystem": {"write": ["/home/user/p"]}});
+        let a = approval(
+            "item/permissions/requestApproval",
+            json!({"threadId": "t1", "turnId": "u", "itemId": "i", "cwd": "/home/user/p", "permissions": perms}),
+        );
+        assert_eq!(
+            a.dialog.detail,
+            ["in /home/user/p", "Network access", "Write /home/user/p"]
+        );
+        assert_eq!(
+            a.answer("approve").unwrap(),
+            &json!({"permissions": perms, "scope": "turn"})
+        );
+        assert_eq!(
+            a.answer("option:2").unwrap(),
+            &json!({"permissions": perms, "scope": "session"})
+        );
+        assert_eq!(
+            a.answer("deny").unwrap(),
+            &json!({"permissions": {}, "scope": "turn"})
+        );
+    }
+
+    #[test]
+    fn other_server_requests_are_not_approvals() {
+        assert!(
+            parse_approval(
+                &json!(1),
+                "item/tool/requestUserInput",
+                &json!({"threadId": "t"})
+            )
+            .is_none()
+        );
+        assert!(
+            parse_approval(
+                &json!(1),
+                "item/commandExecution/requestApproval",
+                &json!({})
+            )
+            .is_none()
+        );
+    }
+
+    /// A connected core with one TUI thread `main` in `/home/user/src/project`.
+    fn connected() -> ClientCore {
+        let mut c = ClientCore::new();
+        c.now = 100;
+        c.set_panes(vec![pane("%3", "/home/user/src/project")]);
+        let out = c.start();
+        assert_eq!(sent(&out)[0]["method"], "initialize");
+        assert_eq!(
+            sent(&out)[0]["params"]["capabilities"]["experimentalApi"],
+            true
+        );
+        let out = c.on_frame(&frame(
+            json!({"id": 1, "result": {"codexHome": "/home/user/.config/codex"}}),
+        ));
+        let s = sent(&out);
+        assert_eq!(s[0], &json!({"method": "initialized"}));
+        assert_eq!(s[1]["method"], "thread/loaded/list");
+        let out = c.on_frame(&frame(
+            json!({"id": 2, "result": {"data": ["main"], "nextCursor": null}}),
+        ));
+        assert_eq!(sent(&out)[0]["method"], "thread/read");
+        assert_eq!(sent(&out)[0]["params"]["threadId"], "main");
+        c
+    }
+
+    fn read_main(c: &mut ClientCore, id: u64, path: Value) -> Vec<Effect> {
+        c.on_frame(&frame(json!({"id": id, "result": {"thread": {
+            "id": "main", "cwd": "/home/user/src/project", "path": path, "ephemeral": false,
+            "parentThreadId": null, "status": {"type": "idle"}, "name": null,
+        }}})))
+    }
+
+    #[test]
+    fn loaded_thread_is_read_bound_and_subscribed() {
+        let mut c = connected();
+        let out = read_main(&mut c, 3, json!(null));
+        assert!(out.contains(&Effect::Bind {
+            pane_id: "%3".into(),
+            thread_id: "main".into(),
+            path: None
+        }));
+        assert!(out.contains(&Effect::Status {
+            pane_id: "%3".into(),
+            status: ThreadStatus::Idle,
+            initial: true
+        }));
+        let resume = sent(&out)[0].clone();
+        assert_eq!(resume["method"], "thread/resume");
+        assert_eq!(
+            resume["params"],
+            json!({"threadId": "main", "excludeTurns": true})
+        );
+
+        // No rollout before the first prompt: not subscribed, retried later
+        let out = c.on_frame(&frame(json!({"id": resume["id"], "error": {"code": -32600, "message": "no rollout found for thread id main"}})));
+        assert!(sent(&out).is_empty());
+        c.now += 5;
+        assert!(sent(&c.set_panes(vec![pane("%3", "/home/user/src/project")])).is_empty());
+
+        // The first turn starts: try again at once, and learn the path
+        let out = c.on_frame(&frame(json!({"method": "thread/status/changed", "params": {"threadId": "main", "status": {"type": "active", "activeFlags": []}}})));
+        let resume = sent(&out)[0].clone();
+        assert_eq!(resume["method"], "thread/resume");
+        let out = c.on_frame(&frame(json!({"id": resume["id"], "result": {"thread": {
+            "id": "main", "cwd": "/home/user/src/project", "path": "/home/user/.codex/sessions/rollout-main.jsonl",
+            "status": {"type": "active", "activeFlags": []}}}})));
+        assert!(out.contains(&Effect::Bind {
+            pane_id: "%3".into(),
+            thread_id: "main".into(),
+            path: Some("/home/user/.codex/sessions/rollout-main.jsonl".into())
+        }));
+        assert!(sent(&out).is_empty(), "subscribed, nothing more to ask");
+    }
+
+    #[test]
+    fn replays_recorded_frames() {
+        let fixture =
+            include_str!("../tests/fixtures/codex_appserver/codex-0.177.3-notifications.jsonl");
+        let mut c = connected();
+        // The helper (title) thread of the recording is ephemeral and never bound
+        let mut effects = read_main(
+            &mut c,
+            3,
+            json!("/home/user/.codex/sessions/rollout-main.jsonl"),
+        );
+        let resume_id = sent(&effects)[0]["id"].clone();
+        effects.extend(c.on_frame(&frame(json!({"id": resume_id, "result": {"thread": {"id": "main", "cwd": "/home/user/src/project", "path": "/r.jsonl", "status": {"type": "idle"}}}}))));
+        let mut timeline = Vec::new();
+        for line in fixture.lines() {
+            // The recording's TUI thread, under the id used here
+            let line = line.replace("01a28952-fd85-7f31-beac-6e31cb7f25d9", "main");
+            for e in c.on_frame(&line) {
+                match e {
+                    Effect::Status { status, .. } => timeline.push(format!("status {status:?}")),
+                    Effect::Dialog {
+                        dialog: Some(d), ..
+                    } => timeline.push(format!("dialog {}", d.detail[0])),
+                    Effect::Dialog { dialog: None, .. } => timeline.push("dialog closed".into()),
+                    Effect::Prompt { text, .. } => timeline.push(format!("prompt {text}")),
+                    Effect::Send(_) | Effect::Bind { .. } => {}
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+        }
+        let idle = "status Idle";
+        let active = "status Active { waiting_approval: false, waiting_input: false }";
+        let waiting = "status Active { waiting_approval: true, waiting_input: false }";
+        let expected = [
+            active,
+            idle,
+            active,
+            "prompt RUN: touch approved.txt",
+            waiting,
+            "dialog /run/current-system/sw/bin/zsh -lc 'touch approved.txt'",
+            "dialog closed",
+            active,
+            idle,
+            active,
+            "prompt RUN: touch tuifirst.txt",
+            waiting,
+            "dialog /run/current-system/sw/bin/zsh -lc 'touch tuifirst.txt'",
+            "dialog closed",
+            active,
+            idle,
+            active,
+            "prompt ping from second client",
+            idle,
+        ];
+        let got: Vec<&str> = timeline.iter().map(String::as_str).collect();
+        assert_eq!(got, expected, "timeline: {timeline:#?}");
+        // The recording's helper thread appeared and went away without a trace
+        assert!(c.threads.len() == 1);
+    }
+
+    #[test]
+    fn answering_an_approval_sends_the_decision_and_clears_the_dialog() {
+        let mut c = connected();
+        let out = read_main(&mut c, 3, json!("/r.jsonl"));
+        let resume_id = sent(&out)[0]["id"].clone();
+        c.on_frame(&frame(json!({"id": resume_id, "result": {"thread": {"id": "main", "cwd": "/home/user/src/project", "path": "/r.jsonl", "status": {"type": "idle"}}}})));
+        let request = json!({"method": "item/commandExecution/requestApproval", "id": 7, "params": {
+            "kind": "command", "threadId": "main", "turnId": "u1", "itemId": "i1", "command": "touch a", "cwd": "/home/user/src/project",
+            "availableDecisions": ["accept", "cancel"]}});
+        let out = c.on_frame(&frame(request.clone()));
+        assert!(out.iter().any(|e| matches!(
+            e,
+            Effect::Dialog {
+                dialog: Some(_),
+                ..
+            }
+        )));
+        assert!(out.contains(&Effect::Status {
+            pane_id: "%3".into(),
+            status: ThreadStatus::Active {
+                waiting_approval: true,
+                waiting_input: false
+            },
+            initial: false
+        }));
+        // The same request again changes nothing
+        assert!(c.on_frame(&frame(request)).is_empty());
+
+        // Not an answer for an approval: the keys
+        assert_eq!(c.respond("%3", "escape"), Ok(None));
+        assert!(c.respond("%3", "option:5").is_err());
+        assert_eq!(c.respond("%9", "approve"), Ok(None));
+        // A prompt waits for the approval
+        assert!(matches!(c.prompt("%3", "hi"), Plan::Refuse(_)));
+
+        let out = c.respond("%3", "deny").unwrap().unwrap();
+        assert_eq!(
+            sent(&out)[0],
+            &json!({"id": 7, "result": {"decision": "cancel"}})
+        );
+        assert!(out.contains(&Effect::Dialog {
+            pane_id: "%3".into(),
+            dialog: None
+        }));
+        // Answered: nothing left to answer
+        assert_eq!(c.respond("%3", "approve"), Ok(None));
+    }
+
+    #[test]
+    fn the_tui_answering_first_withdraws_the_dialog() {
+        let mut c = connected();
+        let out = read_main(&mut c, 3, json!("/r.jsonl"));
+        let resume_id = sent(&out)[0]["id"].clone();
+        c.on_frame(&frame(json!({"id": resume_id, "result": {"thread": {"id": "main", "cwd": "/home/user/src/project", "path": "/r.jsonl", "status": {"type": "idle"}}}})));
+        c.on_frame(&frame(json!({"method": "item/fileChange/requestApproval", "id": 4, "params": {"threadId": "main", "turnId": "u", "itemId": "i"}})));
+        let out = c.on_frame(&frame(json!({"method": "serverRequest/resolved", "params": {"threadId": "main", "requestId": 4}})));
+        assert!(out.contains(&Effect::Dialog {
+            pane_id: "%3".into(),
+            dialog: None
+        }));
+        assert_eq!(c.respond("%3", "approve"), Ok(None));
+    }
+
+    #[test]
+    fn prompts_start_or_steer_turns() {
+        let mut c = connected();
+        assert_eq!(c.prompt("%3", "x"), Plan::Fallback, "thread not known yet");
+        let out = read_main(&mut c, 3, json!("/r.jsonl"));
+        let resume_id = sent(&out)[0]["id"].clone();
+        c.on_frame(&frame(json!({"id": resume_id, "result": {"thread": {"id": "main", "cwd": "/home/user/src/project", "path": "/r.jsonl", "status": {"type": "idle"}}}})));
+
+        let Plan::Rpc(id, f) = c.prompt("%3", "ping") else {
+            panic!("start")
+        };
+        assert_eq!(f["method"], "turn/start");
+        assert_eq!(f["params"]["threadId"], "main");
+        assert_eq!(
+            f["params"]["input"],
+            json!([{"type": "text", "text": "ping", "text_elements": []}])
+        );
+        assert_eq!(c.interrupt("%3"), Plan::Fallback, "no turn running");
+        // The reply is for the caller
+        let out = c.on_frame(&frame(json!({"id": id, "result": {"turn": {"id": "u9"}}})));
+        assert_eq!(
+            out,
+            vec![Effect::Reply {
+                id,
+                result: Ok(json!({"turn": {"id": "u9"}}))
+            }]
+        );
+
+        c.on_frame(&frame(json!({"method": "thread/status/changed", "params": {"threadId": "main", "status": {"type": "active", "activeFlags": []}}})));
+        // Running, turn unknown (the TUI started it before we subscribed)
+        assert_eq!(c.prompt("%3", "more"), Plan::Fallback);
+        c.on_frame(&frame(
+            json!({"method": "turn/started", "params": {"threadId": "main", "turn": {"id": "u9"}}}),
+        ));
+        let Plan::Rpc(_, f) = c.prompt("%3", "more") else {
+            panic!("steer")
+        };
+        assert_eq!(f["method"], "turn/steer");
+        assert_eq!(f["params"]["expectedTurnId"], "u9");
+        let Plan::Rpc(_, f) = c.interrupt("%3") else {
+            panic!("interrupt")
+        };
+        assert_eq!(f["method"], "turn/interrupt");
+        assert_eq!(f["params"], json!({"threadId": "main", "turnId": "u9"}));
+        c.on_frame(&frame(json!({"method": "turn/completed", "params": {"threadId": "main", "turn": {"id": "u9"}}})));
+        assert_eq!(c.interrupt("%3"), Plan::Fallback);
+        assert_eq!(c.prompt("%9", "x"), Plan::Fallback, "pane without a thread");
+    }
+
+    #[test]
+    fn a_closed_thread_unbinds_its_pane() {
+        let mut c = connected();
+        read_main(&mut c, 3, json!("/r.jsonl"));
+        assert_eq!(c.bound_thread("%3"), Some("main"));
+        let out = c.on_frame(&frame(
+            json!({"method": "thread/closed", "params": {"threadId": "main"}}),
+        ));
+        assert!(out.contains(&Effect::Unbind {
+            pane_id: "%3".into()
+        }));
+        assert_eq!(c.bound_thread("%3"), None);
+    }
+
+    #[test]
+    fn statuses_map_to_hook_events() {
+        let name = |s: &ThreadStatus, cur: Option<&str>| {
+            hook_for_status(s, cur, true, "t")
+                .map(|v| v["hook_event_name"].as_str().unwrap().to_string())
+        };
+        let active = ThreadStatus::Active {
+            waiting_approval: false,
+            waiting_input: false,
+        };
+        let waiting = ThreadStatus::Active {
+            waiting_approval: true,
+            waiting_input: false,
+        };
+        assert_eq!(name(&active, Some("idle")).as_deref(), Some("PreToolUse"));
+        assert_eq!(
+            name(&active, Some("waiting")).as_deref(),
+            Some("PreToolUse")
+        );
+        assert_eq!(name(&active, Some("working")), None);
+        assert_eq!(
+            name(&waiting, Some("working")).as_deref(),
+            Some("PermissionRequest")
+        );
+        assert_eq!(name(&waiting, Some("waiting")), None);
+        assert_eq!(
+            name(&ThreadStatus::Idle, Some("working")).as_deref(),
+            Some("Stop")
+        );
+        assert_eq!(
+            name(&ThreadStatus::Idle, None).as_deref(),
+            Some("SessionStart")
+        );
+        assert_eq!(name(&ThreadStatus::Idle, Some("done")), None);
+        assert_eq!(name(&ThreadStatus::Idle, Some("idle")), None);
+        assert_eq!(
+            name(&ThreadStatus::SystemError, Some("working")).as_deref(),
+            Some("StopFailure")
+        );
+        assert_eq!(name(&ThreadStatus::SystemError, Some("error")), None);
+        assert_eq!(name(&ThreadStatus::NotLoaded, Some("working")), None);
+        // A change is never compared with the state the registry may not have caught up with
+        let change = |s: &ThreadStatus| {
+            hook_for_status(s, Some("idle"), false, "t")
+                .map(|v| v["hook_event_name"].as_str().unwrap().to_string())
+        };
+        assert_eq!(change(&ThreadStatus::Idle).as_deref(), Some("Stop"));
+        assert_eq!(change(&active).as_deref(), Some("PreToolUse"));
+        assert_eq!(change(&waiting).as_deref(), Some("PermissionRequest"));
+        let v = hook_for_prompt("hi", "t");
+        assert_eq!(
+            (v["hook_event_name"].as_str(), v["prompt"].as_str()),
+            (Some("UserPromptSubmit"), Some("hi"))
+        );
+    }
+}
