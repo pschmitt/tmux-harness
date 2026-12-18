@@ -657,17 +657,20 @@ async fn poll_pane(
                 })
                 .await
                 .unwrap_or_else(|_| tmux::PaneSnapshot::empty());
+                // A pending hook request is the same dialog, structured
+                let hook_dialog = hub.permissions.dialog(&pane_id);
                 tx.send_if_modified(|view| {
                     let next = PaneView {
                         polled: true,
                         state: view.state.clone(),
                         prompt: view.prompt.clone(),
                         modal: snap.modal,
-                        // A structured backend's dialog replaces the screen's.
+                        // A structured backend's dialog replaces the screen's;
+                        // a pending hook request is the same dialog, structured.
                         dialog: if hub.is_backend(&pane_id) {
                             hub.find(&pane_id).and_then(|s| s.dialog)
                         } else {
-                            snap.dialog
+                            hook_dialog.or(snap.dialog)
                         },
                         pane_error: snap.pane_error,
                         draft: snap.draft,

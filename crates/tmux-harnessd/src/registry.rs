@@ -37,6 +37,7 @@ use tokio::time::MissedTickBehavior;
 
 use tmux_harness_core::state::{Action, State, action_for};
 
+use crate::fallback;
 use crate::hub::{Hub, HubEvent, RescanRequest};
 use crate::model::SessionInfo;
 use crate::tmux::{self, PaneRow};
@@ -130,6 +131,9 @@ struct Syncer {
     /// Panes whose `waiting` state comes from a dialog on the screen, not
     /// from a hook.
     from_dialog: HashSet<String>,
+    /// Panes whose `working` or `idle` state comes from their transcript
+    /// growing (see `fallback`), not from a hook.
+    fallback: HashSet<String>,
 }
 
 impl Syncer {
@@ -158,7 +162,40 @@ impl Syncer {
         let fresh = build(&rows, &self.seen, &hub.sessions(), mode, inspect);
         self.remember(&rows);
         hub.replace_sessions(fresh);
+        self.apply_fallback(hub);
         self.scan_dialogs(hub);
+    }
+
+    /// Gives sessions no hook reports a state from their transcript: `working`
+    /// while it grows, `idle` after it was quiet for a while. A state that
+    /// anything else set is left alone; hooks always win.
+    fn apply_fallback(&mut self, hub: &Hub) {
+        let now = std::time::SystemTime::now();
+        for s in hub.sessions() {
+            let state = s.state.as_deref();
+            let tracked = self.fallback.contains(&s.pane_id);
+            let mine = tracked && matches!(state, Some("working" | "idle"));
+            if !(mine || matches!(state, None | Some("unknown"))) || s.transcript_path.is_empty() {
+                self.fallback.remove(&s.pane_id);
+                continue;
+            }
+            let Some(age) = fallback::transcript_age(&s.transcript_path, now) else {
+                continue;
+            };
+            let was_working = mine && state == Some("working");
+            let Some(next) = fallback::state_for(age, was_working) else {
+                continue;
+            };
+            self.fallback.insert(s.pane_id.clone());
+            if state != Some(next.as_str()) {
+                hub.set_pane_state(
+                    &s.pane_id,
+                    Some(next.as_str().into()),
+                    Some(unix_now()),
+                    s.prompt.clone(),
+                );
+            }
+        }
     }
 
     /// Looks at the screen of every session that could be waiting for an
@@ -167,26 +204,43 @@ impl Syncer {
     /// a hook said so already; when it closes, a state that only the dialog
     /// caused is cleared again.
     fn scan_dialogs(&mut self, hub: &Hub) {
-        for session in hub.sessions() {
+        let sessions = hub.sessions();
+        // A hook request of a pane that is gone can never be answered
+        let live = sessions.iter().map(|s| s.pane_id.clone()).collect();
+        hub.permissions.cancel_missing(&live);
+        for session in sessions {
             // A structured backend owns the state and the dialog.
             if hub.is_backend(&session.pane_id) {
                 continue;
             }
             let state = session.state.as_deref();
-            let watch = matches!(state, None | Some("unknown" | "waiting"));
-            let dialog = if watch {
+            let watch = matches!(state, None | Some("unknown" | "waiting"))
+                || self.fallback.contains(&session.pane_id);
+            let screen = if watch {
                 tmux::detect_pane_dialog(&session.pane_id)
             } else {
                 None
             };
-            // A backend's own dialog (Codex app-server) is the better source
-            let dialog = hub.overlay.dialog(&session.pane_id).or(dialog);
+            // A request that was on the screen and is not any more was
+            // answered in the TUI
+            if watch {
+                hub.permissions
+                    .note_screen(&session.pane_id, screen.is_some());
+            }
+            // The hook's dialog is the structured one: it wins over the
+            // screen's, and so does a backend's own (Codex app-server)
+            let dialog = hub
+                .permissions
+                .dialog(&session.pane_id)
+                .or_else(|| hub.overlay.dialog(&session.pane_id))
+                .or(screen);
             let mut next = session.clone();
             if dialog.is_some() {
                 if !matches!(state, Some("waiting" | "error")) {
                     next.state = Some(State::Waiting.as_str().into());
                     next.since = Some(unix_now());
                     self.from_dialog.insert(session.pane_id.clone());
+                    self.fallback.remove(&session.pane_id);
                 }
             } else if self.from_dialog.remove(&session.pane_id) && state == Some("waiting") {
                 next.state = None;
@@ -243,6 +297,7 @@ impl Syncer {
         );
         hub.set_pane_state(pane_id, next.state, next.since, next.prompt);
         self.from_dialog.remove(pane_id);
+        self.fallback.remove(pane_id);
     }
 
     fn reinspect(&mut self, hub: &Hub, pane_id: &str, known: bool) {
@@ -552,6 +607,60 @@ mod tests {
         assert_eq!(next(Action::Clear, &working, false), Some(none.clone()));
         assert_eq!(next(Action::Clear, &none, false), None);
         assert_eq!(next(Action::Ignore, &working, false), None);
+    }
+
+    #[test]
+    fn fallback_follows_the_transcript_and_yields_to_hooks() {
+        use std::time::{Duration, SystemTime};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        std::fs::write(&path, "x").unwrap();
+        let touch = |age: u64| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(age))
+                .unwrap();
+        };
+        let state = |hub: &Hub| hub.find("%1").unwrap().state;
+
+        let hub = Hub::new();
+        let mut s = session(&row("%1", 1, "claude"), "uuid");
+        s.transcript_path = path.to_string_lossy().into_owned();
+        hub.upsert_session(s);
+        let mut syncer = Syncer::default();
+
+        // Quiet and never seen working: no opinion
+        touch(60);
+        syncer.apply_fallback(&hub);
+        assert_eq!(state(&hub), None);
+
+        // Growing: working; a short pause stays working; long quiet: idle
+        touch(0);
+        syncer.apply_fallback(&hub);
+        assert_eq!(state(&hub).as_deref(), Some("working"));
+        touch(fallback::WORKING_WITHIN.as_secs() + 1);
+        syncer.apply_fallback(&hub);
+        assert_eq!(state(&hub).as_deref(), Some("working"));
+        touch(60);
+        syncer.apply_fallback(&hub);
+        assert_eq!(state(&hub).as_deref(), Some("idle"));
+        syncer.apply_fallback(&hub);
+        assert_eq!(state(&hub).as_deref(), Some("idle"));
+        touch(0);
+        syncer.apply_fallback(&hub);
+        assert_eq!(state(&hub).as_deref(), Some("working"));
+
+        // A hook's state is never overridden, growing transcript or not
+        hub.set_pane_state("%1", Some("waiting".into()), Some(1), None);
+        syncer.apply_fallback(&hub);
+        assert_eq!(state(&hub).as_deref(), Some("waiting"));
+        assert!(!syncer.fallback.contains("%1"));
+        hub.set_pane_state("%1", Some("done".into()), Some(2), None);
+        syncer.apply_fallback(&hub);
+        assert_eq!(state(&hub).as_deref(), Some("done"));
     }
 
     #[test]

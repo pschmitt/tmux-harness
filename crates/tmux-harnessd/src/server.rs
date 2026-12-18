@@ -1162,17 +1162,36 @@ async fn handle_ws(
                                         .get("text")
                                         .and_then(|v| v.as_str())
                                         .map(str::to_string);
-                                    if !action.is_empty()
-                                        && crate::codex::respond(&pane_id, &action).await.is_none()
-                                    {
-                                        if crate::opencode::respond(&pane_id, &action).await.is_some() {
-                                            continue;
+                                    if !action.is_empty() {
+                                        // A pending hook request answers through its hook
+                                        match crate::permissions::respond(
+                                            &state.hub,
+                                            &pane_id,
+                                            &action,
+                                            text.as_deref(),
+                                        ) {
+                                            crate::permissions::Respond::Done => {}
+                                            crate::permissions::Respond::Refused(message) => {
+                                                let err_frame = serde_json::json!({
+                                                    "type": "error",
+                                                    "code": "respond_refused",
+                                                    "message": message,
+                                                });
+                                                let _ = send_frame(&mut socket, err_frame).await;
+                                            }
+                                            crate::permissions::Respond::NoRequest => {
+                                                if crate::codex::respond(&pane_id, &action).await.is_some()
+                                                    || crate::opencode::respond(&pane_id, &action).await.is_some()
+                                                {
+                                                    continue;
+                                                }
+                                                let p = pane_id.clone();
+                                                let _ = tokio::task::spawn_blocking(move || {
+                                                    tmux::send_response(&p, &action, text.as_deref())
+                                                })
+                                                .await;
+                                            }
                                         }
-                                        let p = pane_id.clone();
-                                        let _ = tokio::task::spawn_blocking(move || {
-                                            tmux::send_response(&p, &action, text.as_deref())
-                                        })
-                                        .await;
                                     }
                                 }
                                 _ => {}
@@ -1356,6 +1375,14 @@ async fn respond_session(
         .await
         .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
     let pane_id = session.pane_id;
+    // A pending hook request answers through its hook
+    if let Some(hub) = HUB.get() {
+        match crate::permissions::respond(hub, &pane_id, &req.action, req.text.as_deref()) {
+            crate::permissions::Respond::Done => return Ok(StatusCode::NO_CONTENT),
+            crate::permissions::Respond::Refused(e) => return Err((StatusCode::BAD_REQUEST, e)),
+            crate::permissions::Respond::NoRequest => {}
+        }
+    }
     // A Codex thread attached through the app-server answers there
     if let Some(done) = crate::codex::respond(&pane_id, &req.action).await {
         return done

@@ -1,19 +1,30 @@
 //! The hook endpoint: `tmux-harness hook` posts the agent's hook event here.
+//!
+//! `{"pane_id", "event"}` is reported and answered with 204. With `"wait":
+//! true` a `PermissionRequest` event is held until a client answers it, and
+//! the response is 200 with the hook output to print; 204 means no decision
+//! (cancelled, or not a request the phone can answer). The hook closing the
+//! connection abandons the request.
 
+use axum::Json;
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::hub::HubEvent;
+use crate::permissions;
 use crate::server::AppState;
 
 #[derive(Deserialize)]
 struct HookRequest {
     pane_id: String,
     event: Value,
+    #[serde(default)]
+    wait: bool,
 }
 
 pub fn routes() -> Router<AppState> {
@@ -24,12 +35,188 @@ pub fn routes() -> Router<AppState> {
     )
 }
 
-async fn post_hook(State(state): State<AppState>, body: axum::body::Bytes) -> StatusCode {
-    match serde_json::from_slice::<HookRequest>(&body) {
-        Ok(HookRequest { pane_id, event }) if pane_id.starts_with('%') => {
-            state.hub.publish(HubEvent::Hook { pane_id, event });
-            StatusCode::NO_CONTENT
+async fn post_hook(State(state): State<AppState>, body: axum::body::Bytes) -> Response {
+    let Ok(HookRequest {
+        pane_id,
+        event,
+        wait,
+    }) = serde_json::from_slice::<HookRequest>(&body)
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if !pane_id.starts_with('%') {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if wait && permissions::is_permission_request(&event) {
+        return match permissions::wait(&state.hub, &pane_id, &event).await {
+            Some(output) => Json(output).into_response(),
+            None => StatusCode::NO_CONTENT.into_response(),
+        };
+    }
+    // The session moved on: whatever it asked for is stale
+    if permissions::ends_request(&event) {
+        permissions::cancel(&state.hub, &pane_id);
+    }
+    state.hub.publish(HubEvent::Hook { pane_id, event });
+    StatusCode::NO_CONTENT.into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{UnixListener, UnixStream};
+
+    use super::*;
+    use crate::followers::{Followers, PaneWatchers};
+    use crate::hub::Hub;
+    use crate::images::ImageStore;
+    use crate::permissions::Respond;
+    use crate::server::UsageCache;
+
+    fn serve(dir: &Path) -> (Arc<Hub>, std::path::PathBuf) {
+        let images = ImageStore::new(dir.join("images"));
+        let hub = Arc::new(Hub::new());
+        let state = AppState {
+            host: "test".into(),
+            images: images.clone(),
+            usage_cache: Arc::new(std::sync::Mutex::new(UsageCache::default())),
+            followers: Followers::new(images.clone()),
+            panes: PaneWatchers::new(images, hub.clone()),
+            hub: hub.clone(),
+        };
+        let sock = dir.join("h.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let app = routes().with_state(state);
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        (hub, sock)
+    }
+
+    fn request(body: &Value) -> Vec<u8> {
+        let body = body.to_string();
+        format!(
+            "POST /v1/hook HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    async fn send(sock: &Path, body: &Value) -> UnixStream {
+        let mut s = UnixStream::connect(sock).await.unwrap();
+        s.write_all(&request(body)).await.unwrap();
+        s
+    }
+
+    /// The status and body of the response, read to the end.
+    async fn finish(mut s: UnixStream) -> (u16, String) {
+        let mut buf = String::new();
+        tokio::time::timeout(Duration::from_secs(5), s.read_to_string(&mut buf))
+            .await
+            .expect("response")
+            .unwrap();
+        let (head, body) = buf.split_once("\r\n\r\n").unwrap();
+        let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (status, body.to_string())
+    }
+
+    fn permission(wait: bool) -> Value {
+        json!({"pane_id": "%1", "wait": wait, "event": {
+            "hook_event_name": "PermissionRequest", "session_id": "s",
+            "tool_name": "Bash", "tool_input": {"command": "touch x"}}})
+    }
+
+    fn event(name: &str) -> Value {
+        json!({"pane_id": "%1", "event": {"hook_event_name": name}})
+    }
+
+    async fn pending(hub: &Hub) -> bool {
+        for _ in 0..50 {
+            if hub.permissions.dialog("%1").is_some() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        _ => StatusCode::BAD_REQUEST,
+        false
+    }
+
+    #[tokio::test]
+    async fn answer_reaches_the_waiting_hook() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, sock) = serve(dir.path());
+        let hook = send(&sock, &permission(true)).await;
+        assert!(pending(&hub).await);
+        assert_eq!(hub.permissions.dialog("%1").unwrap().detail, ["touch x"]);
+
+        assert_eq!(
+            permissions::respond(&hub, "%1", "approve", None),
+            Respond::Done
+        );
+        // First answer wins
+        assert_eq!(
+            permissions::respond(&hub, "%1", "deny", None),
+            Respond::NoRequest
+        );
+        let (status, body) = finish(hook).await;
+        assert_eq!(status, 200);
+        let out: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            out["hookSpecificOutput"],
+            json!({"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}})
+        );
+        assert!(hub.permissions.dialog("%1").is_none());
+    }
+
+    #[tokio::test]
+    async fn post_tool_use_cancels_the_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, sock) = serve(dir.path());
+        let hook = send(&sock, &permission(true)).await;
+        assert!(pending(&hub).await);
+
+        // The human answered in the TUI: the tool ran
+        let (status, _) = finish(send(&sock, &event("PostToolUse")).await).await;
+        assert_eq!(status, 204);
+        let (status, body) = finish(hook).await;
+        assert_eq!((status, body.as_str()), (204, ""));
+        assert!(hub.permissions.dialog("%1").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_hook_that_goes_away_abandons_the_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, sock) = serve(dir.path());
+        let hook = send(&sock, &permission(true)).await;
+        assert!(pending(&hub).await);
+        drop(hook);
+        for _ in 0..100 {
+            if hub.permissions.dialog("%1").is_none() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the request outlived its hook");
+    }
+
+    #[tokio::test]
+    async fn without_wait_the_request_is_only_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, sock) = serve(dir.path());
+        let mut events = hub.subscribe();
+        let (status, _) = finish(send(&sock, &permission(false)).await).await;
+        assert_eq!(status, 204);
+        assert!(hub.permissions.dialog("%1").is_none());
+        assert!(matches!(events.try_recv(), Ok(HubEvent::Hook { .. })));
+    }
+
+    #[tokio::test]
+    async fn bad_requests_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_hub, sock) = serve(dir.path());
+        let (status, _) = finish(send(&sock, &json!({"pane_id": "x", "event": {}})).await).await;
+        assert_eq!(status, 400);
     }
 }

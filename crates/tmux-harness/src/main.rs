@@ -17,10 +17,18 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Report an agent hook event (JSON on stdin) to the daemon. Always exits
-    /// 0 and prints nothing.
-    // TODO(phase 3): `--wait` for the blocking `PermissionRequest` hook: keep
-    // the connection open and print the daemon's decision on stdout.
-    Hook,
+    /// 0. Prints nothing, except with `--wait` for a `PermissionRequest`: then
+    /// it blocks for the daemon's decision and prints Claude's hook output.
+    Hook {
+        /// Hold a `PermissionRequest` until a client answers it. Without an
+        /// answer (no daemon, cancelled, timeout) the agent's dialog decides.
+        #[arg(long)]
+        wait: bool,
+        /// With --wait: the longest to wait, in seconds. Keep it under the
+        /// hook's configured `timeout`.
+        #[arg(long, default_value_t = 540)]
+        timeout: u64,
+    },
     /// Full-screen picker of the agent sessions: preview, filter, send a line
     /// of text, switch the tmux client to a session. Runs in a plain terminal,
     /// for example inside `tmux display-popup`.
@@ -29,7 +37,7 @@ enum Command {
 
 fn main() {
     match Cli::parse().command {
-        Command::Hook => hook::run(),
+        Command::Hook { wait, timeout } => hook::run(hook::Options { wait, timeout }),
         Command::Pick(args) => std::process::exit(pick::run(args)),
     }
 }

@@ -298,7 +298,18 @@ hook's stdout) and does not touch tmux:
    of the tmux socket path in `$TMUX` (the first comma-separated field), for
    example `default`.
 
-The blocking `PermissionRequest` handling (`--wait`) is phase 3.
+`tmux-harness hook --wait [--timeout SECS]` handles `PermissionRequest` events
+differently (any other event is reported as above). It posts the same request
+with `"wait": true` and keeps the connection open until the daemon answers
+`200` with Claude's hook output (`{"hookSpecificOutput": {"hookEventName":
+"PermissionRequest", "decision": {"behavior": "allow"|"deny", ...}}}`), which
+it prints on stdout. Everything else leaves the agent's own dialog to decide:
+the command exits 0 and prints nothing when the daemon is not running, when it
+answers `204` (the request was cancelled, or is one the phone cannot answer),
+when its own deadline passes (`--timeout`, default 540 s, under the hook's
+configured `timeout`) and on SIGTERM or SIGINT. Hanging up is also how the
+daemon learns that the hook is gone. See [Claude hooks](claude-hooks.md) for
+the settings entry.
 
 ### Transcripts
 
@@ -461,7 +472,7 @@ offer.
 
 | Agent | State | Conversation | Prompts | Approvals and questions | Interrupt |
 | --- | --- | --- | --- | --- | --- |
-| Claude Code | hooks | transcript JSONL (path from the hook) | paste into the pane | blocking `PermissionRequest` hook; AskUserQuestion through `updatedInput.answers` | Escape |
+| Claude Code | hooks, transcript growth when there are none | transcript JSONL (path from the hook) | paste into the pane | blocking `PermissionRequest` hook (`tmux-harness hook --wait`, implemented); AskUserQuestion through `updatedInput.answers`; screen rules plus keys for sessions without the hook | Escape |
 | Codex | app-server status (implemented), hooks | rollout JSONL (path from the thread); app-server items later | `turn/start`, `turn/steer`; keys as fallback | `item/*/requestApproval` server requests (implemented); keys as fallback | `turn/interrupt` (`interrupt` action; Escape as fallback) |
 | OpenCode | server events (implemented) | database (server messages later) | `POST /api/session/{id}/prompt` (implemented; paste as fallback) | `POST .../permission/{id}/reply` (implemented) | `POST .../interrupt` (implemented, as `escape` while a turn runs) |
 | agy | hooks | brain transcript JSONL | paste into the pane | screen rules plus keys | Escape |
@@ -482,7 +493,15 @@ Sources by precedence, highest first:
 2. hooks, while fresh; a hook-reported `working` with no event for two
    minutes is re-checked against the lower sources;
 3. screen rules on a pane capture;
-4. OSC 7501 status written by the agent into the terminal, as a last resort.
+4. the transcript fallback, for a session with no state at all (no hook event
+   since the daemon started following it): `working` while its transcript
+   file was modified within the last 4 s, `idle` once it has been quiet for
+   8 s after that (the thresholds are `WORKING_WITHIN` and `QUIET_FOR` in
+   `fallback.rs`; the gap keeps a model pause from flickering the state).
+   Only a state it set itself is ever replaced by it: a hook event, a dialog
+   on the screen or a restored state always wins, and a session that was
+   never seen working stays without a state;
+5. OSC 7501 status written by the agent into the terminal, as a last resort.
 
 A backend does not keep a second state next to the hooks: its status events
 are applied through the same state machine as hook events (the Codex
@@ -589,6 +608,33 @@ stream.
 
   The hook's timeout is long (300-600 s), and it exits at once with no output
   when the daemon is not running.
+
+  The daemon keeps each request per pane (from the hook payload and
+  `$TMUX_PANE`) as the session's `dialog`, built from the tool and its input,
+  not from the screen (`tmux-harness-core`'s `permission` module): title from
+  the tool, `detail` the command (Bash), the URL (WebFetch) or the file and a
+  summary of the change (Edit, Write), question "Do you want to proceed?",
+  options `1` Allow and `2` Deny. An `AskUserQuestion` shows the question's
+  options as its options (one dialog per question, in turn; multi-select
+  stays with the TUI). When a request and a dialog read from the pane exist,
+  the request's dialog is the one clients get; they describe the same prompt.
+
+  A response for a session with a pending request answers through the hook:
+  `approve` and `option:1` allow, `deny` and `option:2` deny (the model sees
+  "The user denied this request."), `option:N` or `keys` with text answers a
+  question (`updatedInput.answers`, the question's text mapped to the label).
+  No keys are sent, and the first answer wins: a second one finds no request
+  and falls through to the keys, as does an answer whose hook is gone.
+  `escape` cancels the request and is then sent to the pane.
+
+  A pending request is cancelled, waking its hook with "no decision" (so it
+  exits silently and the TUI dialog stays authoritative), on the next
+  `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `StopFailure`,
+  `UserPromptSubmit`, `SessionStart` or `SessionEnd` of that pane; when the
+  dialog it was seen on has left the screen (answered in the TUI); and when
+  the pane or session is gone. A request never seen on the screen (a prompt
+  the screen rules do not know, such as `AskUserQuestion`) is cancelled by the
+  events only. The daemon holds a request for 15 minutes at most.
 - **Codex approvals**: the daemon answers `item/commandExecution/requestApproval`,
   `item/fileChange/requestApproval` and `item/permissions/requestApproval` as a
   second app-server client (implemented); the first answer wins, a late one is
@@ -635,7 +681,8 @@ question is about, one entry per line). `key` is the digit that selects the
 option. The registry looks at the screen of sessions with no state, an unknown
 state or `waiting` on its 2 s poll, and a session that shows a dialog is
 `waiting` unless a hook said otherwise, so sessions that started before the
-hooks were installed work too; the state returns to none when the dialog
+hooks were installed work too (a pending `PermissionRequest` hook request
+replaces the dialog read from the screen, see Claude approvals above); the state returns to none when the dialog
 closes. The pane poller of a connected client reports it within 750 ms. Quick
 options of a session summary are the first option (`Approve`) and the "No"
 option (`Deny`), as `respond` with `option:N`.

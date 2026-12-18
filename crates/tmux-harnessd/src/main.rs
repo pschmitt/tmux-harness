@@ -1,10 +1,12 @@
 mod codex;
 mod events_api;
+mod fallback;
 mod followers;
 mod hooks;
 mod hub;
 mod opencode;
 mod overlay;
+mod permissions;
 mod registry;
 mod server;
 #[cfg(test)]

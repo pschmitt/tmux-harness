@@ -7,6 +7,7 @@ pub mod dialog;
 pub mod images;
 pub mod model;
 pub mod opencode;
+pub mod permission;
 pub mod state;
 pub mod tmux;
 pub mod transcript;

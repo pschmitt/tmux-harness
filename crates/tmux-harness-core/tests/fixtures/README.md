@@ -77,3 +77,9 @@ Never commit a real transcript or capture. The repository is public.
 
 A new agent version gets new fixture files next to the old ones; do not edit old fixtures to
 match a new format.
+
+## Hook payloads
+
+`hooks/claude/*.json` are `PermissionRequest` hook payloads recorded from Claude Code 2.1.346
+(paths scrubbed to `/home/user`; the Edit, MCP and multi-select cases are derived from them).
+`tests/permission.rs` builds the dialog and the hook output from each.
