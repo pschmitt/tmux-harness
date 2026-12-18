@@ -47,7 +47,7 @@ pub fn detect_dialog(text: &str) -> Option<Dialog> {
     let trailing: Vec<&str> = lines[block_end..]
         .iter()
         .map(|l| l.trim())
-        .filter(|l| !l.is_empty())
+        .filter(|l| !l.is_empty() && !is_scroll_marker(l))
         .collect();
     if trailing.len() > 1 {
         return None;
@@ -201,6 +201,17 @@ fn normalize(line: &str) -> String {
     s.trim_end().to_string()
 }
 
+/// Claude's "↑ 17 more lines" / "↓ 3 more lines" under a dialog whose text
+/// does not fit the pane.
+fn is_scroll_marker(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix(['↑', '↓']) else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    digits > 0 && matches!(rest[digits..].trim(), "more line" | "more lines")
+}
+
 fn is_rule(line: &str, ch: char) -> bool {
     let t = line.trim().trim_matches(['╭', '╮', '╰', '╯']);
     t.chars().count() >= 10 && t.chars().all(|c| c == ch)
@@ -258,6 +269,36 @@ fn parse_option(line: &str) -> Option<OptionLine> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scroll_marker_below_the_options_is_skipped() {
+        // Claude Code 2.1: a long warning above the question pushes the
+        // dialog out of the pane, and a scroll marker follows the options.
+        let text = "  '; git log --oneline -2; git status --short\n\
+                    ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n\
+                    \x20Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous removal. Read the command,\n\
+                    \x20and don't go ahead if you can't tell what it does.\n\
+                    \n\
+                    Do you want to proceed?\n\
+                    ❯ 1. Yes\n\
+                    \x20 2. No\n\
+                    ↑ 17 more lines\n\
+                    tab to amend · ctrl+x ctrl+k twice to stop background agents · esc to cancel";
+        let d = detect_dialog(text).expect("dialog");
+        assert_eq!(d.question, "Do you want to proceed?");
+        assert_eq!(d.options.len(), 2);
+        assert_eq!(d.options[0].label, "Yes");
+        assert!(d.options[0].selected);
+        assert_eq!(d.options[1].label, "No");
+    }
+
+    #[test]
+    fn scroll_marker_is_recognized() {
+        assert!(is_scroll_marker("↑ 17 more lines"));
+        assert!(is_scroll_marker("↓ 1 more line"));
+        assert!(!is_scroll_marker("↑ more lines"));
+        assert!(!is_scroll_marker("17 more lines"));
+    }
 
     #[test]
     fn numbered_list_followed_by_the_composer_is_not_a_dialog() {
