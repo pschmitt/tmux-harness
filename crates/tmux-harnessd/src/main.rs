@@ -14,7 +14,7 @@ mod summaries;
 mod ws_tests;
 
 // The core modules, reachable as `crate::images` and so on from `server`.
-use tmux_harness_core::{images, model, tmux, transcript};
+use tmux_harness_core::{activity, images, model, tmux, transcript};
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

@@ -681,6 +681,9 @@ pub struct ClientCore {
     panes: Vec<PaneCand>,
     bindings: HashMap<String, String>,
     shown: HashMap<String, Shown>,
+    /// The model picked for a thread from the app: `turn/start` carries it
+    /// (the protocol applies it to that turn and the ones after it).
+    models: HashMap<String, String>,
     /// Unix seconds; the caller sets it before every call.
     pub now: u64,
 }
@@ -1078,11 +1081,11 @@ impl ClientCore {
         let input = json!([{"type": "text", "text": text, "text_elements": []}]);
         match (&status, turn) {
             (ThreadStatus::Idle | ThreadStatus::SystemError, _) => {
-                let (id, frame) = self.rpc(
-                    "turn/start",
-                    json!({"threadId": thread_id, "input": input}),
-                    None,
-                );
+                let mut params = json!({"threadId": thread_id, "input": input});
+                if let Some(model) = self.models.get(&thread_id) {
+                    params["model"] = json!(model);
+                }
+                let (id, frame) = self.rpc("turn/start", params, None);
                 Plan::Rpc(id, frame)
             }
             (ThreadStatus::Active { .. }, Some(turn)) => {
@@ -1096,6 +1099,16 @@ impl ClientCore {
             // A running turn we do not know the id of, or an unloaded thread
             _ => Plan::Fallback,
         }
+    }
+
+    /// Picks the model of the pane's thread for the turns started from here
+    /// on. `false` when the pane is not bound to a thread.
+    pub fn set_model(&mut self, pane: &str, model: &str) -> bool {
+        let Some(thread_id) = self.bindings.get(pane).cloned() else {
+            return false;
+        };
+        self.models.insert(thread_id, model.to_string());
+        true
     }
 
     /// Plans `turn/interrupt` for the running turn of the pane's thread.
@@ -1638,6 +1651,24 @@ mod tests {
             dialog: None
         }));
         assert_eq!(c.respond("%3", "approve"), Ok(None));
+    }
+
+    #[test]
+    fn a_picked_model_rides_on_the_next_turns() {
+        let mut c = connected();
+        assert!(!c.set_model("%3", "gpt-x"), "no thread yet");
+        let out = read_main(&mut c, 3, json!("/r.jsonl"));
+        let resume_id = sent(&out)[0]["id"].clone();
+        c.on_frame(&frame(json!({"id": resume_id, "result": {"thread": {"id": "main", "cwd": "/home/user/src/project", "path": "/r.jsonl", "status": {"type": "idle"}}}})));
+        let Plan::Rpc(_, f) = c.prompt("%3", "one") else {
+            panic!("start")
+        };
+        assert!(f["params"].get("model").is_none(), "no override yet");
+        assert!(c.set_model("%3", "gpt-x"));
+        let Plan::Rpc(_, f) = c.prompt("%3", "two") else {
+            panic!("start")
+        };
+        assert_eq!(f["params"]["model"], "gpt-x");
     }
 
     #[test]

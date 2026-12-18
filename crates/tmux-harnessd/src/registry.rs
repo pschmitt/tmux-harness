@@ -516,6 +516,8 @@ mod tests {
             last_snippet: None,
             options: Vec::new(),
             dialog: None,
+            model: None,
+            tasks: Vec::new(),
             look: Default::default(),
         }
     }

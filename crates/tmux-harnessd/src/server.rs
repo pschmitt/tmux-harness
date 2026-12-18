@@ -29,6 +29,7 @@ use crate::model::{
     SessionsResponse, UploadResponse, UsageResponse,
 };
 use crate::tmux;
+use crate::transcript::TranscriptParser;
 use tmux_harness_core::config::AgentInfo;
 
 #[derive(Clone)]
@@ -76,6 +77,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/send", post(send_message))
         .route("/v1/sessions/{id}/upload", post(upload_image))
         .route("/v1/sessions/{id}/respond", post(respond_session))
+        .route("/v1/sessions/{id}/model", post(set_model))
+        .route(
+            "/v1/sessions/{id}/tasks/{transcript}/items",
+            get(get_task_items),
+        )
         .route("/v1/sessions/{id}/focus", post(focus_session))
         .route("/v1/sessions/{id}/file", get(get_session_file))
         .route("/v1/panes/{pane}/file", get(get_pane_file))
@@ -144,6 +150,7 @@ async fn create_session(
             req.tmux_session.as_deref(),
             req.window_name.as_deref(),
             req.agent_id.as_deref(),
+            req.model.as_deref(),
         )
     })
     .await
@@ -1356,6 +1363,142 @@ async fn send_message(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+struct ModelRequest {
+    model: String,
+}
+
+/// Switches the model of a running session (see `docs/design.md`).
+async fn set_model(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<ModelRequest>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let model = req.model.trim().to_string();
+    if !tmux::valid_model(&model) {
+        return Err((StatusCode::BAD_REQUEST, "invalid model id".into()));
+    }
+    let session = lookup_session(&state.hub, &id)
+        .await
+        .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
+    match session.agent {
+        AgentKind::Claude => {
+            // `/model <id>` typed into the composer: only while the agent
+            // waits for a prompt, and without trampling a draft.
+            let busy = |why: &str| (StatusCode::CONFLICT, why.to_string());
+            if session.dialog.is_some() {
+                return Err(busy("a dialog is open in the terminal"));
+            }
+            match session.state.as_deref() {
+                Some("working") => {
+                    return Err(busy("the agent is working; try again when it is idle"));
+                }
+                Some("waiting" | "error") => {
+                    return Err(busy("the agent is waiting for an answer"));
+                }
+                _ => {}
+            }
+            let pane_id = session.pane_id.clone();
+            if let Some(view) = state.panes.peek(&pane_id)
+                && view.draft.as_deref().is_some_and(|d| !d.trim().is_empty())
+            {
+                return Err(busy("the composer holds a draft"));
+            }
+            let p = pane_id.clone();
+            if let Ok(Some(label)) =
+                tokio::task::spawn_blocking(move || tmux::detect_open_modal(&p)).await
+            {
+                return Err(busy(&format!(
+                    "interactive menu open in terminal ({label})"
+                )));
+            }
+            let line = format!("/model {model}");
+            tokio::task::spawn_blocking(move || tmux::send_text_opts(&pane_id, &line, true, false))
+                .await
+                .map_err(|_| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "worker join error".into(),
+                    )
+                })?
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            Ok(StatusCode::NO_CONTENT)
+        }
+        AgentKind::Codex => match crate::codex::set_model(&session.pane_id, &model).await {
+            Some(()) => Ok(StatusCode::NO_CONTENT),
+            None => Err((
+                StatusCode::NOT_IMPLEMENTED,
+                "not supported without the Codex app-server; start Codex with --model".into(),
+            )),
+        },
+        AgentKind::Opencode | AgentKind::Agy => Err((
+            StatusCode::NOT_IMPLEMENTED,
+            format!(
+                "{} cannot switch its model from here; start a new session with a model",
+                session.agent.as_str()
+            ),
+        )),
+    }
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskItemsResponse {
+    items: Vec<ChatItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_cursor: Option<usize>,
+    total: usize,
+}
+
+/// The transcript of a subagent of a Claude Code session, read-only, paged
+/// like `/messages`. It lives next to the session's transcript, in
+/// `<session>/subagents/agent-<id>.jsonl`.
+async fn get_task_items(
+    State(state): State<AppState>,
+    AxumPath((id, transcript)): AxumPath<(String, String)>,
+    Query(query): Query<MessagesQuery>,
+) -> Result<Json<TaskItemsResponse>, StatusCode> {
+    let session = lookup_session(&state.hub, &id)
+        .await
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if session.agent != AgentKind::Claude
+        || session.transcript_path.is_empty()
+        || transcript.is_empty()
+        || !transcript
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let path = PathBuf::from(&session.transcript_path)
+        .with_extension("")
+        .join("subagents")
+        .join(format!("agent-{transcript}.jsonl"));
+    if !path.is_file() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let limit = query.limit.unwrap_or(50).clamp(1, 500);
+    let before = query.before;
+    let images = state.images.clone();
+    let response = tokio::task::spawn_blocking(move || {
+        let mut parser = TranscriptParser::new(AgentKind::Claude, images).with_sidechain(true);
+        parser.read_new(&path).ok()?;
+        let total = parser.items.len();
+        let end = before.map_or(total, |b| b.min(total));
+        let start = end.saturating_sub(limit);
+        Some(TaskItemsResponse {
+            items: parser.items[start..end].to_vec(),
+            next_cursor: (start > 0).then_some(start),
+            total,
+        })
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(response))
+}
+
 async fn upload_image(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -1741,7 +1884,8 @@ mod agents_tests {
         std::fs::write(
             &path,
             "[[agents]]\nid = \"team\"\nkind = \"codex\"\nlabel = \"Team\"\ncommand = \"codex-team\"\n\
-             color = \"#102030\"\nicon = \"T\"\n\n[[agents]]\nid = \"other\"\nprocesses = [\"aider\"]\n",
+             color = \"#102030\"\nicon = \"T\"\n\
+             models = [{ id = \"gpt-x\", label = \"GPT X\" }, { id = \"gpt-y\" }]\n\n[[agents]]\nid = \"other\"\nprocesses = [\"aider\"]\n",
         )
         .unwrap();
         // SAFETY: the only test of this binary that touches the environment.
@@ -1764,6 +1908,23 @@ mod agents_tests {
             agents[3].get("color").is_none(),
             "unknown colours are left out"
         );
+        // models: the entry's own (the id labels itself), else Claude's
+        // aliases, else none
+        assert_eq!(
+            team["models"],
+            serde_json::json!([
+                {"id": "gpt-x", "label": "GPT X"},
+                {"id": "gpt-y", "label": "gpt-y"}
+            ])
+        );
+        let claude_models: Vec<&str> = agents[0]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(claude_models, ["opus", "sonnet", "haiku"]);
+        assert!(agents[1].get("models").is_none());
 
         // a rewritten file is picked up without a restart
         std::fs::write(&path, "[[agents]]\nid = \"claude\"\nlabel = \"Renamed\"\n").unwrap();
@@ -1771,5 +1932,225 @@ mod agents_tests {
         assert_eq!(listed.agents[0].label, "Renamed");
         assert_eq!(listed.agents.len(), 4);
         unsafe { std::env::remove_var("TMUX_HARNESS_CONFIG") };
+    }
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use std::io::Write;
+
+    use super::*;
+    use crate::followers::{PaneWatchers, isolate_tmux};
+    use crate::hub::Hub;
+
+    fn state(dir: &std::path::Path) -> AppState {
+        let images = ImageStore::new(dir.join("images"));
+        let hub = Arc::new(Hub::new());
+        AppState {
+            host: "test".into(),
+            images: images.clone(),
+            usage_cache: Arc::new(std::sync::Mutex::new(UsageCache::default())),
+            followers: Followers::new(images.clone()),
+            panes: PaneWatchers::new(images, hub.clone()),
+            hub,
+        }
+    }
+
+    fn session(agent: AgentKind, pane: &str, transcript: &str) -> SessionInfo {
+        SessionInfo {
+            id: format!("{}:s-{pane}", agent.as_str()),
+            agent,
+            tmux_session: "$1".into(),
+            window_id: "@1".into(),
+            window_index: 0,
+            window_name: "w".into(),
+            pane_id: pane.into(),
+            cwd: "/tmp".into(),
+            state: Some("idle".into()),
+            since: None,
+            prompt: None,
+            transcript_path: transcript.into(),
+            title: None,
+            last_snippet: None,
+            options: Vec::new(),
+            dialog: None,
+            model: None,
+            tasks: Vec::new(),
+            look: Default::default(),
+        }
+    }
+
+    async fn switch(
+        state: &AppState,
+        id: &str,
+        model: &str,
+    ) -> Result<StatusCode, (StatusCode, String)> {
+        set_model(
+            State(state.clone()),
+            AxumPath(id.to_string()),
+            Json(ModelRequest {
+                model: model.into(),
+            }),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn the_model_switch_is_refused_or_typed() {
+        isolate_tmux();
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        assert_eq!(
+            switch(&state, "claude:x", "bad model; rm")
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            switch(&state, "claude:x", "--help").await.unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+
+        // A pane that only echoes what is typed into it.
+        let tmux = |args: &[&str]| {
+            std::process::Command::new("tmux")
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        // The server inherits the pipes of `output()` and would keep them open.
+        std::process::Command::new("tmux")
+            .args([
+                "new-session",
+                "-d",
+                "-s",
+                "t",
+                "-x",
+                "100",
+                "-y",
+                "20",
+                "cat",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        let pane = String::from_utf8(tmux(&["list-panes", "-t", "t", "-F", "#{pane_id}"]).stdout)
+            .unwrap()
+            .trim()
+            .to_string();
+
+        let mut working = session(AgentKind::Claude, &pane, "");
+        working.id = "claude:working".into();
+        working.state = Some("working".into());
+        state.hub.upsert_session(working);
+        let (status, why) = switch(&state, "claude:working", "opus").await.unwrap_err();
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(why.contains("working"), "{why}");
+
+        let mut asking = session(AgentKind::Claude, &pane, "");
+        asking.id = "claude:asking".into();
+        asking.state = Some("waiting".into());
+        state.hub.upsert_session(asking);
+        assert_eq!(
+            switch(&state, "claude:asking", "opus").await.unwrap_err().0,
+            StatusCode::CONFLICT
+        );
+
+        let mut idle = session(AgentKind::Claude, &pane, "");
+        idle.id = "claude:idle".into();
+        state.hub.upsert_session(idle);
+        assert_eq!(
+            switch(&state, "claude:idle", "claude-opus-4-7")
+                .await
+                .unwrap(),
+            StatusCode::NO_CONTENT
+        );
+        let mut typed = String::new();
+        for _ in 0..40 {
+            typed = String::from_utf8(tmux(&["capture-pane", "-p", "-t", &pane]).stdout).unwrap();
+            if typed.contains("/model claude-opus-4-7") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(typed.contains("/model claude-opus-4-7"), "{typed}");
+        tmux(&["kill-server"]);
+
+        // Agents that cannot switch from here say so.
+        for (agent, pane) in [
+            (AgentKind::Codex, "%90"),
+            (AgentKind::Opencode, "%91"),
+            (AgentKind::Agy, "%92"),
+        ] {
+            let s = session(agent, pane, "");
+            let id = s.id.clone();
+            state.hub.upsert_session(s);
+            assert_eq!(
+                switch(&state, &id, "m").await.unwrap_err().0,
+                StatusCode::NOT_IMPLEMENTED,
+                "{id}"
+            );
+        }
+    }
+
+    fn write_lines(path: &std::path::Path, lines: &[&str]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut f = std::fs::File::create(path).unwrap();
+        for l in lines {
+            writeln!(f, "{l}").unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn subagent_transcripts_are_served_read_only_and_paged() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let main = dir.path().join("proj/sess.jsonl");
+        write_lines(
+            &main,
+            &[r#"{"type":"user","message":{"role":"user","content":"hi"}}"#],
+        );
+        let sub = dir.path().join("proj/sess/subagents/agent-ag1.jsonl");
+        write_lines(
+            &sub,
+            &[
+                r#"{"type":"user","isSidechain":true,"message":{"role":"user","content":"Do the task"}}"#,
+                r#"{"type":"assistant","isSidechain":true,"message":{"role":"assistant","model":"m","content":[{"type":"text","text":"First."}]}}"#,
+                r#"{"type":"assistant","isSidechain":true,"message":{"role":"assistant","model":"m","content":[{"type":"text","text":"Second."}]}}"#,
+            ],
+        );
+        let s = session(AgentKind::Claude, "%80", &main.to_string_lossy());
+        let id = s.id.clone();
+        state.hub.upsert_session(s);
+
+        let get = |tid: &str, limit: Option<usize>, before: Option<usize>| {
+            get_task_items(
+                State(state.clone()),
+                AxumPath((id.clone(), tid.to_string())),
+                Query(MessagesQuery { limit, before }),
+            )
+        };
+        let Json(all) = get("ag1", None, None).await.unwrap();
+        assert_eq!(all.total, 3);
+        assert_eq!(all.items.len(), 3);
+        assert_eq!(all.next_cursor, None);
+        // The tail, then the page before it.
+        let Json(tail) = get("ag1", Some(2), None).await.unwrap();
+        assert_eq!((tail.items.len(), tail.next_cursor), (2, Some(1)));
+        let Json(head) = get("ag1", Some(2), Some(1)).await.unwrap();
+        assert_eq!((head.items.len(), head.next_cursor), (1, None));
+        assert!(matches!(&head.items[0], ChatItem::User { text, .. } if text == "Do the task"));
+        // Unknown agents and path tricks are not found.
+        assert_eq!(
+            get("nope", None, None).await.unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get("../sess", None, None).await.unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
     }
 }

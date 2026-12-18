@@ -591,9 +591,64 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   delayed), so a streaming turn costs a client at most one update a second.
   Sessions nobody has open are tracked the same way, so a client never
   triggers a parse.
+
+  *Activity.* Sessions also carry `model` (as the agent names it, for example
+  `claude-opus-4-7`) and `tasks`, both left out while unknown or empty. A
+  task is `{id, kind, label, detail?, status, startedAt, endedAt?,
+  transcript?}`: `kind` is `shell` (a command started in the background),
+  `monitor` or `agent` (a subagent); `label` the description or command,
+  shortened; `detail` a subagent's type and model (`explorer · model-x`);
+  `status` `running`, `completed`, `failed` or `killed`; times are Unix
+  milliseconds; `transcript` names the subagent's transcript for
+  `GET /v1/sessions/{id}/tasks/{transcript}/items`. All running tasks and the
+  latest 20 finished ones are kept. The parser's `ActivityFold` (core crate,
+  `activity.rs`) reads the raw records as it already walks them, so no
+  transcript is parsed twice; the follower publishes its snapshot on a
+  `watch` channel, because the record that ends a task is no chat item. The
+  tracker hands it to the hub with the summary (same debounce).
+
+  | Agent | `model` from | `tasks` |
+  | --- | --- | --- |
+  | Claude Code | `message.model` of the latest assistant record (not `<synthetic>`, no sidechain records) | yes |
+  | Codex | `model` of the latest `turn_context` record | no |
+  | OpenCode | `modelID` of the latest message | no |
+  | Antigravity | unknown | no |
+
+  How Claude Code tasks start and end, in the main transcript: a `Bash`
+  tool call with `run_in_background`, a `Monitor` call, or an `Agent`/`Task`
+  call starts a task at its `tool_use` (a foreground `Bash` call becomes one
+  if its result carries `toolUseResult.backgroundTaskId`, the harness
+  having moved it to the background). The `tool_result` names the id the task
+  is known by (`backgroundTaskId`, `taskId`, `agentId`). A synchronous
+  subagent ends with its `tool_result` (`failed` when `is_error`); an
+  asynchronous one (`toolUseResult.status = "async_launched"`), a background
+  command and a monitor end with a `user` record of origin `task-notification`
+  whose `<task-notification>` has a `<status>` (`completed`, `failed`,
+  `killed`); a notification without `<status>` is a monitor's event and ends
+  nothing. A successful `TaskStop` result kills the task it names. A task that
+  ended stays as it ended (a subagent notifies again when it is resumed).
 - **`GET /v1/agents`**, implemented: `{"agents": [...]}`, the configured
   agents a client can start (id, kind, label, optional icon and colour,
-  command); see [Configuration](#configuration).
+  command, optional `models`); see [Configuration](#configuration).
+- **`POST /v1/sessions/{id}/model`**, implemented: `{"model": "<id>"}`
+  switches the model of a running session; `204` when requested. The session's
+  `model` changes when the agent's next assistant record names it (nothing is
+  reported optimistically). Claude Code: `/model <id>` is typed into the
+  composer and submitted, only while the agent is idle with an empty
+  composer and no dialog open, else `409` with the reason as text. Codex:
+  through the app-server, only when a thread is attached: `turn/start`
+  carries the model (the protocol applies it to that turn and the following
+  ones), so it takes effect with the next prompt sent from a client;
+  without the app-server, `501` (the TUI's `/model` is an interactive
+  picker, which the daemon does not drive). OpenCode and Antigravity: `501`
+  (start a new session with `model`). `400` for an invalid id.
+- **`GET /v1/sessions/{id}/tasks/{transcript}/items`**, implemented: the
+  transcript of a subagent (a task's `transcript`), read-only, as
+  `{"items": [...], "nextCursor": n, "total": n}` with the items of
+  `/messages` and the same `limit` and `before` paging (the newest page
+  first). Claude Code only; it is read from
+  `<session>/subagents/agent-<id>.jsonl` next to the session's transcript,
+  parsed per request (the file is not followed). `404` for anything else.
 - **`GET /events`** (target form, see below): the only source of state. On connect a
   snapshot of the sessions, then events: `session.added`, `session.updated`,
   `session.removed`, `item.added`, `item.updated`, `item.delta`,
@@ -762,6 +817,10 @@ env = { CLAUDE_CONFIG_DIR = "*/team" }   # match: each variable fits its pattern
 command = "claude-team"         # how a client starts it in a new window
 icon = "..."                    # a Nerd Font glyph
 color = "#8b5cf6"
+models = [                      # what a client offers for `--model` and `/model`
+  { id = "opus", label = "Opus" },
+  { id = "claude-sonnet-5-5" },   # the label defaults to the id
+]
 ```
 
 An entry with an `id` of a built-in one overrides the fields it sets. `*` is
@@ -799,6 +858,15 @@ An entry is listed when its `kind` is known and it has a command: its
 name. `POST /v1/sessions/new` takes an optional `agentId`: its `command`
 stands in for an empty one, the new session gets the entry's look, and a
 `pane-agent` is set as the pane's `@agent` option.
+
+**Models.** An entry's `models` are listed in `GET /v1/agents` as
+`"models": [{"id": "opus", "label": "Opus"}]` (left out when empty). An entry
+that lists none gets the built-in list of its kind: Claude Code's aliases
+`opus`, `sonnet` and `haiku`; the other kinds have none, since their model
+names depend on the provider and the account. `pick` ignores `models`.
+`POST /v1/sessions/new` takes an optional `model`, a plain id (letters,
+digits and `._:/@+-[]`, no leading `-`), which is appended to the launch
+command as `--model <id>` (all four CLIs take it).
 
 **Reloading.** The registry stats the file on each poll (every 2 s) and loads
 it when its modification time or size changed, or on SIGHUP. When the agents

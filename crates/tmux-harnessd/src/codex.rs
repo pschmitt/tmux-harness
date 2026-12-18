@@ -89,6 +89,15 @@ pub async fn prompt(pane_id: &str, text: &str, clear_first: bool) -> Option<Resu
         .await
 }
 
+/// Picks the model of the pane's thread for the turns the app starts from
+/// now on. `None` when the pane has no attached thread.
+pub async fn set_model(pane_id: &str, model: &str) -> Option<()> {
+    let backend = BACKEND.get()?;
+    backend
+        .with_slot(pane_id, |_, slot| slot.core.set_model(pane_id, model))?
+        .then_some(())
+}
+
 // ---------------------------------------------------------------------------
 
 struct Backend {
@@ -520,6 +529,8 @@ mod tests {
             last_snippet: None,
             options: Vec::new(),
             dialog: None,
+            model: None,
+            tasks: Vec::new(),
             look: Default::default(),
         }
     }

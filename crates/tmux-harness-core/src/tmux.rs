@@ -71,6 +71,8 @@ fn inspect_with_tree(pane: &PaneRow, tree: &HashMap<u32, Vec<u32>>) -> Option<Se
         last_snippet: None,
         options: Vec::new(),
         dialog: None,
+        model: None,
+        tasks: Vec::new(),
         look,
     })
 }
@@ -1180,6 +1182,30 @@ pub fn detect_pane_error_from_capture(text: &str) -> Option<String> {
 }
 
 /// Spawn a new detached tmux window running the requested coding agent.
+/// `cmd` with the `--model` flag of a model the user picked. Every agent CLI
+/// takes `--model` (Codex also `-m`). Model ids are plain words (`opus`,
+/// `claude-opus-4-7`, `gpt-5.5`, `anthropic/claude-sonnet`, `opus[1m]`), so
+/// anything else is refused rather than quoted into a shell line.
+pub fn launch_with_model(cmd: &str, model: Option<&str>) -> Result<String, String> {
+    let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) else {
+        return Ok(cmd.to_string());
+    };
+    if !valid_model(model) {
+        return Err(format!("invalid model id: {model}"));
+    }
+    Ok(format!("{cmd} --model {model}"))
+}
+
+/// Whether `model` is a plain model id.
+pub fn valid_model(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= 100
+        && !model.starts_with('-')
+        && model
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._:/@+-[]".contains(c))
+}
+
 pub fn create_session(
     agent: AgentKind,
     command: Option<&str>,
@@ -1187,6 +1213,7 @@ pub fn create_session(
     tmux_session: Option<&str>,
     window_name: Option<&str>,
     agent_id: Option<&str>,
+    model: Option<&str>,
 ) -> Result<SessionInfo, String> {
     let config = config::current();
     let entry = agent_id
@@ -1230,6 +1257,8 @@ pub fn create_session(
         .filter(|s| !s.is_empty())
         .unwrap_or(default_name);
 
+    let launch = launch_with_model(cmd, model)?;
+    let cmd = launch.as_str();
     let mut args = vec![
         "new-window".to_string(),
         "-d".to_string(),
@@ -1328,6 +1357,8 @@ pub fn create_session(
         last_snippet: None,
         options: Vec::new(),
         dialog: None,
+        model: None,
+        tasks: Vec::new(),
         look,
     })
 }
@@ -1434,6 +1465,23 @@ fn extract_uuid(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_model_flag_is_added_to_the_launch_command() {
+        assert_eq!(launch_with_model("claude", None).unwrap(), "claude");
+        assert_eq!(launch_with_model("claude", Some(" ")).unwrap(), "claude");
+        assert_eq!(
+            launch_with_model("claude-w", Some("opus[1m]")).unwrap(),
+            "claude-w --model opus[1m]"
+        );
+        assert_eq!(
+            launch_with_model("opencode", Some("anthropic/claude-sonnet")).unwrap(),
+            "opencode --model anthropic/claude-sonnet"
+        );
+        for bad in ["a b", "x;y", "$(id)", "--help", "a'b"] {
+            assert!(launch_with_model("claude", Some(bad)).is_err(), "{bad}");
+        }
+    }
+
     use super::*;
 
     #[test]

@@ -13,6 +13,39 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{AgentKind, AgentLook};
 
+/// A model a client can offer for an agent: `models = [{ id = "opus" }]`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ModelOption {
+    /// What `--model` and `/model` take.
+    pub id: String,
+    /// Shown to the user; the id when empty.
+    pub label: String,
+}
+
+impl ModelOption {
+    fn new(id: &str, label: &str) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+        }
+    }
+}
+
+/// The models offered for a kind of agent whose entry lists none: Claude
+/// Code's aliases. Other agents name their models too freely (providers,
+/// versions) to guess; list them in the config file.
+pub fn builtin_models(kind: AgentKind) -> Vec<ModelOption> {
+    match kind {
+        AgentKind::Claude => vec![
+            ModelOption::new("opus", "Opus"),
+            ModelOption::new("sonnet", "Sonnet"),
+            ModelOption::new("haiku", "Haiku"),
+        ],
+        _ => Vec::new(),
+    }
+}
+
 /// One `[[agents]]` entry. Every field but `id` is optional.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "kebab-case")]
@@ -39,6 +72,8 @@ pub struct AgentEntry {
     pub icon: Option<String>,
     /// `#rrggbb`.
     pub color: Option<String>,
+    /// The models a client offers for this agent (`GET /v1/agents`).
+    pub models: Vec<ModelOption>,
 }
 
 impl AgentEntry {
@@ -311,6 +346,9 @@ impl AgentConfig {
                     if !e.args.is_empty() {
                         o.args = e.args;
                     }
+                    if !e.models.is_empty() {
+                        o.models = e.models;
+                    }
                     if !e.env.is_empty() {
                         o.env = e.env;
                     }
@@ -529,6 +567,9 @@ pub struct AgentInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
     pub command: String,
+    /// The models to offer: the entry's, else the built-in ones of its kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ModelOption>,
 }
 
 impl AgentConfig {
@@ -538,13 +579,31 @@ impl AgentConfig {
         self.entries
             .iter()
             .filter_map(|e| {
+                let kind = e.agent_kind()?;
+                let models = if e.models.is_empty() {
+                    builtin_models(kind)
+                } else {
+                    e.models
+                        .iter()
+                        .map(|m| ModelOption {
+                            id: m.id.clone(),
+                            label: if m.label.is_empty() {
+                                m.id.clone()
+                            } else {
+                                m.label.clone()
+                            },
+                        })
+                        .filter(|m| !m.id.is_empty())
+                        .collect()
+                };
                 Some(AgentInfo {
                     id: e.id.clone(),
-                    kind: e.agent_kind()?.as_str().to_string(),
+                    kind: kind.as_str().to_string(),
                     label: e.label.clone().unwrap_or_else(|| e.id.clone()),
                     icon: e.icon.clone(),
                     color: e.color.clone().filter(|c| is_color(c)),
                     command: e.launch_command()?,
+                    models,
                 })
             })
             .collect()

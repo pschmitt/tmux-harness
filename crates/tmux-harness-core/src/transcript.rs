@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::activity::{Activity, ActivityFold};
 use crate::images::ImageStore;
 use crate::model::{AgentKind, ChatItem, Dialog, ImageRef, QuickOption, SessionInfo, ToolStatus};
 
@@ -18,6 +19,11 @@ pub struct TranscriptParser {
     /// The `!` command whose output has not arrived yet.
     pending_shell: Option<usize>,
     next_seq: usize,
+    /// The model and the tasks the raw records tell of.
+    pub activity: ActivityFold,
+    /// Read records of sub-agent conversations (`isSidechain`), as the
+    /// transcript of a subagent consists of them.
+    sidechain: bool,
     pub byte_offset: u64,
     last_db_sig: Option<(u64, u64, u64, u64)>,
 }
@@ -32,9 +38,17 @@ impl TranscriptParser {
             tool_index: HashMap::new(),
             pending_shell: None,
             next_seq: 0,
+            activity: ActivityFold::default(),
+            sidechain: false,
             byte_offset: 0,
             last_db_sig: None,
         }
+    }
+
+    /// Parses a subagent's transcript, whose records are all sidechain ones.
+    pub fn with_sidechain(mut self, sidechain: bool) -> Self {
+        self.sidechain = sidechain;
+        self
     }
 
     pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
@@ -87,6 +101,7 @@ impl TranscriptParser {
             self.tool_index.clear();
             self.pending_shell = None;
             self.next_seq = 0;
+            self.activity = ActivityFold::default();
             self.byte_offset = 0;
             // Everything in the new file is new to the caller
             emit_after_offset = 0;
@@ -124,6 +139,11 @@ impl TranscriptParser {
 
     /// Parse a single JSON value (also used by unit tests).
     pub fn ingest_value(&mut self, value: &Value, changed: &mut Vec<ChatItem>) {
+        match self.kind {
+            AgentKind::Claude => self.activity.observe_claude(value),
+            AgentKind::Codex => self.activity.observe_codex(value),
+            AgentKind::Agy | AgentKind::Opencode => {}
+        }
         match self.kind {
             AgentKind::Claude => self.ingest_claude(value, changed),
             AgentKind::Codex => self.ingest_codex(value, changed),
@@ -224,6 +244,7 @@ impl TranscriptParser {
         if msg.get("summary").and_then(Value::as_bool).unwrap_or(false) {
             return;
         }
+        self.activity.observe_opencode(&msg);
         let role = row
             .get("msg_type")
             .and_then(Value::as_str)
@@ -406,7 +427,12 @@ impl TranscriptParser {
     fn ingest_claude(&mut self, v: &Value, changed: &mut Vec<ChatItem>) {
         let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
         // Meta records and sub-agent (sidechain) conversations are not chat
-        if ["isMeta", "isSidechain"]
+        let skipped: &[&str] = if self.sidechain {
+            &["isMeta"]
+        } else {
+            &["isMeta", "isSidechain"]
+        };
+        if skipped
             .iter()
             .any(|k| v.get(*k).and_then(Value::as_bool).unwrap_or(false))
         {
@@ -1232,6 +1258,8 @@ pub struct TranscriptSummary {
     pub snippet: Option<String>,
     /// The last assistant text, for the quick options it offers.
     pub last_assistant: Option<String>,
+    /// The session's model and tasks.
+    pub activity: Activity,
 }
 
 /// Maintains a [`TranscriptSummary`] from the items a parser emits, so a
@@ -1250,6 +1278,7 @@ pub struct SummaryFold {
     /// Tool calls still running after the last text, in order, with their
     /// snippets; the last one is the snippet while it runs.
     running: Vec<(String, String)>,
+    activity: Activity,
 }
 
 /// How a text item relates to the ones before it.
@@ -1267,6 +1296,12 @@ impl SummaryFold {
         for item in items {
             self.ingest_one(item);
         }
+    }
+
+    /// Sets the model and tasks of the session (the parser's
+    /// [`ActivityFold`] keeps them current).
+    pub fn set_activity(&mut self, activity: Activity) {
+        self.activity = activity;
     }
 
     fn text_kind(&mut self, id: &str) -> TextKind {
@@ -1346,6 +1381,7 @@ impl SummaryFold {
                 .map(|(_, s)| s.clone())
                 .or_else(|| self.text_snippet.clone()),
             last_assistant: self.last_assistant.clone(),
+            activity: self.activity.clone(),
         }
     }
 }
@@ -1372,6 +1408,10 @@ pub fn apply_summary(session: &mut SessionInfo, summary: Option<&TranscriptSumma
     }
 
     session.title = summary.and_then(|s| s.title.clone());
+    session.model = summary.and_then(|s| s.activity.model.clone());
+    session.tasks = summary
+        .map(|s| s.activity.tasks.clone())
+        .unwrap_or_default();
     session.last_snippet = snippet;
     session.options = match &session.dialog {
         Some(dialog) => dialog_quick_options(dialog),
@@ -1394,6 +1434,7 @@ pub fn summarize_session(session: &mut SessionInfo, images: &ImageStore) {
         if parser.read_new(Path::new(&session.transcript_path)).is_ok() {
             let mut fold = SummaryFold::default();
             fold.ingest(&parser.items);
+            fold.set_activity(parser.activity.snapshot());
             summary = Some(fold.summary());
         }
     }
@@ -1941,6 +1982,8 @@ mod summary_tests {
             last_snippet: None,
             options: Vec::new(),
             dialog: None,
+            model: None,
+            tasks: Vec::new(),
             look: Default::default(),
         };
         apply_summary(&mut session, Some(&summary));
