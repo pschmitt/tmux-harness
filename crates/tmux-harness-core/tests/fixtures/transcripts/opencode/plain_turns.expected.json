@@ -1,0 +1,54 @@
+{
+  "emitted": [
+    {
+      "id": "prt_01",
+      "kind": "user",
+      "text": "Add a changelog entry",
+      "timestamp": "1000"
+    },
+    {
+      "id": "prt_02",
+      "kind": "thinking",
+      "text": "Look for CHANGELOG.md first.",
+      "timestamp": "2000"
+    },
+    {
+      "id": "prt_03",
+      "kind": "assistant",
+      "markdown": "I added the entry under Unreleased.",
+      "timestamp": "2001"
+    },
+    {
+      "id": "msg_03:0",
+      "kind": "user",
+      "text": "v2 user text without a part row",
+      "timestamp": "3000"
+    }
+  ],
+  "items": [
+    {
+      "id": "prt_01",
+      "kind": "user",
+      "text": "Add a changelog entry",
+      "timestamp": "1000"
+    },
+    {
+      "id": "prt_02",
+      "kind": "thinking",
+      "text": "Look for CHANGELOG.md first.",
+      "timestamp": "2000"
+    },
+    {
+      "id": "prt_03",
+      "kind": "assistant",
+      "markdown": "I added the entry under Unreleased.",
+      "timestamp": "2001"
+    },
+    {
+      "id": "msg_03:0",
+      "kind": "user",
+      "text": "v2 user text without a part row",
+      "timestamp": "3000"
+    }
+  ]
+}

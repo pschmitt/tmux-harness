@@ -1,0 +1,8 @@
+• Explored
+  └ Read main.rs
+
+• main.rs parses the arguments and starts the server.
+
+› Improve documentation in @filename
+
+  gpt-test default · 100% left · ~/project

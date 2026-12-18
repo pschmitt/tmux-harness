@@ -1,0 +1,6 @@
+{"type":"USER_INPUT","created_at":"2026-01-01T00:00:01Z","source":"USER_EXPLICIT","content":"Run it"}
+{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:02Z","status":"ERROR","response":"The command failed to start."}
+not json
+{"type":"USER_INPUT","content":
+{"type":"USER_INPUT","created_at":"2026-01-01T00:00:03Z"}
+{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:04Z","status":"DONE","response":"Giving up."}

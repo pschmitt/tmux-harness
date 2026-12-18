@@ -1,0 +1,88 @@
+{
+  "byteOffset": 494,
+  "emitted": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "First prompt",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "a-1",
+      "kind": "assistant",
+      "markdown": "First answer.",
+      "timestamp": "2026-01-01T00:00:02Z"
+    }
+  ],
+  "fileLen": 649,
+  "items": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "First prompt",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "a-1",
+      "kind": "assistant",
+      "markdown": "First answer.",
+      "timestamp": "2026-01-01T00:00:02Z"
+    }
+  ],
+  "replay": {
+    "afterOffset": 328,
+    "byteOffset": 494,
+    "emitted": [
+      {
+        "id": "a-1",
+        "kind": "assistant",
+        "markdown": "First answer.",
+        "timestamp": "2026-01-01T00:00:02Z"
+      }
+    ]
+  },
+  "summary": {
+    "idle": {
+      "lastSnippet": "First answer.",
+      "options": [],
+      "title": "First prompt"
+    },
+    "waiting_numbered": {
+      "lastSnippet": "Which one? 1. Keep it simple 2. Do the full thing",
+      "options": [
+        {
+          "action": "send",
+          "label": "1 · Keep it simple",
+          "value": "1"
+        },
+        {
+          "action": "send",
+          "label": "2 · Do the full th…",
+          "value": "2"
+        }
+      ],
+      "title": "First prompt"
+    },
+    "waiting_plain": {
+      "lastSnippet": "Allow this command?",
+      "options": [
+        {
+          "action": "respond",
+          "label": "Approve",
+          "value": "approve"
+        },
+        {
+          "action": "respond",
+          "label": "Deny",
+          "value": "deny"
+        }
+      ],
+      "title": "First prompt"
+    },
+    "working": {
+      "lastSnippet": "First answer.",
+      "options": [],
+      "title": "First prompt"
+    }
+  }
+}

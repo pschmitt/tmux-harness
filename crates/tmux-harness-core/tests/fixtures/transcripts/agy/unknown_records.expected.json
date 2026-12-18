@@ -1,0 +1,88 @@
+{
+  "byteOffset": 466,
+  "emitted": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Hello",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "a-1",
+      "kind": "assistant",
+      "markdown": "Hi.",
+      "timestamp": "2026-01-01T00:00:05Z"
+    }
+  ],
+  "fileLen": 466,
+  "items": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Hello",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "a-1",
+      "kind": "assistant",
+      "markdown": "Hi.",
+      "timestamp": "2026-01-01T00:00:05Z"
+    }
+  ],
+  "replay": {
+    "afterOffset": 331,
+    "byteOffset": 466,
+    "emitted": [
+      {
+        "id": "a-1",
+        "kind": "assistant",
+        "markdown": "Hi.",
+        "timestamp": "2026-01-01T00:00:05Z"
+      }
+    ]
+  },
+  "summary": {
+    "idle": {
+      "lastSnippet": "Hi.",
+      "options": [],
+      "title": "Hello"
+    },
+    "waiting_numbered": {
+      "lastSnippet": "Which one? 1. Keep it simple 2. Do the full thing",
+      "options": [
+        {
+          "action": "send",
+          "label": "1 · Keep it simple",
+          "value": "1"
+        },
+        {
+          "action": "send",
+          "label": "2 · Do the full th…",
+          "value": "2"
+        }
+      ],
+      "title": "Hello"
+    },
+    "waiting_plain": {
+      "lastSnippet": "Allow this command?",
+      "options": [
+        {
+          "action": "respond",
+          "label": "Approve",
+          "value": "approve"
+        },
+        {
+          "action": "respond",
+          "label": "Deny",
+          "value": "deny"
+        }
+      ],
+      "title": "Hello"
+    },
+    "working": {
+      "lastSnippet": "Hi.",
+      "options": [],
+      "title": "Hello"
+    }
+  }
+}

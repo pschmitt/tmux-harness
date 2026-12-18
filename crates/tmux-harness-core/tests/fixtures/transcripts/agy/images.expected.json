@@ -1,0 +1,81 @@
+{
+  "byteOffset": 433,
+  "emitted": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Look at /home/user/project/screenshot-missing.png please",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "a-1",
+      "kind": "assistant",
+      "markdown": "I cannot see /home/user/project/screenshot-missing.png here.",
+      "timestamp": "2026-01-01T00:00:02Z"
+    }
+  ],
+  "fileLen": 433,
+  "items": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Look at /home/user/project/screenshot-missing.png please",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "a-1",
+      "kind": "assistant",
+      "markdown": "I cannot see /home/user/project/screenshot-missing.png here.",
+      "timestamp": "2026-01-01T00:00:02Z"
+    }
+  ],
+  "replay": {
+    "afterOffset": 306,
+    "byteOffset": 433,
+    "emitted": []
+  },
+  "summary": {
+    "idle": {
+      "lastSnippet": "I cannot see /home/user/project/screenshot-missing.png here.",
+      "options": [],
+      "title": "Look at /home/user/project/screenshot-missing.png pl…"
+    },
+    "waiting_numbered": {
+      "lastSnippet": "Which one? 1. Keep it simple 2. Do the full thing",
+      "options": [
+        {
+          "action": "send",
+          "label": "1 · Keep it simple",
+          "value": "1"
+        },
+        {
+          "action": "send",
+          "label": "2 · Do the full th…",
+          "value": "2"
+        }
+      ],
+      "title": "Look at /home/user/project/screenshot-missing.png pl…"
+    },
+    "waiting_plain": {
+      "lastSnippet": "Allow this command?",
+      "options": [
+        {
+          "action": "respond",
+          "label": "Approve",
+          "value": "approve"
+        },
+        {
+          "action": "respond",
+          "label": "Deny",
+          "value": "deny"
+        }
+      ],
+      "title": "Look at /home/user/project/screenshot-missing.png pl…"
+    },
+    "working": {
+      "lastSnippet": "I cannot see /home/user/project/screenshot-missing.png here.",
+      "options": [],
+      "title": "Look at /home/user/project/screenshot-missing.png pl…"
+    }
+  }
+}

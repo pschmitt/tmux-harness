@@ -1,0 +1,118 @@
+{
+  "byteOffset": 1574,
+  "emitted": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Explain what main.rs does",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "th-1",
+      "kind": "thinking",
+      "text": "Reading main.rs\nSummarising",
+      "timestamp": "2026-01-01T00:00:04Z"
+    },
+    {
+      "id": "a-2",
+      "kind": "assistant",
+      "markdown": "main.rs parses the arguments and starts the server.",
+      "timestamp": "2026-01-01T00:00:07Z"
+    },
+    {
+      "id": "u-3",
+      "kind": "user",
+      "text": "Thanks",
+      "timestamp": "2026-01-01T00:00:09Z"
+    }
+  ],
+  "fileLen": 1574,
+  "items": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Explain what main.rs does",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "th-1",
+      "kind": "thinking",
+      "text": "Reading main.rs\nSummarising",
+      "timestamp": "2026-01-01T00:00:04Z"
+    },
+    {
+      "id": "a-2",
+      "kind": "assistant",
+      "markdown": "main.rs parses the arguments and starts the server.",
+      "timestamp": "2026-01-01T00:00:07Z"
+    },
+    {
+      "id": "u-3",
+      "kind": "user",
+      "text": "Thanks",
+      "timestamp": "2026-01-01T00:00:09Z"
+    }
+  ],
+  "replay": {
+    "afterOffset": 879,
+    "byteOffset": 1574,
+    "emitted": [
+      {
+        "id": "a-2",
+        "kind": "assistant",
+        "markdown": "main.rs parses the arguments and starts the server.",
+        "timestamp": "2026-01-01T00:00:07Z"
+      },
+      {
+        "id": "u-3",
+        "kind": "user",
+        "text": "Thanks",
+        "timestamp": "2026-01-01T00:00:09Z"
+      }
+    ]
+  },
+  "summary": {
+    "idle": {
+      "lastSnippet": "You: Thanks",
+      "options": [],
+      "title": "Explain what main.rs does"
+    },
+    "waiting_numbered": {
+      "lastSnippet": "Which one? 1. Keep it simple 2. Do the full thing",
+      "options": [
+        {
+          "action": "send",
+          "label": "1 · Keep it simple",
+          "value": "1"
+        },
+        {
+          "action": "send",
+          "label": "2 · Do the full th…",
+          "value": "2"
+        }
+      ],
+      "title": "Explain what main.rs does"
+    },
+    "waiting_plain": {
+      "lastSnippet": "Allow this command?",
+      "options": [
+        {
+          "action": "respond",
+          "label": "Approve",
+          "value": "approve"
+        },
+        {
+          "action": "respond",
+          "label": "Deny",
+          "value": "deny"
+        }
+      ],
+      "title": "Explain what main.rs does"
+    },
+    "working": {
+      "lastSnippet": "You: Thanks",
+      "options": [],
+      "title": "Explain what main.rs does"
+    }
+  }
+}

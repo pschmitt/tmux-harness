@@ -1,0 +1,7 @@
+{"part_id":"prt_20","message_id":"msg_20","time_created":1000,"msg_data":"{\"role\":\"user\"}","part_data":"{\"type\":\"text\",\"text\":\"Hello\"}"}
+{"part_id":"prt_21","message_id":"msg_21","time_created":2000,"msg_data":"{\"role\":\"assistant\"}","part_data":"{\"type\":\"step-start\"}"}
+{"part_id":"prt_22","message_id":"msg_21","time_created":2001,"msg_data":"{\"role\":\"assistant\"}","part_data":"{\"type\":\"future-part\",\"foo\":1}"}
+{"part_id":"prt_23","message_id":"msg_22","time_created":2002,"msg_data":"not json","part_data":"{}"}
+{"part_id":"prt_24","message_id":"msg_22","time_created":2003,"msg_data":"{\"role\":\"assistant\"}","part_data":"not json"}
+{"part_id":"prt_25","message_id":"msg_22"}
+{"part_id":"prt_26","message_id":"msg_23","time_created":3000,"msg_data":"{\"role\":\"assistant\"}","part_data":"{\"type\":\"text\",\"text\":\"Hi.\"}"}

@@ -1,0 +1,19 @@
+[
+  {"name": "numbered_in_last_assistant", "state": "done", "lastAssistant": "Which approach?\n1. Keep it simple: inline reply only\n2. Full live update with buttons"},
+  {"name": "numbered_in_prompt_wins", "state": "waiting", "prompt": "Pick one\n1. Alpha\n2. Beta\n3. Gamma", "lastAssistant": "Earlier\n1. Old\n2. Older"},
+  {"name": "numbered_bracket_and_bullets", "state": "done", "lastAssistant": "Options:\n- [1] Use the cache\n- [2] Skip the cache"},
+  {"name": "numbered_paren_style", "state": "done", "lastAssistant": "1) Yes please\n2) Not now"},
+  {"name": "numbering_restarts_at_one", "state": "done", "lastAssistant": "1. Intro point\n3. Odd jump\n1. First real\n2. Second real"},
+  {"name": "numbering_not_starting_at_one", "state": "done", "lastAssistant": "2. Second\n3. Third"},
+  {"name": "single_item_is_not_a_choice", "state": "done", "lastAssistant": "Steps:\n1. Only one step"},
+  {"name": "five_items_are_too_many", "state": "done", "lastAssistant": "1. a\n2. b\n3. c\n4. d\n5. e"},
+  {"name": "overlong_label_is_skipped", "state": "done", "lastAssistant": "1. short\n2. xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"},
+  {"name": "long_label_is_shortened", "state": "done", "lastAssistant": "1. Refactor the whole module — large change\n2. Patch only the bug (small)"},
+  {"name": "yes_no_slash", "state": "done", "lastAssistant": "Shall I continue? (y/n)"},
+  {"name": "yes_no_brackets_in_prompt", "state": "waiting", "prompt": "Overwrite the file? [Y/n]"},
+  {"name": "yes_or_no_words", "state": "done", "lastAssistant": "Answer yes or no."},
+  {"name": "waiting_approve_deny", "state": "waiting", "prompt": "Allow this command?"},
+  {"name": "waiting_without_prompt", "state": "waiting"},
+  {"name": "idle_has_no_options", "state": "idle", "lastAssistant": "All done."},
+  {"name": "no_input_at_all"}
+]

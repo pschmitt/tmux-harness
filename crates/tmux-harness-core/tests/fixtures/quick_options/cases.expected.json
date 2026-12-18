@@ -1,0 +1,140 @@
+{
+  "five_items_are_too_many": [],
+  "idle_has_no_options": [],
+  "long_label_is_shortened": [
+    {
+      "action": "send",
+      "label": "1 · Refactor the w…",
+      "value": "1"
+    },
+    {
+      "action": "send",
+      "label": "2 · Patch only the…",
+      "value": "2"
+    }
+  ],
+  "no_input_at_all": [],
+  "numbered_bracket_and_bullets": [
+    {
+      "action": "send",
+      "label": "1 · Use the cache",
+      "value": "1"
+    },
+    {
+      "action": "send",
+      "label": "2 · Skip the cache",
+      "value": "2"
+    }
+  ],
+  "numbered_in_last_assistant": [
+    {
+      "action": "send",
+      "label": "1 · Keep it simple",
+      "value": "1"
+    },
+    {
+      "action": "send",
+      "label": "2 · Full live upda…",
+      "value": "2"
+    }
+  ],
+  "numbered_in_prompt_wins": [
+    {
+      "action": "send",
+      "label": "1 · Alpha",
+      "value": "1"
+    },
+    {
+      "action": "send",
+      "label": "2 · Beta",
+      "value": "2"
+    }
+  ],
+  "numbered_paren_style": [
+    {
+      "action": "send",
+      "label": "1 · Yes please",
+      "value": "1"
+    },
+    {
+      "action": "send",
+      "label": "2 · Not now",
+      "value": "2"
+    }
+  ],
+  "numbering_not_starting_at_one": [],
+  "numbering_restarts_at_one": [
+    {
+      "action": "send",
+      "label": "1 · First real",
+      "value": "1"
+    },
+    {
+      "action": "send",
+      "label": "2 · Second real",
+      "value": "2"
+    }
+  ],
+  "overlong_label_is_skipped": [],
+  "single_item_is_not_a_choice": [],
+  "waiting_approve_deny": [
+    {
+      "action": "respond",
+      "label": "Approve",
+      "value": "approve"
+    },
+    {
+      "action": "respond",
+      "label": "Deny",
+      "value": "deny"
+    }
+  ],
+  "waiting_without_prompt": [
+    {
+      "action": "respond",
+      "label": "Approve",
+      "value": "approve"
+    },
+    {
+      "action": "respond",
+      "label": "Deny",
+      "value": "deny"
+    }
+  ],
+  "yes_no_brackets_in_prompt": [
+    {
+      "action": "send",
+      "label": "Yes",
+      "value": "yes"
+    },
+    {
+      "action": "send",
+      "label": "No",
+      "value": "no"
+    }
+  ],
+  "yes_no_slash": [
+    {
+      "action": "send",
+      "label": "Yes",
+      "value": "yes"
+    },
+    {
+      "action": "send",
+      "label": "No",
+      "value": "no"
+    }
+  ],
+  "yes_or_no_words": [
+    {
+      "action": "send",
+      "label": "Yes",
+      "value": "yes"
+    },
+    {
+      "action": "send",
+      "label": "No",
+      "value": "no"
+    }
+  ]
+}

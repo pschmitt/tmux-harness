@@ -1,0 +1,4 @@
+{"type":"USER_INPUT","created_at":"2026-01-01T00:00:01Z","source":"USER_EXPLICIT","content":"Rename foo to bar"}
+{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:02Z","status":"DONE","tool_calls":[{"name":"edit_file","args":{"Path":"/home/user/project/src/lib.rs","Target":"fn foo() {}","Replacement":"fn bar() {}"}}]}
+{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:03Z","status":"RUNNING","tool_calls":[{"name":"edit_file","args":{"Path":"/home/user/project/src/main.rs","Target":"foo()\nfoo()","Replacement":"bar()\nbar()"}}]}
+{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:04Z","status":"DONE","tool_calls":[{"name":"edit_file","args":{"Path":"/home/user/project/src/only_path.rs"}}]}

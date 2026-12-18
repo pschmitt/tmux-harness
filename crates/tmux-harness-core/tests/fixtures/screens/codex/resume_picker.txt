@@ -1,0 +1,6 @@
+  Resume a previous session
+
+  ›  2026-01-01  /home/user/project   Add a verbose flag
+     2025-12-31  /home/user/other     Fix the parser
+
+  enter to select · ↑↓ to navigate · esc to cancel

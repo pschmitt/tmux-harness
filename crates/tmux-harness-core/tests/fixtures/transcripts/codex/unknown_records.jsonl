@@ -1,0 +1,10 @@
+{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"00000000-0000-4000-8000-000000000002","cwd":"/home/user/project","cli_version":"0.0.0-test"}}
+{"timestamp":"2026-01-01T00:00:01Z","type":"world_state","payload":{"x":1}}
+{"timestamp":"2026-01-01T00:00:02Z","type":"token_usage_record","payload":{}}
+{"timestamp":"2026-01-01T00:00:03Z","type":"event_msg","payload":{"type":"token_count"}}
+{"timestamp":"2026-01-01T00:00:04Z","type":"response_item","payload":{"type":"web_search_call","status":"completed","action":{"type":"search","query":"q"}}}
+{"timestamp":"2026-01-01T00:00:05Z","type":"response_item","payload":{"type":"local_shell_call","call_id":"c","action":{"type":"exec","command":["ls"]}}}
+{"timestamp":"2026-01-01T00:00:06Z","type":"response_item","payload":{"type":"future_payload_kind","foo":"bar"}}
+{"timestamp":"2026-01-01T00:00:07Z","type":"response_item"}
+{"timestamp":"2026-01-01T00:00:08Z","type":"future_record"}
+{"timestamp":"2026-01-01T00:00:09Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Only this one is shown."}]}}

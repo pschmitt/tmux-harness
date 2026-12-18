@@ -1,0 +1,7 @@
+● Done. The flag is off by default.
+
+────────────────────────────────────────────────────────────
+❯ now also add a --quiet flag
+  and update the docs
+────────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on (shift+tab to cycle)

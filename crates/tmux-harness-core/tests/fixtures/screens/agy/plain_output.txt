@@ -1,0 +1,8 @@
+  Reading src/main.rs
+
+  Task list
+  [x] Read the entry point
+  [ ] Add the flag
+
+>
+  esc to cancel

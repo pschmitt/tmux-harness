@@ -1,0 +1,7 @@
+{"part_id":"prt_01","message_id":"msg_01","time_created":1000,"msg_data":"{\"role\":\"user\"}","part_data":"{\"type\":\"text\",\"text\":\"Add a changelog entry\"}"}
+{"part_id":"prt_02","message_id":"msg_02","time_created":2000,"msg_data":"{\"role\":\"assistant\"}","part_data":"{\"type\":\"reasoning\",\"text\":\"Look for CHANGELOG.md first.\"}"}
+{"part_id":"prt_03","message_id":"msg_02","time_created":2001,"msg_data":"{\"role\":\"assistant\"}","part_data":"{\"type\":\"text\",\"text\":\"I added the entry under Unreleased.\"}"}
+{"part_id":"prt_04","message_id":"msg_02","time_created":2002,"msg_data":"{\"role\":\"assistant\"}","part_data":"{\"type\":\"text\",\"text\":\"   \"}"}
+{"part_id":"prt_05","message_id":"msg_02","time_created":2003,"msg_data":"{\"role\":\"assistant\"}","part_data":"{\"type\":\"step-finish\",\"reason\":\"stop\"}"}
+{"part_id":"msg_03:0","message_id":"msg_03","time_created":3000,"msg_data":"{\"text\":\"v2 user text without a part row\"}","msg_type":"user"}
+{"part_id":"prt_06","message_id":"msg_04","time_created":4000,"msg_data":"{\"role\":\"assistant\",\"summary\":true}","part_data":"{\"type\":\"text\",\"text\":\"Summary message is hidden\"}"}

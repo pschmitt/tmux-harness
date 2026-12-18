@@ -1,0 +1,7 @@
+  Select model
+  Switch between Claude models. Applies to this session and future sessions.
+
+  ❯ 1. Default (recommended) ✔  Test model for fixtures
+    2. Mini                     Smaller test model
+
+  Enter to confirm · Esc to exit

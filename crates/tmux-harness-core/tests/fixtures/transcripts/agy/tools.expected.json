@@ -1,0 +1,160 @@
+{
+  "byteOffset": 786,
+  "emitted": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "List files and run a build",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "a-1",
+      "kind": "assistant",
+      "markdown": "Running two commands.",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "tc-2",
+      "input": "{\n  \"CommandLine\": \"ls -la\",\n  \"Cwd\": \"/home/user/project\"\n}",
+      "kind": "tool_call",
+      "name": "run_command",
+      "status": "ok",
+      "summary": "run_command: ls -la",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "tc-3",
+      "input": "{\n  \"Query\": \"TODO\",\n  \"pattern\": \"TODO\"\n}",
+      "kind": "tool_call",
+      "name": "default_api:grep_search",
+      "status": "ok",
+      "summary": "grep_search: TODO",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "tc-4",
+      "input": "{\n  \"CommandLine\": \"cargo build\"\n}",
+      "kind": "tool_call",
+      "name": "run_command",
+      "status": "running",
+      "summary": "run_command: cargo build",
+      "timestamp": "2026-01-01T00:00:03Z"
+    },
+    {
+      "id": "tc-5",
+      "kind": "tool_call",
+      "name": "view_file",
+      "status": "ok",
+      "summary": "view_file",
+      "timestamp": "2026-01-01T00:00:04Z"
+    }
+  ],
+  "fileLen": 786,
+  "items": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "List files and run a build",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "a-1",
+      "kind": "assistant",
+      "markdown": "Running two commands.",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "tc-2",
+      "input": "{\n  \"CommandLine\": \"ls -la\",\n  \"Cwd\": \"/home/user/project\"\n}",
+      "kind": "tool_call",
+      "name": "run_command",
+      "status": "ok",
+      "summary": "run_command: ls -la",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "tc-3",
+      "input": "{\n  \"Query\": \"TODO\",\n  \"pattern\": \"TODO\"\n}",
+      "kind": "tool_call",
+      "name": "default_api:grep_search",
+      "status": "ok",
+      "summary": "grep_search: TODO",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "tc-4",
+      "input": "{\n  \"CommandLine\": \"cargo build\"\n}",
+      "kind": "tool_call",
+      "name": "run_command",
+      "status": "running",
+      "summary": "run_command: cargo build",
+      "timestamp": "2026-01-01T00:00:03Z"
+    },
+    {
+      "id": "tc-5",
+      "kind": "tool_call",
+      "name": "view_file",
+      "status": "ok",
+      "summary": "view_file",
+      "timestamp": "2026-01-01T00:00:04Z"
+    }
+  ],
+  "replay": {
+    "afterOffset": 568,
+    "byteOffset": 786,
+    "emitted": [
+      {
+        "id": "tc-5",
+        "kind": "tool_call",
+        "name": "view_file",
+        "status": "ok",
+        "summary": "view_file",
+        "timestamp": "2026-01-01T00:00:04Z"
+      }
+    ]
+  },
+  "summary": {
+    "idle": {
+      "lastSnippet": "run_command: run_command: cargo build",
+      "options": [],
+      "title": "List files and run a build"
+    },
+    "waiting_numbered": {
+      "lastSnippet": "Which one? 1. Keep it simple 2. Do the full thing",
+      "options": [
+        {
+          "action": "send",
+          "label": "1 · Keep it simple",
+          "value": "1"
+        },
+        {
+          "action": "send",
+          "label": "2 · Do the full th…",
+          "value": "2"
+        }
+      ],
+      "title": "List files and run a build"
+    },
+    "waiting_plain": {
+      "lastSnippet": "Allow this command?",
+      "options": [
+        {
+          "action": "respond",
+          "label": "Approve",
+          "value": "approve"
+        },
+        {
+          "action": "respond",
+          "label": "Deny",
+          "value": "deny"
+        }
+      ],
+      "title": "List files and run a build"
+    },
+    "working": {
+      "lastSnippet": "run_command: run_command: cargo build",
+      "options": [],
+      "title": "List files and run a build"
+    }
+  }
+}

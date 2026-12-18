@@ -1,0 +1,30 @@
+{
+  "emitted": [
+    {
+      "id": "prt_20",
+      "kind": "user",
+      "text": "Hello",
+      "timestamp": "1000"
+    },
+    {
+      "id": "prt_26",
+      "kind": "assistant",
+      "markdown": "Hi.",
+      "timestamp": "3000"
+    }
+  ],
+  "items": [
+    {
+      "id": "prt_20",
+      "kind": "user",
+      "text": "Hello",
+      "timestamp": "1000"
+    },
+    {
+      "id": "prt_26",
+      "kind": "assistant",
+      "markdown": "Hi.",
+      "timestamp": "3000"
+    }
+  ]
+}

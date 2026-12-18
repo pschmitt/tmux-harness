@@ -1,0 +1,193 @@
+{
+  "byteOffset": 2429,
+  "emitted": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Rename foo to bar",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "diff": "-fn foo() {\n-    1\n-}\n+fn bar() {\n+    1\n+}\n",
+      "id": "toolu_10",
+      "kind": "diff",
+      "path": "/home/user/project/src/lib.rs",
+      "status": "running",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "diff": "-fn foo() {\n-    1\n-}\n+fn bar() {\n+    1\n+}\n",
+      "id": "toolu_10",
+      "kind": "diff",
+      "path": "/home/user/project/src/lib.rs",
+      "status": "ok",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "diff": "-foo()\n+bar()\n",
+      "id": "toolu_11",
+      "kind": "diff",
+      "path": "/home/user/project/src/main.rs",
+      "status": "running",
+      "timestamp": "2026-01-01T00:00:04Z"
+    },
+    {
+      "diff": "-foo()\n+bar()\n",
+      "id": "toolu_11",
+      "kind": "diff",
+      "path": "/home/user/project/src/main.rs",
+      "status": "error",
+      "timestamp": "2026-01-01T00:00:04Z"
+    },
+    {
+      "id": "toolu_12",
+      "input": "{\n  \"file_path\": \"/home/user/project/src/x.rs\"\n}",
+      "kind": "tool_call",
+      "name": "Edit",
+      "status": "running",
+      "summary": "Edit: /home/user/project/src/x.rs",
+      "timestamp": "2026-01-01T00:00:06Z"
+    },
+    {
+      "id": "toolu_13",
+      "input": "{\n  \"content\": \"hello\",\n  \"file_path\": \"/home/user/project/notes.txt\"\n}",
+      "kind": "tool_call",
+      "name": "Write",
+      "status": "running",
+      "summary": "Write: /home/user/project/notes.txt",
+      "timestamp": "2026-01-01T00:00:07Z"
+    },
+    {
+      "id": "toolu_13",
+      "input": "{\n  \"content\": \"hello\",\n  \"file_path\": \"/home/user/project/notes.txt\"\n}",
+      "kind": "tool_call",
+      "name": "Write",
+      "output": "File created",
+      "status": "ok",
+      "summary": "Write: /home/user/project/notes.txt",
+      "timestamp": "2026-01-01T00:00:07Z"
+    }
+  ],
+  "fileLen": 2429,
+  "items": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Rename foo to bar",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "diff": "-fn foo() {\n-    1\n-}\n+fn bar() {\n+    1\n+}\n",
+      "id": "toolu_10",
+      "kind": "diff",
+      "path": "/home/user/project/src/lib.rs",
+      "status": "ok",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "diff": "-foo()\n+bar()\n",
+      "id": "toolu_11",
+      "kind": "diff",
+      "path": "/home/user/project/src/main.rs",
+      "status": "error",
+      "timestamp": "2026-01-01T00:00:04Z"
+    },
+    {
+      "id": "toolu_12",
+      "input": "{\n  \"file_path\": \"/home/user/project/src/x.rs\"\n}",
+      "kind": "tool_call",
+      "name": "Edit",
+      "status": "running",
+      "summary": "Edit: /home/user/project/src/x.rs",
+      "timestamp": "2026-01-01T00:00:06Z"
+    },
+    {
+      "id": "toolu_13",
+      "input": "{\n  \"content\": \"hello\",\n  \"file_path\": \"/home/user/project/notes.txt\"\n}",
+      "kind": "tool_call",
+      "name": "Write",
+      "output": "File created",
+      "status": "ok",
+      "summary": "Write: /home/user/project/notes.txt",
+      "timestamp": "2026-01-01T00:00:07Z"
+    }
+  ],
+  "replay": {
+    "afterOffset": 1528,
+    "byteOffset": 2429,
+    "emitted": [
+      {
+        "id": "toolu_12",
+        "input": "{\n  \"file_path\": \"/home/user/project/src/x.rs\"\n}",
+        "kind": "tool_call",
+        "name": "Edit",
+        "status": "running",
+        "summary": "Edit: /home/user/project/src/x.rs",
+        "timestamp": "2026-01-01T00:00:06Z"
+      },
+      {
+        "id": "toolu_13",
+        "input": "{\n  \"content\": \"hello\",\n  \"file_path\": \"/home/user/project/notes.txt\"\n}",
+        "kind": "tool_call",
+        "name": "Write",
+        "status": "running",
+        "summary": "Write: /home/user/project/notes.txt",
+        "timestamp": "2026-01-01T00:00:07Z"
+      },
+      {
+        "id": "toolu_13",
+        "input": "{\n  \"content\": \"hello\",\n  \"file_path\": \"/home/user/project/notes.txt\"\n}",
+        "kind": "tool_call",
+        "name": "Write",
+        "output": "File created",
+        "status": "ok",
+        "summary": "Write: /home/user/project/notes.txt",
+        "timestamp": "2026-01-01T00:00:07Z"
+      }
+    ]
+  },
+  "summary": {
+    "idle": {
+      "lastSnippet": "Edit: Edit: /home/user/project/src/x.rs",
+      "options": [],
+      "title": "Rename foo to bar"
+    },
+    "waiting_numbered": {
+      "lastSnippet": "Which one? 1. Keep it simple 2. Do the full thing",
+      "options": [
+        {
+          "action": "send",
+          "label": "1 · Keep it simple",
+          "value": "1"
+        },
+        {
+          "action": "send",
+          "label": "2 · Do the full th…",
+          "value": "2"
+        }
+      ],
+      "title": "Rename foo to bar"
+    },
+    "waiting_plain": {
+      "lastSnippet": "Allow this command?",
+      "options": [
+        {
+          "action": "respond",
+          "label": "Approve",
+          "value": "approve"
+        },
+        {
+          "action": "respond",
+          "label": "Deny",
+          "value": "deny"
+        }
+      ],
+      "title": "Rename foo to bar"
+    },
+    "working": {
+      "lastSnippet": "Edit: Edit: /home/user/project/src/x.rs",
+      "options": [],
+      "title": "Rename foo to bar"
+    }
+  }
+}

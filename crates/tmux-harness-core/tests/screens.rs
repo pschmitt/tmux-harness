@@ -1,0 +1,111 @@
+//! Golden tests for the pane-capture parsers.
+//!
+//! Every `tests/fixtures/screens/<agent>/<case>.txt` is analysed like a live `capture-pane -e`
+//! and compared with `<case>.expected.json`. In the fixtures the two characters `\e` stand for
+//! the ESC byte, so colour codes can be written in a readable way.
+//! Regenerate the goldens with `UPDATE_GOLDEN=1 cargo test`.
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+
+use serde_json::{Value, json};
+use tmux_harness_core::images::ImageStore;
+use tmux_harness_core::tmux::{detect_open_modal_from_capture, snapshot_from_capture};
+use tmux_harness_core::transcript::detect_quick_options;
+
+use common::{assert_no_failures, check_golden, fixture_files, fixtures_dir, golden_path};
+
+fn store() -> ImageStore {
+    ImageStore::new(common::scratch_dir("screens"))
+}
+
+fn load_capture(path: &Path) -> String {
+    fs::read_to_string(path).unwrap().replace("\\e", "\x1b")
+}
+
+fn describe_screen(path: &Path) -> Value {
+    let raw = load_capture(path);
+    let images = store();
+    let snap = snapshot_from_capture(&raw, (None, None), true, &images);
+
+    // Without the draft request nothing about the composer may be reported.
+    let no_draft = snapshot_from_capture(&raw, (None, None), false, &images);
+    assert!(no_draft.draft.is_none() && no_draft.attachments.is_empty());
+    assert_eq!(no_draft.modal, snap.modal);
+    assert_eq!(no_draft.pane_error, snap.pane_error);
+
+    json!({
+        "modal": snap.modal,
+        "paneError": snap.pane_error,
+        "draft": snap.draft,
+        "attachments": snap.attachments,
+    })
+}
+
+fn run_agent(agent: &str, min_cases: usize) {
+    let files = fixture_files(&fixtures_dir().join("screens").join(agent), "txt");
+    assert!(
+        files.len() >= min_cases,
+        "expected at least {min_cases} {agent} screen fixtures, found {}",
+        files.len()
+    );
+    let mut failures = Vec::new();
+    for path in files {
+        if let Err(e) = check_golden(&golden_path(&path), &describe_screen(&path)) {
+            failures.push(e);
+        }
+    }
+    assert_no_failures(failures);
+}
+
+#[test]
+fn claude_screens_match_goldens() {
+    run_agent("claude", 8);
+}
+
+#[test]
+fn codex_screens_match_goldens() {
+    run_agent("codex", 5);
+}
+
+#[test]
+fn agy_screens_match_goldens() {
+    run_agent("agy", 4);
+}
+
+#[test]
+fn opencode_screens_match_goldens() {
+    run_agent("opencode", 2);
+}
+
+/// Cases for `detect_quick_options`: the numbered, yes/no and approve/deny fallbacks.
+#[test]
+fn quick_options_match_goldens() {
+    let dir = fixtures_dir().join("quick_options");
+    let cases_path = dir.join("cases.json");
+    let cases: Value = serde_json::from_str(&fs::read_to_string(&cases_path).unwrap()).unwrap();
+    let mut out = serde_json::Map::new();
+    for case in cases.as_array().unwrap() {
+        let field = |k: &str| case.get(k).and_then(Value::as_str);
+        let options = detect_quick_options(field("state"), field("prompt"), field("lastAssistant"));
+        out.insert(
+            field("name").unwrap().to_string(),
+            serde_json::to_value(options).unwrap(),
+        );
+    }
+    check_golden(&dir.join("cases.expected.json"), &Value::Object(out))
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// Claude's pickers mark the selected row with `❯`; that must not count as the composer.
+#[test]
+#[ignore = "bug: a `❯ 1.` selection cursor is taken for the composer, so Claude pickers are not detected as modals"]
+fn claude_picker_with_selection_cursor_is_a_modal() {
+    let path = fixtures_dir().join("screens/known_bugs/claude_model_picker_cursor.txt");
+    assert_eq!(
+        detect_open_modal_from_capture(&load_capture(&path)).as_deref(),
+        Some("Select model")
+    );
+}

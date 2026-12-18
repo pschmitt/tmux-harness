@@ -1,0 +1,10 @@
+● I looked at src/main.rs. It parses the arguments and then
+  starts the server on the configured port.
+
+  The error handling is straightforward: every failure is
+  returned to main and printed once.
+
+────────────────────────────────────────────────────────────
+❯ what does "API Error: 529" mean in the retry code?
+────────────────────────────────────────────────────────────
+  ? for shortcuts

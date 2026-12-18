@@ -1,0 +1,5 @@
+{"type":"USER_INPUT","created_at":"2026-01-01T00:00:01Z","source":"USER_EXPLICIT","content":"List files and run a build"}
+{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:02Z","status":"DONE","response":"Running two commands.","tool_calls":[{"name":"run_command","args":{"CommandLine":"ls -la","Cwd":"/home/user/project"}},{"name":"default_api:grep_search","args":{"Query":"TODO","pattern":"TODO"}}]}
+{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:03Z","status":"RUNNING","tool_calls":[{"name":"run_command","args":{"CommandLine":"cargo build"}}]}
+{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:04Z","status":"DONE","tool_calls":[{"name":"view_file"}]}
+{"type":"TOOL_RESULT","created_at":"2026-01-01T00:00:05Z","content":"step types that are not parsed"}

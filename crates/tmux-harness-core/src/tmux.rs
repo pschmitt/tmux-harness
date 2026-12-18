@@ -147,6 +147,18 @@ pub fn poll_pane_snapshot(pane_id: &str, images: &ImageStore, include_draft: boo
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
+    snapshot_from_capture(raw_pane, (st, pr), include_draft, images)
+}
+
+/// Analyse an ANSI pane capture (`capture-pane -e -p`): open modal, pane error and, when
+/// `include_draft` is set, the unsubmitted draft and its attachments. `state` is passed through.
+/// Split out of [`poll_pane_snapshot`] so captures can be tested without a tmux server.
+pub fn snapshot_from_capture(
+    raw_pane: &str,
+    state: (Option<String>, Option<String>),
+    include_draft: bool,
+    images: &ImageStore,
+) -> PaneSnapshot {
     let plain_pane: String = raw_pane
         .lines()
         .map(strip_ansi)
@@ -162,7 +174,7 @@ pub fn poll_pane_snapshot(pane_id: &str, images: &ImageStore, include_draft: boo
         (None, Vec::new())
     };
     PaneSnapshot {
-        state: (st, pr),
+        state,
         modal,
         pane_error,
         draft,

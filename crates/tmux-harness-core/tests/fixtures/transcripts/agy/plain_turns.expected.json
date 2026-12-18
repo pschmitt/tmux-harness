@@ -1,0 +1,142 @@
+{
+  "byteOffset": 1028,
+  "emitted": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Add a README",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "u-1",
+      "kind": "user",
+      "text": "Plain input without wrapper",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "th-2",
+      "kind": "thinking",
+      "text": "Plan the README structure.",
+      "timestamp": "2026-01-01T00:00:04Z"
+    },
+    {
+      "id": "a-3",
+      "kind": "assistant",
+      "markdown": "I'll write a short README.",
+      "timestamp": "2026-01-01T00:00:04Z"
+    },
+    {
+      "id": "a-4",
+      "kind": "assistant",
+      "markdown": "Response in the content field.",
+      "timestamp": "2026-01-01T00:00:05Z"
+    },
+    {
+      "id": "a-5",
+      "kind": "assistant",
+      "markdown": "Response in the text field.",
+      "timestamp": "2026-01-01T00:00:06Z"
+    }
+  ],
+  "fileLen": 1028,
+  "items": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Add a README",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "u-1",
+      "kind": "user",
+      "text": "Plain input without wrapper",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "th-2",
+      "kind": "thinking",
+      "text": "Plan the README structure.",
+      "timestamp": "2026-01-01T00:00:04Z"
+    },
+    {
+      "id": "a-3",
+      "kind": "assistant",
+      "markdown": "I'll write a short README.",
+      "timestamp": "2026-01-01T00:00:04Z"
+    },
+    {
+      "id": "a-4",
+      "kind": "assistant",
+      "markdown": "Response in the content field.",
+      "timestamp": "2026-01-01T00:00:05Z"
+    },
+    {
+      "id": "a-5",
+      "kind": "assistant",
+      "markdown": "Response in the text field.",
+      "timestamp": "2026-01-01T00:00:06Z"
+    }
+  ],
+  "replay": {
+    "afterOffset": 676,
+    "byteOffset": 1028,
+    "emitted": [
+      {
+        "id": "a-4",
+        "kind": "assistant",
+        "markdown": "Response in the content field.",
+        "timestamp": "2026-01-01T00:00:05Z"
+      },
+      {
+        "id": "a-5",
+        "kind": "assistant",
+        "markdown": "Response in the text field.",
+        "timestamp": "2026-01-01T00:00:06Z"
+      }
+    ]
+  },
+  "summary": {
+    "idle": {
+      "lastSnippet": "Response in the text field.",
+      "options": [],
+      "title": "Add a README"
+    },
+    "waiting_numbered": {
+      "lastSnippet": "Which one? 1. Keep it simple 2. Do the full thing",
+      "options": [
+        {
+          "action": "send",
+          "label": "1 · Keep it simple",
+          "value": "1"
+        },
+        {
+          "action": "send",
+          "label": "2 · Do the full th…",
+          "value": "2"
+        }
+      ],
+      "title": "Add a README"
+    },
+    "waiting_plain": {
+      "lastSnippet": "Allow this command?",
+      "options": [
+        {
+          "action": "respond",
+          "label": "Approve",
+          "value": "approve"
+        },
+        {
+          "action": "respond",
+          "label": "Deny",
+          "value": "deny"
+        }
+      ],
+      "title": "Add a README"
+    },
+    "working": {
+      "lastSnippet": "Response in the text field.",
+      "options": [],
+      "title": "Add a README"
+    }
+  }
+}

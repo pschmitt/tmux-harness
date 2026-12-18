@@ -1,0 +1,112 @@
+{
+  "byteOffset": 1560,
+  "emitted": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Real prompt",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "u-1",
+      "kind": "user",
+      "text": "What happened?",
+      "timestamp": "2026-01-01T00:00:03Z"
+    },
+    {
+      "id": "u-2",
+      "kind": "user",
+      "text": "Block prompt",
+      "timestamp": "2026-01-01T00:00:04Z"
+    },
+    {
+      "id": "u-3",
+      "kind": "user",
+      "text": "Unterminated",
+      "timestamp": "2026-01-01T00:00:05Z"
+    }
+  ],
+  "fileLen": 1560,
+  "items": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Real prompt",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "u-1",
+      "kind": "user",
+      "text": "What happened?",
+      "timestamp": "2026-01-01T00:00:03Z"
+    },
+    {
+      "id": "u-2",
+      "kind": "user",
+      "text": "Block prompt",
+      "timestamp": "2026-01-01T00:00:04Z"
+    },
+    {
+      "id": "u-3",
+      "kind": "user",
+      "text": "Unterminated",
+      "timestamp": "2026-01-01T00:00:05Z"
+    }
+  ],
+  "replay": {
+    "afterOffset": 1057,
+    "byteOffset": 1560,
+    "emitted": [
+      {
+        "id": "u-3",
+        "kind": "user",
+        "text": "Unterminated",
+        "timestamp": "2026-01-01T00:00:05Z"
+      }
+    ]
+  },
+  "summary": {
+    "idle": {
+      "lastSnippet": "You: Unterminated",
+      "options": [],
+      "title": "Real prompt"
+    },
+    "waiting_numbered": {
+      "lastSnippet": "Which one? 1. Keep it simple 2. Do the full thing",
+      "options": [
+        {
+          "action": "send",
+          "label": "1 · Keep it simple",
+          "value": "1"
+        },
+        {
+          "action": "send",
+          "label": "2 · Do the full th…",
+          "value": "2"
+        }
+      ],
+      "title": "Real prompt"
+    },
+    "waiting_plain": {
+      "lastSnippet": "Allow this command?",
+      "options": [
+        {
+          "action": "respond",
+          "label": "Approve",
+          "value": "approve"
+        },
+        {
+          "action": "respond",
+          "label": "Deny",
+          "value": "deny"
+        }
+      ],
+      "title": "Real prompt"
+    },
+    "working": {
+      "lastSnippet": "You: Unterminated",
+      "options": [],
+      "title": "Real prompt"
+    }
+  }
+}

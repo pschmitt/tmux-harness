@@ -1,0 +1,15 @@
+{
+  "attachments": [
+    {
+      "label": "Image #1",
+      "mimeType": "image/*"
+    },
+    {
+      "label": "Image #2",
+      "mimeType": "image/*"
+    }
+  ],
+  "draft": "What is wrong with [Image #1] and [Image #2]?",
+  "modal": null,
+  "paneError": null
+}

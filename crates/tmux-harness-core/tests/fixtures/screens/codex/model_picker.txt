@@ -1,0 +1,8 @@
+  Select Model and Effort
+  Switch between OpenAI models for this and future Codex CLI sessions
+
+› 1. gpt-test (current)  Test model for fixtures
+  2. gpt-test-mini       Smaller test model
+
+  Press enter to select reasoning effort, or esc to dismiss.
+  ↑/↓ to navigate

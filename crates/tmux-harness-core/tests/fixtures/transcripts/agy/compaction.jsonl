@@ -1,0 +1,5 @@
+{"type":"USER_INPUT","created_at":"2026-01-01T00:00:01Z","source":"USER_EXPLICIT","content":"Start"}
+{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:02Z","status":"DONE","response":"Working."}
+{"type":"USER_INPUT","created_at":"2026-01-01T00:00:03Z","source":"USER_EXPLICIT","content":"<CONTEXT_SUMMARY>\nInvented summary of earlier work.\n</CONTEXT_SUMMARY>"}
+{"type":"USER_INPUT","created_at":"2026-01-01T00:00:04Z","source":"USER_EXPLICIT","content":"Please continue"}
+{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:05Z","status":"DONE","response":"Continuing."}

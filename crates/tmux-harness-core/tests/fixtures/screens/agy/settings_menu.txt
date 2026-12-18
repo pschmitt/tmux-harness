@@ -1,0 +1,6 @@
+  Settings
+
+  Theme            dark
+  Vim mode         off
+
+  space to toggle · enter to confirm · esc to close

@@ -1,0 +1,117 @@
+{
+  "byteOffset": 1013,
+  "emitted": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Build it",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "call_20",
+      "input": "{\n  \"command\": \"cargo build\"\n}",
+      "kind": "tool_call",
+      "name": "shell",
+      "status": "running",
+      "summary": "shell: cargo build",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "call_20",
+      "input": "{\n  \"command\": \"cargo build\"\n}",
+      "kind": "tool_call",
+      "name": "shell",
+      "output": "error: could not compile `demo`\nexit code: 101",
+      "status": "ok",
+      "summary": "shell: cargo build",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "a-1",
+      "kind": "assistant",
+      "markdown": "The build failed.",
+      "timestamp": "2026-01-01T00:00:05Z"
+    }
+  ],
+  "fileLen": 1013,
+  "items": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Build it",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "call_20",
+      "input": "{\n  \"command\": \"cargo build\"\n}",
+      "kind": "tool_call",
+      "name": "shell",
+      "output": "error: could not compile `demo`\nexit code: 101",
+      "status": "ok",
+      "summary": "shell: cargo build",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "a-1",
+      "kind": "assistant",
+      "markdown": "The build failed.",
+      "timestamp": "2026-01-01T00:00:05Z"
+    }
+  ],
+  "replay": {
+    "afterOffset": 693,
+    "byteOffset": 1013,
+    "emitted": [
+      {
+        "id": "a-1",
+        "kind": "assistant",
+        "markdown": "The build failed.",
+        "timestamp": "2026-01-01T00:00:05Z"
+      }
+    ]
+  },
+  "summary": {
+    "idle": {
+      "lastSnippet": "The build failed.",
+      "options": [],
+      "title": "Build it"
+    },
+    "waiting_numbered": {
+      "lastSnippet": "Which one? 1. Keep it simple 2. Do the full thing",
+      "options": [
+        {
+          "action": "send",
+          "label": "1 · Keep it simple",
+          "value": "1"
+        },
+        {
+          "action": "send",
+          "label": "2 · Do the full th…",
+          "value": "2"
+        }
+      ],
+      "title": "Build it"
+    },
+    "waiting_plain": {
+      "lastSnippet": "Allow this command?",
+      "options": [
+        {
+          "action": "respond",
+          "label": "Approve",
+          "value": "approve"
+        },
+        {
+          "action": "respond",
+          "label": "Deny",
+          "value": "deny"
+        }
+      ],
+      "title": "Build it"
+    },
+    "working": {
+      "lastSnippet": "The build failed.",
+      "options": [],
+      "title": "Build it"
+    }
+  }
+}

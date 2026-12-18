@@ -1,0 +1,148 @@
+{
+  "byteOffset": 1274,
+  "emitted": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Long task",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "a-1",
+      "kind": "assistant",
+      "markdown": "Working.",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "sys-2",
+      "kind": "system",
+      "text": "Context compacted",
+      "timestamp": "2026-01-01T00:00:03Z"
+    },
+    {
+      "id": "sys-3",
+      "kind": "system",
+      "text": "Context compacted",
+      "timestamp": "2026-01-01T00:00:04Z"
+    },
+    {
+      "id": "u-4",
+      "kind": "user",
+      "text": "Please continue",
+      "timestamp": "2026-01-01T00:00:05Z"
+    },
+    {
+      "id": "a-5",
+      "kind": "assistant",
+      "markdown": "Continuing.",
+      "timestamp": "2026-01-01T00:00:06Z"
+    }
+  ],
+  "fileLen": 1274,
+  "items": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Long task",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "a-1",
+      "kind": "assistant",
+      "markdown": "Working.",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "sys-2",
+      "kind": "system",
+      "text": "Context compacted",
+      "timestamp": "2026-01-01T00:00:03Z"
+    },
+    {
+      "id": "sys-3",
+      "kind": "system",
+      "text": "Context compacted",
+      "timestamp": "2026-01-01T00:00:04Z"
+    },
+    {
+      "id": "u-4",
+      "kind": "user",
+      "text": "Please continue",
+      "timestamp": "2026-01-01T00:00:05Z"
+    },
+    {
+      "id": "a-5",
+      "kind": "assistant",
+      "markdown": "Continuing.",
+      "timestamp": "2026-01-01T00:00:06Z"
+    }
+  ],
+  "replay": {
+    "afterOffset": 730,
+    "byteOffset": 1274,
+    "emitted": [
+      {
+        "id": "sys-3",
+        "kind": "system",
+        "text": "Context compacted",
+        "timestamp": "2026-01-01T00:00:04Z"
+      },
+      {
+        "id": "u-4",
+        "kind": "user",
+        "text": "Please continue",
+        "timestamp": "2026-01-01T00:00:05Z"
+      },
+      {
+        "id": "a-5",
+        "kind": "assistant",
+        "markdown": "Continuing.",
+        "timestamp": "2026-01-01T00:00:06Z"
+      }
+    ]
+  },
+  "summary": {
+    "idle": {
+      "lastSnippet": "Continuing.",
+      "options": [],
+      "title": "Long task"
+    },
+    "waiting_numbered": {
+      "lastSnippet": "Which one? 1. Keep it simple 2. Do the full thing",
+      "options": [
+        {
+          "action": "send",
+          "label": "1 · Keep it simple",
+          "value": "1"
+        },
+        {
+          "action": "send",
+          "label": "2 · Do the full th…",
+          "value": "2"
+        }
+      ],
+      "title": "Long task"
+    },
+    "waiting_plain": {
+      "lastSnippet": "Allow this command?",
+      "options": [
+        {
+          "action": "respond",
+          "label": "Approve",
+          "value": "approve"
+        },
+        {
+          "action": "respond",
+          "label": "Deny",
+          "value": "deny"
+        }
+      ],
+      "title": "Long task"
+    },
+    "working": {
+      "lastSnippet": "Continuing.",
+      "options": [],
+      "title": "Long task"
+    }
+  }
+}

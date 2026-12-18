@@ -1,0 +1,128 @@
+{
+  "emitted": [
+    {
+      "id": "prt_10",
+      "kind": "user",
+      "text": "Run the tests",
+      "timestamp": "1000"
+    },
+    {
+      "id": "prt_11",
+      "input": "{\n  \"command\": \"cargo test\",\n  \"description\": \"Run tests\"\n}",
+      "kind": "tool_call",
+      "name": "bash",
+      "output": "test result: ok. 3 passed",
+      "status": "ok",
+      "summary": "Run tests",
+      "timestamp": "2000"
+    },
+    {
+      "id": "prt_12",
+      "input": "{\n  \"filePath\": \"x\",\n  \"path\": \"/home/user/project/Cargo.toml\"\n}",
+      "kind": "tool_call",
+      "name": "read",
+      "output": "[package]",
+      "status": "ok",
+      "summary": "read · /home/user/project/Cargo.toml",
+      "timestamp": "2001"
+    },
+    {
+      "id": "prt_13",
+      "input": "{\n  \"pattern\": \"TODO\"\n}",
+      "kind": "tool_call",
+      "name": "grep",
+      "status": "running",
+      "summary": "grep · TODO",
+      "timestamp": "2002"
+    },
+    {
+      "id": "prt_14",
+      "input": "{\n  \"command\": \"false\"\n}",
+      "kind": "tool_call",
+      "name": "bash",
+      "output": "exit code 1",
+      "status": "error",
+      "summary": "bash · false",
+      "timestamp": "2003"
+    },
+    {
+      "id": "prt_15",
+      "input": "{}",
+      "kind": "tool_call",
+      "name": "mcp_demo",
+      "output": "part one\npart two",
+      "status": "ok",
+      "summary": "mcp_demo",
+      "timestamp": "2004"
+    },
+    {
+      "id": "prt_16",
+      "kind": "assistant",
+      "markdown": "Tests pass; one command failed on purpose.",
+      "timestamp": "2005"
+    }
+  ],
+  "items": [
+    {
+      "id": "prt_10",
+      "kind": "user",
+      "text": "Run the tests",
+      "timestamp": "1000"
+    },
+    {
+      "id": "prt_11",
+      "input": "{\n  \"command\": \"cargo test\",\n  \"description\": \"Run tests\"\n}",
+      "kind": "tool_call",
+      "name": "bash",
+      "output": "test result: ok. 3 passed",
+      "status": "ok",
+      "summary": "Run tests",
+      "timestamp": "2000"
+    },
+    {
+      "id": "prt_12",
+      "input": "{\n  \"filePath\": \"x\",\n  \"path\": \"/home/user/project/Cargo.toml\"\n}",
+      "kind": "tool_call",
+      "name": "read",
+      "output": "[package]",
+      "status": "ok",
+      "summary": "read · /home/user/project/Cargo.toml",
+      "timestamp": "2001"
+    },
+    {
+      "id": "prt_13",
+      "input": "{\n  \"pattern\": \"TODO\"\n}",
+      "kind": "tool_call",
+      "name": "grep",
+      "status": "running",
+      "summary": "grep · TODO",
+      "timestamp": "2002"
+    },
+    {
+      "id": "prt_14",
+      "input": "{\n  \"command\": \"false\"\n}",
+      "kind": "tool_call",
+      "name": "bash",
+      "output": "exit code 1",
+      "status": "error",
+      "summary": "bash · false",
+      "timestamp": "2003"
+    },
+    {
+      "id": "prt_15",
+      "input": "{}",
+      "kind": "tool_call",
+      "name": "mcp_demo",
+      "output": "part one\npart two",
+      "status": "ok",
+      "summary": "mcp_demo",
+      "timestamp": "2004"
+    },
+    {
+      "id": "prt_16",
+      "kind": "assistant",
+      "markdown": "Tests pass; one command failed on purpose.",
+      "timestamp": "2005"
+    }
+  ]
+}

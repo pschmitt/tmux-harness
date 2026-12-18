@@ -1,0 +1,183 @@
+{
+  "byteOffset": 1577,
+  "emitted": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Run ls and check the version",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "call_1",
+      "input": "{\n  \"command\": [\n    \"bash\",\n    \"-lc\",\n    \"ls\"\n  ],\n  \"workdir\": \"/home/user/project\"\n}",
+      "kind": "tool_call",
+      "name": "shell",
+      "status": "running",
+      "summary": "shell",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "call_2",
+      "input": "{\n  \"command\": \"cargo --version\",\n  \"description\": \"Check cargo\"\n}",
+      "kind": "tool_call",
+      "name": "exec_command",
+      "status": "running",
+      "summary": "exec_command: Check cargo",
+      "timestamp": "2026-01-01T00:00:03Z"
+    },
+    {
+      "id": "call_1",
+      "input": "{\n  \"command\": [\n    \"bash\",\n    \"-lc\",\n    \"ls\"\n  ],\n  \"workdir\": \"/home/user/project\"\n}",
+      "kind": "tool_call",
+      "name": "shell",
+      "output": "Cargo.toml\nsrc",
+      "status": "ok",
+      "summary": "shell",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "call_2",
+      "input": "{\n  \"command\": \"cargo --version\",\n  \"description\": \"Check cargo\"\n}",
+      "kind": "tool_call",
+      "name": "exec_command",
+      "output": "cargo 0.0.0 (test)",
+      "status": "ok",
+      "summary": "exec_command: Check cargo",
+      "timestamp": "2026-01-01T00:00:03Z"
+    },
+    {
+      "id": "call_3",
+      "input": "not json at all",
+      "kind": "tool_call",
+      "name": "update_plan",
+      "status": "running",
+      "summary": "update_plan",
+      "timestamp": "2026-01-01T00:00:07Z"
+    },
+    {
+      "id": "a-1",
+      "kind": "assistant",
+      "markdown": "Both commands ran.",
+      "timestamp": "2026-01-01T00:00:08Z"
+    }
+  ],
+  "fileLen": 1577,
+  "items": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Run ls and check the version",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "call_1",
+      "input": "{\n  \"command\": [\n    \"bash\",\n    \"-lc\",\n    \"ls\"\n  ],\n  \"workdir\": \"/home/user/project\"\n}",
+      "kind": "tool_call",
+      "name": "shell",
+      "output": "Cargo.toml\nsrc",
+      "status": "ok",
+      "summary": "shell",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "call_2",
+      "input": "{\n  \"command\": \"cargo --version\",\n  \"description\": \"Check cargo\"\n}",
+      "kind": "tool_call",
+      "name": "exec_command",
+      "output": "cargo 0.0.0 (test)",
+      "status": "ok",
+      "summary": "exec_command: Check cargo",
+      "timestamp": "2026-01-01T00:00:03Z"
+    },
+    {
+      "id": "call_3",
+      "input": "not json at all",
+      "kind": "tool_call",
+      "name": "update_plan",
+      "status": "running",
+      "summary": "update_plan",
+      "timestamp": "2026-01-01T00:00:07Z"
+    },
+    {
+      "id": "a-1",
+      "kind": "assistant",
+      "markdown": "Both commands ran.",
+      "timestamp": "2026-01-01T00:00:08Z"
+    }
+  ],
+  "replay": {
+    "afterOffset": 936,
+    "byteOffset": 1577,
+    "emitted": [
+      {
+        "id": "call_2",
+        "input": "{\n  \"command\": \"cargo --version\",\n  \"description\": \"Check cargo\"\n}",
+        "kind": "tool_call",
+        "name": "exec_command",
+        "output": "cargo 0.0.0 (test)",
+        "status": "ok",
+        "summary": "exec_command: Check cargo",
+        "timestamp": "2026-01-01T00:00:03Z"
+      },
+      {
+        "id": "call_3",
+        "input": "not json at all",
+        "kind": "tool_call",
+        "name": "update_plan",
+        "status": "running",
+        "summary": "update_plan",
+        "timestamp": "2026-01-01T00:00:07Z"
+      },
+      {
+        "id": "a-1",
+        "kind": "assistant",
+        "markdown": "Both commands ran.",
+        "timestamp": "2026-01-01T00:00:08Z"
+      }
+    ]
+  },
+  "summary": {
+    "idle": {
+      "lastSnippet": "Both commands ran.",
+      "options": [],
+      "title": "Run ls and check the version"
+    },
+    "waiting_numbered": {
+      "lastSnippet": "Which one? 1. Keep it simple 2. Do the full thing",
+      "options": [
+        {
+          "action": "send",
+          "label": "1 · Keep it simple",
+          "value": "1"
+        },
+        {
+          "action": "send",
+          "label": "2 · Do the full th…",
+          "value": "2"
+        }
+      ],
+      "title": "Run ls and check the version"
+    },
+    "waiting_plain": {
+      "lastSnippet": "Allow this command?",
+      "options": [
+        {
+          "action": "respond",
+          "label": "Approve",
+          "value": "approve"
+        },
+        {
+          "action": "respond",
+          "label": "Deny",
+          "value": "deny"
+        }
+      ],
+      "title": "Run ls and check the version"
+    },
+    "working": {
+      "lastSnippet": "Both commands ran.",
+      "options": [],
+      "title": "Run ls and check the version"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+● Which approach do you prefer?
+
+  Approach
+  ❯ 1. Inline reply
+       Keep it simple: reply in the notification only
+    2. Full live update
+       Buttons and progress in the notification
+    3. Type something.
+
+  Enter to select · ↑/↓ to navigate · Esc to cancel

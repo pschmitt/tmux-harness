@@ -1,0 +1,120 @@
+{
+  "byteOffset": 1100,
+  "emitted": [
+    {
+      "id": "u-0",
+      "images": [
+        {
+          "id": "b26679c9006f519b516401e0",
+          "mimeType": "image/png",
+          "url": "/v1/images/b26679c9006f519b516401e0"
+        }
+      ],
+      "kind": "user",
+      "text": "Describe this",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "u-1",
+      "kind": "user",
+      "text": "bad image",
+      "timestamp": "2026-01-01T00:00:03Z"
+    },
+    {
+      "id": "a-2",
+      "kind": "assistant",
+      "markdown": "A single pixel (see /home/user/project/missing.png).",
+      "timestamp": "2026-01-01T00:00:04Z"
+    }
+  ],
+  "fileLen": 1100,
+  "items": [
+    {
+      "id": "u-0",
+      "images": [
+        {
+          "id": "b26679c9006f519b516401e0",
+          "mimeType": "image/png",
+          "url": "/v1/images/b26679c9006f519b516401e0"
+        }
+      ],
+      "kind": "user",
+      "text": "Describe this",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "u-1",
+      "kind": "user",
+      "text": "bad image",
+      "timestamp": "2026-01-01T00:00:03Z"
+    },
+    {
+      "id": "a-2",
+      "kind": "assistant",
+      "markdown": "A single pixel (see /home/user/project/missing.png).",
+      "timestamp": "2026-01-01T00:00:04Z"
+    }
+  ],
+  "replay": {
+    "afterOffset": 672,
+    "byteOffset": 1100,
+    "emitted": [
+      {
+        "id": "u-1",
+        "kind": "user",
+        "text": "bad image",
+        "timestamp": "2026-01-01T00:00:03Z"
+      },
+      {
+        "id": "a-2",
+        "kind": "assistant",
+        "markdown": "A single pixel (see /home/user/project/missing.png).",
+        "timestamp": "2026-01-01T00:00:04Z"
+      }
+    ]
+  },
+  "summary": {
+    "idle": {
+      "lastSnippet": "A single pixel (see /home/user/project/missing.png).",
+      "options": [],
+      "title": "Describe this"
+    },
+    "waiting_numbered": {
+      "lastSnippet": "Which one? 1. Keep it simple 2. Do the full thing",
+      "options": [
+        {
+          "action": "send",
+          "label": "1 · Keep it simple",
+          "value": "1"
+        },
+        {
+          "action": "send",
+          "label": "2 · Do the full th…",
+          "value": "2"
+        }
+      ],
+      "title": "Describe this"
+    },
+    "waiting_plain": {
+      "lastSnippet": "Allow this command?",
+      "options": [
+        {
+          "action": "respond",
+          "label": "Approve",
+          "value": "approve"
+        },
+        {
+          "action": "respond",
+          "label": "Deny",
+          "value": "deny"
+        }
+      ],
+      "title": "Describe this"
+    },
+    "working": {
+      "lastSnippet": "A single pixel (see /home/user/project/missing.png).",
+      "options": [],
+      "title": "Describe this"
+    }
+  }
+}

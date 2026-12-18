@@ -1,0 +1,3 @@
+{"type":"USER_INPUT","created_at":"2026-01-01T00:00:01Z","source":"USER_EXPLICIT","content":"First prompt"}
+{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:02Z","status":"DONE","response":"First answer."}
+{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:03Z","status":"DONE","response":"half wri

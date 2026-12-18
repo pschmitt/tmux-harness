@@ -1,0 +1,203 @@
+{
+  "byteOffset": 2446,
+  "emitted": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "List the files and show the readme",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "toolu_01",
+      "input": "{\n  \"command\": \"ls -la\\necho done\",\n  \"description\": \"List files\"\n}",
+      "kind": "tool_call",
+      "name": "Bash",
+      "status": "running",
+      "summary": "Bash: List files",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "toolu_02",
+      "input": "{\n  \"file_path\": \"/home/user/project/README.md\"\n}",
+      "kind": "tool_call",
+      "name": "Read",
+      "status": "running",
+      "summary": "Read: /home/user/project/README.md",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "toolu_01",
+      "input": "{\n  \"command\": \"ls -la\\necho done\",\n  \"description\": \"List files\"\n}",
+      "kind": "tool_call",
+      "name": "Bash",
+      "output": "total 8\nREADME.md\nmain.rs",
+      "status": "ok",
+      "summary": "Bash: List files",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "toolu_02",
+      "input": "{\n  \"file_path\": \"/home/user/project/README.md\"\n}",
+      "kind": "tool_call",
+      "name": "Read",
+      "output": "# Demo\n\nA demo project.",
+      "status": "ok",
+      "summary": "Read: /home/user/project/README.md",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "toolu_03",
+      "input": "{\n  \"query\": \"rust tempfile crate\"\n}",
+      "kind": "tool_call",
+      "name": "mcp__plugin_hm_search__web__query",
+      "status": "running",
+      "summary": "search/web/query: rust tempfile crate",
+      "timestamp": "2026-01-01T00:00:05Z"
+    },
+    {
+      "id": "toolu_04",
+      "input": "{\n  \"pattern\": \"TODO\"\n}",
+      "kind": "tool_call",
+      "name": "Grep",
+      "status": "running",
+      "summary": "Grep: TODO",
+      "timestamp": "2026-01-01T00:00:05Z"
+    },
+    {
+      "id": "toolu_03",
+      "input": "{\n  \"query\": \"rust tempfile crate\"\n}",
+      "kind": "tool_call",
+      "name": "mcp__plugin_hm_search__web__query",
+      "output": "3 results",
+      "status": "ok",
+      "summary": "search/web/query: rust tempfile crate",
+      "timestamp": "2026-01-01T00:00:05Z"
+    },
+    {
+      "id": "a-1",
+      "kind": "assistant",
+      "markdown": "Listed. One search is still running.",
+      "timestamp": "2026-01-01T00:00:08Z"
+    }
+  ],
+  "fileLen": 2446,
+  "items": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "List the files and show the readme",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "toolu_01",
+      "input": "{\n  \"command\": \"ls -la\\necho done\",\n  \"description\": \"List files\"\n}",
+      "kind": "tool_call",
+      "name": "Bash",
+      "output": "total 8\nREADME.md\nmain.rs",
+      "status": "ok",
+      "summary": "Bash: List files",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "toolu_02",
+      "input": "{\n  \"file_path\": \"/home/user/project/README.md\"\n}",
+      "kind": "tool_call",
+      "name": "Read",
+      "output": "# Demo\n\nA demo project.",
+      "status": "ok",
+      "summary": "Read: /home/user/project/README.md",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "toolu_03",
+      "input": "{\n  \"query\": \"rust tempfile crate\"\n}",
+      "kind": "tool_call",
+      "name": "mcp__plugin_hm_search__web__query",
+      "output": "3 results",
+      "status": "ok",
+      "summary": "search/web/query: rust tempfile crate",
+      "timestamp": "2026-01-01T00:00:05Z"
+    },
+    {
+      "id": "toolu_04",
+      "input": "{\n  \"pattern\": \"TODO\"\n}",
+      "kind": "tool_call",
+      "name": "Grep",
+      "status": "running",
+      "summary": "Grep: TODO",
+      "timestamp": "2026-01-01T00:00:05Z"
+    },
+    {
+      "id": "a-1",
+      "kind": "assistant",
+      "markdown": "Listed. One search is still running.",
+      "timestamp": "2026-01-01T00:00:08Z"
+    }
+  ],
+  "replay": {
+    "afterOffset": 1640,
+    "byteOffset": 2446,
+    "emitted": [
+      {
+        "id": "toolu_03",
+        "input": "{\n  \"query\": \"rust tempfile crate\"\n}",
+        "kind": "tool_call",
+        "name": "mcp__plugin_hm_search__web__query",
+        "output": "3 results",
+        "status": "ok",
+        "summary": "search/web/query: rust tempfile crate",
+        "timestamp": "2026-01-01T00:00:05Z"
+      },
+      {
+        "id": "a-1",
+        "kind": "assistant",
+        "markdown": "Listed. One search is still running.",
+        "timestamp": "2026-01-01T00:00:08Z"
+      }
+    ]
+  },
+  "summary": {
+    "idle": {
+      "lastSnippet": "Listed. One search is still running.",
+      "options": [],
+      "title": "List the files and show the readme"
+    },
+    "waiting_numbered": {
+      "lastSnippet": "Which one? 1. Keep it simple 2. Do the full thing",
+      "options": [
+        {
+          "action": "send",
+          "label": "1 · Keep it simple",
+          "value": "1"
+        },
+        {
+          "action": "send",
+          "label": "2 · Do the full th…",
+          "value": "2"
+        }
+      ],
+      "title": "List the files and show the readme"
+    },
+    "waiting_plain": {
+      "lastSnippet": "Allow this command?",
+      "options": [
+        {
+          "action": "respond",
+          "label": "Approve",
+          "value": "approve"
+        },
+        {
+          "action": "respond",
+          "label": "Deny",
+          "value": "deny"
+        }
+      ],
+      "title": "List the files and show the readme"
+    },
+    "working": {
+      "lastSnippet": "Listed. One search is still running.",
+      "options": [],
+      "title": "List the files and show the readme"
+    }
+  }
+}

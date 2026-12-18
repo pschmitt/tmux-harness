@@ -1,0 +1,9 @@
+{"type":"user","uuid":"u-1","timestamp":"2026-01-01T00:00:01Z","cwd":"/home/user/project","sessionId":"00000000-0000-4000-8000-000000000001","message":{"role":"user","content":"Run the tests"}}
+{"type":"assistant","uuid":"a-2","timestamp":"2026-01-01T00:00:02Z","cwd":"/home/user/project","sessionId":"00000000-0000-4000-8000-000000000001","message":{"role":"assistant","model":"claude-test","content":[{"type":"tool_use","id":"toolu_40","name":"Bash","input":{"command":"cargo test"}}]}}
+{"type":"user","uuid":"u-3","timestamp":"2026-01-01T00:00:03Z","cwd":"/home/user/project","sessionId":"00000000-0000-4000-8000-000000000001","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_40","content":"error[E0425]: cannot find value `x`\nexit status 101","is_error":true}]}}
+this line is not json
+
+{"type":"user","message":
+{"type":"assistant","message":{"content":"not an array"}}
+{"type":"user"}
+{"type":"assistant","uuid":"a-4","timestamp":"2026-01-01T00:00:04Z","cwd":"/home/user/project","sessionId":"00000000-0000-4000-8000-000000000001","message":{"role":"assistant","model":"claude-test","content":[{"type":"text","text":"The tests fail with a compile error."}]},"isApiErrorMessage":true}
