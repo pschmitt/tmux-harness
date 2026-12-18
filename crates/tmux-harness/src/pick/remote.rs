@@ -11,7 +11,7 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use tmux_harness_core::config::HostEntry;
+use tmux_harness_core::config::{Enter, HostEntry};
 
 use super::client::Msg;
 use super::state::Session;
@@ -34,6 +34,10 @@ pub struct Host {
     pub socket: Option<String>,
     /// The remote `tmux-harness`, as its shell runs it.
     pub command: String,
+    /// Extra names a terminal window may show the host under.
+    pub aliases: Vec<String>,
+    /// The host's own `enter` setting; `None` follows the `[pick]` default.
+    pub enter: Option<Enter>,
 }
 
 impl Host {
@@ -47,6 +51,8 @@ impl Host {
                 .clone()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "tmux-harness".into()),
+            aliases: e.aliases.clone(),
+            enter: e.enter,
         }
     }
 

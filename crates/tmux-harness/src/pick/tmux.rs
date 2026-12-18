@@ -3,6 +3,9 @@
 use std::collections::HashMap;
 use std::process::Command;
 
+use tmux_harness_core::config::Enter;
+
+use super::kitty;
 use super::remote::{self, Host, Ssh};
 use super::state::Session;
 
@@ -81,6 +84,55 @@ fn window_name(host: &str) -> String {
 }
 
 impl Tmux {
+    /// The tty and terminal type of `client` (or of the client tmux picks):
+    /// `(client_tty, client_termname, client_termtype)`.
+    fn client_term(&self, client: Option<&str>) -> Result<(String, String, String), String> {
+        let mut args = vec!["display-message", "-p"];
+        if let Some(c) = client {
+            args.extend(["-c", c]);
+        }
+        args.push("#{client_tty}||#{client_termname}||#{client_termtype}");
+        let out = self.run(&args)?;
+        let mut f = out.trim_end().split("||");
+        match (f.next(), f.next(), f.next()) {
+            (Some(a), Some(b), Some(c)) if !a.is_empty() => {
+                Ok((a.to_string(), b.to_string(), c.to_string()))
+            }
+            _ => Err("no tmux client tty".into()),
+        }
+    }
+
+    /// Shows a session of another host as `enter` says. With `Enter::Kitty`
+    /// and a kitty client, the remote tmux selects the window and pane, then
+    /// kitty is told to focus the window that runs ssh to the host; the
+    /// picker's tmux is left alone. Any failure on that path, and any other
+    /// terminal, takes the local window ([`Tmux::switch_remote`]).
+    pub fn enter_remote(
+        &self,
+        client: Option<&str>,
+        ssh: &Ssh,
+        host: &Host,
+        s: &Session,
+        enter: Enter,
+    ) -> Result<(), String> {
+        if enter == Enter::Kitty
+            && let Ok((tty, termname, termtype)) = self.client_term(client)
+            && kitty::use_kitty(enter, kitty::is_kitty(&termname, &termtype))
+        {
+            let cmd = remote::select_remote_command(&s.tmux_session, s.window_index, &s.pane_id);
+            let names = kitty::host_names(&host.name, &host.dest, &host.aliases);
+            let seq = kitty::focus_sequence(&kitty::match_expression(&names));
+            if ssh
+                .run(&host.dest, &cmd, None, remote::CALL_TIMEOUT)
+                .is_ok()
+                && kitty::write_to_tty(std::path::Path::new(&tty), &seq).is_ok()
+            {
+                return Ok(());
+            }
+        }
+        self.switch_remote(client, ssh, host, s)
+    }
+
     /// Shows a session of another host: reuses or opens the local window
     /// `@HOST` (marked with the window option `@harness_remote`) in the
     /// session of `client`. The window runs `ssh -t HOST tmux attach ...`.
@@ -342,6 +394,8 @@ mod tests {
             dest: "me@box".into(),
             socket: None,
             command: "tmux-harness".into(),
+            aliases: Vec::new(),
+            enter: None,
         };
         let sess = |session: &str, idx: u32, pane: &str| Session {
             tmux_session: session.into(),
@@ -436,6 +490,39 @@ mod tests {
             before + 3,
             "no window with the marker: a new one"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn kitty_enter_falls_back_without_a_kitty_client() {
+        let srv = Server::start();
+        let t = srv.tmux();
+        let dir = super::super::remote::tests::temp("kitty");
+        let ssh = super::super::remote::tests::stub_ssh(
+            &dir,
+            "echo \"$@\" >> \"$0.log\"; [ \"$1\" = -t ] && exit 1; exit 0",
+        );
+        let host = Host {
+            name: "box".into(),
+            dest: "me@box".into(),
+            socket: None,
+            command: "tmux-harness".into(),
+            aliases: Vec::new(),
+            enter: None,
+        };
+        let sess = Session {
+            tmux_session: "work".into(),
+            window_index: 2,
+            pane_id: "%5".into(),
+            host: "box".into(),
+            ..Session::default()
+        };
+        let before = count_windows(&t);
+        // No client is attached to the private server: no kitty, so the
+        // local window opens even though enter is "kitty"
+        t.enter_remote(None, &ssh, &host, &sess, Enter::Kitty)
+            .unwrap();
+        assert_eq!(count_windows(&t), before + 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

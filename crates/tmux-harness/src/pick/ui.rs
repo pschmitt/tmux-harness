@@ -346,6 +346,7 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
         Mode::Normal => Line::from(
             [
                 key("Enter", "switch"),
+                key("w", "window"),
                 key("/", "filter"),
                 key("s", "send"),
                 key("j/k", "move"),

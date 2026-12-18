@@ -149,6 +149,33 @@ pub struct HostEntry {
     pub command: Option<String>,
     /// `false` leaves the host out. Default: `true`.
     pub enabled: Option<bool>,
+    /// Extra names under which a terminal window shows this host (for the
+    /// kitty window match of `enter = "kitty"`), besides `name` and the ssh
+    /// destination. Default: none.
+    pub aliases: Vec<String>,
+    /// How `pick` enters a session of this host. Default: the `[pick]`
+    /// setting, else `window`.
+    pub enter: Option<Enter>,
+}
+
+/// How `pick` enters a session of another host.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Enter {
+    /// Open or reuse the local `@HOST` window.
+    #[default]
+    Window,
+    /// Ask the kitty the picker runs in to focus the window of the host;
+    /// without a kitty client, the local window.
+    Kitty,
+}
+
+/// The `[pick]` table: settings of the picker itself.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PickConfig {
+    /// The default `enter` of every host. Default: `window`.
+    pub enter: Enter,
 }
 
 impl HostEntry {
@@ -165,12 +192,18 @@ impl HostEntry {
 #[serde(default)]
 struct HostsFile {
     hosts: Vec<HostEntry>,
+    pick: PickConfig,
 }
 
 /// The enabled `[[hosts]]` of a config file's text, in file order. Entries
 /// without a name, and names or destinations that an ssh command line would
 /// take for an option, are an error.
 pub fn hosts_from_toml(text: &str) -> Result<Vec<HostEntry>, String> {
+    pick_and_hosts_from_toml(text).map(|(_, hosts)| hosts)
+}
+
+/// The `[pick]` table and the enabled `[[hosts]]` of a config file's text.
+pub fn pick_and_hosts_from_toml(text: &str) -> Result<(PickConfig, Vec<HostEntry>), String> {
     let file: HostsFile = toml::from_str(text).map_err(|e| e.to_string())?;
     let mut out: Vec<HostEntry> = Vec::new();
     for h in file.hosts {
@@ -179,7 +212,8 @@ pub fn hosts_from_toml(text: &str) -> Result<Vec<HostEntry>, String> {
         }
         let bad =
             |s: &str| s.starts_with('-') || s.chars().any(|c| c.is_whitespace() || c.is_control());
-        if bad(&h.name) || bad(h.destination()) {
+        if bad(&h.name) || bad(h.destination()) || h.aliases.iter().any(|a| a.is_empty() || bad(a))
+        {
             return Err(format!(
                 "[[hosts]] {:?}: bad name or ssh destination",
                 h.name
@@ -190,21 +224,31 @@ pub fn hosts_from_toml(text: &str) -> Result<Vec<HostEntry>, String> {
         }
         out.push(h);
     }
-    Ok(out)
+    Ok((file.pick, out))
 }
 
 /// The hosts of the default config file; a missing or broken file has none
 /// (the second value is the reason for a broken one).
 pub fn load_hosts() -> (Vec<HostEntry>, Option<String>) {
+    let (_, hosts, warning) = load_pick_and_hosts();
+    (hosts, warning)
+}
+
+/// Like [`load_hosts`], with the `[pick]` table too.
+pub fn load_pick_and_hosts() -> (PickConfig, Vec<HostEntry>, Option<String>) {
     let Some(path) = AgentConfig::default_path() else {
-        return (Vec::new(), None);
+        return (PickConfig::default(), Vec::new(), None);
     };
     match std::fs::read_to_string(&path) {
-        Ok(text) => match hosts_from_toml(&text) {
-            Ok(h) => (h, None),
-            Err(e) => (Vec::new(), Some(format!("{}: {e}", path.display()))),
+        Ok(text) => match pick_and_hosts_from_toml(&text) {
+            Ok((p, h)) => (p, h, None),
+            Err(e) => (
+                PickConfig::default(),
+                Vec::new(),
+                Some(format!("{}: {e}", path.display())),
+            ),
         },
-        Err(_) => (Vec::new(), None),
+        Err(_) => (PickConfig::default(), Vec::new(), None),
     }
 }
 
@@ -850,6 +894,33 @@ id = "x"
         // the same text still loads as an agent config
         assert!(AgentConfig::from_toml(text).is_ok());
         assert!(hosts_from_toml("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn parses_aliases_and_enter() {
+        let text = r#"
+[pick]
+enter = "window"
+
+[[hosts]]
+name = "build"
+aliases = ["b1", "builder"]
+enter = "kitty"
+
+[[hosts]]
+name = "nas"
+"#;
+        let (pick, hosts) = pick_and_hosts_from_toml(text).unwrap();
+        assert_eq!(pick.enter, Enter::Window);
+        assert_eq!(hosts[0].aliases, ["b1", "builder"]);
+        assert_eq!(hosts[0].enter, Some(Enter::Kitty));
+        assert!(hosts[1].aliases.is_empty());
+        assert_eq!(hosts[1].enter, None);
+        assert_eq!(pick_and_hosts_from_toml("").unwrap().0.enter, Enter::Window);
+        assert!(AgentConfig::from_toml(text).is_ok());
+        assert!(pick_and_hosts_from_toml("[pick]\nenter = \"tab\"").is_err());
+        assert!(hosts_from_toml("[[hosts]]\nname = \"a\"\naliases = [\"b c\"]").is_err());
+        assert!(hosts_from_toml("[[hosts]]\nname = \"a\"\naliases = [\"\"]").is_err());
     }
 
     #[test]

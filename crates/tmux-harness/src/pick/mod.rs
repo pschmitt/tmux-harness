@@ -6,6 +6,7 @@
 mod ansi;
 pub(crate) mod client;
 mod config;
+mod kitty;
 mod remote;
 mod state;
 mod tmux;
@@ -23,6 +24,7 @@ use client::{Client, Msg};
 use remote::{Host, Ssh};
 pub(crate) use state::Session;
 use state::{App, DaemonEvent, Key, Outcome, row_cells, sort_sessions};
+use tmux_harness_core::config::Enter;
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -84,11 +86,13 @@ pub(crate) fn runtime_dir() -> String {
 /// The configured remote hosts without this machine, and a warning for a
 /// broken config file.
 fn remote_hosts() -> (Vec<Host>, Option<String>) {
-    let (entries, warning) = tmux_harness_core::config::load_hosts();
-    (
-        remote::hosts_from(&entries, &remote::local_hostname()),
-        warning,
-    )
+    let (pick, entries, warning) = tmux_harness_core::config::load_pick_and_hosts();
+    let mut hosts = remote::hosts_from(&entries, &remote::local_hostname());
+    // A host's own setting wins over the `[pick]` default
+    for h in &mut hosts {
+        h.enter = Some(h.enter.unwrap_or(pick.enter));
+    }
+    (hosts, warning)
 }
 
 fn now() -> u64 {
@@ -394,15 +398,24 @@ fn event_loop(
         let Some(key) = to_key(k.code, k.modifiers) else {
             continue;
         };
-        match app.on_key(key) {
+        let outcome = app.on_key(key);
+        let force_window = matches!(outcome, Outcome::SwitchWindow(_));
+        match outcome {
             Outcome::Continue => {}
             Outcome::Quit => return Ok(0),
-            Outcome::Switch(s) => {
+            Outcome::Switch(s) | Outcome::SwitchWindow(s) => {
                 let result = if s.host.is_empty() {
                     tmux.switch_to(ctx.tmux_client.as_deref(), &s)
                 } else {
                     match ctx.hosts.iter().find(|h| h.name == s.host) {
-                        Some(h) => tmux.switch_remote(ctx.tmux_client.as_deref(), &ctx.ssh, h, &s),
+                        Some(h) => {
+                            let enter = if force_window {
+                                Enter::Window
+                            } else {
+                                h.enter.unwrap_or_default()
+                            };
+                            tmux.enter_remote(ctx.tmux_client.as_deref(), &ctx.ssh, h, &s, enter)
+                        }
                         None => Err(format!("unknown host {}", s.host)),
                     }
                 };

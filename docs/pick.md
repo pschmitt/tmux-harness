@@ -79,6 +79,8 @@ socket = "/run/user/1000/tmux-harness/default.sock"   # remote daemon socket, ab
                                # default: $XDG_RUNTIME_DIR (else /run/user/UID) on the remote side
 command = "tmux-harness"       # how the remote shell runs tmux-harness; default: tmux-harness
 enabled = true                 # false leaves the host out
+aliases = ["b1"]               # more names for the kitty window match (see below)
+enter = "window"               # "window" (default) or "kitty"; see "Focusing a kitty window"
 
 [[hosts]]
 name = "nas"
@@ -117,6 +119,55 @@ moves the remote selection and nothing else happens; for another remote
 session the window's command is replaced. If ssh fails, the window waits for
 Enter so the message stays readable.
 
+**`w`** does the same as Enter with the local window above, whatever `enter`
+says: the way out when a kitty window to focus does not exist.
+
+### Focusing a kitty window
+
+For a setup where each host already has its own kitty tab or window (say one
+tab runs `ssh build` and attaches to tmux there), Enter can focus that window
+instead of opening `@HOST`. It is off by default and set per host or for all:
+
+```toml
+[pick]
+enter = "kitty"          # default for every host: "window" (default) or "kitty"
+
+[[hosts]]
+name = "build"
+aliases = ["b1"]         # the picker also matches windows that ssh to "b1"
+enter = "window"         # this host wins over [pick]
+```
+
+With `enter = "kitty"` and a picker whose tmux client is kitty
+(`#{client_termname}` is `xterm-kitty`, or `#{client_termtype}` names kitty),
+Enter does two things and leaves the local tmux alone: `ssh HOST tmux
+select-window ... \; select-pane ...` selects the session's window and pane
+on the host, then the picker asks kitty to focus the window running ssh to the
+host. kitty needs `allow_remote_control yes` (`socket-only` does not accept
+commands from the terminal). Any other terminal, or a failing
+selection, takes the `@HOST` window as before.
+
+The request is a kitty remote-control escape sequence, written to the tty of
+the picker's own tmux client (not through tmux), so it travels through ssh to
+the kitty the client runs in and drives only that kitty, the one you sit at.
+Nothing waits for an answer:
+
+```
+ESC P @kitty-cmd {"cmd":"focus-window","no_response":true,"payload":{"match":"cmdline:REGEX"},"version":[0,14,2]} ESC \
+```
+
+`REGEX` matches the command line of a window's foreground process: an `ssh`,
+`mosh` or `kitten ssh` whose arguments contain the host's `name`, the host part
+of its `ssh` destination or one of its `aliases` as a whole word (a name also
+matches the start of a domain, `build` matches `build.example.net`, and
+follows an optional `user@`). Use `aliases` when your terminal tab connects
+under another name, such as an ssh config alias.
+
+**Limitation.** The picker cannot see the answer, so when no kitty window
+matches (no tab for that host, or it runs something else) the focus does
+nothing and the pick appears to have no effect, though the host's tmux has
+already selected the pane. Press `w` to open the local `@HOST` window instead.
+
 **`s` (send)** goes to the remote daemon: `tmux-harness send` runs on the host
 through ssh (the text travels on stdin), and the window is not switched.
 `tmux-harness respond ID ACTION` answers an approval or dialog the same way
@@ -138,7 +189,8 @@ when that is unset, as in an ssh command).
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Switch the tmux client to the pane and exit; for a session of another host, open its window (see [Other hosts](#other-hosts)) |
+| `Enter` | Switch the tmux client to the pane and exit; for a session of another host, open its window or focus its kitty window (see [Other hosts](#other-hosts)) |
+| `w` | Like Enter, but a session of another host always opens the local `@HOST` window |
 | `j` `k`, arrows, `Ctrl-n` `Ctrl-p` | Move |
 | `g` `G` | First and last session |
 | `/` | Filter; every word must match a field (host, agent, state, session, window, directory, title, prompt, last reply). `Enter` keeps the filter, `Esc` clears it |

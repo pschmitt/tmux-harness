@@ -243,6 +243,9 @@ pub enum Outcome {
     Continue,
     Quit,
     Switch(Box<Session>),
+    /// Like `Switch`, but a session of another host always opens the local
+    /// `@HOST` window (the way out when the kitty window is missing).
+    SwitchWindow(Box<Session>),
     Send {
         host: String,
         id: String,
@@ -573,6 +576,10 @@ impl App {
             }
             Key::Enter => match self.selected() {
                 Some(s) => Outcome::Switch(Box::new(s)),
+                None => Outcome::Continue,
+            },
+            Key::Char('w') => match self.selected() {
+                Some(s) => Outcome::SwitchWindow(Box::new(s)),
                 None => Outcome::Continue,
             },
             _ => Outcome::Continue,
@@ -921,6 +928,7 @@ mod tests {
         app.apply(DaemonEvent::Upsert(Box::new(s("%1", "waiting", 9))));
         assert_eq!(app.selected().unwrap().host, "h");
         assert!(matches!(app.on_key(Key::Enter), Outcome::Switch(x) if x.host == "h"));
+        assert!(matches!(app.on_key(Key::Char('w')), Outcome::SwitchWindow(x) if x.host == "h"));
         app.on_key(Key::Char('s'));
         app.on_key(Key::Char('x'));
         assert!(matches!(app.on_key(Key::Enter), Outcome::Send { host, .. } if host == "h"));
