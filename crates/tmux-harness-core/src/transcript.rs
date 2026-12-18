@@ -108,7 +108,7 @@ impl TranscriptParser {
                 scratch.clear();
                 self.ingest_value(&value, &mut scratch);
                 if self.byte_offset > emit_after_offset {
-                    emitted.extend(scratch.drain(..));
+                    emitted.append(&mut scratch);
                 }
             }
         }
@@ -179,14 +179,12 @@ impl TranscriptParser {
             if let Ok(output) = std::process::Command::new("sqlite3")
                 .args(["-readonly", "-json", &db_path.to_string_lossy(), &sql])
                 .output()
+                && output.status.success()
             {
-                if output.status.success() {
-                    let parsed: Vec<Value> =
-                        serde_json::from_slice(&output.stdout).unwrap_or_default();
-                    if !parsed.is_empty() {
-                        rows = parsed;
-                        break;
-                    }
+                let parsed: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap_or_default();
+                if !parsed.is_empty() {
+                    rows = parsed;
+                    break;
                 }
             }
         }
@@ -661,12 +659,11 @@ impl TranscriptParser {
                             if !t.trim().is_empty() {
                                 text_parts.push(t.trim().to_string());
                             }
-                        } else if kind == "input_image" {
-                            if let Some(url) = part.get("image_url").and_then(Value::as_str) {
-                                if let Some(img) = parse_data_url_image(url, &self.images) {
-                                    images.push(img);
-                                }
-                            }
+                        } else if kind == "input_image"
+                            && let Some(url) = part.get("image_url").and_then(Value::as_str)
+                            && let Some(img) = parse_data_url_image(url, &self.images)
+                        {
+                            images.push(img);
                         }
                     }
                 }
@@ -715,10 +712,10 @@ impl TranscriptParser {
                 let mut parts = Vec::new();
                 if let Some(arr) = p.get("summary").and_then(Value::as_array) {
                     for item in arr {
-                        if let Some(t) = item.get("text").and_then(Value::as_str) {
-                            if !t.trim().is_empty() {
-                                parts.push(t.trim().to_string());
-                            }
+                        if let Some(t) = item.get("text").and_then(Value::as_str)
+                            && !t.trim().is_empty()
+                        {
+                            parts.push(t.trim().to_string());
                         }
                     }
                 }
@@ -805,10 +802,10 @@ impl TranscriptParser {
         match step_type {
             "USER_INPUT" => {
                 // Skip SDK/system injected inputs (e.g. Concord watchers, background task wakeups).
-                if let Some(src) = v.get("source").and_then(Value::as_str) {
-                    if src != "USER_EXPLICIT" {
-                        return;
-                    }
+                if let Some(src) = v.get("source").and_then(Value::as_str)
+                    && src != "USER_EXPLICIT"
+                {
+                    return;
                 }
                 if let Some(raw) = v.get("content").and_then(Value::as_str) {
                     if is_compaction_summary_text(raw) {
@@ -934,16 +931,16 @@ fn build_tool_or_diff(
             }
         }
     }
-    if name == "apply_patch" {
-        if let Some(patch) = input.and_then(Value::as_str) {
-            return ChatItem::Diff {
-                id: id.to_string(),
-                timestamp,
-                path: "patch".to_string(),
-                diff: truncate(patch, 8000),
-                status: ToolStatus::Running,
-            };
-        }
+    if name == "apply_patch"
+        && let Some(patch) = input.and_then(Value::as_str)
+    {
+        return ChatItem::Diff {
+            id: id.to_string(),
+            timestamp,
+            path: "patch".to_string(),
+            diff: truncate(patch, 8000),
+            status: ToolStatus::Running,
+        };
     }
 
     let summary = summarize_tool(name, input);
@@ -1133,7 +1130,7 @@ fn truncate(text: &str, max_chars: usize) -> String {
         return text.to_string();
     }
     let mut out: String = text.chars().take(max_chars).collect();
-    out.push_str("…");
+    out.push('…');
     out
 }
 
@@ -1369,7 +1366,7 @@ mod tests {
 
     #[test]
     fn parses_claude_turns_tools_and_diffs() {
-        let store = ImageStore::new(std::env::temp_dir().join("tpp-chatd-test-claude"));
+        let store = ImageStore::new(std::env::temp_dir().join("tmux-harness-test-claude"));
         let mut parser = TranscriptParser::new(AgentKind::Claude, store);
         let mut changed = Vec::new();
 
@@ -1423,7 +1420,7 @@ mod tests {
 
     #[test]
     fn parses_codex_and_agy_turns() {
-        let store = ImageStore::new(std::env::temp_dir().join("tpp-chatd-test-codex"));
+        let store = ImageStore::new(std::env::temp_dir().join("tmux-harness-test-codex"));
         let mut codex = TranscriptParser::new(AgentKind::Codex, store.clone());
         let mut changed = Vec::new();
         codex.ingest_value(
@@ -1464,7 +1461,7 @@ mod tests {
 
     #[test]
     fn strips_claude_system_reminder_blocks() {
-        let store = ImageStore::new(std::env::temp_dir().join("tpp-chatd-test-strip"));
+        let store = ImageStore::new(std::env::temp_dir().join("tmux-harness-test-strip"));
         let mut parser = TranscriptParser::new(AgentKind::Claude, store);
         let mut changed = Vec::new();
 
@@ -1493,7 +1490,7 @@ mod tests {
 
     #[test]
     fn replays_only_items_after_initial_offset() {
-        let dir = std::env::temp_dir().join("tpp-chatd-test-replay");
+        let dir = std::env::temp_dir().join("tmux-harness-test-replay");
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join("replay.jsonl");
         let line1 = "{\"type\":\"user\",\"message\":{\"content\":\"first\"}}\n";

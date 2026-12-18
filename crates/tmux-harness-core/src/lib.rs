@@ -1,0 +1,8 @@
+//! Agent discovery, transcript parsing and pane input for coding agents that
+//! run as TUIs in tmux panes. No async runtime and no server: the daemon
+//! (`tmux-harnessd`) builds on this.
+
+pub mod images;
+pub mod model;
+pub mod tmux;
+pub mod transcript;

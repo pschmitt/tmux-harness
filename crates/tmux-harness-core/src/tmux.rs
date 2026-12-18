@@ -637,10 +637,10 @@ fn proc_env(pid: u32, key: &str) -> Option<String> {
     let raw = fs::read(format!("/proc/{pid}/environ")).ok()?;
     let prefix = format!("{key}=");
     for item in raw.split(|&b| b == 0) {
-        if let Ok(s) = std::str::from_utf8(item) {
-            if let Some(val) = s.strip_prefix(&prefix) {
-                return Some(val.to_string());
-            }
+        if let Ok(s) = std::str::from_utf8(item)
+            && let Some(val) = s.strip_prefix(&prefix)
+        {
+            return Some(val.to_string());
         }
     }
     None
@@ -906,7 +906,7 @@ pub fn create_session(
 ) -> Result<SessionInfo, String> {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     let resolved_cwd = match cwd.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) if raw == "~" => home.clone(),
+        Some("~") => home.clone(),
         Some(raw) if raw.starts_with("~/") => format!("{home}/{}", &raw[2..]),
         Some(raw) => raw.to_string(),
         None => home.clone(),
@@ -1076,17 +1076,16 @@ pub fn focus_pane(window_id: &str, pane_id: &str) -> Result<(), String> {
                 "#{window_zoomed_flag}\t#{pane_id}",
             ])
             .output()
+            && out.status.success()
         {
-            if out.status.success() {
-                let text = String::from_utf8_lossy(&out.stdout);
-                let mut parts = text.trim().split('\t');
-                let zoomed = parts.next().unwrap_or("0") == "1";
-                let active_pane = parts.next().unwrap_or("");
-                if zoomed && !pane_id.is_empty() && active_pane != pane_id {
-                    let _ = Command::new("tmux")
-                        .args(["resize-pane", "-Z", "-t", window_id])
-                        .status();
-                }
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut parts = text.trim().split('\t');
+            let zoomed = parts.next().unwrap_or("0") == "1";
+            let active_pane = parts.next().unwrap_or("");
+            if zoomed && !pane_id.is_empty() && active_pane != pane_id {
+                let _ = Command::new("tmux")
+                    .args(["resize-pane", "-Z", "-t", window_id])
+                    .status();
             }
         }
     }

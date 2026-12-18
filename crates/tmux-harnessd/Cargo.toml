@@ -1,28 +1,21 @@
 [package]
-name = "tpp-chatd"
-version = "0.1.0"
-edition = "2024"
-description = "Host daemon streaming Claude Code, Codex, and Antigravity transcripts to TermuxPP Chat View"
-
-[workspace]
+name = "tmux-harnessd"
+description = "Daemon that serves the coding agents in tmux panes to clients such as the TermuxPP chat view"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [dependencies]
+tmux-harness-core = { path = "../tmux-harness-core" }
 axum = { version = "0.8", features = ["ws"] }
-base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 futures-core = "0.3"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 notify = { version = "8", default-features = false, features = ["macos_kqueue"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
 tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-
-[profile.release]
-opt-level = "s"
-lto = true
-codegen-units = 1
-strip = true

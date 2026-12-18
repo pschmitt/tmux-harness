@@ -28,10 +28,11 @@ must show up in the clients.
 - **Other multiplexers.** tmux only. The core does not abstract the
   multiplexer.
 - **A user interface.** No sidebar, no web UI. Clients draw.
-- **Its own remote transport.** The daemon listens on a Unix socket (and
-  optionally on a loopback TCP port with a token). Reaching it from elsewhere
-  goes through SSH forwarding, as with `tpp-chatd` today; no TLS, relay or
-  pairing in the daemon.
+- **Network listeners.** The daemon listens on a Unix socket only, never on
+  a TCP port. Reaching it from elsewhere goes through SSH, which forwards a
+  local Unix socket to the remote one (`LocalForward /local.sock
+  /remote.sock`); no TLS, tokens, relay or pairing in the daemon. The
+  socket's file mode is the access control.
 
 ## Where it comes from
 
@@ -58,8 +59,8 @@ That works, but:
   Codex and OpenCode offer structured ways.
 
 tmux-harness takes over all of `tpp-chatd` and the hook of tmux-agentbar.
-The phone-facing parts of `tpp-chatd` (token authentication, image uploads,
-the directory picker, file viewing, usage meters) become part of the daemon
+The phone-facing parts of `tpp-chatd` (image uploads, the directory picker,
+file viewing, usage meters) become part of the daemon
 instead of a separate process in front of it: fewer moving parts, one
 process to run and debug. They stay a separate module, so the agent layer does
 not depend on them. tmux-agentbar stays as it is; it keeps reading the
@@ -107,9 +108,13 @@ plugin's `notify.sh report`, which writes a private `OSC 7769;tmux-windows`
 sequence to the attached terminals; the app reads it from the terminal
 stream. That path needs no daemon and no forward, and stays.
 
-One daemon per tmux server meets one forwarded port per host: the default
-server's daemon keeps 7502. More servers per host would need one forwarded
-socket each, which the app's discovery already handles.
+The daemon drops the TCP listener and the token. The phone's ssh
+configuration forwards a socket instead of a port, for example
+`$PREFIX/tmp/tpp-chatd-%n.sock` to `/run/user/UID/tmux-harness/default.sock`
+(the remote path must be absolute, so the configuration names the host
+user's UID). The app's discovery already prefers forwarded sockets; the
+`chat-url` fallback becomes unused. One daemon per tmux server means one
+socket per server, forwarded the same way.
 
 ## Prior art
 
@@ -137,8 +142,8 @@ harness schema uses it.
    - transcript followers (inotify)
    - structured backends: Codex app-server, OpenCode server
    - session registry, state machine, normalized items
-   - phone module: token auth, uploads, directories, files, usage
-   |  Unix socket (optional loopback TCP + token):
+   - phone module: uploads, directories, files, usage
+   |  Unix socket, forwarded over SSH:
    |     WebSocket event stream + HTTP commands
    v
  clients: TermuxPP chat view, tmux-harness CLI, later tmux-agentbar
@@ -328,9 +333,8 @@ little.
 
 ## Daemon API
 
-On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600, and
-optionally on a loopback TCP port that requires a bearer token (as
-`tpp-chatd`'s `--listen` and `--token` today):
+On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
+0700 directory, and nowhere else:
 
 - **`GET /events`** (WebSocket): the only source of state. On connect a
   snapshot of the sessions, then events: `session.added`, `session.updated`,

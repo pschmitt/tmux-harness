@@ -144,7 +144,7 @@ impl ImageStore {
             ImageSource::Memory { bytes, mime } => (bytes.to_vec(), mime),
             ImageSource::File { path, mime } => (fs::read(&path).ok()?, mime),
         };
-        let Some(width) = max_width.filter(|&w| w >= 64 && w <= 4096) else {
+        let Some(width) = max_width.filter(|&w| (64..=4096).contains(&w)) else {
             return Some((raw, mime));
         };
         if let Some(resized) = downscale(&raw, width) {

@@ -6,9 +6,8 @@ use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path as AxumPath, Query, Request, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -30,7 +29,6 @@ use crate::transcript::TranscriptParser;
 #[derive(Clone)]
 pub struct AppState {
     pub host: String,
-    pub token: Option<Arc<String>>,
     pub images: ImageStore,
     pub usage_cache: Arc<Mutex<UsageCache>>,
 }
@@ -53,7 +51,8 @@ pub fn router(state: AppState) -> Router {
     // Warm usage cache asynchronously on startup so the first UI open is instant.
     trigger_usage_refresh(state.usage_cache.clone());
 
-    let authed = Router::new()
+    Router::new()
+        .route("/v1/health", get(health))
         .route("/v1/sessions", get(list_sessions))
         .route("/v1/sessions/new", post(create_session))
         .route("/v1/dirs", get(list_dirs))
@@ -68,30 +67,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/focus", post(focus_session))
         .route("/v1/sessions/{id}/file", get(get_session_file))
         .route("/v1/images/{id}", get(get_image))
-        .layer(middleware::from_fn_with_state(state.clone(), require_auth));
-
-    Router::new()
-        .route("/v1/health", get(health))
-        .merge(authed)
         .with_state(state)
-}
-
-async fn require_auth(
-    State(state): State<AppState>,
-    req: Request,
-    next: Next,
-) -> Result<Response, StatusCode> {
-    if let Some(expected) = &state.token {
-        let provided = req
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "));
-        if provided != Some(expected.as_str()) {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-    }
-    Ok(next.run(req).await)
 }
 
 async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
@@ -283,16 +259,15 @@ async fn post_usage(
                 continue;
             }
             let cache_key = format!("{agent_id}\0{trimmed}");
-            if let Some(entry) = guard.custom.get(&cache_key) {
-                if entry
+            if let Some(entry) = guard.custom.get(&cache_key)
+                && entry
                     .fetched_at
                     .is_some_and(|t| t.elapsed() < Duration::from_secs(180))
-                {
-                    if let Some(u) = &entry.usage {
-                        by_id.insert(agent_id.clone(), u.clone());
-                    }
-                    continue;
+            {
+                if let Some(u) = &entry.usage {
+                    by_id.insert(agent_id.clone(), u.clone());
                 }
+                continue;
             }
             to_run.push((agent_id.clone(), trimmed.to_string()));
         }
@@ -531,12 +506,12 @@ fn run_custom_usage_command(agent_id: &str, cmd: &str) -> Option<AgentUsage> {
         if t.is_empty() {
             continue;
         }
-        if let Ok(v) = t.parse::<f64>() {
-            if (0.0..=100.0).contains(&v) {
-                nums.push(v.round() as u32);
-                if nums.len() == 2 {
-                    break;
-                }
+        if let Ok(v) = t.parse::<f64>()
+            && (0.0..=100.0).contains(&v)
+        {
+            nums.push(v.round() as u32);
+            if nums.len() == 2 {
+                break;
             }
         }
     }
@@ -714,14 +689,13 @@ async fn stream_events(
             // Send the last 50 items if caller didn't pre-load with /messages.
             let start = parser.items.len().saturating_sub(50);
             for item in &parser.items[start..] {
-                if let Ok(data) = serde_json::to_string(item) {
-                    if tx
+                if let Ok(data) = serde_json::to_string(item)
+                    && tx
                         .send(Ok(Event::default().event("item").data(data)))
                         .await
                         .is_err()
-                    {
-                        return;
-                    }
+                {
+                    return;
                 }
             }
         }
@@ -735,14 +709,13 @@ async fn stream_events(
             }
             if let Ok(changed) = parser.read_new(&path) {
                 for item in changed {
-                    if let Ok(data) = serde_json::to_string(&item) {
-                        if tx
+                    if let Ok(data) = serde_json::to_string(&item)
+                        && tx
                             .send(Ok(Event::default().event("item").data(data)))
                             .await
                             .is_err()
-                        {
-                            return;
-                        }
+                    {
+                        return;
                     }
                 }
             }
@@ -1078,8 +1051,8 @@ async fn handle_ws(
                         parser.set_session_id(&found.id);
                     }
                 }
-                if !path.as_os_str().is_empty() {
-                    if let Ok(changed) = parser.read_new(&path) {
+                if !path.as_os_str().is_empty()
+                    && let Ok(changed) = parser.read_new(&path) {
                         let offset = parser.byte_offset;
                         for item in changed {
                             let frame = serde_json::json!({
@@ -1096,7 +1069,6 @@ async fn handle_ws(
                             }
                         }
                     }
-                }
             }
             _ = tmux_tick.tick() => {
                 let include_draft = ignore_draft_until.is_none_or(|t| Instant::now() >= t);
@@ -1330,10 +1302,10 @@ async fn get_session_file(
             break;
         }
     }
-    if let Some(rest) = cleaned.strip_prefix("~/") {
-        if let Ok(home) = std::env::var("HOME") {
-            cleaned = format!("{home}/{rest}");
-        }
+    if let Some(rest) = cleaned.strip_prefix("~/")
+        && let Ok(home) = std::env::var("HOME")
+    {
+        cleaned = format!("{home}/{rest}");
     }
     let resolved = {
         let p = PathBuf::from(&cleaned);
@@ -1380,18 +1352,18 @@ async fn get_session_file(
         return Ok(resp);
     }
 
-    if mime.starts_with("image/") {
-        if let Some(img_ref) = state.images.register_file(&resolved, None) {
-            return Ok(Json(serde_json::json!({
-                "path": resolved.to_string_lossy(),
-                "name": name,
-                "size": size,
-                "mimeType": mime,
-                "isText": false,
-                "imageUrl": img_ref.url,
-            }))
-            .into_response());
-        }
+    if mime.starts_with("image/")
+        && let Some(img_ref) = state.images.register_file(&resolved, None)
+    {
+        return Ok(Json(serde_json::json!({
+            "path": resolved.to_string_lossy(),
+            "name": name,
+            "size": size,
+            "mimeType": mime,
+            "isText": false,
+            "imageUrl": img_ref.url,
+        }))
+        .into_response());
     }
 
     const PREVIEW_LIMIT: usize = 256 * 1024;
@@ -1404,19 +1376,17 @@ async fn get_session_file(
         &raw_bytes[..]
     };
     let looks_binary = slice.contains(&0);
-    if !looks_binary {
-        if let Ok(text) = std::str::from_utf8(slice) {
-            return Ok(Json(serde_json::json!({
-                "path": resolved.to_string_lossy(),
-                "name": name,
-                "size": size,
-                "mimeType": mime,
-                "isText": true,
-                "truncated": truncated,
-                "content": text,
-            }))
-            .into_response());
-        }
+    if !looks_binary && let Ok(text) = std::str::from_utf8(slice) {
+        return Ok(Json(serde_json::json!({
+            "path": resolved.to_string_lossy(),
+            "name": name,
+            "size": size,
+            "mimeType": mime,
+            "isText": true,
+            "truncated": truncated,
+            "content": text,
+        }))
+        .into_response());
     }
 
     Ok(Json(serde_json::json!({
