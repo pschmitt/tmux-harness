@@ -85,7 +85,7 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | Endpoint | Used for |
 | --- | --- |
 | `GET /health` | host name and version |
-| `GET /sessions[?summary=1]` | session list; with titles, last snippet and quick options for the session sheet and the Live Update notification |
+| `GET /sessions[?summary=1]` | session list; with `summary=1` titles, last snippet and quick options for the session sheet and the Live Update notification, from the cache the event stream maintains (no transcript is parsed per request) |
 | `GET /locate?window=` | the session of a tmux window, when the chat opens from the terminal |
 | `POST /sessions/new` | start an agent in a new tmux window (bootstraps a tmux session if none runs) |
 | `GET /dirs` | folder picker for new sessions |
@@ -156,7 +156,9 @@ at most 500), `nextCursor` its start when above 0, plus `total`, `byteOffset`,
 `session`, `pendingPrompt` and `pendingAttachments`.
 
 **Consumers in the app:** the Chat View (everything above) and the agent Live
-Update notification (`/sessions?summary=1`, at most every 1.2 s).
+Update notification. The app takes session lists, summaries included, from
+`/v1/events` and polls `/sessions?summary=1` (the notification at most every
+1.2 s) only for a host whose daemon does not announce `summaries`.
 
 **Not from tpp-chatd:** agent states and the notifications themselves. The
 hook of tmux-agentbar writes `@agb_state`, `@agb-on-state-change` runs the TermuxPP tmux
@@ -563,6 +565,29 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   one that the snapshot already shows: clients treat added and updated as
   upserts. A client that lags behind gets a fresh snapshot, and a ping goes
   out every 20 s. Sessions carry `state`, `since`, `prompt` and, while a dialog is open, `dialog`.
+  They also carry the summary a client shows in lists and notifications:
+  `title` (the first user message, shortened), `lastSnippet` (the last user
+  message, assistant text or running tool call; the prompt while the agent
+  waits or failed) and `options` (the quick answers: a dialog's approve and
+  deny, numbered options or yes/no from the last assistant text, else
+  approve/deny while waiting). The snapshot says `"summaries": true`: a
+  client can rely on them being current and need not poll
+  `/v1/sessions?summary=1`; a daemon without the field sends none.
+
+  *How the summary is maintained.* A tracker task per session follows its
+  transcript through the shared followers (one parse when the session shows
+  up, afterwards only the appended items, woken by inotify; the follower and
+  its parsed items stay as long as the session exists) and folds the items
+  into a transcript summary (`SummaryFold` in the core crate: first user
+  message, latest text, tool calls still running, last assistant text;
+  items changing in place are handled). The hub applies it together with the
+  session's own state, prompt and dialog and publishes `session.updated` when
+  title, snippet or options differ. State, prompt and dialog changes update
+  the snippet and options at once; the transcript's part is handed over at
+  most once per second per session (the latest change is never dropped, only
+  delayed), so a streaming turn costs a client at most one update a second.
+  Sessions nobody has open are tracked the same way, so a client never
+  triggers a parse.
 - **`GET /events`** (target form, see below): the only source of state. On connect a
   snapshot of the sessions, then events: `session.added`, `session.updated`,
   `session.removed`, `item.added`, `item.updated`, `item.delta`,
@@ -768,7 +793,12 @@ Targets for an idle host with a dozen agent panes and several clients:
    Manager module and the systemd user unit, the switch of the hook
    configuration.
 5. **Chat view on events.** The TermuxPP app moves to the event stream;
-   the old endpoints go.
+   the old endpoints go. Done for the lists: the stream carries the
+   summaries and the app no longer polls a daemon that announces them. Older
+   apps (other phones) still use `GET /sessions[?summary=1]`, `/locate`, the
+   SSE `/sessions/{id}/events` and `/sessions/{id}/messages`, so they stay;
+   they can go once no app older than the move is in use, together with
+   `summarize_session` (the full-parse summary, kept for the golden tests).
 6. **Later.** tmux-agentbar reads the event stream instead of the pane
    options.
 

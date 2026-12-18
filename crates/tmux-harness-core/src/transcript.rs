@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::Path;
@@ -1221,55 +1221,141 @@ fn truncate(text: &str, max_chars: usize) -> String {
     out
 }
 
-/// Populate `title`, `last_snippet`, and `options` on a `SessionInfo` from its transcript and state.
-pub fn summarize_session(session: &mut SessionInfo, images: &ImageStore) {
-    let mut last_assistant: Option<String> = None;
-    let mut last_snippet: Option<String> = None;
-    let mut first_user: Option<String> = None;
+/// What the transcript contributes to a session summary. The rest (the
+/// waiting prompt, the open dialog, the state) is the live session's own and
+/// is added by [`apply_summary`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TranscriptSummary {
+    /// The first user message, shortened.
+    pub title: Option<String>,
+    /// The last user message, assistant text or running tool call.
+    pub snippet: Option<String>,
+    /// The last assistant text, for the quick options it offers.
+    pub last_assistant: Option<String>,
+}
 
-    if !session.transcript_path.is_empty() {
-        let mut parser =
-            TranscriptParser::new(session.agent, images.clone()).with_session_id(&session.id);
-        if parser.read_new(Path::new(&session.transcript_path)).is_ok() {
-            for item in &parser.items {
-                match item {
-                    ChatItem::User { text, .. } => {
-                        let cleaned = single_line_excerpt(text, 80);
-                        if !cleaned.is_empty() {
-                            if first_user.is_none() {
-                                first_user = Some(truncate_chars(&cleaned, 52));
-                            }
-                            last_snippet = Some(format!("You: {}", single_line_excerpt(text, 140)));
-                        }
-                    }
-                    ChatItem::Assistant { markdown, .. } => {
-                        let trimmed = markdown.trim();
-                        if !trimmed.is_empty() {
-                            last_assistant = Some(trimmed.to_string());
-                            let excerpt = single_line_excerpt(trimmed, 160);
-                            if !excerpt.is_empty() {
-                                last_snippet = Some(excerpt);
-                            }
-                        }
-                    }
-                    ChatItem::ToolCall {
-                        name,
-                        summary,
-                        status,
-                        ..
-                    } if *status == ToolStatus::Running => {
-                        let s = if summary.trim().is_empty() {
-                            format!("Running {name}…")
-                        } else {
-                            format!("{name}: {}", single_line_excerpt(summary, 120))
-                        };
-                        last_snippet = Some(s);
-                    }
-                    _ => {}
-                }
-            }
+/// Maintains a [`TranscriptSummary`] from the items a parser emits, so a
+/// summary never needs a re-parse: feed it every batch of items, including
+/// items that changed in place.
+#[derive(Clone, Debug, Default)]
+pub struct SummaryFold {
+    title: Option<String>,
+    /// The snippet of the last user or assistant text.
+    text_snippet: Option<String>,
+    /// Id of the latest text item; `text_snippet` and `last_assistant` come
+    /// from it (or from the assistant text before it).
+    last_text_id: Option<String>,
+    seen_text: HashSet<String>,
+    last_assistant: Option<String>,
+    /// Tool calls still running after the last text, in order, with their
+    /// snippets; the last one is the snippet while it runs.
+    running: Vec<(String, String)>,
+}
+
+/// How a text item relates to the ones before it.
+enum TextKind {
+    /// Newer than all earlier ones.
+    New,
+    /// The latest one, changed in place.
+    Latest,
+    /// An older one, changed in place: it cannot change the summary.
+    Older,
+}
+
+impl SummaryFold {
+    pub fn ingest(&mut self, items: &[ChatItem]) {
+        for item in items {
+            self.ingest_one(item);
         }
     }
+
+    fn text_kind(&mut self, id: &str) -> TextKind {
+        if self.last_text_id.as_deref() == Some(id) {
+            TextKind::Latest
+        } else if self.seen_text.contains(id) {
+            TextKind::Older
+        } else {
+            self.seen_text.insert(id.to_string());
+            self.last_text_id = Some(id.to_string());
+            // A text after the running tool calls outranks them.
+            self.running.clear();
+            TextKind::New
+        }
+    }
+
+    fn ingest_one(&mut self, item: &ChatItem) {
+        match item {
+            ChatItem::User { id, text, .. } => {
+                let cleaned = single_line_excerpt(text, 80);
+                if cleaned.is_empty() {
+                    return;
+                }
+                if self.title.is_none() {
+                    self.title = Some(truncate_chars(&cleaned, 52));
+                }
+                if !matches!(self.text_kind(id), TextKind::Older) {
+                    self.text_snippet = Some(format!("You: {}", single_line_excerpt(text, 140)));
+                }
+            }
+            ChatItem::Assistant { id, markdown, .. } => {
+                let trimmed = markdown.trim();
+                if trimmed.is_empty() {
+                    return;
+                }
+                if matches!(self.text_kind(id), TextKind::Older) {
+                    return;
+                }
+                self.last_assistant = Some(trimmed.to_string());
+                let excerpt = single_line_excerpt(trimmed, 160);
+                if !excerpt.is_empty() {
+                    self.text_snippet = Some(excerpt);
+                }
+            }
+            ChatItem::ToolCall {
+                id,
+                name,
+                summary,
+                status,
+                ..
+            } => {
+                let pos = self.running.iter().position(|(rid, _)| rid == id);
+                if *status == ToolStatus::Running {
+                    let snippet = if summary.trim().is_empty() {
+                        format!("Running {name}…")
+                    } else {
+                        format!("{name}: {}", single_line_excerpt(summary, 120))
+                    };
+                    match pos {
+                        Some(i) => self.running[i].1 = snippet,
+                        None => self.running.push((id.clone(), snippet)),
+                    }
+                } else if let Some(i) = pos {
+                    self.running.remove(i);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn summary(&self) -> TranscriptSummary {
+        TranscriptSummary {
+            title: self.title.clone(),
+            snippet: self
+                .running
+                .last()
+                .map(|(_, s)| s.clone())
+                .or_else(|| self.text_snippet.clone()),
+            last_assistant: self.last_assistant.clone(),
+        }
+    }
+}
+
+/// Sets `title`, `last_snippet` and `options` of a session from the
+/// transcript's summary and the session's own state, prompt and dialog. Cheap:
+/// the daemon calls it whenever any of them changes.
+pub fn apply_summary(session: &mut SessionInfo, summary: Option<&TranscriptSummary>) {
+    let mut snippet = summary.and_then(|s| s.snippet.clone());
+    let last_assistant = summary.and_then(|s| s.last_assistant.as_deref());
 
     if let Some(prompt) = session.prompt.as_deref() {
         let trimmed = prompt.trim();
@@ -1280,21 +1366,38 @@ pub fn summarize_session(session: &mut SessionInfo, images: &ImageStore) {
         if !is_internal_xml {
             let p = single_line_excerpt(trimmed, 160);
             if !p.is_empty() && matches!(session.state.as_deref(), Some("waiting" | "error")) {
-                last_snippet = Some(p);
+                snippet = Some(p);
             }
         }
     }
 
-    session.title = first_user;
-    session.last_snippet = last_snippet;
+    session.title = summary.and_then(|s| s.title.clone());
+    session.last_snippet = snippet;
     session.options = match &session.dialog {
         Some(dialog) => dialog_quick_options(dialog),
         None => detect_quick_options(
             session.state.as_deref(),
             session.prompt.as_deref(),
-            last_assistant.as_deref(),
+            last_assistant,
         ),
     };
+}
+
+/// Populate `title`, `last_snippet`, and `options` on a `SessionInfo` from its
+/// transcript and state, with one full parse. The daemon keeps these current
+/// incrementally instead ([`SummaryFold`], [`apply_summary`]).
+pub fn summarize_session(session: &mut SessionInfo, images: &ImageStore) {
+    let mut summary = None;
+    if !session.transcript_path.is_empty() {
+        let mut parser =
+            TranscriptParser::new(session.agent, images.clone()).with_session_id(&session.id);
+        if parser.read_new(Path::new(&session.transcript_path)).is_ok() {
+            let mut fold = SummaryFold::default();
+            fold.ingest(&parser.items);
+            summary = Some(fold.summary());
+        }
+    }
+    apply_summary(session, summary.as_ref());
 }
 
 /// The quick options of an open dialog: its first option (the approval) and
@@ -1738,5 +1841,121 @@ mod tests {
                 ("Deny", "respond", "option:3")
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    fn user(id: &str, text: &str) -> ChatItem {
+        ChatItem::User {
+            id: id.into(),
+            timestamp: None,
+            text: text.into(),
+            images: Vec::new(),
+        }
+    }
+
+    fn assistant(id: &str, text: &str) -> ChatItem {
+        ChatItem::Assistant {
+            id: id.into(),
+            timestamp: None,
+            markdown: text.into(),
+            images: Vec::new(),
+        }
+    }
+
+    fn tool(id: &str, status: ToolStatus) -> ChatItem {
+        ChatItem::ToolCall {
+            id: id.into(),
+            timestamp: None,
+            name: "Bash".into(),
+            summary: "ls -l".into(),
+            input: None,
+            output: None,
+            status,
+            images: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn title_is_the_first_user_message_and_snippet_the_latest_text() {
+        let mut fold = SummaryFold::default();
+        fold.ingest(&[user("u1", "Fix the build"), assistant("a1", "Looking now.")]);
+        fold.ingest(&[user("u2", "Thanks")]);
+        let s = fold.summary();
+        assert_eq!(s.title.as_deref(), Some("Fix the build"));
+        assert_eq!(s.snippet.as_deref(), Some("You: Thanks"));
+        assert_eq!(s.last_assistant.as_deref(), Some("Looking now."));
+    }
+
+    #[test]
+    fn running_tool_call_shows_until_it_completes_or_text_follows() {
+        let mut fold = SummaryFold::default();
+        fold.ingest(&[
+            assistant("a1", "Starting."),
+            tool("t1", ToolStatus::Running),
+        ]);
+        assert_eq!(fold.summary().snippet.as_deref(), Some("Bash: ls -l"));
+        // Completion arrives as the same item changed in place.
+        fold.ingest(&[tool("t1", ToolStatus::Ok)]);
+        assert_eq!(fold.summary().snippet.as_deref(), Some("Starting."));
+        fold.ingest(&[tool("t2", ToolStatus::Running), assistant("a2", "Done.")]);
+        assert_eq!(fold.summary().snippet.as_deref(), Some("Done."));
+    }
+
+    #[test]
+    fn streaming_assistant_text_updates_in_place() {
+        let mut fold = SummaryFold::default();
+        fold.ingest(&[assistant("a1", "Par")]);
+        fold.ingest(&[assistant("a1", "Partial answer")]);
+        let s = fold.summary();
+        assert_eq!(s.snippet.as_deref(), Some("Partial answer"));
+        assert_eq!(s.last_assistant.as_deref(), Some("Partial answer"));
+        // An older item changing later does not move the summary.
+        fold.ingest(&[user("u1", "Next")]);
+        fold.ingest(&[assistant("a1", "Partial answer, edited")]);
+        assert_eq!(fold.summary().snippet.as_deref(), Some("You: Next"));
+    }
+
+    #[test]
+    fn apply_summary_follows_state_prompt_and_dialog() {
+        let mut fold = SummaryFold::default();
+        fold.ingest(&[user("u1", "Go"), assistant("a1", "All done.")]);
+        let summary = fold.summary();
+        let mut session = SessionInfo {
+            id: "claude:s".into(),
+            agent: AgentKind::Claude,
+            tmux_session: "$1".into(),
+            window_id: "@1".into(),
+            window_index: 0,
+            window_name: "w".into(),
+            pane_id: "%1".into(),
+            cwd: "/".into(),
+            state: Some("idle".into()),
+            since: None,
+            prompt: None,
+            transcript_path: String::new(),
+            title: None,
+            last_snippet: None,
+            options: Vec::new(),
+            dialog: None,
+        };
+        apply_summary(&mut session, Some(&summary));
+        assert_eq!(session.last_snippet.as_deref(), Some("All done."));
+        assert!(session.options.is_empty());
+
+        session.state = Some("waiting".into());
+        session.prompt = Some("Allow this command?".into());
+        apply_summary(&mut session, Some(&summary));
+        assert_eq!(session.last_snippet.as_deref(), Some("Allow this command?"));
+        assert_eq!(session.options.len(), 2);
+        assert_eq!(session.title.as_deref(), Some("Go"));
+
+        // Without a transcript summary the live parts still apply.
+        apply_summary(&mut session, None);
+        assert_eq!(session.title, None);
+        assert_eq!(session.last_snippet.as_deref(), Some("Allow this command?"));
     }
 }

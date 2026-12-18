@@ -13,6 +13,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use crate::model::{Dialog, SessionInfo};
 use crate::overlay::Overlay;
 use crate::permissions::Permissions;
+use crate::transcript::{TranscriptSummary, apply_summary};
 
 /// One event on the bus. Serialized as `{"type": "...", ...}` for the event
 /// stream clients subscribe to.
@@ -38,6 +39,10 @@ pub struct Hub {
     /// What structured backends know about panes' sessions.
     pub overlay: Overlay,
     sessions: RwLock<Vec<SessionInfo>>,
+    /// What the transcripts contribute to the sessions' `title`,
+    /// `last_snippet` and `options`, by pane; kept current by the summary
+    /// trackers. The sessions are stored with these applied.
+    summaries: RwLock<HashMap<String, TranscriptSummary>>,
     /// Panes whose state and dialog a structured backend owns.
     backend_panes: RwLock<HashSet<String>>,
     events: broadcast::Sender<HubEvent>,
@@ -60,6 +65,7 @@ impl Hub {
         Self {
             overlay: Overlay::default(),
             sessions: RwLock::new(Vec::new()),
+            summaries: RwLock::new(HashMap::new()),
             backend_panes: RwLock::new(HashSet::new()),
             events,
             rescan_tx,
@@ -137,9 +143,13 @@ impl Hub {
 
     /// Replaces the registry with `fresh` and publishes what changed, keyed
     /// by pane: added, updated (any field differs) and removed sessions.
-    pub fn replace_sessions(&self, fresh: Vec<SessionInfo>) {
+    pub fn replace_sessions(&self, mut fresh: Vec<SessionInfo>) {
         let changes = {
             let mut current = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            // Under the lock, so a summary set meanwhile is not overwritten.
+            for s in &mut fresh {
+                self.decorate(s);
+            }
             let old: HashMap<&str, &SessionInfo> =
                 current.iter().map(|s| (s.pane_id.as_str(), s)).collect();
             let new_panes: HashSet<&str> = fresh.iter().map(|s| s.pane_id.as_str()).collect();
@@ -164,6 +174,19 @@ impl Hub {
             *current = fresh;
             changes
         };
+        {
+            let live: HashSet<String> = self
+                .sessions
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .map(|s| s.pane_id.clone())
+                .collect();
+            self.summaries
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|pane, _| live.contains(pane));
+        }
         for change in changes {
             self.publish(change);
         }
@@ -171,9 +194,10 @@ impl Hub {
 
     /// Adds or replaces the session of one pane and publishes `session.added`
     /// or `session.updated`; nothing when it is unchanged.
-    pub fn upsert_session(&self, session: SessionInfo) {
+    pub fn upsert_session(&self, mut session: SessionInfo) {
         let event = {
             let mut current = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            self.decorate(&mut session);
             match current.iter_mut().find(|s| s.pane_id == session.pane_id) {
                 Some(prev) if *prev == session => return,
                 Some(prev) => {
@@ -199,11 +223,56 @@ impl Hub {
                 .map(|i| current.remove(i))
         };
         if let Some(s) = removed {
+            self.forget_summary(&s.pane_id);
             self.publish(HubEvent::SessionRemoved {
                 id: s.id,
                 pane_id: s.pane_id,
             });
         }
+    }
+
+    /// Applies the pane's transcript summary and the session's own state,
+    /// prompt and dialog to its `title`, `last_snippet` and `options`.
+    fn decorate(&self, session: &mut SessionInfo) {
+        let summaries = self.summaries.read().unwrap_or_else(|e| e.into_inner());
+        apply_summary(session, summaries.get(&session.pane_id));
+    }
+
+    fn forget_summary(&self, pane_id: &str) {
+        self.summaries
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(pane_id);
+    }
+
+    /// Sets what the transcript of a pane's session contributes to its
+    /// summary (`None`: nothing yet, or no transcript any more) and publishes
+    /// `session.updated` when the session's title, snippet or options changed.
+    /// False when the pane has no session.
+    pub fn set_pane_summary(&self, pane_id: &str, summary: Option<TranscriptSummary>) -> bool {
+        {
+            let mut summaries = self.summaries.write().unwrap_or_else(|e| e.into_inner());
+            match summary {
+                Some(summary) => summaries.insert(pane_id.to_string(), summary),
+                None => summaries.remove(pane_id),
+            };
+        }
+        let updated = {
+            let mut current = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            let Some(s) = current.iter_mut().find(|s| s.pane_id == pane_id) else {
+                self.forget_summary(pane_id);
+                return false;
+            };
+            let mut next = s.clone();
+            self.decorate(&mut next);
+            if next == *s {
+                return true;
+            }
+            *s = next.clone();
+            next
+        };
+        self.publish(HubEvent::SessionUpdated { session: updated });
+        true
     }
 
     /// Sets the dialog of a known pane's session and publishes
@@ -217,8 +286,11 @@ impl Hub {
             if s.dialog == dialog {
                 return true;
             }
-            s.dialog = dialog;
-            s.clone()
+            let mut next = s.clone();
+            next.dialog = dialog;
+            self.decorate(&mut next);
+            *s = next.clone();
+            next
         };
         self.publish(HubEvent::SessionUpdated { session: updated });
         true
@@ -242,10 +314,13 @@ impl Hub {
             if s.state == state && s.since == since && s.prompt == prompt {
                 return true;
             }
-            s.state = state;
-            s.since = since;
-            s.prompt = prompt;
-            s.clone()
+            let mut next = s.clone();
+            next.state = state;
+            next.since = since;
+            next.prompt = prompt;
+            self.decorate(&mut next);
+            *s = next.clone();
+            next
         };
         self.publish(HubEvent::SessionUpdated { session: updated });
         true
@@ -316,5 +391,41 @@ mod tests {
         hub.remove_pane("%1");
         hub.remove_pane("%1");
         assert_eq!(drain(&mut rx), ["added %1", "updated %1", "removed %1"]);
+    }
+
+    #[test]
+    fn summary_survives_rescans_and_follows_state() {
+        let hub = Hub::new();
+        let mut rx = hub.subscribe();
+        hub.upsert_session(session("%1", None));
+        let summary = TranscriptSummary {
+            title: Some("Fix it".into()),
+            snippet: Some("Done.".into()),
+            last_assistant: Some("Done. Proceed?\n1. Yes please\n2. Not now".into()),
+        };
+        assert!(hub.set_pane_summary("%1", Some(summary.clone())));
+        // Same summary again: no event.
+        assert!(hub.set_pane_summary("%1", Some(summary.clone())));
+        assert!(!hub.set_pane_summary("%9", Some(summary)));
+        let s = hub.find("%1").unwrap();
+        assert_eq!(s.title.as_deref(), Some("Fix it"));
+        assert_eq!(s.last_snippet.as_deref(), Some("Done."));
+        assert_eq!(s.options[0].label, "1 · Yes please");
+
+        // The registry's rescans replace the sessions without a summary.
+        hub.replace_sessions(vec![session("%1", None)]);
+        assert_eq!(hub.find("%1").unwrap().title.as_deref(), Some("Fix it"));
+
+        // State and prompt changes recompute the options and the snippet.
+        hub.set_pane_state("%1", Some("waiting".into()), None, Some("Allow?".into()));
+        let s = hub.find("%1").unwrap();
+        assert_eq!(s.last_snippet.as_deref(), Some("Allow?"));
+        assert_eq!(s.options.len(), 2);
+        assert_eq!(drain(&mut rx), ["added %1", "updated %1", "updated %1"]);
+
+        // Gone with the session.
+        hub.remove_pane("%1");
+        hub.upsert_session(session("%1", None));
+        assert_eq!(hub.find("%1").unwrap().title, None);
     }
 }

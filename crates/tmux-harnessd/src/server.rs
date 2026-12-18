@@ -105,20 +105,15 @@ async fn list_sessions(
         query.summary.as_deref().map(str::trim),
         Some("1" | "true" | "yes")
     );
+    // The hub keeps titles, snippets and options current (see `summaries`),
+    // so this is a copy of the registry, with or without them.
     let mut sessions = state.hub.sessions();
-    if want_summary {
-        // Summaries read transcript tails, so they stay per request: a cache
-        // would need invalidating on every transcript write, which is the
-        // transcript followers' job.
-        let images = state.images.clone();
-        sessions = tokio::task::spawn_blocking(move || {
-            for session in &mut sessions {
-                crate::transcript::summarize_session(session, &images);
-            }
-            sessions
-        })
-        .await
-        .unwrap_or_default();
+    if !want_summary {
+        for session in &mut sessions {
+            session.title = None;
+            session.last_snippet = None;
+            session.options.clear();
+        }
     }
     Json(SessionsResponse {
         host: state.host,
