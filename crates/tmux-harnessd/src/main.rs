@@ -1,7 +1,9 @@
 mod events_api;
+mod fallback;
 mod followers;
 mod hooks;
 mod hub;
+mod permissions;
 mod registry;
 mod server;
 #[cfg(test)]

@@ -10,7 +10,8 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
-use crate::model::SessionInfo;
+use crate::model::{Dialog, SessionInfo};
+use crate::permissions::Permissions;
 
 /// One event on the bus. Serialized as `{"type": "...", ...}` for the event
 /// stream clients subscribe to.
@@ -37,6 +38,8 @@ pub struct Hub {
     events: broadcast::Sender<HubEvent>,
     rescan_tx: mpsc::UnboundedSender<RescanRequest>,
     rescan_rx: Mutex<Option<mpsc::UnboundedReceiver<RescanRequest>>>,
+    /// Pending `PermissionRequest` hook requests (Claude).
+    pub permissions: Permissions,
 }
 
 impl Default for Hub {
@@ -54,6 +57,7 @@ impl Hub {
             events,
             rescan_tx,
             rescan_rx: Mutex::new(Some(rescan_rx)),
+            permissions: Permissions::default(),
         }
     }
 
@@ -170,6 +174,24 @@ impl Hub {
                 pane_id: s.pane_id,
             });
         }
+    }
+
+    /// Sets the dialog of a known pane's session and publishes
+    /// `session.updated` when it changed. False when the pane has no session.
+    pub fn set_pane_dialog(&self, pane_id: &str, dialog: Option<Dialog>) -> bool {
+        let updated = {
+            let mut current = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            let Some(s) = current.iter_mut().find(|s| s.pane_id == pane_id) else {
+                return false;
+            };
+            if s.dialog == dialog {
+                return true;
+            }
+            s.dialog = dialog;
+            s.clone()
+        };
+        self.publish(HubEvent::SessionUpdated { session: updated });
+        true
     }
 
     /// Sets the state, its start time and the prompt of a known pane's

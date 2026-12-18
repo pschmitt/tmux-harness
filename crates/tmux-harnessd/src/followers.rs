@@ -657,13 +657,15 @@ async fn poll_pane(
                 })
                 .await
                 .unwrap_or_else(|_| tmux::PaneSnapshot::empty());
+                // A pending hook request is the same dialog, structured
+                let hook_dialog = hub.permissions.dialog(&pane_id);
                 tx.send_if_modified(|view| {
                     let next = PaneView {
                         polled: true,
                         state: view.state.clone(),
                         prompt: view.prompt.clone(),
                         modal: snap.modal,
-                        dialog: snap.dialog,
+                        dialog: hook_dialog.or(snap.dialog),
                         pane_error: snap.pane_error,
                         draft: snap.draft,
                         attachments: snap.attachments,

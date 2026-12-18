@@ -53,7 +53,9 @@ curl -s --unix-socket "$sock" http://h/v1/sessions # the agents in your tmux pan
 ```
 
 Add `tmux-harness hook` to the agents' hook configuration; it reports each
-event to the daemon.
+event to the daemon. For Claude Code, `tmux-harness hook --wait` on
+`PermissionRequest` also lets clients answer its permission dialogs, see
+[Claude hooks](docs/claude-hooks.md).
 
 To reach it from another machine, forward the socket over SSH
 (`LocalForward /path/local.sock /run/user/UID/tmux-harness/default.sock`).
@@ -63,6 +65,7 @@ To reach it from another machine, forward the socket over SSH
 | Topic | |
 | --- | --- |
 | [Design](docs/design.md) | Goals, architecture, event sources, adapters, schema, API and plan |
+| [Claude hooks](docs/claude-hooks.md) | The settings entries, how permission requests are answered and cancelled |
 | [Session picker](docs/pick.md) | `tmux-harness pick`: layout, keys, agent icons and the tmux binding |
 
 ## License

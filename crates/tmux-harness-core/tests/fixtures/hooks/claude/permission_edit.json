@@ -1,0 +1,21 @@
+{
+  "session_id": "01c5f4ec-cc21-4ce2-8eb0-37dd363f3d45",
+  "transcript_path": "/home/user/.claude/projects/-home-user-project/01c5f4ec-cc21-4ce2-8eb0-37dd363f3d45.jsonl",
+  "cwd": "/home/user/project",
+  "prompt_id": "103ec357-380d-4245-ad1e-0e6d6bae6447",
+  "permission_mode": "auto",
+  "effort": {
+    "level": "medium"
+  },
+  "model": "claude-haiku-5-5",
+  "context_window": {
+    "context_window_size": 1000000
+  },
+  "hook_event_name": "PermissionRequest",
+  "tool_name": "Edit",
+  "tool_input": {
+    "file_path": "/home/user/project/src/main.rs",
+    "old_string": "fn a() {}\n",
+    "new_string": "fn a() {\n    b();\n}\n"
+  }
+}

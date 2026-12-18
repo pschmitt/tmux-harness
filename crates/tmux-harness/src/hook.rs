@@ -2,19 +2,37 @@
 //! the agent state. A hook must never fail or slow the agent's turn and some
 //! agents interpret a hook's stdout: every error is ignored, nothing is
 //! printed and tmux is not touched.
+//!
+//! With `--wait`, a `PermissionRequest` event is held open until the daemon
+//! has a decision, which is printed as Claude's hook output. Without one (the
+//! daemon is not running, the request was cancelled, the deadline passed, a
+//! SIGTERM) the command exits 0 with no output, and the agent's own dialog
+//! decides.
 
 use std::env;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 const MAX_INPUT: u64 = 4 << 20;
 const SOCKET_TIMEOUT: Duration = Duration::from_millis(300);
 
-pub fn run() {
+/// How `hook` runs.
+pub struct Options {
+    /// Hold a `PermissionRequest` open for the daemon's decision.
+    pub wait: bool,
+    /// The longest to wait, in seconds: a bit under the hook's configured
+    /// `timeout`, so that this command ends, not the agent's kill.
+    pub timeout: u64,
+}
+
+pub fn run(opts: Options) {
+    if opts.wait {
+        exit_quietly_on_term();
+    }
     let Some(pane) = env::var("TMUX_PANE").ok().filter(|p| !p.is_empty()) else {
         return;
     };
@@ -27,7 +45,33 @@ pub fn run() {
         env::var("XDG_RUNTIME_DIR").ok().as_deref(),
         env::var("TMUX").ok().as_deref(),
     ) {
-        let _ = report(&socket, &pane, &event);
+        if opts.wait && event["hook_event_name"] == "PermissionRequest" {
+            let timeout = Duration::from_secs(opts.timeout);
+            if let Some(output) = wait_for_decision(&socket, &pane, &event, timeout) {
+                println!("{output}");
+            }
+        } else {
+            let _ = report(&socket, &pane, &event);
+        }
+    }
+}
+
+/// SIGTERM (the agent's timeout) and SIGINT end the command at once, with
+/// status 0 and nothing printed.
+fn exit_quietly_on_term() {
+    unsafe extern "C" {
+        fn signal(signum: i32, handler: extern "C" fn(i32)) -> usize;
+        fn _exit(status: i32) -> !;
+    }
+    extern "C" fn quit(_: i32) {
+        // SAFETY: `_exit` is async-signal-safe
+        unsafe { _exit(0) }
+    }
+    // SAFETY: installs a handler that only calls `_exit`; 2 and 15 are SIGINT
+    // and SIGTERM on every platform we run on
+    unsafe {
+        signal(2, quit);
+        signal(15, quit);
     }
 }
 
@@ -53,9 +97,14 @@ fn socket_path(
     )
 }
 
-/// The bytes of `POST /v1/hook`.
-fn http_request(pane: &str, event: &Value) -> Vec<u8> {
-    let body = json!({ "pane_id": pane, "event": event }).to_string();
+/// The bytes of `POST /v1/hook`; `wait` asks the daemon to hold a
+/// `PermissionRequest` until it has a decision.
+fn http_request(pane: &str, event: &Value, wait: bool) -> Vec<u8> {
+    let mut body = json!({ "pane_id": pane, "event": event });
+    if wait {
+        body["wait"] = json!(true);
+    }
+    let body = body.to_string();
     let mut req = format!(
         "POST /v1/hook HTTP/1.1\r\nHost: tmux-harness\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
@@ -69,12 +118,58 @@ fn report(socket: &Path, pane: &str, event: &Value) -> std::io::Result<()> {
     let mut stream = UnixStream::connect(socket)?;
     stream.set_write_timeout(Some(SOCKET_TIMEOUT))?;
     stream.set_read_timeout(Some(SOCKET_TIMEOUT))?;
-    stream.write_all(&http_request(pane, event))?;
+    stream.write_all(&http_request(pane, event, false))?;
     // Wait for the status line so the daemon has the event before we exit;
     // its value is ignored
     let mut status = [0u8; 12];
     stream.read_exact(&mut status)?;
     Ok(())
+}
+
+/// Posts the request and blocks for the daemon's answer: the hook output to
+/// print. `None` for everything else: no daemon, 204 (no decision), an
+/// answer that is not a hook output, or `timeout` passing. Closing the
+/// connection on the way out tells the daemon the request is abandoned.
+fn wait_for_decision(
+    socket: &Path,
+    pane: &str,
+    event: &Value,
+    timeout: Duration,
+) -> Option<String> {
+    let deadline = Instant::now() + timeout;
+    let mut stream = UnixStream::connect(socket).ok()?;
+    stream.set_write_timeout(Some(SOCKET_TIMEOUT)).ok()?;
+    stream.write_all(&http_request(pane, event, true)).ok()?;
+    let mut response = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let left = deadline.checked_duration_since(Instant::now())?;
+        stream
+            .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+            .ok()?;
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => response.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+        if response.len() as u64 > MAX_INPUT {
+            return None;
+        }
+    }
+    hook_output(&response)
+}
+
+/// The hook output in a `200` response; `None` for any other response.
+fn hook_output(response: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(response).ok()?;
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    if head.lines().next()?.split_whitespace().nth(1)? != "200" {
+        return None;
+    }
+    let output: Value = serde_json::from_str(body.trim()).ok()?;
+    output.get("hookSpecificOutput")?.as_object()?;
+    Some(body.trim().to_string())
 }
 
 #[cfg(test)]
@@ -113,7 +208,7 @@ mod tests {
 
     #[test]
     fn request_bytes() {
-        let req = http_request("%3", &json!({"hook_event_name": "Stop"}));
+        let req = http_request("%3", &json!({"hook_event_name": "Stop"}), false);
         let text = String::from_utf8(req).unwrap();
         let (head, body) = text.split_once("\r\n\r\n").unwrap();
         assert!(head.starts_with("POST /v1/hook HTTP/1.1\r\n"));
@@ -122,5 +217,29 @@ mod tests {
         let v: Value = serde_json::from_str(body).unwrap();
         assert_eq!(v["pane_id"], "%3");
         assert_eq!(v["event"]["hook_event_name"], "Stop");
+        assert!(v.get("wait").is_none());
+        let waiting = http_request("%3", &json!({}), true);
+        assert!(
+            String::from_utf8(waiting)
+                .unwrap()
+                .ends_with("\"wait\":true}")
+        );
+    }
+
+    #[test]
+    fn only_a_200_with_a_hook_output_is_a_decision() {
+        let ok = b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n{\"hookSpecificOutput\":{\"decision\":{\"behavior\":\"allow\"}}}";
+        assert_eq!(
+            hook_output(ok).as_deref(),
+            Some("{\"hookSpecificOutput\":{\"decision\":{\"behavior\":\"allow\"}}}")
+        );
+        assert_eq!(hook_output(b"HTTP/1.1 204 No Content\r\n\r\n"), None);
+        assert_eq!(hook_output(b"HTTP/1.1 200 OK\r\n\r\n{}"), None);
+        assert_eq!(hook_output(b"HTTP/1.1 200 OK\r\n\r\nnot json"), None);
+        assert_eq!(
+            hook_output(b"HTTP/1.1 400 Bad\r\n\r\n{\"hookSpecificOutput\":{}}"),
+            None
+        );
+        assert_eq!(hook_output(b""), None);
     }
 }
