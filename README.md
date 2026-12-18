@@ -14,7 +14,9 @@ chat view, a structured view of them: which agents run where, what state each
 is in, their conversation as items, and a way to send prompts and answer
 permission prompts, while you keep using the TUI.
 
-Status: design phase, nothing to install yet. See the [design](docs/design.md).
+Status: `tmux-harnessd` serves the TermuxPP chat view (it was `tpp-chatd`);
+the event stream, the hook and the structured agent backends are next. See
+the [design](docs/design.md).
 
 ## Features
 
@@ -29,6 +31,26 @@ Status: design phase, nothing to install yet. See the [design](docs/design.md).
   the agent's API or hook where it has one, and the pane otherwise.
 - **Events, not polling.** One daemon per tmux server follows tmux through
   control mode and hooks, and serves an event stream on a Unix socket.
+
+## Install
+
+With Nix, add the flake and run the daemon as a user service:
+
+```nix
+inputs.tmux-harness.url = "github:pschmitt/tmux-harness";
+# ExecStart = "${tmux-harness}/bin/tmux-harnessd";
+```
+
+## Quick start
+
+```sh
+tmux-harnessd &                                    # listens on a Unix socket only
+sock=$XDG_RUNTIME_DIR/tmux-harness/default.sock
+curl -s --unix-socket "$sock" http://h/v1/sessions # the agents in your tmux panes
+```
+
+To reach it from another machine, forward the socket over SSH
+(`LocalForward /path/local.sock /run/user/UID/tmux-harness/default.sock`).
 
 ## Documentation
 
