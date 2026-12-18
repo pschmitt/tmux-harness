@@ -533,7 +533,7 @@ fn decision_label(decision: &Value) -> String {
             "accept" => "Yes, proceed".into(),
             "acceptForSession" => "Yes, and don't ask again this session".into(),
             "decline" => "No, continue without it".into(),
-            "cancel" => "No, and stop the turn".into(),
+            "cancel" => "No, and tell Codex what to do differently".into(),
             other => other.to_string(),
         },
         Value::Object(o) => {
@@ -1357,7 +1357,7 @@ mod tests {
             [
                 "Yes, proceed",
                 "Yes, and don't ask again for commands that start with `touch a.txt`",
-                "No, and stop the turn"
+                "No, and tell Codex what to do differently"
             ]
         );
         let keys: Vec<&str> = a.dialog.options.iter().map(|o| o.key.as_str()).collect();
