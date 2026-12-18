@@ -99,6 +99,51 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | `GET /sessions/{id}/file` | a file the transcript mentions (`path:line` allowed) |
 | `GET /images/{id}` | images extracted from transcripts or uploaded |
 
+**Wire protocol of the chat streams** (what the app depends on; the daemon's
+shared followers keep it byte-compatible). Frames are JSON objects with
+camelCase keys.
+
+`GET /sessions/{id}/ws?offset=N`, WebSocket, text frames. Server to client:
+
+- `{"type":"item","item":ITEM,"byteOffset":B}`: a transcript item. First the
+  replay, then live. With `offset=0` (or none) the replay is the last 50
+  items; with `offset=N>0` it is every item produced by a transcript line
+  that ends after byte N (items that changed in place are sent again), so a
+  reconnect with the last seen `byteOffset` loses nothing. All replay frames
+  carry the transcript's offset at connect time; a live frame carries the
+  offset after the batch it belongs to. Items of one batch keep their order.
+  For OpenCode `byteOffset` counts items, not bytes.
+- `{"type":"ready","byteOffset":B}`: once, after the replay.
+- `{"type":"draft","text":S,"attachments":[...]}`: the unsubmitted prompt and
+  staged attachments in the pane. Sent right after `ready` if there is any,
+  then whenever either changes (not for 450 ms after the client sent a
+  `draft` and 500 ms after a `send`, so the client's own typing is not echoed).
+- `{"type":"state","state":S|null,"prompt":S|null,"modal":S|null,"paneError":S|null}`:
+  the agent state, the open interactive menu and a pane error. Sent when any
+  of the four differs from what this connection last sent (initially all
+  null, so a first frame follows the `ready` if any is set).
+- `{"type":"error","code":"modal_open"|"send_failed","message":S}`: answer to
+  a failed `send`.
+- Ping every 20 s. If the session had no transcript when the connection
+  opened, the stream starts as soon as one appears, with all of its items.
+
+Client to server: `{"type":"draft","text","clearFirst"}` types into the pane
+without Enter; `{"type":"send","text","images":[ids],"clearFirst"}` sends
+(uploaded images as file paths, one per line before the text), refused with
+`modal_open` while a menu is open; `{"type":"respond","action","text"}` sends
+the keys of a quick option.
+
+`GET /sessions/{id}/events?offset=N`, SSE. `event: item`, `data` the bare item
+(no offset): with `offset=0` first the last 50 items, with `offset>0` no
+replay, then every appended item. `event: state` with
+`{"state","prompt"}` on change (the first one right away if non-null),
+`event: draft` with `{"text"}` on change. Comment `ping` every 15 s.
+
+`GET /sessions/{id}/messages?limit=L&before=C`: `items` is the slice
+`[max(0,min(C,total)-L), min(C,total))` of all parsed items (L defaults to 50,
+at most 500), `nextCursor` its start when above 0, plus `total`, `byteOffset`,
+`session`, `pendingPrompt` and `pendingAttachments`.
+
 **Consumers in the app:** the Chat View (everything above) and the agent Live
 Update notification (`/sessions?summary=1`, at most every 1.2 s).
 
@@ -235,10 +280,37 @@ The blocking `PermissionRequest` handling (`--wait`) is phase 3.
 
 ### Transcripts
 
-One inotify watch per transcript directory, waking only on modify and create
-(never on access, open or close, which fed back on themselves in
-`tpp-chatd`). The followers parse appended lines incrementally from a byte
-offset, as `tpp-chatd` does today.
+One shared follower per followed transcript, keyed by its path (OpenCode
+sessions share a database, so the session id is part of the key). A follower
+owns one `TranscriptParser`, which parses appended lines incrementally from a
+byte offset, and broadcasts every batch of new or changed items with the
+offset after it. Subscribing returns the replay (last 50 items, or what came
+after an offset; see the wire protocol above) and a receiver for what follows,
+atomically, so a subscriber sees each item exactly once. A follower starts with
+its first subscriber and goes with its last, taking its directory watch with
+it. A subscriber that falls behind the broadcast gets what it missed as one
+update, like a reconnect would.
+
+The whole daemon has one `notify` watcher. It watches the parent directories
+of the followed transcripts, non-recursively and refcounted, and wakes a
+follower only on modify and create of its file (never on access, open or
+close, which fed back on themselves in `tpp-chatd`). A follower whose file or
+directory does not exist yet (a new pane before the agent wrote anything)
+retries every 5 s, which doubles as the safety net for a missed event.
+Truncation or rotation restarts the parser from the top and rebroadcasts. A
+connection follows a different transcript when the registry reports a new
+`transcriptPath` for its pane.
+
+`GET /messages` reads the follower's items when a connection has the
+transcript open and parses once otherwise.
+
+Screen scraping is shared the same way: one poller per pane with subscribers
+(a single `tmux display-message` plus `capture-pane` every 750 ms) extracts
+the draft, attachments, open menu and pane error, and publishes a new view
+only when it differs; it stops with its last subscriber. Each connection only
+filters the view (for instance, hiding its own client's draft echo). The agent
+state and prompt are not scraped: they come from the hub's `session.updated`
+events for the pane, with the registry's snapshot as the initial value.
 
 ### Structured backends
 
@@ -448,8 +520,10 @@ Targets for an idle host with a dozen agent panes and several clients:
 - no process forks per second while nothing happens, apart from the safety
   poll every 10 s;
 - cost per event independent of the number of clients (one broadcast);
-- transcript reads only on inotify events, from the last offset;
-- `capture-pane` only on demand.
+- transcript reads only on inotify events, from the last offset, and one
+  parse and one watch per transcript however many clients follow it;
+- `capture-pane` once per 750 ms per pane that has a client, not per client,
+  and not at all for a pane nobody looks at.
 
 ## Testing
 

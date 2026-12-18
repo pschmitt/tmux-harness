@@ -3,8 +3,6 @@
 //! it; the HTTP and WebSocket handlers read from it instead of polling tmux or
 //! walking `/proc` per request or per connection.
 
-#![allow(dead_code)] // Callers land with phase 2.
-
 use std::collections::HashMap;
 use std::sync::RwLock;
 
@@ -23,10 +21,13 @@ pub enum HubEvent {
     /// `event` is the hook's JSON payload as the agent sent it.
     #[serde(rename = "hook")]
     Hook { pane_id: String, event: Value },
+    #[allow(dead_code)] // Published by the registry, not landed yet.
     #[serde(rename = "session.added")]
     SessionAdded { session: SessionInfo },
+    #[allow(dead_code)] // Published by the registry, not landed yet.
     #[serde(rename = "session.updated")]
     SessionUpdated { session: SessionInfo },
+    #[allow(dead_code)] // Published by the registry, not landed yet.
     #[serde(rename = "session.removed")]
     SessionRemoved { id: String, pane_id: String },
 }
@@ -52,6 +53,7 @@ impl Hub {
     }
 
     /// The current sessions, as the registry last saw them.
+    #[allow(dead_code)] // Used by the registry, not landed yet.
     pub fn sessions(&self) -> Vec<SessionInfo> {
         self.sessions
             .read()
@@ -80,6 +82,7 @@ impl Hub {
 
     /// Replaces the registry with `fresh` and publishes what changed, keyed
     /// by pane: added, updated (any field differs) and removed sessions.
+    #[allow(dead_code)] // Used by the registry, not landed yet.
     pub fn replace_sessions(&self, fresh: Vec<SessionInfo>) {
         let changes = {
             let mut current = self.sessions.write().unwrap_or_else(|e| e.into_inner());

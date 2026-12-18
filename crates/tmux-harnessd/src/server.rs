@@ -12,19 +12,23 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use notify::{EventKind, RecursiveMode, Watcher};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 use tokio_stream::wrappers::ReceiverStream;
 
+use crate::followers::{
+    BACKLOG, FollowKey, Followers, PaneView, PaneWatchers, Replay, Subscription, Update,
+    raw_session_id,
+};
+use crate::hub::HubEvent;
 use crate::images::ImageStore;
 use crate::model::{
-    AgentUsage, CreateSessionRequest, DirEntryInfo, DirsResponse, HealthResponse, MessagesResponse,
-    RespondRequest, SendRequest, SessionInfo, SessionsResponse, UploadResponse, UsageResponse,
+    AgentKind, AgentUsage, ChatItem, CreateSessionRequest, DirEntryInfo, DirsResponse,
+    HealthResponse, MessagesResponse, PendingAttachment, RespondRequest, SendRequest, SessionInfo,
+    SessionsResponse, UploadResponse, UsageResponse,
 };
 use crate::tmux;
-use crate::transcript::TranscriptParser;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -32,8 +36,10 @@ pub struct AppState {
     pub images: ImageStore,
     pub usage_cache: Arc<Mutex<UsageCache>>,
     /// Session registry and event bus shared by all handlers.
-    #[allow(dead_code)] // Read once phase 2 lands.
     pub hub: Arc<crate::hub::Hub>,
+    /// Shared transcript followers and pane pollers behind the chat connections.
+    pub followers: Followers,
+    pub panes: PaneWatchers,
 }
 
 #[derive(Default)]
@@ -627,33 +633,35 @@ async fn get_messages(
     Query(query): Query<MessagesQuery>,
 ) -> Result<Json<MessagesResponse>, StatusCode> {
     let session = find_session(&id).await.ok_or(StatusCode::NOT_FOUND)?;
-    let images = state.images.clone();
-    let kind = session.agent;
     let path = PathBuf::from(&session.transcript_path);
     let limit = query.limit.unwrap_or(50).clamp(1, 500);
     let before = query.before;
 
-    let sid_for_parser = session.id.clone();
-    let (items, next_cursor, total, byte_offset) = tokio::task::spawn_blocking(move || {
-        let mut parser = TranscriptParser::new(kind, images).with_session_id(sid_for_parser);
-        let _ = parser.read_new(&path);
-        let total = parser.items.len();
-        let end = before.map_or(total, |b| b.min(total));
-        let start = end.saturating_sub(limit);
-        let slice = parser.items[start..end].to_vec();
-        let next_cursor = (start > 0).then_some(start);
-        (slice, next_cursor, total, parser.byte_offset)
-    })
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // From the live follower when a connection has the transcript open, else
+    // from a one-off parse.
+    let (items, next_cursor, total, byte_offset) = state
+        .followers
+        .snapshot(session.agent, &path, &session.id, move |all, offset| {
+            let total = all.len();
+            let end = before.map_or(total, |b| b.min(total));
+            let start = end.saturating_sub(limit);
+            let next_cursor = (start > 0).then_some(start);
+            (all[start..end].to_vec(), next_cursor, total, offset)
+        })
+        .await
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    let pane_id_for_draft = session.pane_id.clone();
-    let images_for_draft = state.images.clone();
-    let (pending_prompt, pending_attachments) = tokio::task::spawn_blocking(move || {
-        tmux::capture_pending_state(&pane_id_for_draft, &images_for_draft)
-    })
-    .await
-    .unwrap_or((None, Vec::new()));
+    // The draft comes from the pane's poller when one runs, else from a capture.
+    let (pending_prompt, pending_attachments) = match state.panes.peek(&session.pane_id) {
+        Some(view) => (view.draft, view.attachments),
+        None => {
+            let pane_id = session.pane_id.clone();
+            let images = state.images.clone();
+            tokio::task::spawn_blocking(move || tmux::capture_pending_state(&pane_id, &images))
+                .await
+                .unwrap_or((None, Vec::new()))
+        }
+    };
 
     Ok(Json(MessagesResponse {
         session,
@@ -671,6 +679,88 @@ struct EventsQuery {
     offset: Option<u64>,
 }
 
+/// A connection's view of one transcript: a shared follower, re-pointed when
+/// the session's transcript changes.
+struct TranscriptFeed {
+    followers: Followers,
+    kind: AgentKind,
+    path: PathBuf,
+    session_id: String,
+    key: Option<FollowKey>,
+    sub: Option<Subscription>,
+}
+
+impl TranscriptFeed {
+    /// Starts following; returns the feed, the replay and the offset it is
+    /// current up to. Without a transcript path yet the replay is empty.
+    async fn open(
+        followers: Followers,
+        kind: AgentKind,
+        path: PathBuf,
+        session_id: String,
+        replay: Replay,
+    ) -> (Self, Vec<ChatItem>, u64) {
+        let mut sub = followers.follow(kind, &path, &session_id, replay).await;
+        let (items, offset) = sub.as_mut().map_or((Vec::new(), 0), |s| {
+            (std::mem::take(&mut s.replay), s.offset)
+        });
+        let key = sub
+            .is_some()
+            .then(|| FollowKey::new(kind, &path, &session_id));
+        let feed = Self {
+            followers,
+            kind,
+            path,
+            session_id,
+            key,
+            sub,
+        };
+        (feed, items, offset)
+    }
+
+    /// Whether the session's transcript is still unknown. OpenCode also needs
+    /// its session id to query the database.
+    fn needs_discovery(&self) -> bool {
+        self.path.as_os_str().is_empty()
+            || (self.kind == AgentKind::Opencode && raw_session_id(&self.session_id).is_none())
+    }
+
+    /// Follows another transcript if `path` and `session_id` name one. Returns
+    /// all of its items and its offset, or `None` when nothing changed.
+    async fn retarget(
+        &mut self,
+        path: PathBuf,
+        session_id: String,
+    ) -> Option<(Vec<ChatItem>, u64)> {
+        if path.as_os_str().is_empty() {
+            return None;
+        }
+        let key = FollowKey::new(self.kind, &path, &session_id);
+        if self.key.as_ref() == Some(&key) {
+            return None;
+        }
+        // Follow the new one before letting go of the old one.
+        let mut sub = self
+            .followers
+            .follow(self.kind, &path, &session_id, Replay::All)
+            .await?;
+        let replay = (std::mem::take(&mut sub.replay), sub.offset);
+        self.path = path;
+        self.session_id = session_id;
+        self.key = Some(key);
+        self.sub = Some(sub);
+        Some(replay)
+    }
+
+    /// The next update; never resolves without a transcript.
+    async fn recv(&mut self) -> Update {
+        match self.sub.as_mut() {
+            Some(sub) => sub.recv().await,
+            None => std::future::pending().await,
+        }
+    }
+}
+
 async fn stream_events(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -678,83 +768,66 @@ async fn stream_events(
 ) -> Result<Sse<impl futures_core::Stream<Item = Result<Event, Infallible>>>, StatusCode> {
     let session = find_session(&id).await.ok_or(StatusCode::NOT_FOUND)?;
     let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(64);
-    let images = state.images.clone();
-    let path = PathBuf::from(&session.transcript_path);
-    let pane_id = session.pane_id.clone();
-    let kind = session.agent;
-    let initial_offset = query.offset.unwrap_or(0);
+    // Send the last 50 items if the caller didn't pre-load with /messages;
+    // with an offset only what is appended from now on.
+    let replay = if query.offset.unwrap_or(0) == 0 {
+        Replay::Last(BACKLOG)
+    } else {
+        Replay::Nothing
+    };
+    let (mut feed, backlog, _) = TranscriptFeed::open(
+        state.followers.clone(),
+        session.agent,
+        PathBuf::from(&session.transcript_path),
+        session.id.clone(),
+        replay,
+    )
+    .await;
+    let mut pane = state.panes.watch(&session.pane_id).await;
 
-    let sid_for_sse = session.id.clone();
     tokio::spawn(async move {
-        let mut parser = TranscriptParser::new(kind, images).with_session_id(sid_for_sse);
-        // Prime parser up to current EOF so tool_index is populated; only emit after initial_offset.
-        let _ = parser.read_new(&path);
-        if initial_offset == 0 {
-            // Send the last 50 items if caller didn't pre-load with /messages.
-            let start = parser.items.len().saturating_sub(50);
-            for item in &parser.items[start..] {
-                if let Ok(data) = serde_json::to_string(item)
-                    && tx
-                        .send(Ok(Event::default().event("item").data(data)))
-                        .await
-                        .is_err()
-                {
-                    return;
-                }
+        for item in &backlog {
+            if !send_sse(&tx, "item", item).await {
+                return;
             }
         }
         let mut last_state: (Option<String>, Option<String>) = (None, None);
-        let mut last_draft: Option<String> = tmux::capture_pending_prompt(&pane_id);
-        let mut tick = tokio::time::interval(Duration::from_millis(250));
+        let mut last_draft = pane.rx.borrow().draft.clone();
         loop {
-            tick.tick().await;
-            if tx.is_closed() {
-                break;
+            let view = pane.rx.borrow_and_update().clone();
+            if (view.state.clone(), view.prompt.clone()) != last_state {
+                last_state = (view.state.clone(), view.prompt.clone());
+                let payload = serde_json::json!({
+                    "state": view.state,
+                    "prompt": view.prompt,
+                });
+                if !send_sse(&tx, "state", &payload).await {
+                    return;
+                }
             }
-            if let Ok(changed) = parser.read_new(&path) {
-                for item in changed {
-                    if let Ok(data) = serde_json::to_string(&item)
-                        && tx
-                            .send(Ok(Event::default().event("item").data(data)))
-                            .await
-                            .is_err()
-                    {
+            if view.draft != last_draft {
+                last_draft = view.draft.clone();
+                let payload = serde_json::json!({
+                    "text": view.draft.unwrap_or_default(),
+                });
+                if !send_sse(&tx, "draft", &payload).await {
+                    return;
+                }
+            }
+            tokio::select! {
+                update = feed.recv() => {
+                    for item in &update.items {
+                        if !send_sse(&tx, "item", item).await {
+                            return;
+                        }
+                    }
+                }
+                changed = pane.rx.changed() => {
+                    if changed.is_err() {
                         return;
                     }
                 }
-            }
-            let current_state = tmux::pane_state(&pane_id);
-            if current_state != last_state {
-                last_state = current_state.clone();
-                let payload = serde_json::json!({
-                    "state": current_state.0,
-                    "prompt": current_state.1,
-                });
-                if tx
-                    .send(Ok(Event::default()
-                        .event("state")
-                        .data(payload.to_string())))
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
-            }
-            let current_draft = tmux::capture_pending_prompt(&pane_id);
-            if current_draft != last_draft {
-                last_draft = current_draft.clone();
-                let payload = serde_json::json!({
-                    "text": current_draft.unwrap_or_default(),
-                });
-                if tx
-                    .send(Ok(Event::default()
-                        .event("draft")
-                        .data(payload.to_string())))
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
+                _ = tx.closed() => return,
             }
         }
     });
@@ -766,6 +839,21 @@ async fn stream_events(
     ))
 }
 
+/// Sends one SSE event with `data` as JSON; false once the client is gone.
+async fn send_sse(
+    tx: &mpsc::Sender<Result<Event, Infallible>>,
+    event: &str,
+    data: &impl serde::Serialize,
+) -> bool {
+    match serde_json::to_string(data) {
+        Ok(data) => tx
+            .send(Ok(Event::default().event(event).data(data)))
+            .await
+            .is_ok(),
+        Err(_) => true,
+    }
+}
+
 async fn ws_session(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -773,8 +861,94 @@ async fn ws_session(
     Query(query): Query<EventsQuery>,
 ) -> Result<Response, StatusCode> {
     let session = find_session(&id).await.ok_or(StatusCode::NOT_FOUND)?;
-    let initial_offset = query.offset.unwrap_or(0);
-    Ok(ws.on_upgrade(move |socket| handle_ws(socket, state, session, initial_offset)))
+    Ok(serve_ws(ws, state, session, query.offset.unwrap_or(0)))
+}
+
+pub(crate) fn serve_ws(
+    ws: WebSocketUpgrade,
+    state: AppState,
+    session: SessionInfo,
+    initial_offset: u64,
+) -> Response {
+    ws.on_upgrade(move |socket| handle_ws(socket, state, session, initial_offset))
+}
+
+async fn send_frame(socket: &mut WebSocket, frame: serde_json::Value) -> bool {
+    socket
+        .send(WsMessage::Text(frame.to_string().into()))
+        .await
+        .is_ok()
+}
+
+async fn send_items(socket: &mut WebSocket, items: &[ChatItem], offset: u64) -> bool {
+    for item in items {
+        let frame = serde_json::json!({
+            "type": "item",
+            "item": item,
+            "byteOffset": offset,
+        });
+        if !send_frame(socket, frame).await {
+            return false;
+        }
+    }
+    true
+}
+
+/// What this connection last told its client about the pane, so that it only
+/// sends what changed.
+#[derive(Default)]
+struct PaneSent {
+    state: (Option<String>, Option<String>),
+    modal: Option<String>,
+    pane_error: Option<String>,
+    draft: Option<String>,
+    attachments: Vec<PendingAttachment>,
+}
+
+impl PaneSent {
+    /// The `state` and `draft` frames `view` calls for. While the client's own
+    /// draft is still being typed into the pane (`include_draft` false) the
+    /// pane's draft is not reported back.
+    fn frames(&mut self, view: &PaneView, include_draft: bool) -> Vec<serde_json::Value> {
+        let mut frames = Vec::new();
+        let state = (view.state.clone(), view.prompt.clone());
+        if state != self.state || view.modal != self.modal || view.pane_error != self.pane_error {
+            self.state = state;
+            self.modal = view.modal.clone();
+            self.pane_error = view.pane_error.clone();
+            frames.push(serde_json::json!({
+                "type": "state",
+                "state": view.state,
+                "prompt": view.prompt,
+                "modal": view.modal,
+                "paneError": view.pane_error,
+            }));
+        }
+        if include_draft && (view.draft != self.draft || view.attachments != self.attachments) {
+            self.draft = view.draft.clone();
+            self.attachments = view.attachments.clone();
+            frames.push(serde_json::json!({
+                "type": "draft",
+                "text": view.draft.clone().unwrap_or_default(),
+                "attachments": view.attachments,
+            }));
+        }
+        frames
+    }
+}
+
+async fn push_pane_view(
+    socket: &mut WebSocket,
+    sent: &mut PaneSent,
+    view: &PaneView,
+    include_draft: bool,
+) -> bool {
+    for frame in sent.frames(view, include_draft) {
+        if !send_frame(socket, frame).await {
+            return false;
+        }
+    }
+    true
 }
 
 async fn handle_ws(
@@ -784,124 +958,67 @@ async fn handle_ws(
     initial_offset: u64,
 ) {
     let images = state.images.clone();
-    let mut path = PathBuf::from(&session.transcript_path);
     let pane_id = session.pane_id.clone();
-    let mut parser =
-        TranscriptParser::new(session.agent, images.clone()).with_session_id(&session.id);
 
-    // Prime parser from byte 0 so tool_index / next_seq match GET /messages deterministically,
-    // and replay any items appended strictly after `initial_offset` (lossless across reconnects!).
-    let replayed = if path.as_os_str().is_empty() || !path.is_file() {
-        Vec::new()
-    } else if initial_offset > 0 {
-        parser
-            .read_new_after(&path, initial_offset)
-            .unwrap_or_default()
+    // Replay any items appended strictly after `initial_offset` (lossless across
+    // reconnects!), or the last 50 for a fresh connection.
+    let replay = if initial_offset > 0 {
+        Replay::After(initial_offset)
     } else {
-        let _ = parser.read_new(&path);
-        let start = parser.items.len().saturating_sub(50);
-        parser.items[start..].to_vec()
+        Replay::Last(BACKLOG)
     };
-
-    let current_offset = parser.byte_offset;
-    for item in replayed {
-        let frame = serde_json::json!({
-            "type": "item",
-            "item": item,
-            "byteOffset": current_offset,
-        });
-        if socket
-            .send(WsMessage::Text(frame.to_string().into()))
-            .await
-            .is_err()
-        {
-            return;
-        }
+    let (mut feed, replayed, current_offset) = TranscriptFeed::open(
+        state.followers.clone(),
+        session.agent,
+        PathBuf::from(&session.transcript_path),
+        session.id.clone(),
+        replay,
+    )
+    .await;
+    if !send_items(&mut socket, &replayed, current_offset).await {
+        return;
     }
     let ready_frame = serde_json::json!({
         "type": "ready",
         "byteOffset": current_offset,
     });
-    if socket
-        .send(WsMessage::Text(ready_frame.to_string().into()))
-        .await
-        .is_err()
-    {
+    if !send_frame(&mut socket, ready_frame).await {
         return;
     }
 
-    // Kernel inotify watcher on the transcript's parent directory for <1ms wakeups on file writes.
-    // CRITICAL: Only wake on Modify/Create events (NEVER Access/Open/Close) to prevent feedback loops!
-    let (fs_tx, mut fs_rx) = mpsc::channel::<()>(16);
-    let _watcher = {
-        let tx = fs_tx.clone();
-        let watch_dir = path
-            .parent()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
-        let target_name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let mut w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            let Ok(event) = res else {
-                return;
-            };
-            if !matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
-                return;
-            }
-            if !target_name.is_empty()
-                && !event.paths.is_empty()
-                && !event.paths.iter().any(|p| {
-                    p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n == target_name || n.starts_with(&target_name))
-                })
-            {
-                return;
-            }
-            let _ = tx.try_send(());
-        })
-        .ok();
-        if let Some(ref mut watcher) = w {
-            let _ = watcher.watch(&watch_dir, RecursiveMode::NonRecursive);
-        }
-        w
-    };
-
-    let mut last_state: (Option<String>, Option<String>) = (None, None);
-    let mut last_modal: Option<String> = None;
-    let mut last_pane_error: Option<String> = None;
-    let (mut last_draft, mut last_attachments) = tmux::capture_pending_state(&pane_id, &images);
+    let mut pane = state.panes.watch(&pane_id).await;
+    let mut hub_events = state.hub.subscribe();
+    let mut sent = PaneSent::default();
     let mut ignore_draft_until: Option<Instant> = None;
 
     // Immediately push any pending draft or staged attachment already present in the terminal
     // so fresh connects and reconnects never open with an empty composer.
-    if last_draft.is_some() || !last_attachments.is_empty() {
+    let view = pane.rx.borrow_and_update().clone();
+    sent.draft = view.draft.clone();
+    sent.attachments = view.attachments.clone();
+    if sent.draft.is_some() || !sent.attachments.is_empty() {
         let draft_frame = serde_json::json!({
             "type": "draft",
-            "text": last_draft.as_deref().unwrap_or(""),
-            "attachments": last_attachments,
+            "text": sent.draft.as_deref().unwrap_or(""),
+            "attachments": sent.attachments,
         });
-        if socket
-            .send(WsMessage::Text(draft_frame.to_string().into()))
-            .await
-            .is_err()
-        {
+        if !send_frame(&mut socket, draft_frame).await {
             return;
         }
     }
+    if !push_pane_view(&mut socket, &mut sent, &view, true).await {
+        return;
+    }
 
-    // Decoupled single-process tmux poll (750ms, Skip missed ticks) so CPU stays <1%.
-    let mut tmux_tick = tokio::time::interval(Duration::from_millis(750));
-    tmux_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    // Low-frequency fallback tick in case a filesystem misses an inotify event.
-    let mut fs_fallback = tokio::time::interval(Duration::from_secs(5));
-    fs_fallback.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    // Low-frequency tick that finds the transcript of a brand-new pane that had
+    // none when the connection opened.
+    let mut discovery_tick = tokio::time::interval(Duration::from_secs(5));
+    discovery_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut ping_tick = tokio::time::interval(Duration::from_secs(20));
     ping_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     loop {
+        let suppression_end = ignore_draft_until;
         tokio::select! {
             biased;
             incoming = socket.recv() => {
@@ -924,7 +1041,7 @@ async fn handle_ws(
                                         .get("clearFirst")
                                         .and_then(|v| v.as_bool())
                                         .unwrap_or(false);
-                                    last_draft = (!text.is_empty()).then_some(text.clone());
+                                    sent.draft = (!text.is_empty()).then_some(text.clone());
                                     ignore_draft_until = Some(Instant::now() + Duration::from_millis(450));
                                     let p = pane_id.clone();
                                     let _ = tokio::task::spawn_blocking(move || {
@@ -963,12 +1080,10 @@ async fn handle_ws(
                                                 "code": "modal_open",
                                                 "message": format!("Interactive menu open in terminal ({label}) — close it first or tap Send Esc"),
                                             });
-                                            let _ = socket
-                                                .send(WsMessage::Text(err_frame.to_string().into()))
-                                                .await;
+                                            let _ = send_frame(&mut socket, err_frame).await;
                                         } else {
-                                            last_draft = None;
-                                            last_attachments.clear();
+                                            sent.draft = None;
+                                            sent.attachments.clear();
                                             ignore_draft_until = Some(Instant::now() + Duration::from_millis(500));
                                             let p = pane_id.clone();
                                             let res = tokio::task::spawn_blocking(move || {
@@ -986,9 +1101,7 @@ async fn handle_ws(
                                                     "code": "send_failed",
                                                     "message": msg,
                                                 });
-                                                let _ = socket
-                                                    .send(WsMessage::Text(err_frame.to_string().into()))
-                                                    .await;
+                                                let _ = send_frame(&mut socket, err_frame).await;
                                             }
                                         }
                                     }
@@ -1019,115 +1132,57 @@ async fn handle_ws(
                     _ => {}
                 }
             }
-            Some(()) = fs_rx.recv() => {
-                // Coalesce bursty writes arriving in the same microsecond.
-                while fs_rx.try_recv().is_ok() {}
-                if let Ok(changed) = parser.read_new(&path) {
-                    let offset = parser.byte_offset;
-                    for item in changed {
-                        let frame = serde_json::json!({
-                            "type": "item",
-                            "item": item,
-                            "byteOffset": offset,
-                        });
-                        if socket
-                            .send(WsMessage::Text(frame.to_string().into()))
-                            .await
-                            .is_err()
-                        {
-                            return;
-                        }
-                    }
+            update = feed.recv() => {
+                if !send_items(&mut socket, &update.items, update.offset).await {
+                    return;
                 }
             }
-            _ = fs_fallback.tick() => {
-                // If this was a brand-new pane with no transcript/session_id yet, re-check discovery to attach once created.
-                if path.as_os_str().is_empty() || !parser.has_session_id() {
-                    let p_lookup = pane_id.clone();
-                    if let Ok(Some(found)) = tokio::task::spawn_blocking(move || {
-                        tmux::discover_sessions()
-                            .into_iter()
-                            .find(|s| s.pane_id == p_lookup && !s.transcript_path.is_empty())
-                    })
-                    .await
-                    {
-                        path = PathBuf::from(found.transcript_path);
-                        parser.set_session_id(&found.id);
-                    }
+            changed = pane.rx.changed() => {
+                if changed.is_err() {
+                    break;
                 }
-                if !path.as_os_str().is_empty()
-                    && let Ok(changed) = parser.read_new(&path) {
-                        let offset = parser.byte_offset;
-                        for item in changed {
-                            let frame = serde_json::json!({
-                                "type": "item",
-                                "item": item,
-                                "byteOffset": offset,
-                            });
-                            if socket
-                                .send(WsMessage::Text(frame.to_string().into()))
-                                .await
-                                .is_err()
-                            {
-                                return;
-                            }
-                        }
-                    }
-            }
-            _ = tmux_tick.tick() => {
+                let view = pane.rx.borrow_and_update().clone();
                 let include_draft = ignore_draft_until.is_none_or(|t| Instant::now() >= t);
                 if include_draft {
                     ignore_draft_until = None;
                 }
-                let p_state = pane_id.clone();
-                let imgs_snap = images.clone();
-                let snap = tokio::task::spawn_blocking(move || {
-                    tmux::poll_pane_snapshot(&p_state, &imgs_snap, include_draft)
-                })
-                .await
-                .unwrap_or(tmux::PaneSnapshot {
-                    state: (None, None),
-                    modal: None,
-                    pane_error: None,
-                    draft: None,
-                    attachments: Vec::new(),
-                });
-                if snap.state != last_state
-                    || snap.modal != last_modal
-                    || snap.pane_error != last_pane_error
-                {
-                    last_state = snap.state.clone();
-                    last_modal = snap.modal.clone();
-                    last_pane_error = snap.pane_error.clone();
-                    let frame = serde_json::json!({
-                        "type": "state",
-                        "state": snap.state.0,
-                        "prompt": snap.state.1,
-                        "modal": snap.modal,
-                        "paneError": snap.pane_error,
-                    });
-                    if socket
-                        .send(WsMessage::Text(frame.to_string().into()))
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
+                if !push_pane_view(&mut socket, &mut sent, &view, include_draft).await {
+                    return;
                 }
-                if include_draft
-                    && (snap.draft != last_draft || snap.attachments != last_attachments)
+            }
+            _ = async {
+                match suppression_end {
+                    Some(t) => tokio::time::sleep_until(t.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                // The client's own draft has had time to show up in the pane.
+                ignore_draft_until = None;
+                let view = pane.rx.borrow().clone();
+                if !push_pane_view(&mut socket, &mut sent, &view, true).await {
+                    return;
+                }
+            }
+            event = hub_events.recv() => {
+                // The session's transcript changed (a new session in the pane).
+                if let Ok(HubEvent::SessionAdded { session: s } | HubEvent::SessionUpdated { session: s }) = event
+                    && s.pane_id == pane_id
+                    && let Some((items, offset)) =
+                        feed.retarget(PathBuf::from(&s.transcript_path), s.id.clone()).await
+                    && !send_items(&mut socket, &items, offset).await
                 {
-                    last_draft = snap.draft.clone();
-                    last_attachments = snap.attachments.clone();
-                    let frame = serde_json::json!({
-                        "type": "draft",
-                        "text": snap.draft.unwrap_or_default(),
-                        "attachments": snap.attachments,
-                    });
-                    if socket
-                        .send(WsMessage::Text(frame.to_string().into()))
-                        .await
-                        .is_err()
+                    return;
+                }
+            }
+            _ = discovery_tick.tick() => {
+                if feed.needs_discovery() {
+                    // Hub events (above) cover this once the registry publishes
+                    // transcript paths; until then ask discovery, as before.
+                    let found = find_session(&pane_id).await.filter(|s| !s.transcript_path.is_empty());
+                    if let Some(found) = found
+                        && let Some((items, offset)) =
+                            feed.retarget(PathBuf::from(found.transcript_path), found.id).await
+                        && !send_items(&mut socket, &items, offset).await
                     {
                         return;
                     }

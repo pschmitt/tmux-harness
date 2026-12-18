@@ -1,6 +1,9 @@
+mod followers;
 mod hooks;
 mod hub;
 mod server;
+#[cfg(test)]
+mod ws_tests;
 
 // The core modules, reachable as `crate::images` and so on from `server`.
 use tmux_harness_core::{images, model, tmux, transcript};
@@ -13,6 +16,7 @@ use std::sync::Arc;
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
 
+use crate::followers::{Followers, PaneWatchers};
 use crate::images::ImageStore;
 use crate::server::AppState;
 
@@ -66,11 +70,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .or_else(|| std::env::var("HOSTNAME").ok())
         .unwrap_or_else(|| "localhost".to_string());
 
+    let images = ImageStore::new(upload_dir);
+    let hub = Arc::new(hub::Hub::new());
     let state = AppState {
         host: host.clone(),
-        images: ImageStore::new(upload_dir),
+        images: images.clone(),
         usage_cache: Arc::new(std::sync::Mutex::new(server::UsageCache::default())),
-        hub: Arc::new(hub::Hub::new()),
+        followers: Followers::new(images.clone()),
+        panes: PaneWatchers::new(images, hub.clone()),
+        hub,
     };
 
     let app = server::router(state);
