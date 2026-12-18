@@ -246,7 +246,9 @@ impl Ssh {
     ) -> Result<String, String> {
         self.ensure_control_dir();
         let mut cmd = Command::new(&self.program[0]);
-        cmd.args(&self.program[1..]).args(self.options(true)).args(["--", dest, remote]);
+        cmd.args(&self.program[1..])
+            .args(self.options(true))
+            .args(["--", dest, remote]);
         let out = run_with_timeout(cmd, stdin.map(|s| s.as_bytes().to_vec()), timeout)?;
         if out.status.success() {
             return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
