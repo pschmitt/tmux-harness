@@ -669,6 +669,18 @@ async fn poll_pane(
                             changed
                         });
                     }
+                    // Missed events: take the state from the registry again
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        if let Some(session) = hub.find(&pane_id) {
+                            tx.send_if_modified(|view| {
+                                let changed =
+                                    view.state != session.state || view.prompt != session.prompt;
+                                view.state = session.state;
+                                view.prompt = session.prompt;
+                                changed
+                            });
+                        }
+                    }
                     Err(broadcast::error::RecvError::Closed) => std::future::pending().await,
                     _ => {}
                 }
