@@ -120,10 +120,13 @@ camelCase keys.
   staged attachments in the pane. Sent right after `ready` if there is any,
   then whenever either changes (not for 450 ms after the client sent a
   `draft` and 500 ms after a `send`, so the client's own typing is not echoed).
-- `{"type":"state","state":S|null,"prompt":S|null,"modal":S|null,"paneError":S|null}`:
-  the agent state, the open interactive menu and a pane error. Sent when any
-  of the four differs from what this connection last sent (initially all
-  null, so a first frame follows the `ready` if any is set).
+- `{"type":"state","state":S|null,"prompt":S|null,"modal":S|null,"dialog":D|null,"paneError":S|null}`:
+  the agent state, the open interactive menu, the open approval dialog (see
+  [Dialogs](#dialogs)) and a pane error. Sent when any of the five differs
+  from what this connection last sent (initially all null, so a first frame
+  follows the `ready` if any is set). `dialog` is additive: clients that do
+  not know it ignore it. With a dialog open the state is `waiting`, also when
+  no hook said so.
 - `{"type":"error","code":"modal_open"|"send_failed","message":S}`: answer to
   a failed `send`.
 - Ping every 20 s. If the session had no transcript when the connection
@@ -133,12 +136,17 @@ Client to server: `{"type":"draft","text","clearFirst"}` types into the pane
 without Enter; `{"type":"send","text","images":[ids],"clearFirst"}` sends
 (uploaded images as file paths, one per line before the text), refused with
 `modal_open` while a menu is open; `{"type":"respond","action","text"}` sends
-the keys of a quick option.
+the keys of a quick option; `POST /sessions/{id}/respond` takes the same
+`action`. Actions: `approve`, `deny`, `escape`, `keys` (with `text`) and
+`option:N` (N a digit 1 to 9), which presses that digit in the pane: a numbered
+dialog selects the option at once. With a numbered dialog open, `approve`
+means its first option and `deny` its "No" option (else the last one) instead
+of typing `y` or `n`.
 
 `GET /sessions/{id}/events?offset=N`, SSE. `event: item`, `data` the bare item
 (no offset): with `offset=0` first the last 50 items, with `offset>0` no
 replay, then every appended item. `event: state` with
-`{"state","prompt"}` on change (the first one right away if non-null),
+`{"state","prompt","dialog"}` on change (the first one right away if non-null),
 `event: draft` with `{"text"}` on change. Comment `ping` every 15 s.
 
 `GET /sessions/{id}/messages?limit=L&before=C`: `items` is the slice
@@ -445,7 +453,7 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   The server subscribes before it takes the snapshot, so an event may repeat
   one that the snapshot already shows: clients treat added and updated as
   upserts. A client that lags behind gets a fresh snapshot, and a ping goes
-  out every 20 s. Sessions carry `state`, `since` and `prompt`.
+  out every 20 s. Sessions carry `state`, `since`, `prompt` and, while a dialog is open, `dialog`.
 - **`GET /events`** (target form, see below): the only source of state. On connect a
   snapshot of the sessions, then events: `session.added`, `session.updated`,
   `session.removed`, `item.added`, `item.updated`, `item.delta`,
@@ -498,6 +506,41 @@ stream.
   API; a late reply gets 404.
 - **Everything else**: screen rules find the dialog and the daemon sends the
   keys for the chosen option.
+
+### Dialogs
+
+Whatever the agent, an approval or choice dialog is read from the pane: the
+screen rule (`tmux-harness-core`'s `detect_dialog`) looks at a plain capture
+for a question line, numbered options directly below it (`1. Yes`, with or
+without the `❯` cursor, labels that wrap joined) and at most one footer line
+after them. Numbered lists in the transcript never match, since the composer
+is below them. It reports:
+
+```json
+{
+  "title": "Bash command",
+  "question": "Do you want to proceed?",
+  "detail": ["touch hello.txt"],
+  "options": [
+    {"key": "1", "label": "Yes", "selected": true},
+    {"key": "4", "label": "No", "selected": false}
+  ]
+}
+```
+
+`title` and `detail` are optional (the heading, and the command or diff the
+question is about, one entry per line). `key` is the digit that selects the
+option. The registry looks at the screen of sessions with no state, an unknown
+state or `waiting` on its 2 s poll, and a session that shows a dialog is
+`waiting` unless a hook said otherwise, so sessions that started before the
+hooks were installed work too; the state returns to none when the dialog
+closes. The pane poller of a connected client reports it within 750 ms. Quick
+options of a session summary are the first option (`Approve`) and the "No"
+option (`Deny`), as `respond` with `option:N`.
+
+Verified with Claude Code 2.1.346 (Bash, edit and "don't ask again" prompts;
+the digit alone answers, no Enter). The Codex approval dialog is covered by a
+synthetic fixture only; that its dialog accepts digits is not verified.
 
 ## Compatibility
 

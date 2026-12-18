@@ -36,12 +36,17 @@ fn describe_screen(path: &Path) -> Value {
     assert_eq!(no_draft.modal, snap.modal);
     assert_eq!(no_draft.pane_error, snap.pane_error);
 
-    json!({
+    let mut out = json!({
         "modal": snap.modal,
         "paneError": snap.pane_error,
         "draft": snap.draft,
         "attachments": snap.attachments,
-    })
+    });
+    // Only captures that show a dialog carry the key.
+    if let Some(dialog) = snap.dialog {
+        out["dialog"] = serde_json::to_value(dialog).unwrap();
+    }
+    out
 }
 
 fn run_agent(agent: &str, min_cases: usize) {
@@ -101,11 +106,42 @@ fn quick_options_match_goldens() {
 
 /// Claude's pickers mark the selected row with `❯`; that must not count as the composer.
 #[test]
-#[ignore = "bug: a `❯ 1.` selection cursor is taken for the composer, so Claude pickers are not detected as modals"]
 fn claude_picker_with_selection_cursor_is_a_modal() {
     let path = fixtures_dir().join("screens/regressions/claude_model_picker_cursor.txt");
     assert_eq!(
         detect_open_modal_from_capture(&load_capture(&path)).as_deref(),
         Some("Select model")
     );
+}
+
+/// Approval dialogs are found at the bottom of the pane, and only there.
+#[test]
+fn dialogs_are_detected_only_when_they_are_open() {
+    let dir = fixtures_dir().join("screens");
+    let dialog = |path: &str| {
+        let raw = load_capture(&dir.join(path));
+        let snap = snapshot_from_capture(&raw, (None, None), true, &store());
+        snap.dialog
+    };
+    for open in [
+        "claude/dialog_bash_2_1_346.txt",
+        "claude/dialog_edit_2_1_346.txt",
+        "claude/dialog_bash_dont_ask_2_1_346.txt",
+        "claude/dialog_bash_cursor_on_2_2_1_346.txt",
+        "claude/permission_bash.txt",
+        "codex/approval_prompt.txt",
+    ] {
+        assert!(dialog(open).is_some(), "{open}: no dialog found");
+    }
+    for closed in [
+        "claude/plain_numbered_list.txt",
+        "claude/plain_output.txt",
+        "claude/idle_draft.txt",
+        "claude/ask_user_question.txt",
+        "codex/model_picker.txt",
+        "codex/resume_picker.txt",
+        "regressions/claude_model_picker_cursor.txt",
+    ] {
+        assert!(dialog(closed).is_none(), "{closed}: dialog found");
+    }
 }

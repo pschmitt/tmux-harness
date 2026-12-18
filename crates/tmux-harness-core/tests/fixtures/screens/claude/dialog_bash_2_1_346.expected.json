@@ -1,0 +1,35 @@
+{
+  "attachments": [],
+  "dialog": {
+    "detail": [
+      "touch hello.txt"
+    ],
+    "options": [
+      {
+        "key": "1",
+        "label": "Yes",
+        "selected": true
+      },
+      {
+        "key": "2",
+        "label": "Yes, and always allow access to /home/user/project from this project",
+        "selected": false
+      },
+      {
+        "key": "3",
+        "label": "Yes, and switch to auto mode · auto mode handles these prompts for you",
+        "selected": false
+      },
+      {
+        "key": "4",
+        "label": "No",
+        "selected": false
+      }
+    ],
+    "question": "Do you want to proceed?",
+    "title": "Bash command"
+  },
+  "draft": null,
+  "modal": null,
+  "paneError": null
+}

@@ -24,7 +24,7 @@ use crate::followers::{
 use crate::hub::HubEvent;
 use crate::images::ImageStore;
 use crate::model::{
-    AgentKind, AgentUsage, ChatItem, CreateSessionRequest, DirEntryInfo, DirsResponse,
+    AgentKind, AgentUsage, ChatItem, CreateSessionRequest, Dialog, DirEntryInfo, DirsResponse,
     HealthResponse, MessagesResponse, PendingAttachment, RespondRequest, SendRequest, SessionInfo,
     SessionsResponse, UploadResponse, UsageResponse,
 };
@@ -800,15 +800,21 @@ async fn stream_events(
                 return;
             }
         }
-        let mut last_state: (Option<String>, Option<String>) = (None, None);
+        let mut last_state: (Option<String>, Option<String>, Option<Dialog>) = (None, None, None);
         let mut last_draft = pane.rx.borrow().draft.clone();
         loop {
             let view = pane.rx.borrow_and_update().clone();
-            if (view.state.clone(), view.prompt.clone()) != last_state {
-                last_state = (view.state.clone(), view.prompt.clone());
+            let state = (
+                view.effective_state(),
+                view.prompt.clone(),
+                view.dialog.clone(),
+            );
+            if state != last_state {
+                last_state = state;
                 let payload = serde_json::json!({
-                    "state": view.state,
+                    "state": view.effective_state(),
                     "prompt": view.prompt,
+                    "dialog": view.dialog,
                 });
                 if !send_sse(&tx, "state", &payload).await {
                     return;
@@ -909,6 +915,7 @@ async fn send_items(socket: &mut WebSocket, items: &[ChatItem], offset: u64) -> 
 struct PaneSent {
     state: (Option<String>, Option<String>),
     modal: Option<String>,
+    dialog: Option<Dialog>,
     pane_error: Option<String>,
     draft: Option<String>,
     attachments: Vec<PendingAttachment>,
@@ -920,16 +927,22 @@ impl PaneSent {
     /// pane's draft is not reported back.
     fn frames(&mut self, view: &PaneView, include_draft: bool) -> Vec<serde_json::Value> {
         let mut frames = Vec::new();
-        let state = (view.state.clone(), view.prompt.clone());
-        if state != self.state || view.modal != self.modal || view.pane_error != self.pane_error {
+        let state = (view.effective_state(), view.prompt.clone());
+        if state != self.state
+            || view.modal != self.modal
+            || view.dialog != self.dialog
+            || view.pane_error != self.pane_error
+        {
             self.state = state;
             self.modal = view.modal.clone();
+            self.dialog = view.dialog.clone();
             self.pane_error = view.pane_error.clone();
             frames.push(serde_json::json!({
                 "type": "state",
-                "state": view.state,
+                "state": view.effective_state(),
                 "prompt": view.prompt,
                 "modal": view.modal,
+                "dialog": view.dialog,
                 "paneError": view.pane_error,
             }));
         }

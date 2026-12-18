@@ -55,7 +55,7 @@ summary golden.
 
 `screens/<agent>/*.txt` are `capture-pane -e -p` output; write the ESC byte as the two
 characters `\e` (for example `\e[2m` for the dim style of Claude's ghost placeholder). The golden
-holds `modal`, `paneError`, `draft` and `attachments`. Cases: permission prompts, selection
+holds `modal`, `paneError`, `draft` and `attachments`, and `dialog` when the capture shows an approval dialog (`dialog_*` are real Claude Code 2.1.346 captures, with the working directory replaced by `/home/user/project`). Cases: permission prompts, selection
 menus with numbered options, model and resume pickers, settings menus, rate-limit, API and
 auth errors, an idle composer with a typed draft, a ghost placeholder, pending image
 attachments, and plain output (including one that mentions an error in the prompt line).

@@ -53,6 +53,35 @@ pub struct SessionInfo {
     pub last_snippet: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<QuickOption>,
+    /// The approval or choice dialog open in the pane, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<Dialog>,
+}
+
+/// An approval or choice dialog read from the pane: Claude's "Do you want to
+/// proceed?" with its numbered options. Answered with the response action
+/// `option:N`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Dialog {
+    /// What the dialog is about ("Bash command", "Edit file"), when it has a heading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub question: String,
+    /// The command or diff the question is about, one entry per line.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub detail: Vec<String>,
+    pub options: Vec<DialogOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogOption {
+    /// The digit that selects the option.
+    pub key: String,
+    pub label: String,
+    /// The option the cursor is on.
+    pub selected: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

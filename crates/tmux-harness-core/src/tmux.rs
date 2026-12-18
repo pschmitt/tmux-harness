@@ -5,8 +5,9 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
+use crate::dialog::detect_dialog;
 use crate::images::ImageStore;
-use crate::model::{AgentKind, PendingAttachment, SessionInfo};
+use crate::model::{AgentKind, Dialog, PendingAttachment, SessionInfo};
 
 /// One tmux pane as `list-panes` reports it, before any agent detection.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +64,7 @@ fn inspect_with_tree(pane: &PaneRow, tree: &HashMap<u32, Vec<u32>>) -> Option<Se
         title: None,
         last_snippet: None,
         options: Vec::new(),
+        dialog: None,
     })
 }
 
@@ -145,9 +147,25 @@ pub struct PaneSnapshot {
     /// Always empty: the agent state comes from the registry, not the pane.
     pub state: (Option<String>, Option<String>),
     pub modal: Option<String>,
+    /// The approval or choice dialog open in the pane.
+    pub dialog: Option<Dialog>,
     pub pane_error: Option<String>,
     pub draft: Option<String>,
     pub attachments: Vec<PendingAttachment>,
+}
+
+impl PaneSnapshot {
+    /// What a pane that could not be captured looks like.
+    pub fn empty() -> Self {
+        Self {
+            state: (None, None),
+            modal: None,
+            dialog: None,
+            pane_error: None,
+            draft: None,
+            attachments: Vec::new(),
+        }
+    }
 }
 
 /// Poll modal, pane error, and optional pending draft in a SINGLE `tmux` process
@@ -157,22 +175,10 @@ pub fn poll_pane_snapshot(pane_id: &str, images: &ImageStore, include_draft: boo
         .args(["capture-pane", "-e", "-p", "-t", pane_id, "-S", "-30"])
         .output()
     else {
-        return PaneSnapshot {
-            state: (None, None),
-            modal: None,
-            pane_error: None,
-            draft: None,
-            attachments: Vec::new(),
-        };
+        return PaneSnapshot::empty();
     };
     if !output.status.success() {
-        return PaneSnapshot {
-            state: (None, None),
-            modal: None,
-            pane_error: None,
-            draft: None,
-            attachments: Vec::new(),
-        };
+        return PaneSnapshot::empty();
     }
     let full = String::from_utf8_lossy(&output.stdout);
     snapshot_from_capture(&full, (None, None), include_draft, images)
@@ -193,6 +199,7 @@ pub fn snapshot_from_capture(
         .collect::<Vec<_>>()
         .join("\n");
     let modal = detect_open_modal_from_capture(&plain_pane);
+    let dialog = detect_dialog(&plain_pane);
     let pane_error = detect_pane_error_from_capture(&plain_pane);
     let (draft, attachments) = if include_draft {
         let text = extract_pending_prompt(raw_pane);
@@ -204,6 +211,7 @@ pub fn snapshot_from_capture(
     PaneSnapshot {
         state,
         modal,
+        dialog,
         pane_error,
         draft,
         attachments,
@@ -508,9 +516,22 @@ pub fn send_text_opts(
 /// Send an approval or response key sequence into a live tmux pane.
 pub fn send_response(pane_id: &str, action: &str, text: Option<&str>) -> Result<(), String> {
     match action {
-        "approve" => send_keys(pane_id, &["y", "Enter"]),
-        "deny" => send_keys(pane_id, &["n", "Enter"]),
+        "approve" => match detect_pane_dialog(pane_id) {
+            Some(d) => send_keys(pane_id, &[approve_key(&d)]),
+            None => send_keys(pane_id, &["y", "Enter"]),
+        },
+        "deny" => match detect_pane_dialog(pane_id) {
+            Some(d) => send_keys(pane_id, &[deny_key(&d)]),
+            None => send_keys(pane_id, &["n", "Enter"]),
+        },
         "escape" => send_keys(pane_id, &["Escape"]),
+        other if other.starts_with("option:") => {
+            let key = &other["option:".len()..];
+            match key.as_bytes() {
+                [b'1'..=b'9'] => send_keys(pane_id, &[key]),
+                _ => Err(format!("invalid option: {key}")),
+            }
+        }
         "keys" => {
             if let Some(t) = text {
                 send_text(pane_id, t)
@@ -520,6 +541,21 @@ pub fn send_response(pane_id: &str, action: &str, text: Option<&str>) -> Result<
         }
         other => Err(format!("unknown response action: {other}")),
     }
+}
+
+/// The key that approves a dialog: its first option.
+fn approve_key(dialog: &Dialog) -> &str {
+    dialog.options.first().map_or("1", |o| o.key.as_str())
+}
+
+/// The key that denies a dialog: the "No" option, else the last one.
+fn deny_key(dialog: &Dialog) -> &str {
+    dialog
+        .options
+        .iter()
+        .find(|o| o.label.to_lowercase().starts_with("no"))
+        .or(dialog.options.last())
+        .map_or("2", |o| o.key.as_str())
 }
 
 fn send_keys(pane_id: &str, keys: &[&str]) -> Result<(), String> {
@@ -830,7 +866,7 @@ fn agy_transcript_from_path(path: &Path) -> Option<(String, PathBuf)> {
 /// is currently open in `pane_id`. Returns a short human-readable label when detected.
 pub fn detect_open_modal(pane_id: &str) -> Option<String> {
     let output = Command::new("tmux")
-        .args(["capture-pane", "-p", "-t", pane_id, "-S", "-18"])
+        .args(["capture-pane", "-p", "-t", pane_id, "-S", "-60"])
         .output()
         .ok()?;
     if !output.status.success() {
@@ -838,6 +874,31 @@ pub fn detect_open_modal(pane_id: &str) -> Option<String> {
     }
     let text = String::from_utf8_lossy(&output.stdout);
     detect_open_modal_from_capture(&text)
+        .or_else(|| detect_dialog(&text).map(|_| "Approval dialog".to_string()))
+}
+
+/// The approval or choice dialog open in `pane_id`, if any.
+pub fn detect_pane_dialog(pane_id: &str) -> Option<Dialog> {
+    let output = Command::new("tmux")
+        .args(["capture-pane", "-p", "-t", pane_id, "-S", "-60"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    detect_dialog(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// A prompt line (`>` / `❯`), but not the cursor row of a numbered menu (`❯ 1. Yes`).
+fn is_composer_line(line: &str) -> bool {
+    if line == ">" || line == "❯" {
+        return true;
+    }
+    let Some(rest) = line.strip_prefix("> ").or_else(|| line.strip_prefix("❯ ")) else {
+        return false;
+    };
+    let mut chars = rest.trim_start().chars();
+    !(chars.next().is_some_and(|c| c.is_ascii_digit()) && matches!(chars.next(), Some('.' | ')')))
 }
 
 pub fn detect_open_modal_from_capture(text: &str) -> Option<String> {
@@ -860,7 +921,7 @@ pub fn detect_open_modal_from_capture(text: &str) -> Option<String> {
     let prompt_window_start = lines.len().saturating_sub(12);
     let has_active_prompt = lines[prompt_window_start..]
         .iter()
-        .any(|l| *l == ">" || l.starts_with("> ") || *l == "❯" || l.starts_with("❯ "));
+        .any(|l| is_composer_line(l));
     if has_active_prompt {
         return None;
     }
@@ -1087,6 +1148,7 @@ pub fn create_session(
         title: None,
         last_snippet: None,
         options: Vec::new(),
+        dialog: None,
     })
 }
 

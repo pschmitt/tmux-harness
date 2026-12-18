@@ -27,7 +27,7 @@
 //! needs a client attached to some session, and a hidden one becomes tmux's
 //! default target for untargeted commands; see `docs/design.md`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -109,6 +109,7 @@ fn build(
             inspect(row).map(|mut s| {
                 if let Some(k) = known {
                     (s.state, s.since, s.prompt) = (k.state.clone(), k.since, k.prompt.clone());
+                    s.dialog = k.dialog.clone();
                 }
                 s
             })
@@ -126,6 +127,9 @@ fn build(
 struct Syncer {
     /// Pane id to (pid, current command) as of the last pass.
     seen: HashMap<String, (u32, String)>,
+    /// Panes whose `waiting` state comes from a dialog on the screen, not
+    /// from a hook.
+    from_dialog: HashSet<String>,
 }
 
 impl Syncer {
@@ -153,6 +157,37 @@ impl Syncer {
         let fresh = build(&rows, &self.seen, &hub.sessions(), mode, tmux::inspect_pane);
         self.remember(&rows);
         hub.replace_sessions(fresh);
+        self.scan_dialogs(hub);
+    }
+
+    /// Looks at the screen of every session that could be waiting for an
+    /// answer without a hook telling so (no state yet, or `waiting`) and
+    /// records the dialog it shows. A dialog makes the state `waiting` unless
+    /// a hook said so already; when it closes, a state that only the dialog
+    /// caused is cleared again.
+    fn scan_dialogs(&mut self, hub: &Hub) {
+        for session in hub.sessions() {
+            let state = session.state.as_deref();
+            let watch = matches!(state, None | Some("unknown" | "waiting"));
+            let dialog = if watch {
+                tmux::detect_pane_dialog(&session.pane_id)
+            } else {
+                None
+            };
+            let mut next = session.clone();
+            if dialog.is_some() {
+                if !matches!(state, Some("waiting" | "error")) {
+                    next.state = Some(State::Waiting.as_str().into());
+                    next.since = Some(unix_now());
+                    self.from_dialog.insert(session.pane_id.clone());
+                }
+            } else if self.from_dialog.remove(&session.pane_id) && state == Some("waiting") {
+                next.state = None;
+                next.since = None;
+            }
+            next.dialog = dialog;
+            hub.upsert_session(next);
+        }
     }
 
     /// The server is gone: so are its sessions.
@@ -193,6 +228,7 @@ impl Syncer {
             next.state != current.state,
         );
         hub.set_pane_state(pane_id, next.state, next.since, next.prompt);
+        self.from_dialog.remove(pane_id);
     }
 
     fn reinspect(&mut self, hub: &Hub, pane_id: &str, known: bool) {
@@ -209,6 +245,7 @@ impl Syncer {
                         if let Some(k) = hub.find(pane_id) {
                             (session.state, session.since, session.prompt) =
                                 (k.state, k.since, k.prompt);
+                            session.dialog = k.dialog;
                         }
                         hub.upsert_session(session)
                     }
@@ -369,6 +406,7 @@ mod tests {
             title: None,
             last_snippet: None,
             options: Vec::new(),
+            dialog: None,
         }
     }
 

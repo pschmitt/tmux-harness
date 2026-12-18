@@ -1,5 +1,28 @@
 {
   "attachments": [],
+  "dialog": {
+    "detail": [
+      "$ cargo test --workspace"
+    ],
+    "options": [
+      {
+        "key": "1",
+        "label": "Yes, proceed (y)",
+        "selected": true
+      },
+      {
+        "key": "2",
+        "label": "Yes, and don't ask again for this command (a)",
+        "selected": false
+      },
+      {
+        "key": "3",
+        "label": "No, and tell Codex what to do differently (esc)",
+        "selected": false
+      }
+    ],
+    "question": "Would you like to run the following command?"
+  },
   "draft": null,
   "modal": "Menu open in terminal",
   "paneError": null

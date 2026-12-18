@@ -1,0 +1,35 @@
+{
+  "attachments": [],
+  "dialog": {
+    "detail": [
+      "curl -s https://example.com -o /dev/null"
+    ],
+    "options": [
+      {
+        "key": "1",
+        "label": "Yes",
+        "selected": true
+      },
+      {
+        "key": "2",
+        "label": "Yes, and don’t ask again for: curl *",
+        "selected": false
+      },
+      {
+        "key": "3",
+        "label": "Yes, and switch to auto mode · auto mode handles these prompts for you",
+        "selected": false
+      },
+      {
+        "key": "4",
+        "label": "No",
+        "selected": false
+      }
+    ],
+    "question": "Do you want to proceed?",
+    "title": "Bash command"
+  },
+  "draft": null,
+  "modal": null,
+  "paneError": null
+}

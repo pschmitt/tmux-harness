@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.346
+▝▜██████▀  Opus 5.5 · Claude API
+ ▝▝   ▝▝   /home/user/project
+
+
+❯ Run touch hello.txt with the Bash tool, nothing else.
+
+  Did not run 1 call
+  ⎿  $ touch hello.txt
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ Use the Edit tool to change "hi" to "hello" in a.txt, nothing else.
+
+● Update(a.txt)
+  ⎿  Rejected update to a.txt
+      1 -hi
+      1 +hello
+
+❯ Run curl -s https://example.com -o /dev/null with the Bash tool, nothing else.
+
+● Fetching example.com and discarding output
+  ⎿  $ curl -s https://example.com -o /dev/null
+
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ Fetch example.com and discard output
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ curl -s https://example.com -o /dev/null
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+   1. Yes
+ ❯ 2. Yes, and don’t ask again for: curl *
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ ctrl+x r to report unwanted prompt · esc to cancel

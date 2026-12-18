@@ -19,7 +19,7 @@ use tokio::time::MissedTickBehavior;
 
 use crate::hub::{Hub, HubEvent};
 use crate::images::ImageStore;
-use crate::model::{AgentKind, ChatItem, PendingAttachment};
+use crate::model::{AgentKind, ChatItem, Dialog, PendingAttachment};
 use crate::tmux;
 use crate::transcript::TranscriptParser;
 
@@ -503,9 +503,30 @@ pub struct PaneView {
     pub state: Option<String>,
     pub prompt: Option<String>,
     pub modal: Option<String>,
+    /// The approval or choice dialog open in the pane.
+    pub dialog: Option<Dialog>,
     pub pane_error: Option<String>,
     pub draft: Option<String>,
     pub attachments: Vec<PendingAttachment>,
+}
+
+impl PaneView {
+    /// The agent state clients see: an open dialog means the agent waits for
+    /// an answer, also when no hook said so (a session that started before
+    /// the hooks were installed).
+    pub fn effective_state(&self) -> Option<String> {
+        waiting_if_dialog(self.state.as_deref(), self.dialog.is_some())
+    }
+}
+
+/// `state`, or `waiting` when a dialog is open and the state is not already
+/// `waiting` or `error`.
+pub fn waiting_if_dialog(state: Option<&str>, dialog_open: bool) -> Option<String> {
+    match state {
+        Some("waiting" | "error") => state.map(str::to_string),
+        _ if dialog_open => Some("waiting".into()),
+        _ => state.map(str::to_string),
+    }
 }
 
 struct PaneEntry {
@@ -635,19 +656,14 @@ async fn poll_pane(
                     tmux::poll_pane_snapshot(&p, &imgs, true)
                 })
                 .await
-                .unwrap_or(tmux::PaneSnapshot {
-                    state: (None, None),
-                    modal: None,
-                    pane_error: None,
-                    draft: None,
-                    attachments: Vec::new(),
-                });
+                .unwrap_or_else(|_| tmux::PaneSnapshot::empty());
                 tx.send_if_modified(|view| {
                     let next = PaneView {
                         polled: true,
                         state: view.state.clone(),
                         prompt: view.prompt.clone(),
                         modal: snap.modal,
+                        dialog: snap.dialog,
                         pane_error: snap.pane_error,
                         draft: snap.draft,
                         attachments: snap.attachments,
@@ -983,6 +999,7 @@ mod tests {
             title: None,
             last_snippet: None,
             options: Vec::new(),
+            dialog: None,
         }
     }
 }

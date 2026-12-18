@@ -222,6 +222,7 @@ mod tests {
             title: None,
             last_snippet: None,
             options: Vec::new(),
+            dialog: None,
         }
     }
 

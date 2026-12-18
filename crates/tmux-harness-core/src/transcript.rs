@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::images::ImageStore;
-use crate::model::{AgentKind, ChatItem, ImageRef, QuickOption, SessionInfo, ToolStatus};
+use crate::model::{AgentKind, ChatItem, Dialog, ImageRef, QuickOption, SessionInfo, ToolStatus};
 
 /// Incremental parser state for a single agent JSONL transcript.
 pub struct TranscriptParser {
@@ -1211,11 +1211,38 @@ pub fn summarize_session(session: &mut SessionInfo, images: &ImageStore) {
 
     session.title = first_user;
     session.last_snippet = last_snippet;
-    session.options = detect_quick_options(
-        session.state.as_deref(),
-        session.prompt.as_deref(),
-        last_assistant.as_deref(),
-    );
+    session.options = match &session.dialog {
+        Some(dialog) => dialog_quick_options(dialog),
+        None => detect_quick_options(
+            session.state.as_deref(),
+            session.prompt.as_deref(),
+            last_assistant.as_deref(),
+        ),
+    };
+}
+
+/// The quick options of an open dialog: its first option (the approval) and
+/// its "No" option, each answered with `option:N`.
+fn dialog_quick_options(dialog: &Dialog) -> Vec<QuickOption> {
+    let option = |key: &str, label: &str| QuickOption {
+        label: label.to_string(),
+        action: "respond".into(),
+        value: format!("option:{key}"),
+    };
+    let mut out = Vec::new();
+    if let Some(first) = dialog.options.first() {
+        out.push(option(&first.key, "Approve"));
+    }
+    let no = dialog
+        .options
+        .iter()
+        .skip(1)
+        .find(|o| o.label.to_lowercase().starts_with("no"))
+        .or(dialog.options.last().filter(|_| dialog.options.len() > 1));
+    if let Some(no) = no {
+        out.push(option(&no.key, "Deny"));
+    }
+    out
 }
 
 fn single_line_excerpt(text: &str, max_chars: usize) -> String {
@@ -1542,5 +1569,37 @@ mod tests {
         assert_eq!(approval[0].action, "respond");
         assert_eq!(approval[0].value, "approve");
         assert_eq!(approval[1].value, "deny");
+    }
+
+    #[test]
+    fn dialog_options_answer_with_their_digit() {
+        use crate::model::DialogOption;
+        let option = |key: &str, label: &str| DialogOption {
+            key: key.into(),
+            label: label.into(),
+            selected: false,
+        };
+        let dialog = Dialog {
+            title: None,
+            question: "Do you want to proceed?".into(),
+            detail: Vec::new(),
+            options: vec![
+                option("1", "Yes"),
+                option("2", "Yes, and always allow"),
+                option("3", "No"),
+            ],
+        };
+        let options = dialog_quick_options(&dialog);
+        let got: Vec<(&str, &str, &str)> = options
+            .iter()
+            .map(|o| (o.label.as_str(), o.action.as_str(), o.value.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("Approve", "respond", "option:1"),
+                ("Deny", "respond", "option:3")
+            ]
+        );
     }
 }

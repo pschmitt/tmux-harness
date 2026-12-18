@@ -1,0 +1,18 @@
+  ▐▛███▛█   Claude Code v2.1.346
+  ▝▜██████▀  Opus 5.5 · Claude API
+   ▝▝   ▝▝   /home/user/project
+
+❯ which steps do I need to release this?
+
+● Do you want to proceed with the release? These are the steps:
+
+  1. Bump the version in Cargo.toml
+  2. Tag the commit
+  3. Push the tag
+
+  Anything else you would like me to check first?
+
+────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on · ← 3 agents

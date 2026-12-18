@@ -1,0 +1,40 @@
+
+ \e[38;5;174m▐\e[48;5;16m▛███▛█\e[39m\e[49m   \e[1mClaude Code \e[0m\e[38;5;246mv2.1.346\e[39m
+\e[38;5;174m▝▜\e[48;5;16m█████\e[49m█▀  \e[38;5;246mOpus 5.5 · Claude API\e[39m
+\e[38;5;246m \e[38;5;174m▝▝   ▝▝   \e[38;5;246m/home/user/project\e[39m
+
+
+\e[38;5;246m\e[48;5;237m❯ \e[38;5;231mRun \e[38;5;153mtouch hello.txt\e[38;5;231m with the Bash tool, nothing else.\e[39m
+
+\e[38;5;246m\e[49m●\e[39m Creating empty hello.txt file
+  \e[38;5;246m⎿  $ touch hello.txt\e[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+\e[38;5;153m──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ \e[1mBash command\e[0m
+\e[1m\e[38;5;153m \e[0m\e[38;5;246mCreate empty hello.txt file\e[39m
+
+\e[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ \e[39mtouch hello.txt
+\e[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ \e[39mDo you want to proceed?
+ \e[38;5;153m❯ \e[38;5;246m1. \e[38;5;153mYes\e[39m
+\e[38;5;153m   \e[38;5;246m2. \e[39mYes, and always allow access to \e[1m/home/user/project \e[0mfrom this project
+   \e[38;5;246m3. \e[39mYes, and switch to auto mode \e[38;5;246m· auto mode handles these prompts for you\e[39m
+\e[38;5;246m   4. \e[39mNo
+
+ \e[38;5;246mtab to amend · ctrl+x r to report unwanted prompt · esc to cancel\e[39m

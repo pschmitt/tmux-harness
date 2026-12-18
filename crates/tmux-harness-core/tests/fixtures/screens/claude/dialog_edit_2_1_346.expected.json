@@ -1,0 +1,31 @@
+{
+  "attachments": [],
+  "dialog": {
+    "detail": [
+      "1 -hi",
+      "1 +hello"
+    ],
+    "options": [
+      {
+        "key": "1",
+        "label": "Yes",
+        "selected": true
+      },
+      {
+        "key": "2",
+        "label": "Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)",
+        "selected": false
+      },
+      {
+        "key": "3",
+        "label": "No",
+        "selected": false
+      }
+    ],
+    "question": "Do you want to make this edit to a.txt?",
+    "title": "Edit file"
+  },
+  "draft": null,
+  "modal": null,
+  "paneError": null
+}
