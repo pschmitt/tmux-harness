@@ -116,6 +116,8 @@ mod tests {
             last_snippet: None,
             options: Vec::new(),
             dialog: None,
+            model: None,
+            tasks: Vec::new(),
             look: Default::default(),
         });
         state.hub.set_pane_summary(
@@ -124,6 +126,7 @@ mod tests {
                 title: Some("Fix it".into()),
                 snippet: Some("Done.".into()),
                 last_assistant: None,
+                activity: Default::default(),
             }),
         );
         let Message::Text(text) = snapshot(&state) else {

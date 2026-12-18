@@ -73,6 +73,8 @@ fn session_for(kind: AgentKind, path: &Path, state: &str, prompt: Option<&str>) 
         last_snippet: None,
         options: Vec::new(),
         dialog: None,
+        model: None,
+        tasks: Vec::new(),
         look: Default::default(),
     }
 }

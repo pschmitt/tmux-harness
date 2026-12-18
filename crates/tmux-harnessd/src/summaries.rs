@@ -148,11 +148,18 @@ async fn track(
     };
     let mut fold = SummaryFold::default();
     fold.ingest(&std::mem::take(&mut sub.replay));
+    let mut activity = sub.activity.clone();
+    fold.set_activity(activity.borrow_and_update().clone());
     hub.set_pane_summary(&pane_id, Some(fold.summary()));
     let mut last_publish = Instant::now();
     loop {
-        let update = sub.recv().await;
-        fold.ingest(&update.items);
+        // What arrives is the transcript's items, or a change of its model
+        // or tasks that has no item (a notification that a task ended).
+        tokio::select! {
+            update = sub.recv() => fold.ingest(&update.items),
+            _ = activity.changed() => {}
+        }
+        fold.set_activity(activity.borrow_and_update().clone());
         // Debounce: absorb what arrives until `min_interval` has passed since
         // the last hand-over, then hand over the latest.
         let deadline = last_publish + min_interval;
@@ -161,8 +168,10 @@ async fn track(
                 biased;
                 _ = tokio::time::sleep_until(deadline) => break,
                 update = sub.recv() => fold.ingest(&update.items),
+                _ = activity.changed() => {}
             }
         }
+        fold.set_activity(activity.borrow_and_update().clone());
         hub.set_pane_summary(&pane_id, Some(fold.summary()));
         last_publish = Instant::now();
     }
@@ -193,6 +202,8 @@ mod tests {
             last_snippet: None,
             options: Vec::new(),
             dialog: None,
+            model: None,
+            tasks: Vec::new(),
             look: Default::default(),
         }
     }
@@ -316,6 +327,78 @@ mod tests {
             (1..=3).contains(&updates),
             "{updates} updates for 20 chunks"
         );
+    }
+
+    #[tokio::test]
+    async fn model_and_tasks_follow_the_transcript_without_items() {
+        use tmux_harness_core::activity::TaskStatus;
+        crate::followers::isolate_tmux();
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("t.jsonl");
+        let line = |v: serde_json::Value| format!("{v}\n");
+        append(&transcript, &user_line("Go"));
+        append(
+            &transcript,
+            &line(
+                serde_json::json!({"type": "assistant", "timestamp": "2026-01-01T00:00:00Z",
+                "message": {"role": "assistant", "model": "model-a", "content": [
+                    {"type": "tool_use", "id": "t1", "name": "Bash",
+                     "input": {"command": "sleep 5", "run_in_background": true}}]}}),
+            ),
+        );
+        append(
+            &transcript,
+            &line(
+                serde_json::json!({"type": "user", "timestamp": "2026-01-01T00:00:01Z",
+                "toolUseResult": {"backgroundTaskId": "bg1"},
+                "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "t1", "content": "started"}]}}),
+            ),
+        );
+
+        let hub = Arc::new(Hub::new());
+        let followers = Followers::new(ImageStore::new(dir.path().join("images")));
+        tokio::spawn(run(hub.clone(), followers, Duration::from_millis(100)));
+        hub.upsert_session(session("%1", &transcript.to_string_lossy()));
+
+        let s = until(&hub, "running task", |s| !s.tasks.is_empty()).await;
+        assert_eq!(s.model.as_deref(), Some("model-a"));
+        assert_eq!(s.tasks[0].label, "sleep 5");
+        assert_eq!(s.tasks[0].status, TaskStatus::Running);
+
+        // The notification that ends it is no chat item, yet the session is
+        // updated and published.
+        let mut events = hub.subscribe();
+        append(
+            &transcript,
+            &line(
+                serde_json::json!({"type": "user", "timestamp": "2026-01-01T00:00:09Z",
+                "origin": {"kind": "task-notification"},
+                "message": {"role": "user", "content":
+                    "<task-notification>\n<task-id>bg1</task-id>\n<tool-use-id>t1</tool-use-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>"}}),
+            ),
+        );
+        let s = until(&hub, "finished task", |s| {
+            s.tasks[0].status == TaskStatus::Completed
+        })
+        .await;
+        assert_eq!(s.tasks[0].ended_at, Some(1_767_225_609_000));
+        let mut published = false;
+        while let Ok(ev) = events.try_recv() {
+            published |= matches!(ev, HubEvent::SessionUpdated { session } if session.tasks[0].status == TaskStatus::Completed);
+        }
+        assert!(published, "session.updated carries the finished task");
+
+        // A model change shows with the next assistant record.
+        append(
+            &transcript,
+            &line(
+                serde_json::json!({"type": "assistant", "timestamp": "2026-01-01T00:00:10Z",
+                "message": {"role": "assistant", "model": "model-b", "content": [
+                    {"type": "text", "text": "Done."}]}}),
+            ),
+        );
+        until(&hub, "new model", |s| s.model.as_deref() == Some("model-b")).await;
     }
 
     #[tokio::test]

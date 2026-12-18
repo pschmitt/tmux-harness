@@ -17,6 +17,7 @@ use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::AbortHandle;
 use tokio::time::MissedTickBehavior;
 
+use crate::activity::Activity;
 use crate::hub::{Hub, HubEvent};
 use crate::images::ImageStore;
 use crate::model::{AgentKind, ChatItem, Dialog, PendingAttachment};
@@ -94,6 +95,9 @@ struct Follower {
     images: ImageStore,
     parser: Mutex<TranscriptParser>,
     updates: broadcast::Sender<Update>,
+    /// The model and tasks the transcript tells of; changes without items
+    /// (a task's end is a record of no chat item) are published here.
+    activity: watch::Sender<Activity>,
     /// Set by the directory watcher.
     wake: Notify,
     stop: Notify,
@@ -120,9 +124,17 @@ impl Follower {
                 offset: parser.byte_offset,
             });
         }
+        let activity = parser.activity.activity();
+        self.activity.send_if_modified(|current| {
+            let changed = current != activity;
+            if changed {
+                current.clone_from(activity);
+            }
+            changed
+        });
     }
 
-    fn attach(&self, replay: Replay) -> (Vec<ChatItem>, u64, broadcast::Receiver<Update>) {
+    fn attach(&self, replay: Replay) -> Attached {
         let mut parser = lock(&self.parser);
         self.advance(&mut parser);
         let rx = self.updates.subscribe();
@@ -143,8 +155,20 @@ impl Follower {
                     .unwrap_or_default()
             }
         };
-        (items, offset, rx)
+        Attached {
+            items,
+            offset,
+            rx,
+            activity: self.activity.subscribe(),
+        }
     }
+}
+
+struct Attached {
+    items: Vec<ChatItem>,
+    offset: u64,
+    rx: broadcast::Receiver<Update>,
+    activity: watch::Receiver<Activity>,
 }
 
 #[derive(Default)]
@@ -305,6 +329,9 @@ pub struct Subscription {
     pub replay: Vec<ChatItem>,
     /// The transcript offset the replay is current up to.
     pub offset: u64,
+    /// The model and tasks; `borrow()` is current, `changed()` waits for the
+    /// next change.
+    pub activity: watch::Receiver<Activity>,
     rx: broadcast::Receiver<Update>,
     follower: Arc<Follower>,
     needs_resync: bool,
@@ -323,11 +350,14 @@ impl Subscription {
                 let attached =
                     tokio::task::spawn_blocking(move || follower.attach(Replay::After(after)))
                         .await;
-                if let Ok((items, offset, rx)) = attached {
-                    self.rx = rx;
+                if let Ok(a) = attached {
+                    self.rx = a.rx;
                     self.needs_resync = false;
-                    self.offset = offset;
-                    return Update { items, offset };
+                    self.offset = a.offset;
+                    return Update {
+                        items: a.items,
+                        offset: a.offset,
+                    };
                 }
                 continue;
             }
@@ -386,6 +416,7 @@ impl Followers {
                                 .with_session_id(session_id),
                         ),
                         updates: broadcast::channel(256).0,
+                        activity: watch::channel(Activity::default()).0,
                         wake: Notify::new(),
                         stop: Notify::new(),
                     });
@@ -422,13 +453,14 @@ impl Followers {
             key,
         };
         let f = follower.clone();
-        let (replay, offset, rx) = tokio::task::spawn_blocking(move || f.attach(replay))
+        let a = tokio::task::spawn_blocking(move || f.attach(replay))
             .await
             .ok()?;
         Some(Subscription {
-            replay,
-            offset,
-            rx,
+            replay: a.items,
+            offset: a.offset,
+            activity: a.activity,
+            rx: a.rx,
             follower,
             needs_resync: false,
             _guard: guard,
@@ -1033,6 +1065,8 @@ mod tests {
             last_snippet: None,
             options: Vec::new(),
             dialog: None,
+            model: None,
+            tasks: Vec::new(),
             look: Default::default(),
         }
     }

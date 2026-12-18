@@ -87,6 +87,13 @@ pub struct SessionInfo {
     /// The approval or choice dialog open in the pane, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialog: Option<Dialog>,
+    /// The model the session answers with, as the agent names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Background commands, monitors and subagents: all running ones and
+    /// the latest finished ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<crate::activity::Task>,
     /// The agent's variant, label, icon and colour from the config file.
     #[serde(flatten)]
     pub look: AgentLook,
@@ -297,6 +304,9 @@ pub struct CreateSessionRequest {
     /// command when `command` is empty and the look of the new session.
     #[serde(default)]
     pub agent_id: Option<String>,
+    /// The model to start with (`--model`); the agent's default when empty.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -366,6 +376,8 @@ mod tests {
             last_snippet: None,
             options: Vec::new(),
             dialog: None,
+            model: None,
+            tasks: Vec::new(),
             look,
         }
     }
