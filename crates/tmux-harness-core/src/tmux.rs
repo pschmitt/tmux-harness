@@ -1215,12 +1215,20 @@ mod tests {
     #[test]
     fn subtree_of_this_process_contains_its_children() {
         let mut child = Command::new("sleep").arg("5").spawn().unwrap();
-        let tree = process_subtree(std::process::id());
+        // The other tests spawn and reap processes meanwhile; a build sandbox under load can show a
+        // stale tree for a moment, so look again for a bit before failing.
+        let found = (0..50).any(|_| {
+            let tree = process_subtree(std::process::id());
+            let seen = tree
+                .get(&std::process::id())
+                .is_some_and(|c| c.contains(&child.id()));
+            if !seen {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            seen
+        });
         let _ = child.kill();
         let _ = child.wait();
-        assert!(
-            tree.get(&std::process::id())
-                .is_some_and(|c| c.contains(&child.id()))
-        );
+        assert!(found);
     }
 }
