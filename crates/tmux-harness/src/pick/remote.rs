@@ -16,10 +16,11 @@ use tmux_harness_core::config::HostEntry;
 use super::client::Msg;
 use super::state::Session;
 
-/// The longest a listing may take, connecting included.
-pub const LIST_TIMEOUT: Duration = Duration::from_secs(6);
+/// The longest a listing may take, connecting included: a first connection
+/// through a ProxyCommand or jump host can take several seconds.
+pub const LIST_TIMEOUT: Duration = Duration::from_secs(15);
 /// The longest a screen capture, a send or an answer may take.
-pub const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(12);
 /// How often each host is asked for its sessions.
 const POLL: Duration = Duration::from_secs(3);
 
@@ -219,7 +220,7 @@ impl Ssh {
             "-o".into(),
             format!("ControlPath={}/ssh-%C", self.control_dir.display()),
             "-o".into(),
-            "ConnectTimeout=2".into(),
+            "ConnectTimeout=10".into(),
         ];
         if batch {
             o.extend(["-o".into(), "BatchMode=yes".into()]);
@@ -503,7 +504,7 @@ pub mod tests {
         assert!(o.contains("ControlPersist=10m"), "{o}");
         assert!(o.contains("ControlPath=/run/u/tmux-harness/ssh-%C"), "{o}");
         assert!(o.contains("BatchMode=yes"), "{o}");
-        assert!(o.contains("ConnectTimeout=2"), "{o}");
+        assert!(o.contains("ConnectTimeout=10"), "{o}");
         assert!(!ssh.options(false).join(" ").contains("BatchMode"));
         let c = ssh.attach_shell_command("me@h", "tmux attach \\; x");
         assert!(c.starts_with("sh -c "), "{c}");

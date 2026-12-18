@@ -91,12 +91,14 @@ order; every row has the host in a column, and the filter matches it too
 (`/ build waiting`).
 
 **Transport.** Plain `ssh`, nothing terminal-specific. Every host gets one
-`ControlMaster` under `$XDG_RUNTIME_DIR/tmux-harness/ssh-%C` (`ControlPersist=10m`,
-`BatchMode=yes`, `ConnectTimeout=2`), so the repeated calls reuse one
-connection. Key authentication must work without a prompt. `$TMUX_HARNESS_SSH`
-names another `ssh` program (arguments allowed, split on whitespace). Each host is polled every 3 s on its own thread
-with a 6 s limit, so a slow or dead host never blocks the interface. The
-remote side needs `tmux-harness` and a running `tmux-harnessd`; the listing is
+`ControlMaster` under `$XDG_RUNTIME_DIR/tmux-harness/ssh-%C`
+(`ControlPersist=10m`, `BatchMode=yes`, `ConnectTimeout=10`), so the repeated
+calls reuse one connection. Key authentication must work without a prompt.
+`$TMUX_HARNESS_SSH` names another `ssh` program (arguments allowed, split on
+whitespace). Each host is polled every 3 s on its own thread with a 15 s limit
+(a first connection through a ProxyCommand or jump host can take seconds; later
+calls reuse it), so a slow or dead host never blocks the interface. The remote
+side needs `tmux-harness` and a running `tmux-harnessd`; the listing is
 `tmux-harness sessions --json` there. A host that does not answer (no route, no
 `tmux-harness`, no daemon, timeout) shows as a greyed-out line below the
 sessions with the reason; its rows disappear after two failed polls in a row.
