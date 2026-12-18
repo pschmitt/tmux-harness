@@ -1,0 +1,991 @@
+//! OpenCode as a structured backend: the daemon follows OpenCode's background
+//! server as a second client, next to the TUI.
+//!
+//! - **Discovery.** Every TUI that was not started with `--standalone` talks
+//!   to one per-user background server, described by
+//!   `$XDG_STATE_HOME/opencode/service.json` (URL, pid, password). While the
+//!   daemon knows of a pane running OpenCode and the descriptor names a live
+//!   server, it connects; otherwise it retries every few seconds and
+//!   everything works from the screen and the database as before.
+//! - **State.** The server-sent events of `GET /api/event` (turn started and
+//!   ended, permission asked and replied) are folded by a
+//!   [`Tracker`](tmux_harness_core::opencode::Tracker) and applied to the
+//!   registry with the semantics of the hooks. The stream is lossy by
+//!   contract, so `GET /api/session/active` and
+//!   `GET /api/permission/request` are asked on connect and every 20 s, and
+//!   the derived state is re-applied every second.
+//! - **Precedence.** A pane whose session the tracker knows is *attached*:
+//!   its state and dialog come from the server only, and the registry stops
+//!   scanning its screen and ignores its hooks (see [`Hub::is_backend`]).
+//!   When the connection drops the pane returns to the lower sources.
+//! - **Input.** A permission request is the pane's [`Dialog`]; `approve`,
+//!   `deny` and `option:N` answer it with
+//!   `POST /api/session/{id}/permission/{id}/reply`, prompts go to
+//!   `POST /api/session/{id}/prompt`, `escape` to `.../interrupt` while a
+//!   turn runs. Whatever is not answered here (the function returns `None`)
+//!   falls back to the keys.
+//!
+//! There is no pid-to-session mapping in OpenCode. A pane's session is the
+//! id the registry resolved from the database (the newest session of its
+//! working directory); when a directory has a single OpenCode pane, the
+//! session of that directory that is running or waiting wins over it.
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+use tmux_harness_core::model::{AgentKind, SessionInfo};
+use tmux_harness_core::opencode::{
+    ChunkDecoder, Event, PermissionRequest, Service, SessionTrack, SseParser, Tracker,
+    decision_for_key, parse_event, parse_response_head,
+};
+use tmux_harness_core::state::{Action, State};
+use tmux_harness_core::tmux;
+
+use crate::followers::raw_session_id;
+use crate::hub::Hub;
+use crate::registry::{AgentState, next_state};
+
+/// How often the derived state is applied again, which also repairs races
+/// with the registry's own syncs.
+const APPLY_EVERY: Duration = Duration::from_secs(1);
+/// How often the server is asked for what the lossy stream may have dropped.
+const RECONCILE_EVERY: Duration = Duration::from_secs(20);
+/// A connection without any bytes (the server sends heartbeats) is dead.
+const STALL: Duration = Duration::from_secs(90);
+/// Time limit of one request/response exchange.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+type Discover = Box<dyn Fn() -> Option<Service> + Send + Sync>;
+
+static BACKEND: OnceLock<Arc<Backend>> = OnceLock::new();
+
+/// Starts the backend. Call once, from within the runtime.
+pub fn spawn(hub: Arc<Hub>) {
+    let backend = Arc::new(Backend::new(hub, Box::new(Service::discover)));
+    if BACKEND.set(backend.clone()).is_ok() {
+        tokio::spawn(backend.run());
+    }
+}
+
+/// Sends a prompt through the API. `None` when the pane is not attached (the
+/// caller pastes it into the pane); `clear_first` also clears the composer,
+/// which may hold the draft the prompt replaces.
+pub async fn send(pane_id: &str, text: &str, clear_first: bool) -> Option<Result<(), String>> {
+    BACKEND.get()?.send(pane_id, text, clear_first).await
+}
+
+/// Answers a permission request (`approve`, `deny`, `option:N`) or interrupts
+/// a running turn (`escape`) through the API. `None` when the API does not
+/// apply (the caller sends keys).
+pub async fn respond(pane_id: &str, action: &str) -> Option<Result<(), String>> {
+    BACKEND.get()?.respond(pane_id, action).await
+}
+
+#[derive(Default)]
+struct Inner {
+    /// Set while the event stream is connected.
+    service: Option<Service>,
+    tracker: Tracker,
+    /// The panes whose state the server owns.
+    attached: HashSet<String>,
+}
+
+pub struct Backend {
+    hub: Arc<Hub>,
+    discover: Discover,
+    inner: Mutex<Inner>,
+}
+
+impl Backend {
+    pub fn new(hub: Arc<Hub>, discover: Discover) -> Self {
+        Self {
+            hub,
+            discover,
+            inner: Mutex::new(Inner::default()),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn opencode_sessions(&self) -> Vec<SessionInfo> {
+        self.hub
+            .sessions()
+            .into_iter()
+            .filter(|s| s.agent == AgentKind::Opencode)
+            .collect()
+    }
+
+    // -----------------------------------------------------------------------
+    // The connection
+
+    pub async fn run(self: Arc<Self>) {
+        let mut announced = false;
+        loop {
+            if self.opencode_sessions().is_empty() {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                continue;
+            }
+            let Some(service) = (self.discover)() else {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
+            };
+            let result = self.stream(&service, &mut announced).await;
+            self.disconnect().await;
+            match result {
+                Ok(()) => tracing::debug!("opencode: event stream ended"),
+                Err(e) => {
+                    if std::mem::take(&mut announced) {
+                        tracing::info!("opencode: server connection lost: {e}");
+                    } else {
+                        tracing::debug!("opencode: no server connection: {e}");
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    /// One connection: until the stream ends, stalls or the panes are gone.
+    async fn stream(
+        self: &Arc<Self>,
+        service: &Service,
+        announced: &mut bool,
+    ) -> Result<(), String> {
+        let mut conn = open_events(service).await?;
+        {
+            let mut inner = self.lock();
+            inner.service = Some(service.clone());
+            inner.tracker = Tracker::default();
+        }
+        if !std::mem::replace(announced, true) {
+            tracing::info!(url = %service.url, "opencode: following the background server");
+        }
+        self.reconcile(service).await;
+        self.apply().await;
+
+        let mut sse = SseParser::default();
+        let mut buf = vec![0u8; 16 * 1024];
+        let mut last_data = Instant::now();
+        let mut apply_tick = tokio::time::interval(APPLY_EVERY);
+        let mut reconcile_tick = tokio::time::interval(RECONCILE_EVERY);
+        reconcile_tick.tick().await;
+        // Events that came along with the response head.
+        let first = conn.decode(&[])?;
+        if self.ingest(&mut sse, &first) {
+            self.apply().await;
+        }
+        loop {
+            tokio::select! {
+                read = conn.stream.read(&mut buf) => {
+                    let n = read.map_err(|e| e.to_string())?;
+                    if n == 0 {
+                        return Ok(());
+                    }
+                    last_data = Instant::now();
+                    let body = conn.decode(&buf[..n])?;
+                    if self.ingest(&mut sse, &body) {
+                        self.apply().await;
+                    }
+                    if conn.finished() {
+                        return Ok(());
+                    }
+                }
+                _ = apply_tick.tick() => {
+                    if self.opencode_sessions().is_empty() {
+                        return Ok(());
+                    }
+                    if last_data.elapsed() > STALL {
+                        return Err("no data for 90 s".into());
+                    }
+                    self.apply().await;
+                }
+                _ = reconcile_tick.tick() => {
+                    self.reconcile(service).await;
+                    self.apply().await;
+                }
+            }
+        }
+    }
+
+    /// Feeds stream bytes to the tracker; true when a session changed.
+    fn ingest(&self, sse: &mut SseParser, body: &[u8]) -> bool {
+        let mut changed = false;
+        for data in sse.feed(body) {
+            if let Some(event) = parse_event(&data) {
+                changed |= self.lock().tracker.apply(&event).is_some();
+            }
+        }
+        changed
+    }
+
+    /// The connection is gone: the panes return to the screen and the hooks.
+    async fn disconnect(self: &Arc<Self>) {
+        {
+            let mut inner = self.lock();
+            inner.service = None;
+            inner.tracker = Tracker::default();
+        }
+        self.apply().await;
+    }
+
+    /// Asks the server what the stream may have dropped.
+    async fn reconcile(&self, service: &Service) {
+        if let Ok((200, body)) = http(service, "GET", "/api/session/active", None).await
+            && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body)
+        {
+            let active: Vec<String> = v
+                .get("data")
+                .and_then(|d| d.as_object())
+                .map(|o| o.keys().cloned().collect())
+                .unwrap_or_default();
+            self.lock().tracker.sync_active(&active);
+        }
+        let dirs: HashSet<String> = self
+            .opencode_sessions()
+            .into_iter()
+            .map(|s| s.cwd)
+            .collect();
+        for dir in dirs {
+            let path = format!(
+                "/api/permission/request?location%5Bdirectory%5D={}",
+                percent_encode(&dir)
+            );
+            let Ok((200, body)) = http(service, "GET", &path, None).await else {
+                continue;
+            };
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
+                continue;
+            };
+            let open: Vec<PermissionRequest> = v
+                .get("data")
+                .and_then(|d| d.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|r| PermissionRequest::from_value(r, Some(&dir)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.lock().tracker.sync_permissions(&dir, &open);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Applying the tracker to the registry
+
+    async fn apply(self: &Arc<Self>) {
+        let me = self.clone();
+        let _ = tokio::task::spawn_blocking(move || me.apply_all()).await;
+    }
+
+    /// Derives every OpenCode pane's state and dialog from the tracker.
+    /// Blocking: it writes the pane options.
+    fn apply_all(&self) {
+        let sessions = self.opencode_sessions();
+        let mut plan = Vec::new();
+        let (gone, now) = {
+            let mut inner = self.lock();
+            let mut attached = HashSet::new();
+            if inner.service.is_some() {
+                for s in &sessions {
+                    if let Some((_, track)) = pick_track(&inner.tracker, s, &sessions) {
+                        attached.insert(s.pane_id.clone());
+                        plan.push((s.pane_id.clone(), track.clone()));
+                    }
+                }
+            }
+            let gone: Vec<String> = inner.attached.difference(&attached).cloned().collect();
+            inner.attached = attached.clone();
+            (gone, attached)
+        };
+        for pane in gone {
+            self.hub.set_backend(&pane, false);
+            if let Some(mut s) = self.hub.find(&pane) {
+                s.dialog = None;
+                self.hub.upsert_session(s);
+            }
+        }
+        for pane in now {
+            self.hub.set_backend(&pane, true);
+        }
+        for (pane, track) in plan {
+            apply_track(&self.hub, &pane, &track);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Input
+
+    /// The server and the session id of an attached pane.
+    fn target(&self, pane_id: &str) -> Option<(Service, String, SessionTrack)> {
+        let sessions = self.opencode_sessions();
+        let session = sessions.iter().find(|s| s.pane_id == pane_id)?;
+        let inner = self.lock();
+        let service = inner.service.clone()?;
+        let (id, track) = pick_track(&inner.tracker, session, &sessions)?;
+        Some((service, id, track.clone()))
+    }
+
+    pub async fn send(
+        &self,
+        pane_id: &str,
+        text: &str,
+        clear_first: bool,
+    ) -> Option<Result<(), String>> {
+        let (service, session, _) = self.target(pane_id)?;
+        let body = serde_json::json!({ "text": text }).to_string();
+        let path = format!("/api/session/{session}/prompt");
+        match http(&service, "POST", &path, Some(&body)).await {
+            Ok((200..=299, _)) => {}
+            // Gone or unreachable: nothing was sent, type it instead.
+            Ok((404, _)) | Err(_) => return None,
+            Ok((status, _)) => return Some(Err(format!("opencode answered {status}"))),
+        }
+        if clear_first {
+            let pane = pane_id.to_string();
+            let _ =
+                tokio::task::spawn_blocking(move || tmux::send_text_opts(&pane, "", false, true))
+                    .await;
+        }
+        Some(Ok(()))
+    }
+
+    pub async fn respond(&self, pane_id: &str, action: &str) -> Option<Result<(), String>> {
+        let (service, session, track) = self.target(pane_id)?;
+        if action == "escape" {
+            if !track.running {
+                return None;
+            }
+            let path = format!("/api/session/{session}/interrupt");
+            return Some(match http(&service, "POST", &path, None).await {
+                Ok((200..=299, _)) => Ok(()),
+                Ok((status, _)) => Err(format!("opencode answered {status}")),
+                Err(e) => Err(e),
+            });
+        }
+        let request = track.pending.first()?;
+        let decision = match action {
+            "approve" => "once",
+            "deny" => "reject",
+            other => match other.strip_prefix("option:") {
+                Some(key) => match decision_for_key(key) {
+                    Some(decision) => decision,
+                    None => return Some(Err(format!("invalid option: {key}"))),
+                },
+                None => return None,
+            },
+        };
+        let path = format!("/api/session/{session}/permission/{}/reply", request.id);
+        let body = serde_json::json!({ "decision": decision }).to_string();
+        let result = match http(&service, "POST", &path, Some(&body)).await {
+            // 404: answered in the TUI first; the reply event follows.
+            Ok((200..=299 | 404, _)) => Ok(()),
+            Ok((status, _)) => Err(format!("opencode answered {status}")),
+            Err(e) => Err(e),
+        };
+        if result.is_ok() {
+            let event = Event::PermissionReplied {
+                session,
+                request: request.id.clone(),
+            };
+            self.lock().tracker.apply(&event);
+            // Show the answer at once instead of with the next event.
+            let track = self.target(pane_id).map(|(_, _, t)| t);
+            let (hub, pane) = (self.hub.clone(), pane_id.to_string());
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(track) = track {
+                    apply_track(&hub, &pane, &track);
+                }
+            })
+            .await;
+        }
+        Some(result)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Mapping panes to sessions and sessions to states
+
+/// The tracked session a pane shows: its resolved id, unless its directory
+/// holds a single OpenCode pane and another session of that directory is
+/// waiting or running.
+fn pick_track<'a>(
+    tracker: &'a Tracker,
+    pane: &SessionInfo,
+    all: &[SessionInfo],
+) -> Option<(String, &'a SessionTrack)> {
+    let resolved = raw_session_id(&pane.id);
+    let alone = all.iter().filter(|s| s.cwd == pane.cwd).count() == 1;
+    if alone {
+        let busy = tracker
+            .sessions()
+            .filter(|(_, t)| {
+                t.directory.as_deref() == Some(pane.cwd.as_str())
+                    && (t.running || !t.pending.is_empty())
+            })
+            .max_by_key(|(id, t)| {
+                (
+                    !t.pending.is_empty(),
+                    resolved.as_deref() == Some(id.as_str()),
+                    id.as_str(),
+                )
+            });
+        if let Some((id, track)) = busy {
+            return Some((id.clone(), track));
+        }
+    }
+    let id = resolved?;
+    tracker.get(&id).map(|t| (id, t))
+}
+
+/// What the registry should hold for a session the server reports.
+fn action_for_track(track: &SessionTrack, current: Option<&str>) -> Action {
+    if track.dialog().is_some() {
+        Action::Set(State::Waiting)
+    } else if track.running {
+        Action::Begin(track.prompt.clone().unwrap_or_default())
+    } else if track.failed {
+        Action::Set(State::Error)
+    } else if matches!(current, Some("working" | "waiting")) {
+        Action::Finished
+    } else {
+        Action::Ignore
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Writes the state and the dialog of `track` into the registry and the pane
+/// options of `pane_id`. Blocking.
+fn apply_track(hub: &Hub, pane_id: &str, track: &SessionTrack) {
+    let Some(mut session) = hub.find(pane_id) else {
+        return;
+    };
+    // The prompt is the last user message, however it was sent.
+    let before = session.prompt.clone();
+    if track.prompt.is_some() {
+        session.prompt = track.prompt.clone();
+    }
+    let current = AgentState {
+        state: session.state.clone(),
+        since: session.since,
+        prompt: session.prompt.clone(),
+    };
+    let action = action_for_track(track, current.state.as_deref());
+    match next_state(&action, &current, unix_now(), || {
+        tmux::pane_looked_at(pane_id)
+    }) {
+        Some(next) => {
+            tmux::write_pane_state(
+                pane_id,
+                next.state.as_deref(),
+                next.since,
+                next.prompt.as_deref(),
+                next.state != current.state,
+            );
+            (session.state, session.since, session.prompt) = (next.state, next.since, next.prompt);
+        }
+        None if session.prompt != before => tmux::write_pane_state(
+            pane_id,
+            session.state.as_deref(),
+            session.since,
+            session.prompt.as_deref(),
+            false,
+        ),
+        None => {}
+    }
+    session.dialog = track.dialog();
+    hub.upsert_session(session);
+}
+
+// ---------------------------------------------------------------------------
+// A small HTTP/1.1 client: the server is on loopback, so no TLS, no
+// connection reuse and no dependency beyond tokio.
+
+/// The open event stream: the socket, what of the body came with the head,
+/// and the chunked decoding.
+struct EventStream {
+    stream: TcpStream,
+    chunks: Option<ChunkDecoder>,
+    first: Vec<u8>,
+}
+
+impl EventStream {
+    /// The decoded body bytes of `bytes` read from the socket; the part that
+    /// arrived together with the head comes first.
+    fn decode(&mut self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        let mut out = std::mem::take(&mut self.first);
+        match &mut self.chunks {
+            Some(decoder) => decoder.feed(bytes, &mut out)?,
+            None => out.extend_from_slice(bytes),
+        }
+        Ok(out)
+    }
+
+    fn finished(&self) -> bool {
+        self.chunks.as_ref().is_some_and(ChunkDecoder::finished)
+    }
+}
+
+fn request_text(
+    service: &Service,
+    addr: &str,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> String {
+    let mut text = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    if let Some(auth) = service.authorization() {
+        text.push_str(&format!("Authorization: {auth}\r\n"));
+    }
+    match body {
+        Some(body) => text.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )),
+        None if method == "POST" => text.push_str("Content-Length: 0\r\n\r\n"),
+        None => text.push_str("\r\n"),
+    }
+    text
+}
+
+async fn connect(service: &Service) -> Result<(TcpStream, String), String> {
+    let addr = service.address().ok_or("unsupported server URL")?;
+    let stream = tokio::time::timeout(REQUEST_TIMEOUT, TcpStream::connect(&addr))
+        .await
+        .map_err(|_| "connect timed out".to_string())?
+        .map_err(|e| e.to_string())?;
+    Ok((stream, addr))
+}
+
+/// Reads until the response head is complete; returns it with whatever of the
+/// body was read already.
+async fn read_head(
+    stream: &mut TcpStream,
+) -> Result<(u16, std::collections::HashMap<String, String>, Vec<u8>), String> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        if let Some((status, headers, start)) = parse_response_head(&buf) {
+            return Ok((status, headers, buf.split_off(start)));
+        }
+        let n = stream.read(&mut chunk).await.map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("connection closed before the response".into());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.len() > 64 * 1024 {
+            return Err("response head too large".into());
+        }
+    }
+}
+
+fn is_chunked(headers: &std::collections::HashMap<String, String>) -> bool {
+    headers
+        .get("transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+}
+
+/// One request, answered completely: status and body.
+async fn http(
+    service: &Service,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<(u16, Vec<u8>), String> {
+    let exchange = async {
+        let (mut stream, addr) = connect(service).await?;
+        let text = request_text(service, &addr, method, path, body);
+        stream
+            .write_all(text.as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        let (status, headers, mut rest) = read_head(&mut stream).await?;
+        let mut raw = Vec::new();
+        stream
+            .read_to_end(&mut raw)
+            .await
+            .map_err(|e| e.to_string())?;
+        rest.extend(raw);
+        if is_chunked(&headers) {
+            let mut decoded = Vec::new();
+            ChunkDecoder::default().feed(&rest, &mut decoded)?;
+            rest = decoded;
+        }
+        Ok((status, rest))
+    };
+    tokio::time::timeout(REQUEST_TIMEOUT, exchange)
+        .await
+        .map_err(|_| "request timed out".to_string())?
+}
+
+/// Opens `GET /api/event`.
+async fn open_events(service: &Service) -> Result<EventStream, String> {
+    let open = async {
+        let (mut stream, addr) = connect(service).await?;
+        let mut text = request_text(service, &addr, "GET", "/api/event", None);
+        text = text.replace("\r\n\r\n", "\r\nAccept: text/event-stream\r\n\r\n");
+        stream
+            .write_all(text.as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        let (status, headers, first) = read_head(&mut stream).await?;
+        if status != 200 {
+            return Err(format!("the event stream answered {status}"));
+        }
+        Ok(EventStream {
+            chunks: is_chunked(&headers).then(ChunkDecoder::default),
+            first,
+            stream,
+        })
+    };
+    let mut conn: EventStream = tokio::time::timeout(REQUEST_TIMEOUT, open)
+        .await
+        .map_err(|_| "request timed out".to_string())??;
+    // The part of the body that came with the head is chunk-framed too.
+    if let Some(decoder) = &mut conn.chunks {
+        let raw = std::mem::take(&mut conn.first);
+        let mut decoded = Vec::new();
+        decoder.feed(&raw, &mut decoded)?;
+        conn.first = decoded;
+    }
+    Ok(conn)
+}
+
+/// Percent-encodes everything but unreserved characters.
+fn percent_encode(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncBufReadExt;
+    use tokio::net::TcpListener;
+    use tokio::sync::broadcast;
+
+    fn session(pane: &str, id: &str, cwd: &str) -> SessionInfo {
+        SessionInfo {
+            id: format!("opencode:{id}"),
+            agent: AgentKind::Opencode,
+            tmux_session: "$1".into(),
+            window_id: "@1".into(),
+            window_index: 0,
+            window_name: "oc".into(),
+            pane_id: pane.into(),
+            cwd: cwd.into(),
+            state: Some("idle".into()),
+            since: None,
+            prompt: None,
+            transcript_path: "/home/user/.local/share/opencode/opencode.db".into(),
+            title: None,
+            last_snippet: None,
+            options: Vec::new(),
+            dialog: None,
+        }
+    }
+
+    #[test]
+    fn a_lone_pane_follows_the_busy_session_of_its_directory() {
+        let mut tracker = Tracker::default();
+        let ev = |json: &str| parse_event(json).unwrap();
+        for json in [
+            r#"{"type":"session.created","location":{"directory":"/w"},"data":{"sessionID":"ses_new"}}"#,
+            r#"{"type":"session.execution.started","data":{"sessionID":"ses_new"}}"#,
+            r#"{"type":"session.created","location":{"directory":"/w"},"data":{"sessionID":"ses_old"}}"#,
+        ] {
+            tracker.apply(&ev(json));
+        }
+        let pane = session("%1", "ses_old", "/w");
+        let picked = pick_track(&tracker, &pane, std::slice::from_ref(&pane)).unwrap();
+        assert_eq!(picked.0, "ses_new");
+        // Two panes in one directory: each keeps its own resolved session.
+        let other = session("%2", "ses_new", "/w");
+        let both = [pane.clone(), other];
+        assert_eq!(pick_track(&tracker, &pane, &both).unwrap().0, "ses_old");
+        // An unresolved pane without a busy session has nothing to follow.
+        let lost = session("%3", "pane-3", "/w2");
+        assert!(pick_track(&tracker, &lost, std::slice::from_ref(&lost)).is_none());
+    }
+
+    #[test]
+    fn tracks_map_to_hook_like_actions() {
+        let mut track = SessionTrack::default();
+        assert_eq!(action_for_track(&track, Some("idle")), Action::Ignore);
+        assert_eq!(action_for_track(&track, Some("working")), Action::Finished);
+        track.failed = true;
+        assert_eq!(action_for_track(&track, None), Action::Set(State::Error));
+        track.running = true;
+        track.prompt = Some("hi".into());
+        assert_eq!(action_for_track(&track, None), Action::Begin("hi".into()));
+    }
+
+    #[test]
+    fn percent_encoding() {
+        assert_eq!(percent_encode("/home/a b"), "%2Fhome%2Fa%20b");
+    }
+
+    // -- a fake OpenCode server -------------------------------------------
+
+    /// What the fake server saw: `(method, path, body)`.
+    type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
+
+    struct Fake {
+        addr: String,
+        seen: Seen,
+        events: broadcast::Sender<String>,
+    }
+
+    fn sse_chunk(data: &str) -> String {
+        let payload = format!("data: {data}\n\n");
+        format!("{:x}\r\n{payload}\r\n", payload.len())
+    }
+
+    async fn fake_server(initial: Vec<String>, open_requests: &'static str) -> Fake {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let seen: Seen = Arc::default();
+        let (events, _) = broadcast::channel::<String>(64);
+        let (tx, seen2) = (events.clone(), seen.clone());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let (initial, seen, mut rx) = (initial.clone(), seen2.clone(), tx.subscribe());
+                tokio::spawn(async move {
+                    let (reader, mut writer) = socket.split();
+                    let mut reader = tokio::io::BufReader::new(reader);
+                    let mut request_line = String::new();
+                    reader.read_line(&mut request_line).await.unwrap();
+                    let mut length = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        reader.read_line(&mut line).await.unwrap();
+                        if line.trim().is_empty() {
+                            break;
+                        }
+                        if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            length = v.trim().parse().unwrap();
+                        }
+                    }
+                    let mut body = vec![0u8; length];
+                    reader.read_exact(&mut body).await.unwrap();
+                    let mut parts = request_line.split_whitespace();
+                    let (method, path) = (parts.next().unwrap(), parts.next().unwrap());
+                    seen.lock().unwrap().push((
+                        method.into(),
+                        path.into(),
+                        String::from_utf8(body).unwrap(),
+                    ));
+                    if path == "/api/event" {
+                        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
+                        writer.write_all(head.as_bytes()).await.unwrap();
+                        writer
+                            .write_all(
+                                sse_chunk("{\"type\":\"server.connected\",\"data\":{}}").as_bytes(),
+                            )
+                            .await
+                            .unwrap();
+                        for data in &initial {
+                            writer.write_all(sse_chunk(data).as_bytes()).await.unwrap();
+                        }
+                        while let Ok(data) = rx.recv().await {
+                            if writer.write_all(sse_chunk(&data).as_bytes()).await.is_err() {
+                                return;
+                            }
+                        }
+                    } else if path == "/api/session/active" {
+                        let body = r#"{"data":{}}"#;
+                        let _ = writer.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+                    } else if path.starts_with("/api/permission/request") {
+                        let body = open_requests;
+                        let _ = writer.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+                    } else if path.ends_with("/reply") {
+                        let _ = writer
+                            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                            .await;
+                    } else if path.ends_with("/interrupt") {
+                        let body = r#"{"data":{"interrupted":true}}"#;
+                        let _ = writer.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+                    } else if path.ends_with("/prompt") {
+                        let body = r#"{"data":{}}"#;
+                        let _ = writer.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+                    } else {
+                        let _ = writer.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                    }
+                });
+            }
+        });
+        Fake { addr, seen, events }
+    }
+
+    async fn until(what: &str, mut ready: impl FnMut() -> bool) {
+        for _ in 0..100 {
+            if ready() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    const ASKED: &str = r#"{"type":"permission.asked","location":{"directory":"/home/user/project"},"data":{"id":"per_1","sessionID":"ses_1","action":"shell","resources":["echo hi > out.txt"],"save":["echo *"],"source":{"type":"tool","messageID":"msg_1","id":"call_1"}}}"#;
+
+    #[tokio::test]
+    async fn follows_a_turn_and_answers_its_permission_through_the_api() {
+        crate::followers::isolate_tmux();
+        let initial = vec![
+            r#"{"type":"session.inbox.enqueued","data":{"sessionID":"ses_1","item":{"type":"user","payload":{"text":"write the file"}}}}"#.to_string(),
+            r#"{"type":"session.execution.started","data":{"sessionID":"ses_1"}}"#.to_string(),
+            ASKED.to_string(),
+        ];
+        let fake = fake_server(initial, r#"{"location":{},"data":[]}"#).await;
+        let hub = Arc::new(Hub::new());
+        hub.upsert_session(session("%9", "ses_1", "/home/user/project"));
+        let service = Service {
+            url: format!("http://{}", fake.addr),
+            password: Some("pw".into()),
+            pid: None,
+        };
+        let backend = Arc::new(Backend::new(
+            hub.clone(),
+            Box::new(move || Some(service.clone())),
+        ));
+        tokio::spawn(backend.clone().run());
+
+        // The request is the pane's dialog, and the server owns the state.
+        until("the dialog", || {
+            hub.find("%9").is_some_and(|s| s.dialog.is_some())
+        })
+        .await;
+        let s = hub.find("%9").unwrap();
+        assert_eq!(s.state.as_deref(), Some("waiting"));
+        assert_eq!(s.prompt.as_deref(), Some("write the file"));
+        let dialog = s.dialog.unwrap();
+        assert_eq!(dialog.title.as_deref(), Some("Shell command"));
+        assert_eq!(dialog.detail, ["echo hi > out.txt"]);
+        assert!(hub.is_backend("%9"));
+
+        // "Always" is option 2.
+        backend.respond("%9", "option:2").await.unwrap().unwrap();
+        let reply = fake
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, p, _)| p == "/api/session/ses_1/permission/per_1/reply")
+            .cloned()
+            .unwrap();
+        assert_eq!(reply.0, "POST");
+        assert_eq!(reply.2, r#"{"decision":"always"}"#);
+        // The TUI-less client sees the turn go on at once.
+        let s = hub.find("%9").unwrap();
+        assert_eq!(s.state.as_deref(), Some("working"));
+        assert!(s.dialog.is_none());
+        // Nothing is pending now: the keys answer whatever else is on screen.
+        assert!(backend.respond("%9", "approve").await.is_none());
+
+        // Prompts, and escape as an interrupt while the turn runs.
+        backend
+            .send("%9", "and then?", false)
+            .await
+            .unwrap()
+            .unwrap();
+        let prompt = fake
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, p, _)| p == "/api/session/ses_1/prompt")
+            .cloned()
+            .unwrap();
+        assert_eq!(prompt.2, r#"{"text":"and then?"}"#);
+        backend.respond("%9", "escape").await.unwrap().unwrap();
+        assert!(
+            fake.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(m, p, _)| m == "POST" && p == "/api/session/ses_1/interrupt")
+        );
+
+        // The end of the turn, reported by the server.
+        fake.events
+            .send(r#"{"type":"session.execution.succeeded","data":{"sessionID":"ses_1"}}"#.into())
+            .unwrap();
+        until("the state to settle", || {
+            hub.find("%9")
+                .is_some_and(|s| matches!(s.state.as_deref(), Some("idle" | "done")))
+        })
+        .await;
+        assert!(backend.respond("%9", "escape").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_permission_answered_in_the_tui_clears_the_dialog() {
+        crate::followers::isolate_tmux();
+        let initial = vec![
+            r#"{"type":"session.execution.started","data":{"sessionID":"ses_1"}}"#.to_string(),
+            ASKED.to_string(),
+        ];
+        let fake = fake_server(initial, r#"{"location":{},"data":[]}"#).await;
+        let hub = Arc::new(Hub::new());
+        hub.upsert_session(session("%9", "ses_1", "/home/user/project"));
+        let url = format!("http://{}", fake.addr);
+        let backend = Arc::new(Backend::new(
+            hub.clone(),
+            Box::new(move || {
+                Some(Service {
+                    url: url.clone(),
+                    password: None,
+                    pid: None,
+                })
+            }),
+        ));
+        tokio::spawn(backend.clone().run());
+        until("the dialog", || {
+            hub.find("%9").is_some_and(|s| s.dialog.is_some())
+        })
+        .await;
+        fake.events
+            .send(r#"{"type":"permission.replied","data":{"sessionID":"ses_1","requestID":"per_1","reply":"once"}}"#.into())
+            .unwrap();
+        until("the dialog to close", || {
+            hub.find("%9").is_some_and(|s| s.dialog.is_none())
+        })
+        .await;
+        assert_eq!(hub.find("%9").unwrap().state.as_deref(), Some("working"));
+    }
+
+    #[tokio::test]
+    async fn without_a_server_nothing_is_attached() {
+        crate::followers::isolate_tmux();
+        let hub = Arc::new(Hub::new());
+        hub.upsert_session(session("%9", "ses_1", "/w"));
+        let backend = Arc::new(Backend::new(hub.clone(), Box::new(|| None)));
+        tokio::spawn(backend.clone().run());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!hub.is_backend("%9"));
+        assert!(backend.send("%9", "hi", false).await.is_none());
+        assert!(backend.respond("%9", "approve").await.is_none());
+    }
+}

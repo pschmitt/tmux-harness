@@ -1090,6 +1090,22 @@ async fn handle_ws(
                                     }
                                     if !parts.is_empty() {
                                         let combined = parts.join("\n");
+                                        if let Some(result) =
+                                            crate::opencode::send(&pane_id, &combined, clear_first).await
+                                        {
+                                            sent.draft = None;
+                                            sent.attachments.clear();
+                                            ignore_draft_until = Some(Instant::now() + Duration::from_millis(500));
+                                            if let Err(msg) = result {
+                                                let err_frame = serde_json::json!({
+                                                    "type": "error",
+                                                    "code": "send_failed",
+                                                    "message": msg,
+                                                });
+                                                let _ = send_frame(&mut socket, err_frame).await;
+                                            }
+                                            continue;
+                                        }
                                         let p_check = pane_id.clone();
                                         let modal = tokio::task::spawn_blocking(move || {
                                             tmux::detect_open_modal(&p_check)
@@ -1149,6 +1165,9 @@ async fn handle_ws(
                                     if !action.is_empty()
                                         && crate::codex::respond(&pane_id, &action).await.is_none()
                                     {
+                                        if crate::opencode::respond(&pane_id, &action).await.is_some() {
+                                            continue;
+                                        }
                                         let p = pane_id.clone();
                                         let _ = tokio::task::spawn_blocking(move || {
                                             tmux::send_response(&p, &action, text.as_deref())
@@ -1253,6 +1272,11 @@ async fn send_message(
     let pane_id = session.pane_id;
     let submit = req.submit;
     let clear_first = req.clear_first;
+    // OpenCode's server takes the prompt without typing it into the pane.
+    if submit && let Some(result) = crate::opencode::send(&pane_id, &combined, clear_first).await {
+        result.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
     if submit {
         let p_check = pane_id.clone();
         if let Ok(Some(label)) =
@@ -1337,6 +1361,11 @@ async fn respond_session(
         return done
             .map(|()| StatusCode::NO_CONTENT)
             .map_err(|e| (StatusCode::BAD_REQUEST, e));
+    }
+    // A permission request of OpenCode's server is answered through its API.
+    if let Some(result) = crate::opencode::respond(&pane_id, &req.action).await {
+        result.map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+        return Ok(StatusCode::NO_CONTENT);
     }
     tokio::task::spawn_blocking(move || {
         tmux::send_response(&pane_id, &req.action, req.text.as_deref())

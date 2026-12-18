@@ -663,7 +663,12 @@ async fn poll_pane(
                         state: view.state.clone(),
                         prompt: view.prompt.clone(),
                         modal: snap.modal,
-                        dialog: snap.dialog,
+                        // A structured backend's dialog replaces the screen's.
+                        dialog: if hub.is_backend(&pane_id) {
+                            hub.find(&pane_id).and_then(|s| s.dialog)
+                        } else {
+                            snap.dialog
+                        },
                         pane_error: snap.pane_error,
                         draft: snap.draft,
                         attachments: snap.attachments,
@@ -678,10 +683,15 @@ async fn poll_pane(
                     Ok(HubEvent::SessionAdded { session } | HubEvent::SessionUpdated { session })
                         if session.pane_id == pane_id =>
                     {
+                        let backend = hub.is_backend(&pane_id);
                         tx.send_if_modified(|view| {
-                            let changed = view.state != session.state || view.prompt != session.prompt;
+                            let mut changed = view.state != session.state || view.prompt != session.prompt;
                             view.state = session.state;
                             view.prompt = session.prompt;
+                            if backend && view.dialog != session.dialog {
+                                view.dialog = session.dialog;
+                                changed = true;
+                            }
                             changed
                         });
                     }
