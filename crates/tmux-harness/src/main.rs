@@ -15,9 +15,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Handle an agent hook event (JSON on stdin): update the pane state, wake
-    /// the tmux-agentbar sidebar and report the event to the daemon. Always
-    /// exits 0 and prints nothing.
+    /// Report an agent hook event (JSON on stdin) to the daemon. Always exits
+    /// 0 and prints nothing.
     // TODO(phase 3): `--wait` for the blocking `PermissionRequest` hook: keep
     // the connection open and print the daemon's decision on stdout.
     Hook,

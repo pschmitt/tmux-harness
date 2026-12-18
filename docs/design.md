@@ -58,13 +58,13 @@ That works, but:
 - approvals are answered by typing into the TUI's dialog, although Claude,
   Codex and OpenCode offer structured ways.
 
-tmux-harness takes over all of `tpp-chatd` and the hook of tmux-agentbar.
+tmux-harness takes over all of `tpp-chatd`.
 The phone-facing parts of `tpp-chatd` (image uploads, the directory picker,
 file viewing, usage meters) become part of the daemon
 instead of a separate process in front of it: fewer moving parts, one
 process to run and debug. They stay a separate module, so the agent layer does
-not depend on them. tmux-agentbar stays as it is; it keeps reading the
-`@agb_*` pane options, which the harness hook keeps writing.
+not depend on them. tmux-agentbar stays as it is, with its own hook and its
+own `@agb_*` pane options; tmux-harness neither reads nor writes them.
 
 ### What tpp-chatd serves today
 
@@ -103,7 +103,7 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 Update notification (`/sessions?summary=1`, at most every 1.2 s).
 
 **Not from tpp-chatd:** agent states and the notifications themselves. The
-hook writes `@agb_state`, `@agb-on-state-change` runs the TermuxPP tmux
+hook of tmux-agentbar writes `@agb_state`, `@agb-on-state-change` runs the TermuxPP tmux
 plugin's `notify.sh report`, which writes a private `OSC 7769;tmux-windows`
 sequence to the attached terminals; the app reads it from the terminal
 stream. That path needs no daemon and no forward, and stays.
@@ -134,7 +134,7 @@ harness schema uses it.
 ```text
  agent TUI (claude, codex, opencode, agy, ...) in a tmux pane
    |  hooks: tmux-harness hook [--wait]
-   |     writes @agb_* and @harness_* pane options, runs @agb-on-state-change
+   |     forwards each event to the daemon
    v
  tmux-harnessd  (one per tmux server)
    - tmux event source: control-mode client + tmux hooks + safety poll
@@ -142,6 +142,7 @@ harness schema uses it.
    - transcript followers (inotify)
    - structured backends: Codex app-server, OpenCode server
    - session registry, state machine, normalized items
+   - mirrors the state to @harness_* pane options, runs @harness-on-state-change
    - phone module: uploads, directories, files, usage
    |  Unix socket, forwarded over SSH:
    |     WebSocket event stream + HTTP commands
@@ -218,22 +219,14 @@ started before the hooks were installed.
 
 #### `tmux-harness hook`
 
-Each hook event runs these steps in order; every failure is ignored, the
-command always exits 0 and prints nothing (some agents interpret a hook's
-stdout):
+It only forwards the event; the daemon owns the state. Every failure is
+ignored, the command always exits 0, prints nothing (some agents interpret a
+hook's stdout) and does not touch tmux:
 
 1. Read the event JSON from stdin (at most 4 MiB). Without `$TMUX_PANE` the
    command exits at once.
-2. Write the pane options exactly like `tmux-agentbar hook`: `@agb_state`,
-   `@agb_since` and `@agb_prompt`, in one batched tmux invocation (with the
-   `if-shell -F` conditions for resume and finish), then run the global
-   `@agb-on-state-change` for the pane with `run-shell -C`. The phone
-   notifications depend on that option.
-3. Send SIGUSR1 to the tmux-agentbar render processes of the user, so the
-   sidebar refreshes.
-4. `POST /v1/hook` with `{"pane_id": "%N", "event": <the hook JSON>}` on the
-   daemon's Unix socket, with 300 ms timeouts. Events that agentbar ignores
-   are reported too. The socket is `$TMUX_HARNESS_SOCKET` if set, else
+2. `POST /v1/hook` with `{"pane_id": "%N", "event": <the hook JSON>}` on the
+   daemon's Unix socket, with 300 ms timeouts. The socket is `$TMUX_HARNESS_SOCKET` if set, else
    `$XDG_RUNTIME_DIR/tmux-harness/<name>.sock`, where `<name>` is the basename
    of the tmux socket path in `$TMUX` (the first comma-separated field), for
    example `default`.
@@ -415,11 +408,14 @@ stream.
 
 ## Compatibility
 
-- `tmux-harness hook` replaces `tmux-agentbar hook` in the agents' hook
-  configuration. It writes `@agb_state`, `@agb_since` and `@agb_prompt` with
-  the same transitions as tmux-agentbar (including idle instead of done when
-  the window is being looked at) and runs `@agb-on-state-change` afterwards,
-  so tmux-agentbar and the TermuxPP notifications keep working unchanged.
+- `tmux-harness hook` runs next to `tmux-agentbar hook` in the agents' hook
+  configuration; neither touches the other's pane options. The daemon derives
+  the state from the events with tmux-agentbar's transitions (idle instead of
+  done when the window is being looked at), mirrors it to `@harness_state`,
+  `@harness_since` and `@harness_prompt` (read back after a daemon restart)
+  and runs the global `@harness-on-state-change` when it changes. The
+  TermuxPP notifications keep using `@agb-on-state-change` until they move
+  to the harness option.
 - The rollout changes the hook configuration (Home Manager) in the same step
   that installs tmux-harness: `tmux-harness hook` for SessionStart,
   UserPromptSubmit, PreToolUse, PostToolUse, Notification, Stop, StopFailure

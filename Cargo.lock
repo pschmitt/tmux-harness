@@ -1072,9 +1072,7 @@ name = "tmux-harness"
 version = "0.1.0"
 dependencies = [
  "clap",
- "libc",
  "serde_json",
- "tmux-harness-core",
 ]
 
 [[package]]

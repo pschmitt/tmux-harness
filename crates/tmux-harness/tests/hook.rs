@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixListener;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
@@ -103,107 +103,5 @@ fn no_pane_or_no_daemon_is_silent_success() {
         "not json",
     );
     assert!(out.status.success() && out.stdout.is_empty());
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-fn tmux(socket: &Path, args: &[&str]) -> String {
-    let out = Command::new("tmux")
-        .arg("-S")
-        .arg(socket)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "tmux {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-#[test]
-fn writes_pane_options_on_an_isolated_tmux_server() {
-    let dir = scratch("tmux");
-    let socket = dir.join("t.sock");
-    tmux(
-        &socket,
-        &[
-            "-f",
-            "/dev/null",
-            "new-session",
-            "-d",
-            "-s",
-            "t",
-            "-x",
-            "80",
-            "-y",
-            "24",
-            "sleep 60",
-        ],
-    );
-    let pane = tmux(&socket, &["display-message", "-p", "#{pane_id}"]);
-    // The global option runs for the pane after every change
-    tmux(
-        &socket,
-        &[
-            "set-option",
-            "-g",
-            "@agb-on-state-change",
-            "set-option -gq @test_ran #{@agb_state}",
-        ],
-    );
-    let tmux_env = format!("{},1,0", socket.display());
-    let hook = |json: &str| {
-        let out = run_hook(&[("TMUX", &tmux_env), ("TMUX_PANE", &pane)], json);
-        assert!(out.status.success());
-        assert!(out.stdout.is_empty(), "stdout must stay empty");
-    };
-    let opt = |name: &str| {
-        tmux(
-            &socket,
-            &[
-                "display-message",
-                "-p",
-                "-t",
-                &pane,
-                &format!("#{{{name}}}"),
-            ],
-        )
-    };
-
-    hook(r#"{"hook_event_name":"UserPromptSubmit","prompt":"fix\n the bug;"}"#);
-    assert_eq!(opt("@agb_state"), "working");
-    assert_eq!(opt("@agb_prompt"), "fix the bug");
-    assert!(opt("@agb_since").parse::<u64>().unwrap() > 0);
-    assert_eq!(
-        tmux(&socket, &["show-options", "-gv", "@test_ran"]),
-        "working"
-    );
-
-    hook(r#"{"hook_event_name":"Notification","notification_type":"permission_prompt"}"#);
-    assert_eq!(opt("@agb_state"), "waiting");
-    // A tool ran: back to working
-    hook(r#"{"hook_event_name":"PostToolUse"}"#);
-    assert_eq!(opt("@agb_state"), "working");
-    // Nobody attached to the session: done rather than idle
-    hook(r#"{"hook_event_name":"Stop"}"#);
-    assert_eq!(opt("@agb_state"), "done");
-    // Begin (agy) from done sets working and the prompt
-    hook(r#"{"hookEventName":"PreInvocation","lastUserInput":"hello"}"#);
-    assert_eq!(opt("@agb_state"), "working");
-    assert_eq!(opt("@agb_prompt"), "hello");
-    // Ignored events change nothing
-    hook(r#"{"hook_event_name":"Notification","notification_type":"idle_prompt"}"#);
-    assert_eq!(opt("@agb_state"), "working");
-    hook(r#"{"hook_event_name":"SessionEnd"}"#);
-    assert_eq!(opt("@agb_state"), "");
-    assert_eq!(opt("@agb_since"), "");
-    assert_eq!(opt("@agb_prompt"), "");
-
-    let _ = Command::new("tmux")
-        .arg("-S")
-        .arg(&socket)
-        .arg("kill-server")
-        .output();
     let _ = std::fs::remove_dir_all(dir);
 }
