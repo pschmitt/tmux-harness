@@ -65,6 +65,16 @@ enum Mode {
     Full,
 }
 
+/// What makes a pane worth inspecting again besides its pid: the foreground
+/// command and the `@agent` option (a wrapper may set it after the agent
+/// started, which changes the variant).
+fn fingerprint(row: &PaneRow) -> String {
+    match &row.agent_option {
+        Some(option) => format!("{}\u{1f}{option}", row.command),
+        None => row.command.clone(),
+    }
+}
+
 /// The id of a session that has no real agent session id yet.
 fn is_fallback_id(session: &SessionInfo) -> bool {
     session
@@ -102,7 +112,7 @@ fn build(
         let known = prev.get(row.pane_id.as_str());
         let changed = seen
             .get(&row.pane_id)
-            .is_none_or(|(pid, cmd)| *pid != row.pane_pid || *cmd != row.command);
+            .is_none_or(|(pid, cmd)| *pid != row.pane_pid || *cmd != fingerprint(row));
         let again = known.is_some_and(|s| {
             mode == Mode::Full || is_fallback_id(s) || s.transcript_path.is_empty()
         });
@@ -140,7 +150,7 @@ impl Syncer {
     fn remember(&mut self, rows: &[PaneRow]) {
         self.seen = rows
             .iter()
-            .map(|r| (r.pane_id.clone(), (r.pane_pid, r.command.clone())))
+            .map(|r| (r.pane_id.clone(), (r.pane_pid, fingerprint(r))))
             .collect();
     }
 
@@ -412,12 +422,14 @@ async fn run(hub: Arc<Hub>, mut rescans: mpsc::UnboundedReceiver<RescanRequest>)
     };
     let sync = |mode: Mode| work(Box::new(move |syncer, hub| syncer.sync(hub, mode)));
 
+    reload_config(true);
     work(Box::new(|syncer, hub| syncer.initial(hub))).await;
 
     let mut hook_events = hub.subscribe();
     let mut poll = tokio::time::interval(POLL);
     poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
     poll.tick().await;
+    let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
     loop {
         tokio::select! {
             Some(ack) = rescans.recv() => {
@@ -432,8 +444,35 @@ async fn run(hub: Arc<Hub>, mut rescans: mpsc::UnboundedReceiver<RescanRequest>)
                 Err(broadcast::error::RecvError::Lagged(_)) => sync(Mode::Full).await,
                 Err(broadcast::error::RecvError::Closed) => return,
             },
-            _ = poll.tick() => sync(Mode::Poll).await,
+            _ = poll.tick() => sync(reload_config(false)).await,
+            _ = sighup(&mut hangup) => sync(reload_config(true)).await,
         }
+    }
+}
+
+/// Waits for SIGHUP; never, where the signal cannot be had.
+async fn sighup(stream: &mut Option<tokio::signal::unix::Signal>) {
+    match stream {
+        Some(stream) => {
+            stream.recv().await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// Re-reads the config file when it changed (or always with `force`). The
+/// panes' agents are resolved again when the agents changed, because the
+/// config decides the variant, label, icon and colour of every session.
+fn reload_config(force: bool) -> Mode {
+    let refresh = tmux_harness_core::config::refresh(force);
+    if let Some(warning) = &refresh.warning {
+        tracing::warn!("config: {warning}");
+    }
+    if refresh.changed {
+        tracing::info!("config: agents reloaded");
+        Mode::Full
+    } else {
+        Mode::Poll
     }
 }
 
@@ -455,6 +494,7 @@ mod tests {
             state: None,
             since: None,
             prompt: None,
+            agent_option: None,
         }
     }
 
@@ -476,6 +516,7 @@ mod tests {
             last_snippet: None,
             options: Vec::new(),
             dialog: None,
+            look: Default::default(),
         }
     }
 
@@ -539,6 +580,30 @@ mod tests {
             &mut inspect,
         );
         assert_eq!(*calls.borrow(), ["%2"]);
+    }
+
+    #[test]
+    fn a_new_agent_option_inspects_the_pane_again() {
+        let plain = row("%2", 20, "claude");
+        let sb = session(&plain, "uuid-b");
+        let seen: HashMap<_, _> = [(plain.pane_id.clone(), (20, fingerprint(&plain)))].into();
+        let calls = std::cell::RefCell::new(0);
+        let mut inspect = |_: &PaneRow| {
+            *calls.borrow_mut() += 1;
+            None
+        };
+        build(
+            std::slice::from_ref(&plain),
+            &seen,
+            std::slice::from_ref(&sb),
+            Mode::Poll,
+            &mut inspect,
+        );
+        assert_eq!(*calls.borrow(), 0);
+        let mut tagged = plain.clone();
+        tagged.agent_option = Some("claude-work".into());
+        build(&[tagged], &seen, &[sb], Mode::Poll, &mut inspect);
+        assert_eq!(*calls.borrow(), 1);
     }
 
     #[test]

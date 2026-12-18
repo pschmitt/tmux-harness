@@ -29,6 +29,7 @@ use crate::model::{
     SessionsResponse, UploadResponse, UsageResponse,
 };
 use crate::tmux;
+use tmux_harness_core::config::AgentInfo;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -65,6 +66,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/health", get(health))
         .route("/v1/sessions", get(list_sessions))
         .route("/v1/sessions/new", post(create_session))
+        .route("/v1/agents", get(list_agents))
         .route("/v1/dirs", get(list_dirs))
         .route("/v1/usage", get(get_usage).post(post_usage))
         .route("/v1/locate", get(locate_session))
@@ -126,6 +128,15 @@ async fn list_sessions(
     })
 }
 
+/// The configured agents a client can start (see `docs/design.md`).
+async fn list_agents() -> Json<AgentsResponse> {
+    // One stat; the registry's poll normally keeps the copy current.
+    tmux_harness_core::config::refresh(false);
+    Json(AgentsResponse {
+        agents: tmux_harness_core::config::current().launchable(),
+    })
+}
+
 async fn create_session(
     State(state): State<AppState>,
     Json(req): Json<CreateSessionRequest>,
@@ -137,6 +148,7 @@ async fn create_session(
             req.cwd.as_deref(),
             req.tmux_session.as_deref(),
             req.window_name.as_deref(),
+            req.agent_id.as_deref(),
         )
     })
     .await
@@ -150,6 +162,11 @@ async fn create_session(
     // Show it in the registry (and to event subscribers) right away.
     state.hub.rescan().await;
     Ok(Json(state.hub.find(&session.pane_id).unwrap_or(session)))
+}
+
+#[derive(serde::Serialize)]
+struct AgentsResponse {
+    agents: Vec<AgentInfo>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1705,5 +1722,49 @@ mod file_path_tests {
         assert!(!is_pane_id("%"));
         assert!(!is_pane_id("%1;x"));
         assert!(!is_pane_id("main:0.1"));
+    }
+}
+
+#[cfg(test)]
+mod agents_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn lists_the_configured_agents_and_follows_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[[agents]]\nid = \"team\"\nkind = \"codex\"\nlabel = \"Team\"\ncommand = \"codex-team\"\n\
+             color = \"#102030\"\nicon = \"T\"\n\n[[agents]]\nid = \"other\"\nprocesses = [\"aider\"]\n",
+        )
+        .unwrap();
+        // SAFETY: the only test of this binary that touches the environment.
+        unsafe { std::env::set_var("TMUX_HARNESS_CONFIG", &path) };
+
+        let Json(listed) = list_agents().await;
+        let json = serde_json::to_value(&listed).unwrap();
+        let agents = json["agents"].as_array().unwrap();
+        let ids: Vec<&str> = agents.iter().map(|a| a["id"].as_str().unwrap()).collect();
+        // built-ins that can start without a command, then the file's; an
+        // entry without a kind is no launchable agent
+        assert_eq!(ids, ["claude", "codex", "agy", "opencode", "team"]);
+        let team = &agents[4];
+        assert_eq!(team["kind"], "codex");
+        assert_eq!(team["label"], "Team");
+        assert_eq!(team["icon"], "T");
+        assert_eq!(team["color"], "#102030");
+        assert_eq!(team["command"], "codex-team");
+        assert!(
+            agents[3].get("color").is_none(),
+            "unknown colours are left out"
+        );
+
+        // a rewritten file is picked up without a restart
+        std::fs::write(&path, "[[agents]]\nid = \"claude\"\nlabel = \"Renamed\"\n").unwrap();
+        let Json(listed) = list_agents().await;
+        assert_eq!(listed.agents[0].label, "Renamed");
+        assert_eq!(listed.agents.len(), 4);
+        unsafe { std::env::remove_var("TMUX_HARNESS_CONFIG") };
     }
 }

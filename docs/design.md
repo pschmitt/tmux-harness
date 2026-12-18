@@ -88,6 +88,7 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | `GET /sessions[?summary=1]` | session list; with titles, last snippet and quick options for the session sheet and the Live Update notification |
 | `GET /locate?window=` | the session of a tmux window, when the chat opens from the terminal |
 | `POST /sessions/new` | start an agent in a new tmux window (bootstraps a tmux session if none runs) |
+| `GET /agents` | the configured agents a client can start (new in the harness) |
 | `GET /dirs` | folder picker for new sessions |
 | `GET`, `POST /usage` | usage meters (built-in agy, codexbar, custom commands) |
 | `GET /sessions/{id}/messages` | paged history with byte offset, pending draft and attachments |
@@ -559,10 +560,15 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   `{"type":"snapshot","host":...,"sessions":[...]}`, then every hub event as
   JSON with camelCase fields: `session.added`, `session.updated` (session
   object), `session.removed` (`id`, `paneId`) and `hook` (`paneId`, `event`).
+  Sessions also carry `agentId`, `label`, `icon` and `color` from the
+  [configuration](#configuration).
   The server subscribes before it takes the snapshot, so an event may repeat
   one that the snapshot already shows: clients treat added and updated as
   upserts. A client that lags behind gets a fresh snapshot, and a ping goes
   out every 20 s. Sessions carry `state`, `since`, `prompt` and, while a dialog is open, `dialog`.
+- **`GET /v1/agents`**, implemented: `{"agents": [...]}`, the configured
+  agents a client can start (id, kind, label, optional icon and colour,
+  command); see [Configuration](#configuration).
 - **`GET /events`** (target form, see below): the only source of state. On connect a
   snapshot of the sessions, then events: `session.added`, `session.updated`,
   `session.removed`, `item.added`, `item.updated`, `item.delta`,
@@ -712,23 +718,70 @@ synthetic fixture only; that its dialog accepts digits is not verified.
 
 ## Configuration
 
-A TOML file, `~/.config/tmux-harness/config.toml`, with agent rules matched in
-order against a pane's process: command name, arguments, environment and
-working directory. A match yields the agent, a variant and optional display
-hints that clients may use or override:
+A TOML file, `$TMUX_HARNESS_CONFIG` or else
+`${XDG_CONFIG_HOME:-~/.config}/tmux-harness/config.toml`, read by the daemon
+and by `tmux-harness pick`. It is optional: built-in entries cover Claude
+Code, Codex, Antigravity and OpenCode. A missing file means the built-in
+behaviour; a file that does not parse means the same, with a warning in the
+daemon's log. Entries are `[[agents]]` tables:
 
 ```toml
-[[agent]]
-match = { comm = ["claude", ".claude-wrapped"], env = { CLAUDE_CONFIG_DIR = "*work*" } }
-agent = "claude"
-variant = "work"
-icon = "claude"
+[[agents]]
+id = "claude-team"              # required; the variant id, also the entry's name
+kind = "claude"                 # built-in agent: picks the transcript parser
+label = "Claude Team"
+processes = ["claude"]          # process names (comm) that identify the agent
+pane-agent = "claude-team"      # match: the pane's @agent option equals this
+args = ["--profile=*"]          # match: each pattern fits one argument
+env = { CLAUDE_CONFIG_DIR = "*/team" }   # match: each variable fits its pattern
+command = "claude-team"         # how a client starts it in a new window
+icon = "..."                    # a Nerd Font glyph
 color = "#8b5cf6"
 ```
 
-Built-in rules cover the known agents; the file adds variants and other
-agents. Custom usage commands and similar client concerns stay in the
-clients.
+An entry with an `id` of a built-in one overrides the fields it sets. `*` is
+the only wildcard. `kind` is the closed set the daemon has parsers for; an
+entry without one only gives `pick` a label and a colour.
+
+**Matching.** The built-in process rules decide *that* a pane runs an agent
+and its kind (an entry's `processes` adds process names for its `kind`). The
+config then picks the entry, the variant, by the first rule that matches:
+
+1. the pane's `@agent` option equals an entry's `pane-agent`, else its `id`
+   (a wrapper that says what it is wins);
+2. an entry with `args` or `env` whose patterns all match the agent
+   process's command line and environment, in config order (the built-in
+   entries, then the file's);
+3. the entry whose `id` is the kind's name (`claude`);
+4. an entry of that `kind` that has no `pane-agent`, `args` or `env`;
+5. an entry that lists the process name in `processes`.
+
+Entries of another `kind` never match. No entry at all leaves the session
+with `agentId` equal to the kind's name and no label, icon or colour.
+
+**What clients get.** Every session in `GET /v1/sessions` and in the
+`/v1/events` payloads carries `agentId` (the entry's id), and `label`,
+`icon` and `color` when the entry has them; unknown fields are left out.
+`GET /v1/agents` lists the agents a client can start:
+
+```json
+{"agents": [{"id": "claude-team", "kind": "claude", "label": "Claude Team",
+             "icon": "...", "color": "#8b5cf6", "command": "claude-team"}]}
+```
+
+An entry is listed when its `kind` is known and it has a command: its
+`command`, or for the plain entry of a kind (`id` equal to `kind`) the kind's
+name. `POST /v1/sessions/new` takes an optional `agentId`: its `command`
+stands in for an empty one, the new session gets the entry's look, and a
+`pane-agent` is set as the pane's `@agent` option.
+
+**Reloading.** The registry stats the file on each poll (every 2 s) and loads
+it when its modification time or size changed, or on SIGHUP. When the agents
+changed, every pane is resolved again, so sessions follow the file without a
+restart. The `@agent` option is part of what the registry watches: a wrapper
+that sets it after the agent started still gets its variant.
+
+Custom usage commands and similar client concerns stay in the clients.
 
 ## Performance
 
@@ -764,7 +817,9 @@ Targets for an idle host with a dozen agent panes and several clients:
    `/proc` walks; the event API next to the old endpoints.
 3. **Structured backends.** Claude's `PermissionRequest` hook, Codex
    app-server (done), OpenCode server.
-4. **Configuration and packaging.** The config file, a Nix flake with a Home
+4. **Configuration and packaging.** The config file (done: the daemon and
+   `pick` read the same agent entries, sessions carry their look and
+   `GET /v1/agents` lists what clients can start), a Nix flake with a Home
    Manager module and the systemd user unit, the switch of the hook
    configuration.
 5. **Chat view on events.** The TermuxPP app moves to the event stream;

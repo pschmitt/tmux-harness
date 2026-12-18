@@ -10,6 +10,17 @@ pub enum AgentKind {
 }
 
 impl AgentKind {
+    /// The kind named `name` (`claude`, `codex`, `agy`, `opencode`).
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "claude" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
+            "agy" => Some(Self::Agy),
+            "opencode" => Some(Self::Opencode),
+            _ => None,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Claude => "claude",
@@ -26,6 +37,26 @@ pub struct QuickOption {
     pub label: String,
     pub action: String,
     pub value: String,
+}
+
+/// How a client draws a session's agent: the agent entry of the config file
+/// that the pane matched (or the built-in one). Every field is left out of
+/// the JSON while it is not known.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentLook {
+    /// The id of the agent entry (the variant), for example `claude-work`;
+    /// the kind's name when no entry matched.
+    #[serde(default, rename = "agentId", skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// A Nerd Font glyph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// `#rrggbb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -56,6 +87,9 @@ pub struct SessionInfo {
     /// The approval or choice dialog open in the pane, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialog: Option<Dialog>,
+    /// The agent's variant, label, icon and colour from the config file.
+    #[serde(flatten)]
+    pub look: AgentLook,
 }
 
 /// An approval or choice dialog read from the pane: Claude's "Do you want to
@@ -259,6 +293,10 @@ pub struct CreateSessionRequest {
     pub tmux_session: Option<String>,
     #[serde(default)]
     pub window_name: Option<String>,
+    /// The id of a configured agent (`GET /v1/agents`): it supplies the
+    /// command when `command` is empty and the look of the new session.
+    #[serde(default)]
+    pub agent_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -304,4 +342,59 @@ pub struct AgentUsage {
 #[serde(rename_all = "camelCase")]
 pub struct UsageResponse {
     pub usage: Vec<AgentUsage>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(look: AgentLook) -> SessionInfo {
+        SessionInfo {
+            id: "claude:s".into(),
+            agent: AgentKind::Claude,
+            tmux_session: "$1".into(),
+            window_id: "@1".into(),
+            window_index: 0,
+            window_name: "w".into(),
+            pane_id: "%1".into(),
+            cwd: "/x".into(),
+            state: None,
+            since: None,
+            prompt: None,
+            transcript_path: String::new(),
+            title: None,
+            last_snippet: None,
+            options: Vec::new(),
+            dialog: None,
+            look,
+        }
+    }
+
+    #[test]
+    fn the_look_is_flat_and_only_serialized_when_known() {
+        let json = serde_json::to_value(session(AgentLook::default())).unwrap();
+        for key in ["agentId", "label", "icon", "color"] {
+            assert!(json.get(key).is_none(), "{key} serialized while unknown");
+        }
+
+        let look = AgentLook {
+            agent_id: Some("claude-work".into()),
+            label: Some("Claude Work".into()),
+            icon: None,
+            color: Some("#af87ff".into()),
+        };
+        let json = serde_json::to_value(session(look.clone())).unwrap();
+        assert_eq!(json["agentId"], "claude-work");
+        assert_eq!(json["label"], "Claude Work");
+        assert_eq!(json["color"], "#af87ff");
+        assert!(json.get("icon").is_none());
+        assert_eq!(json["agent"], "claude");
+
+        // and back, also from the JSON of an older daemon without the fields
+        let back: SessionInfo = serde_json::from_value(json).unwrap();
+        assert_eq!(back.look, look);
+        let old = r#"{"id":"i","agent":"codex","tmuxSession":"m","windowId":"@1","windowIndex":2,"windowName":"w","paneId":"%1","cwd":"/x","transcriptPath":""}"#;
+        let old: SessionInfo = serde_json::from_str(old).unwrap();
+        assert_eq!(old.look, AgentLook::default());
+    }
 }

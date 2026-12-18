@@ -700,6 +700,7 @@ mod tests {
             last_snippet: None,
             options: Vec::new(),
             dialog: None,
+            look: Default::default(),
         }
     }
 

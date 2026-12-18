@@ -3,6 +3,7 @@
 //! (`tmux-harnessd`) builds on this.
 
 pub mod codex_appserver;
+pub mod config;
 pub mod dialog;
 pub mod images;
 pub mod model;

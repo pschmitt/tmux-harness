@@ -1596,7 +1596,7 @@ dependencies = [
  "ratatui",
  "serde",
  "serde_json",
- "toml",
+ "tmux-harness-core",
  "tungstenite 0.28.0",
 ]
 
@@ -1609,6 +1609,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]

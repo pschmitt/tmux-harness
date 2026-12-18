@@ -1,0 +1,741 @@
+//! The config file, `~/.config/tmux-harness/config.toml`: `[[agents]]`
+//! entries that say how to recognise an agent variant and how clients draw
+//! it. The daemon and `tmux-harness pick` read the same file; built-in
+//! entries cover the known agents, so the file is optional.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::{AgentKind, AgentLook};
+
+/// One `[[agents]]` entry. Every field but `id` is optional.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct AgentEntry {
+    pub id: String,
+    /// The built-in agent that picks the transcript parser: `claude`,
+    /// `codex`, `agy` or `opencode`.
+    pub kind: Option<String>,
+    pub label: Option<String>,
+    /// Process names (`comm`) that identify the agent in a pane. The daemon
+    /// also detects an agent of this entry's `kind` by them.
+    pub processes: Vec<String>,
+    /// The value of the pane's `@agent` option that selects this entry.
+    pub pane_agent: Option<String>,
+    /// Match rule: every pattern must match one argument of the agent's
+    /// command line (`*` is a wildcard).
+    pub args: Vec<String>,
+    /// Match rule: every variable of the agent process's environment must
+    /// match its pattern (`*` is a wildcard).
+    pub env: BTreeMap<String, String>,
+    /// The command that starts the agent in a new window.
+    pub command: Option<String>,
+    /// A Nerd Font glyph.
+    pub icon: Option<String>,
+    /// `#rrggbb`.
+    pub color: Option<String>,
+}
+
+impl AgentEntry {
+    /// An entry that only a pane option, arguments or the environment select.
+    fn is_variant(&self) -> bool {
+        self.pane_agent.is_some() || !self.args.is_empty() || !self.env.is_empty()
+    }
+
+    fn has_process_rules(&self) -> bool {
+        !self.args.is_empty() || !self.env.is_empty()
+    }
+
+    fn fits_kind(&self, agent: &str) -> bool {
+        self.kind.as_deref().is_none_or(|k| k == agent)
+    }
+
+    fn matches_process(&self, probe: &Probe) -> bool {
+        self.args
+            .iter()
+            .all(|pat| probe.args.iter().any(|a| glob(pat, a)))
+            && self
+                .env
+                .iter()
+                .all(|(k, pat)| probe.env.get(k).is_some_and(|v| glob(pat, v)))
+    }
+
+    /// The look of a session that matched this entry.
+    pub fn look(&self) -> AgentLook {
+        AgentLook {
+            agent_id: Some(self.id.clone()),
+            label: self.label.clone(),
+            icon: self.icon.clone(),
+            color: self.color.clone().filter(|c| is_color(c)),
+        }
+    }
+
+    /// The agent kind the daemon runs a launch of this entry as.
+    pub fn agent_kind(&self) -> Option<AgentKind> {
+        self.kind.as_deref().and_then(AgentKind::parse)
+    }
+
+    /// The command that launches this entry, when it can be launched: the
+    /// configured one, else the kind's name for the plain entry of a kind.
+    pub fn launch_command(&self) -> Option<String> {
+        self.agent_kind()?;
+        self.command
+            .clone()
+            .filter(|c| !c.trim().is_empty())
+            .or_else(|| (self.id == self.kind.as_deref()?).then(|| self.id.clone()))
+    }
+}
+
+/// What the daemon learns about an agent process, for the match rules.
+#[derive(Clone, Debug, Default)]
+pub struct Probe {
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+impl Probe {
+    /// The command line and environment of `pid`; empty where they cannot be
+    /// read.
+    pub fn from_proc(pid: u32) -> Self {
+        let split = |raw: Vec<u8>| -> Vec<String> {
+            raw.split(|&b| b == 0)
+                .filter(|s| !s.is_empty())
+                .map(|s| String::from_utf8_lossy(s).into_owned())
+                .collect()
+        };
+        let args = std::fs::read(format!("/proc/{pid}/cmdline"))
+            .map(split)
+            .unwrap_or_default();
+        let env = std::fs::read(format!("/proc/{pid}/environ"))
+            .map(split)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|kv| {
+                kv.split_once('=')
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+            })
+            .collect();
+        Self { args, env }
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct File {
+    agents: Vec<AgentEntry>,
+}
+
+/// The agent entries: the built-in ones overlaid with the config file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentConfig {
+    entries: Vec<AgentEntry>,
+}
+
+fn entry(id: &str, kind: &str, label: &str, icon: &str, color: Option<&str>) -> AgentEntry {
+    AgentEntry {
+        id: id.into(),
+        kind: Some(kind.into()),
+        label: Some(label.into()),
+        processes: vec![kind.into()],
+        icon: Some(icon.into()),
+        color: color.map(Into::into),
+        ..AgentEntry::default()
+    }
+}
+
+fn builtin() -> Vec<AgentEntry> {
+    let mut work = entry(
+        "claude-work",
+        "claude",
+        "Claude Work",
+        "\u{ec82}",
+        Some("#af87ff"),
+    );
+    work.pane_agent = Some("claude-work".into());
+    let mut auto = entry(
+        "claude-auto",
+        "claude",
+        "Claude Auto",
+        "\u{ec82}",
+        Some("#005faf"),
+    );
+    auto.pane_agent = Some("claude-auto".into());
+    vec![
+        work,
+        auto,
+        entry("claude", "claude", "Claude", "\u{ec82}", Some("#f5a582")),
+        entry("codex", "codex", "Codex", "\u{ec81}", Some("#48cdb9")),
+        entry("agy", "agy", "Antigravity", "\u{f02ad}", Some("#8bb5ff")),
+        entry("opencode", "opencode", "OpenCode", "\u{f06a9}", None),
+    ]
+}
+
+/// `*` matches any run of characters (also none); the rest is literal.
+pub fn glob(pattern: &str, text: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    let [first, rest @ ..] = parts.as_slice() else {
+        return false;
+    };
+    let Some(mut at) = text.strip_prefix(first) else {
+        return false;
+    };
+    let Some((last, middle)) = rest.split_last() else {
+        return at.is_empty();
+    };
+    for part in middle {
+        match at.find(part) {
+            Some(i) => at = &at[i + part.len()..],
+            None => return false,
+        }
+    }
+    at.ends_with(last)
+}
+
+/// Whether `s` is `#rrggbb`.
+pub fn is_color(s: &str) -> bool {
+    s.strip_prefix('#')
+        .is_some_and(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self { entries: builtin() }
+    }
+}
+
+impl AgentConfig {
+    /// The built-in entries overlaid with the entries of a config file's
+    /// text: an entry with a known `id` overrides the fields it sets, any
+    /// other is added.
+    pub fn from_toml(text: &str) -> Result<Self, String> {
+        let file: File = toml::from_str(text).map_err(|e| e.to_string())?;
+        let mut entries = builtin();
+        for e in file.agents {
+            if e.id.is_empty() {
+                return Err("an [[agents]] entry has no id".into());
+            }
+            match entries.iter_mut().find(|o| o.id == e.id) {
+                Some(o) => {
+                    o.kind = e.kind.or(o.kind.take());
+                    o.label = e.label.or(o.label.take());
+                    o.pane_agent = e.pane_agent.or(o.pane_agent.take());
+                    o.command = e.command.or(o.command.take());
+                    o.icon = e.icon.or(o.icon.take());
+                    o.color = e.color.or(o.color.take());
+                    if !e.processes.is_empty() {
+                        o.processes = e.processes;
+                    }
+                    if !e.args.is_empty() {
+                        o.args = e.args;
+                    }
+                    if !e.env.is_empty() {
+                        o.env = e.env;
+                    }
+                }
+                None => entries.push(e),
+            }
+        }
+        Ok(Self { entries })
+    }
+
+    /// `$TMUX_HARNESS_CONFIG`, else `$XDG_CONFIG_HOME` or `~/.config`, then
+    /// `tmux-harness/config.toml`.
+    pub fn default_path() -> Option<PathBuf> {
+        if let Some(p) = std::env::var_os("TMUX_HARNESS_CONFIG").filter(|p| !p.is_empty()) {
+            return Some(p.into());
+        }
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".config")))?;
+        Some(base.join("tmux-harness").join("config.toml"))
+    }
+
+    /// Loads `path`. A missing file gives the defaults without a warning; a
+    /// broken one gives the defaults and the reason.
+    pub fn load_from(path: &Path) -> (Self, Option<String>) {
+        match std::fs::read_to_string(path) {
+            Ok(text) => match Self::from_toml(&text) {
+                Ok(config) => (config, None),
+                Err(e) => (
+                    Self::default(),
+                    Some(format!(
+                        "{}: {e}; using the built-in agents",
+                        path.display()
+                    )),
+                ),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Self::default(), None),
+            Err(e) => (
+                Self::default(),
+                Some(format!(
+                    "{}: {e}; using the built-in agents",
+                    path.display()
+                )),
+            ),
+        }
+    }
+
+    /// Loads the default path; a missing or broken file gives the defaults.
+    pub fn load() -> Self {
+        Self::default_path()
+            .map(|p| Self::load_from(&p).0)
+            .unwrap_or_default()
+    }
+
+    pub fn entries(&self) -> &[AgentEntry] {
+        &self.entries
+    }
+
+    /// Whether some entry matches on the command line or the environment, so
+    /// a [`Probe`] is worth reading.
+    pub fn needs_probe(&self) -> bool {
+        self.entries.iter().any(AgentEntry::has_process_rules)
+    }
+
+    /// The kind that an entry assigns to a process called `comm`, for
+    /// processes the built-in rules do not know.
+    pub fn kind_for_process(&self, comm: &str) -> Option<AgentKind> {
+        self.entries
+            .iter()
+            .filter(|e| e.processes.iter().any(|p| p == comm))
+            .find_map(AgentEntry::agent_kind)
+    }
+
+    /// The entry of an agent of kind `agent` (the name the daemon reports),
+    /// by the first rule that matches:
+    ///
+    /// 1. the pane's `@agent` option equals an entry's `pane-agent`, else
+    ///    its `id`;
+    /// 2. an entry with `args` or `env` rules that all match `probe`, in
+    ///    file order;
+    /// 3. the entry whose `id` is the agent name;
+    /// 4. an entry of that `kind` that is no variant;
+    /// 5. an entry that lists `comm` (else the agent name) in `processes`.
+    ///
+    /// Entries of another `kind` never match, except by the agent name in 3.
+    pub fn resolve(
+        &self,
+        agent: &str,
+        comm: Option<&str>,
+        pane_agent: Option<&str>,
+        probe: Option<&Probe>,
+    ) -> Option<&AgentEntry> {
+        let fits = |e: &&AgentEntry| e.fits_kind(agent);
+        let pane_agent = pane_agent.map(str::trim).filter(|v| !v.is_empty());
+        let by_option = pane_agent.and_then(|v| {
+            let mut candidates = self.entries.iter().filter(fits);
+            candidates
+                .clone()
+                .find(|e| e.pane_agent.as_deref() == Some(v))
+                .or_else(|| candidates.find(|e| e.id == v))
+        });
+        by_option
+            .or_else(|| {
+                let probe = probe?;
+                self.entries
+                    .iter()
+                    .filter(fits)
+                    .filter(|e| e.has_process_rules())
+                    .find(|e| e.matches_process(probe))
+            })
+            .or_else(|| self.entries.iter().find(|e| e.id == agent))
+            .or_else(|| {
+                self.entries
+                    .iter()
+                    .find(|e| e.kind.as_deref() == Some(agent) && !e.is_variant())
+            })
+            .or_else(|| {
+                let name = comm.unwrap_or(agent);
+                self.entries
+                    .iter()
+                    .filter(fits)
+                    .find(|e| e.processes.iter().any(|p| p == name || p == agent))
+            })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The daemon's live copy
+
+/// The daemon's copy of the config and what it was loaded from.
+struct Live {
+    config: Arc<AgentConfig>,
+    path: Option<PathBuf>,
+    stamp: Option<(SystemTime, u64)>,
+    loaded: bool,
+}
+
+fn live() -> &'static RwLock<Live> {
+    static LIVE: std::sync::OnceLock<RwLock<Live>> = std::sync::OnceLock::new();
+    LIVE.get_or_init(|| {
+        RwLock::new(Live {
+            config: Arc::new(AgentConfig::default()),
+            path: None,
+            stamp: None,
+            // Forces the first `refresh` to load.
+            loaded: false,
+        })
+    })
+}
+
+/// Serialises `refresh` calls so that two threads do not load twice.
+fn refreshing() -> &'static Mutex<()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    &LOCK
+}
+
+/// The current config. Until the first [`refresh`] it is the built-in one.
+pub fn current() -> Arc<AgentConfig> {
+    live()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .config
+        .clone()
+}
+
+fn stamp_of(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// What [`refresh`] did.
+#[derive(Debug, Default, PartialEq)]
+pub struct Refresh {
+    /// The config now differs from the one before.
+    pub changed: bool,
+    /// The file is broken (reported once per version of the file).
+    pub warning: Option<String>,
+}
+
+/// Loads the config when the file's modification time or size changed since
+/// the last call (one `stat`), or always with `force` (SIGHUP). A missing or
+/// broken file gives the built-in agents.
+pub fn refresh(force: bool) -> Refresh {
+    let _guard = refreshing().lock().unwrap_or_else(|e| e.into_inner());
+    let path = AgentConfig::default_path();
+    let stamp = path.as_deref().and_then(stamp_of);
+    {
+        let l = live().read().unwrap_or_else(|e| e.into_inner());
+        if !force && l.loaded && l.path == path && l.stamp == stamp {
+            return Refresh::default();
+        }
+    }
+    let (config, warning) = match &path {
+        Some(p) => AgentConfig::load_from(p),
+        None => (AgentConfig::default(), None),
+    };
+    let mut l = live().write().unwrap_or_else(|e| e.into_inner());
+    let changed = *l.config != config;
+    l.config = Arc::new(config);
+    l.path = path;
+    l.stamp = stamp;
+    l.loaded = true;
+    Refresh { changed, warning }
+}
+
+/// One configured agent, as `GET /v1/agents` lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentInfo {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    pub command: String,
+}
+
+impl AgentConfig {
+    /// The agents a client can start: entries with a known `kind` and a
+    /// command, in file order (built-ins first).
+    pub fn launchable(&self) -> Vec<AgentInfo> {
+        self.entries
+            .iter()
+            .filter_map(|e| {
+                Some(AgentInfo {
+                    id: e.id.clone(),
+                    kind: e.agent_kind()?.as_str().to_string(),
+                    label: e.label.clone().unwrap_or_else(|| e.id.clone()),
+                    icon: e.icon.clone(),
+                    color: e.color.clone().filter(|c| is_color(c)),
+                    command: e.launch_command()?,
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE: &str = r##"
+[[agents]]
+id = "claude-work"
+kind = "claude"
+label = "Work"
+pane-agent = "cw"
+color = "#010203"
+icon = "W"
+command = "claude-w"
+processes = ["claude"]
+
+[[agents]]
+id = "claude-env"
+kind = "claude"
+label = "By env"
+env = { CLAUDE_CONFIG_DIR = "*/team-a" }
+icon = "E"
+command = "claude-e"
+
+[[agents]]
+id = "claude-args"
+kind = "claude"
+label = "By args"
+args = ["--profile=*"]
+icon = "A"
+
+[[agents]]
+id = "claude"
+kind = "claude"
+label = "Plain"
+icon = "C"
+processes = ["claude"]
+
+[[agents]]
+id = "gem"
+kind = "codex"
+label = "Gem"
+processes = ["gemini-cli"]
+command = "gem"
+
+[[agents]]
+id = "other"
+label = "Other agent"
+icon = "O"
+processes = ["mimo", "aider"]
+"##;
+
+    fn label(
+        c: &AgentConfig,
+        agent: &str,
+        comm: &str,
+        opt: Option<&str>,
+        p: Option<&Probe>,
+    ) -> String {
+        c.resolve(agent, Some(comm), opt, p)
+            .and_then(|e| e.label.clone())
+            .unwrap_or_default()
+    }
+
+    fn probe(args: &[&str], env: &[(&str, &str)]) -> Probe {
+        Probe {
+            args: args.iter().map(|s| s.to_string()).collect(),
+            env: env
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn globs() {
+        assert!(glob("abc", "abc"));
+        assert!(!glob("abc", "abcd"));
+        assert!(glob("*work*", "/home/u/.claude-work/x"));
+        assert!(glob("*/team-a", "/x/y/team-a"));
+        assert!(!glob("*/team-a", "/x/y/team-ab"));
+        assert!(glob("a*b*c", "a--b--c"));
+        assert!(!glob("a*b*c", "a--c--b"));
+        assert!(glob("*", ""));
+        assert!(glob("--profile=*", "--profile=x"));
+    }
+
+    #[test]
+    fn colours() {
+        assert!(is_color("#af87ff"));
+        assert!(!is_color("af87ff"));
+        assert!(!is_color("#af87f"));
+        assert!(!is_color("#zzzzzz"));
+    }
+
+    #[test]
+    fn defaults_without_a_file() {
+        let c = AgentConfig::default();
+        assert_eq!(label(&c, "claude", "claude", None, None), "Claude");
+        assert_eq!(
+            label(&c, "claude", "claude", Some("claude-work"), None),
+            "Claude Work"
+        );
+        assert_eq!(label(&c, "codex", "codex", None, None), "Codex");
+        assert!(c.resolve("mystery", None, None, None).is_none());
+        // only the plain entries can be launched without a command
+        let ids: Vec<_> = c.launchable().into_iter().map(|a| a.id).collect();
+        assert_eq!(ids, ["claude", "codex", "agy", "opencode"]);
+    }
+
+    #[test]
+    fn precedence() {
+        let c = AgentConfig::from_toml(FILE).unwrap();
+        let env = probe(&[], &[("CLAUDE_CONFIG_DIR", "/h/team-a")]);
+        let args = probe(&["claude", "--profile=x"], &[]);
+        let both = probe(
+            &["claude", "--profile=x"],
+            &[("CLAUDE_CONFIG_DIR", "/h/team-a")],
+        );
+
+        // 1. the @agent option beats the process rules
+        assert_eq!(
+            label(&c, "claude", "claude", Some("cw"), Some(&env)),
+            "Work"
+        );
+        // an option equal to an id works too
+        assert_eq!(
+            label(&c, "claude", "claude", Some("claude-env"), None),
+            "By env"
+        );
+        // 2. process rules, in file order
+        assert_eq!(label(&c, "claude", "claude", None, Some(&env)), "By env");
+        assert_eq!(label(&c, "claude", "claude", None, Some(&args)), "By args");
+        assert_eq!(label(&c, "claude", "claude", None, Some(&both)), "By env");
+        // an unknown option falls through to the rules, then the agent name
+        assert_eq!(
+            label(&c, "claude", "claude", Some("nope"), Some(&env)),
+            "By env"
+        );
+        assert_eq!(label(&c, "claude", "claude", Some("nope"), None), "Plain");
+        // 3. no rule matches: the entry named like the agent
+        let none = probe(&["claude"], &[("CLAUDE_CONFIG_DIR", "/h/other")]);
+        assert_eq!(label(&c, "claude", "claude", None, Some(&none)), "Plain");
+        // rules of an entry of another kind never apply
+        assert_eq!(label(&c, "codex", "codex", None, Some(&env)), "Codex");
+        // 5. process names match last
+        assert_eq!(c.resolve("aider", None, None, None).unwrap().id, "other");
+        // fields the file leaves out keep their defaults
+        assert_eq!(
+            c.resolve("claude", None, None, None)
+                .unwrap()
+                .color
+                .as_deref(),
+            Some("#f5a582")
+        );
+    }
+
+    #[test]
+    fn detects_processes_of_kinds() {
+        let c = AgentConfig::from_toml(FILE).unwrap();
+        assert_eq!(c.kind_for_process("gemini-cli"), Some(AgentKind::Codex));
+        assert_eq!(c.kind_for_process("claude"), Some(AgentKind::Claude));
+        // "other" has no kind: it cannot be detected as a known agent
+        assert_eq!(c.kind_for_process("aider"), None);
+        assert!(c.needs_probe());
+        assert!(!AgentConfig::default().needs_probe());
+    }
+
+    #[test]
+    fn look_and_launchable() {
+        let c = AgentConfig::from_toml(FILE).unwrap();
+        let work = c.resolve("claude", None, Some("cw"), None).unwrap();
+        assert_eq!(
+            work.look(),
+            AgentLook {
+                agent_id: Some("claude-work".into()),
+                label: Some("Work".into()),
+                icon: Some("W".into()),
+                color: Some("#010203".into()),
+            }
+        );
+        let list = c.launchable();
+        let ids: Vec<_> = list.iter().map(|a| a.id.as_str()).collect();
+        // built-ins first, then the file's new entries; claude-args has no command; "other" has no kind
+        assert_eq!(
+            ids,
+            [
+                "claude-work",
+                "claude",
+                "codex",
+                "agy",
+                "opencode",
+                "claude-env",
+                "gem"
+            ]
+        );
+        let gem = list.iter().find(|a| a.id == "gem").unwrap();
+        assert_eq!((gem.kind.as_str(), gem.command.as_str()), ("codex", "gem"));
+        assert_eq!(gem.label, "Gem");
+        assert_eq!(gem.color, None);
+        let plain = list.iter().find(|a| a.id == "claude").unwrap();
+        assert_eq!(plain.command, "claude");
+        assert_eq!(plain.label, "Plain");
+        let json = serde_json::to_value(gem).unwrap();
+        assert!(json.get("color").is_none() && json.get("icon").is_none());
+    }
+
+    #[test]
+    fn bad_files_are_errors() {
+        assert!(AgentConfig::from_toml("agents = 3").is_err());
+        assert!(AgentConfig::from_toml("[[agents]]\nlabel = \"x\"").is_err());
+        assert!(AgentConfig::from_toml("").is_ok());
+    }
+
+    #[test]
+    fn refresh_follows_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        // SAFETY: the only test that touches the environment.
+        unsafe { std::env::set_var("TMUX_HARNESS_CONFIG", &path) };
+        let label = || {
+            current()
+                .resolve("codex", None, None, None)
+                .and_then(|e| e.label.clone())
+        };
+
+        // no file: the built-in agents
+        assert_eq!(refresh(false).warning, None);
+        assert_eq!(label().as_deref(), Some("Codex"));
+        assert_eq!(refresh(false), Refresh::default());
+
+        std::fs::write(&path, "[[agents]]\nid = \"codex\"\nlabel = \"Renamed\"\n").unwrap();
+        assert!(refresh(false).changed);
+        assert_eq!(label().as_deref(), Some("Renamed"));
+
+        // broken: a warning once, then the built-in agents
+        std::fs::write(&path, "agents = [").unwrap();
+        let r = refresh(false);
+        assert!(r.changed && r.warning.is_some());
+        assert_eq!(label().as_deref(), Some("Codex"));
+        assert_eq!(refresh(false), Refresh::default());
+
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(refresh(false).warning, None);
+        assert_eq!(label().as_deref(), Some("Codex"));
+        unsafe { std::env::remove_var("TMUX_HARNESS_CONFIG") };
+    }
+
+    #[test]
+    fn load_from_warns_only_for_a_broken_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("none.toml");
+        let (c, warning) = AgentConfig::load_from(&missing);
+        assert_eq!((c, warning), (AgentConfig::default(), None));
+
+        let broken = dir.path().join("broken.toml");
+        std::fs::write(&broken, "agents = 3").unwrap();
+        let (c, warning) = AgentConfig::load_from(&broken);
+        assert_eq!(c, AgentConfig::default());
+        assert!(warning.unwrap().contains("built-in"));
+
+        let good = dir.path().join("good.toml");
+        std::fs::write(&good, FILE).unwrap();
+        let (c, warning) = AgentConfig::load_from(&good);
+        assert_eq!(warning, None);
+        assert_ne!(c, AgentConfig::default());
+    }
+}

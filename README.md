@@ -32,6 +32,10 @@ the [design](docs/design.md).
 - **Session picker.** `tmux-harness pick` lists the agent sessions in a
   full-screen terminal UI, for `tmux display-popup`: sorted by who needs you,
   with a preview of the last reply, a filter and a way to send a line.
+- **Agent variants.** One config file names variants of an agent (a Claude
+  with another config directory, a wrapper) by process, arguments,
+  environment or pane option, with a label, icon and colour that the
+  picker and the daemon's clients use, and the agents a client can start.
 - **Events, not polling.** One daemon per tmux server follows tmux through
   control mode and hooks, and serves an event stream on a Unix socket.
 
