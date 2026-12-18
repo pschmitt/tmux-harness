@@ -13,7 +13,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use notify::{RecursiveMode, Watcher};
+use notify::{EventKind, RecursiveMode, Watcher};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
@@ -854,6 +854,7 @@ async fn handle_ws(
     }
 
     // Kernel inotify watcher on the transcript's parent directory for <1ms wakeups on file writes.
+    // CRITICAL: Only wake on Modify/Create events (NEVER Access/Open/Close) to prevent feedback loops!
     let (fs_tx, mut fs_rx) = mpsc::channel::<()>(16);
     let _watcher = {
         let tx = fs_tx.clone();
@@ -861,10 +862,28 @@ async fn handle_ws(
             .parent()
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
+        let target_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let mut w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            if res.is_ok() {
-                let _ = tx.try_send(());
+            let Ok(event) = res else {
+                return;
+            };
+            if !matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
+                return;
             }
+            if !target_name.is_empty()
+                && !event.paths.is_empty()
+                && !event.paths.iter().any(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n == target_name || n.starts_with(&target_name))
+                })
+            {
+                return;
+            }
+            let _ = tx.try_send(());
         })
         .ok();
         if let Some(ref mut watcher) = w {
@@ -896,11 +915,11 @@ async fn handle_ws(
         }
     }
 
-    // Decoupled tmux poll (350ms, Skip missed ticks) so tmux forks never stall transcript delivery.
-    let mut tmux_tick = tokio::time::interval(Duration::from_millis(350));
+    // Decoupled single-process tmux poll (750ms, Skip missed ticks) so CPU stays <1%.
+    let mut tmux_tick = tokio::time::interval(Duration::from_millis(750));
     tmux_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     // Low-frequency fallback tick in case a filesystem misses an inotify event.
-    let mut fs_fallback = tokio::time::interval(Duration::from_secs(2));
+    let mut fs_fallback = tokio::time::interval(Duration::from_secs(5));
     fs_fallback.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut ping_tick = tokio::time::interval(Duration::from_secs(20));
     ping_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -1080,29 +1099,36 @@ async fn handle_ws(
                 }
             }
             _ = tmux_tick.tick() => {
+                let include_draft = ignore_draft_until.is_none_or(|t| Instant::now() >= t);
+                if include_draft {
+                    ignore_draft_until = None;
+                }
                 let p_state = pane_id.clone();
-                let (current_state, current_modal, current_pane_error) = tokio::task::spawn_blocking(move || {
-                    (
-                        tmux::pane_state(&p_state),
-                        tmux::detect_open_modal(&p_state),
-                        tmux::detect_pane_error(&p_state),
-                    )
+                let imgs_snap = images.clone();
+                let snap = tokio::task::spawn_blocking(move || {
+                    tmux::poll_pane_snapshot(&p_state, &imgs_snap, include_draft)
                 })
                 .await
-                .unwrap_or(((None, None), None, None));
-                if current_state != last_state
-                    || current_modal != last_modal
-                    || current_pane_error != last_pane_error
+                .unwrap_or(tmux::PaneSnapshot {
+                    state: (None, None),
+                    modal: None,
+                    pane_error: None,
+                    draft: None,
+                    attachments: Vec::new(),
+                });
+                if snap.state != last_state
+                    || snap.modal != last_modal
+                    || snap.pane_error != last_pane_error
                 {
-                    last_state = current_state.clone();
-                    last_modal = current_modal.clone();
-                    last_pane_error = current_pane_error.clone();
+                    last_state = snap.state.clone();
+                    last_modal = snap.modal.clone();
+                    last_pane_error = snap.pane_error.clone();
                     let frame = serde_json::json!({
                         "type": "state",
-                        "state": current_state.0,
-                        "prompt": current_state.1,
-                        "modal": current_modal,
-                        "paneError": current_pane_error,
+                        "state": snap.state.0,
+                        "prompt": snap.state.1,
+                        "modal": snap.modal,
+                        "paneError": snap.pane_error,
                     });
                     if socket
                         .send(WsMessage::Text(frame.to_string().into()))
@@ -1112,31 +1138,22 @@ async fn handle_ws(
                         return;
                     }
                 }
-                if ignore_draft_until.is_none_or(|t| Instant::now() >= t) {
-                    ignore_draft_until = None;
-                    let p_draft = pane_id.clone();
-                    let imgs_draft = images.clone();
-                    let (current_draft, current_attachments) =
-                        tokio::task::spawn_blocking(move || {
-                            tmux::capture_pending_state(&p_draft, &imgs_draft)
-                        })
+                if include_draft
+                    && (snap.draft != last_draft || snap.attachments != last_attachments)
+                {
+                    last_draft = snap.draft.clone();
+                    last_attachments = snap.attachments.clone();
+                    let frame = serde_json::json!({
+                        "type": "draft",
+                        "text": snap.draft.unwrap_or_default(),
+                        "attachments": snap.attachments,
+                    });
+                    if socket
+                        .send(WsMessage::Text(frame.to_string().into()))
                         .await
-                        .unwrap_or((None, Vec::new()));
-                    if current_draft != last_draft || current_attachments != last_attachments {
-                        last_draft = current_draft.clone();
-                        last_attachments = current_attachments.clone();
-                        let frame = serde_json::json!({
-                            "type": "draft",
-                            "text": current_draft.unwrap_or_default(),
-                            "attachments": current_attachments,
-                        });
-                        if socket
-                            .send(WsMessage::Text(frame.to_string().into()))
-                            .await
-                            .is_err()
-                        {
-                            return;
-                        }
+                        .is_err()
+                    {
+                        return;
                     }
                 }
             }

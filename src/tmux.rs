@@ -86,6 +86,90 @@ pub fn pane_state(pane_id: &str) -> (Option<String>, Option<String>) {
     (state, prompt)
 }
 
+pub struct PaneSnapshot {
+    pub state: (Option<String>, Option<String>),
+    pub modal: Option<String>,
+    pub pane_error: Option<String>,
+    pub draft: Option<String>,
+    pub attachments: Vec<PendingAttachment>,
+}
+
+/// Poll state, modal, pane error, and optional pending draft in a SINGLE `tmux` process
+/// (instead of 4 separate forks per tick).
+pub fn poll_pane_snapshot(pane_id: &str, images: &ImageStore, include_draft: bool) -> PaneSnapshot {
+    let Ok(output) = Command::new("tmux")
+        .args([
+            "display-message",
+            "-p",
+            "-t",
+            pane_id,
+            "#{@agb_state}\t#{@agb_prompt}",
+            ";",
+            "capture-pane",
+            "-e",
+            "-p",
+            "-t",
+            pane_id,
+            "-S",
+            "-30",
+        ])
+        .output()
+    else {
+        return PaneSnapshot {
+            state: (None, None),
+            modal: None,
+            pane_error: None,
+            draft: None,
+            attachments: Vec::new(),
+        };
+    };
+    if !output.status.success() {
+        return PaneSnapshot {
+            state: (None, None),
+            modal: None,
+            pane_error: None,
+            draft: None,
+            attachments: Vec::new(),
+        };
+    }
+    let full = String::from_utf8_lossy(&output.stdout);
+    let (first_line, raw_pane) = full.split_once('\n').unwrap_or((full.as_ref(), ""));
+    let line = first_line.trim_end_matches(['\r', '\n']);
+    let mut parts = line.splitn(2, '\t');
+    let st = parts
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let pr = parts
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let plain_pane: String = raw_pane
+        .lines()
+        .map(strip_ansi)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let modal = detect_open_modal_from_capture(&plain_pane);
+    let pane_error = detect_pane_error_from_capture(&plain_pane);
+    let (draft, attachments) = if include_draft {
+        let text = extract_pending_prompt(raw_pane);
+        let atts = extract_pending_attachments(raw_pane, text.as_deref(), images);
+        (text, atts)
+    } else {
+        (None, Vec::new())
+    };
+    PaneSnapshot {
+        state: (st, pr),
+        modal,
+        pane_error,
+        draft,
+        attachments,
+    }
+}
+
 /// Capture any unsubmitted prompt text and pending attachments currently staged in a tmux pane.
 pub fn capture_pending_state(
     pane_id: &str,

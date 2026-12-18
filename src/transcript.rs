@@ -17,6 +17,7 @@ pub struct TranscriptParser {
     tool_index: HashMap<String, usize>,
     next_seq: usize,
     pub byte_offset: u64,
+    last_db_sig: Option<(u64, u64, u64, u64)>,
 }
 
 impl TranscriptParser {
@@ -29,6 +30,7 @@ impl TranscriptParser {
             tool_index: HashMap::new(),
             next_seq: 0,
             byte_offset: 0,
+            last_db_sig: None,
         }
     }
 
@@ -69,17 +71,18 @@ impl TranscriptParser {
         if self.kind == AgentKind::Opencode {
             return self.read_opencode_sqlite(path, emit_after_offset);
         }
+        // Check metadata via stat() BEFORE opening the file so idle ticks never trigger IN_OPEN/IN_CLOSE!
+        let len = std::fs::metadata(path)?.len();
+        if len == self.byte_offset {
+            return Ok(Vec::new());
+        }
         let mut file = File::open(path)?;
-        let len = file.metadata()?.len();
         if len < self.byte_offset {
             // File was truncated/rotated; reset.
             self.items.clear();
             self.tool_index.clear();
             self.next_seq = 0;
             self.byte_offset = 0;
-        }
-        if len == self.byte_offset {
-            return Ok(Vec::new());
         }
         file.seek(SeekFrom::Start(self.byte_offset))?;
         let mut reader = BufReader::new(file);
@@ -133,6 +136,28 @@ impl TranscriptParser {
         if !db_path.is_file() {
             return Ok(Vec::new());
         }
+        // Avoid forking sqlite3 when neither opencode.db nor opencode.db-wal changed.
+        let sig_for = |p: &Path| -> (u64, u64) {
+            std::fs::metadata(p)
+                .map(|m| {
+                    let mt = m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_nanos() as u64)
+                        .unwrap_or(0);
+                    (m.len(), mt)
+                })
+                .unwrap_or((0, 0))
+        };
+        let wal_path = std::path::PathBuf::from(format!("{}-wal", db_path.display()));
+        let (db_len, db_mt) = sig_for(db_path);
+        let (wal_len, wal_mt) = sig_for(&wal_path);
+        let sig = (db_len, db_mt, wal_len, wal_mt);
+        if self.last_db_sig == Some(sig) && emit_after_offset >= self.items.len() as u64 {
+            return Ok(Vec::new());
+        }
+        self.last_db_sig = Some(sig);
         let escaped = sid.replace('\'', "''");
         let sql_v2 = format!(
             "SELECT COALESCE(p.message_id || ':' || p.ordinal, m.id) AS part_id, \
