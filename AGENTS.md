@@ -11,5 +11,6 @@ before changing anything; update it when a decision changes.
 - Experiments with tmux use a private server (`tmux -L NAME`), never the
   user's default socket.
 - Keep `README.md` short (see the `readme` skill); details go to `docs/`.
+- The logo is `assets/logo.svg`; Circus and the README use it.
 - No private infrastructure details in this public repository.
 - License: GPL-3.0-only.

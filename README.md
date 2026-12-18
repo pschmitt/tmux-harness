@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.svg" width="160" alt="tmux-harness logo: a terminal split into agent panes whose wires run into one connector">
+</p>
+
 <h1 align="center">tmux-harness</h1>
 
 <p align="center">
@@ -23,8 +27,8 @@ Status: design phase, nothing to install yet. See the [design](docs/design.md).
   transcript files.
 - **Input.** Prompts, approvals, answers to questions and interrupts, through
   the agent's API or hook where it has one, and the pane otherwise.
-- **Events, not polling.** One daemon per user follows tmux through control
-  mode and hooks, and serves an event stream on a Unix socket.
+- **Events, not polling.** One daemon per tmux server follows tmux through
+  control mode and hooks, and serves an event stream on a Unix socket.
 
 ## Documentation
 

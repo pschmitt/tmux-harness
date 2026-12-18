@@ -10,8 +10,9 @@ tmux panes observable and drivable by other programs: which agents run where,
 what state each is in, their conversation as structured items, and a way to
 send prompts, answer permission prompts and questions, and interrupt them.
 
-The first client is the chat view of [TermuxPP](https://github.com/pschmitt/termuxpp)
-(its `tpp-chatd` server). Other clients, such as
+The first client is the chat view of [TermuxPP](https://github.com/pschmitt/termuxpp),
+which talks to the daemon directly; the daemon replaces TermuxPP's
+`tpp-chatd`. Other clients, such as
 [tmux-agentbar](https://github.com/pschmitt/tmux-agentbar) or notification
 scripts, can use the same events later.
 
@@ -27,9 +28,10 @@ must show up in the clients.
 - **Other multiplexers.** tmux only. The core does not abstract the
   multiplexer.
 - **A user interface.** No sidebar, no web UI. Clients draw.
-- **Remote access and authentication.** The daemon listens on a Unix socket
-  for the local user. Exposing it to a phone (TLS, tokens, uploads) is the job
-  of a client such as `tpp-chatd`.
+- **Its own remote transport.** The daemon listens on a Unix socket (and
+  optionally on a loopback TCP port with a token). Reaching it from elsewhere
+  goes through SSH forwarding, as with `tpp-chatd` today; no TLS, relay or
+  pairing in the daemon.
 
 ## Where it comes from
 
@@ -55,11 +57,13 @@ That works, but:
 - approvals are answered by typing into the TUI's dialog, although Claude,
   Codex and OpenCode offer structured ways.
 
-tmux-harness takes over the agent layer of `tpp-chatd` and the hook of
-tmux-agentbar. `tpp-chatd` stays in TermuxPP as the phone-facing layer
-(authentication, uploads, directory picker, file viewing, usage meters) on top
-of the daemon. tmux-agentbar stays as it is; it keeps reading the `@agb_*`
-pane options, which the harness hook keeps writing.
+tmux-harness takes over all of `tpp-chatd` and the hook of tmux-agentbar.
+The phone-facing parts of `tpp-chatd` (token authentication, image uploads,
+the directory picker, file viewing, usage meters) become part of the daemon
+instead of a separate process in front of it: fewer moving parts, one
+process to run and debug. They stay a separate module, so the agent layer does
+not depend on them. tmux-agentbar stays as it is; it keeps reading the
+`@agb_*` pane options, which the harness hook keeps writing.
 
 ## Prior art
 
@@ -81,15 +85,17 @@ harness schema uses it.
    |  hooks: tmux-harness hook [--wait]
    |     writes @agb_* and @harness_* pane options, runs @agb-on-state-change
    v
- tmux-harnessd  (one per user and tmux server)
+ tmux-harnessd  (one per tmux server)
    - tmux event source: control-mode client + tmux hooks + safety poll
    - hook socket: events and blocking permission requests
    - transcript followers (inotify)
    - structured backends: Codex app-server, OpenCode server
    - session registry, state machine, normalized items
-   |  Unix socket: WebSocket event stream + HTTP commands
+   - phone module: token auth, uploads, directories, files, usage
+   |  Unix socket (optional loopback TCP + token):
+   |     WebSocket event stream + HTTP commands
    v
- clients: tpp-chatd (phone), tmux-harness CLI, later tmux-agentbar
+ clients: TermuxPP chat view, tmux-harness CLI, later tmux-agentbar
 ```
 
 ### Components
@@ -99,8 +105,13 @@ harness schema uses it.
   daemon if it runs, and never fails or prints anything for ordinary events.
   With `--wait` (Claude's `PermissionRequest`) it blocks for the daemon's
   decision; see [Approvals](#input-and-approvals).
-- **`tmux-harnessd`**: the daemon. One process per user and tmux server,
-  started by a systemd user unit or on demand by the CLI.
+- **`tmux-harnessd`**: the daemon. One process per tmux server: the control
+  client, the hooks and the pane ids all belong to one server, and `-L`
+  servers are separate worlds. The daemon is named after the server's socket
+  (`default` unless `-L` or `-S` is used), started by a systemd user unit
+  template (`tmux-harnessd@default`) or on demand by the hook and the CLI,
+  which find it from `$TMUX`. Clients that care about several servers (the
+  phone already aggregates several sockets and hosts) connect to each.
 - **`tmux-harness`** CLI: `ls`, `show SESSION`, `events` (JSON lines), `send`,
   `answer`, `interrupt`; a thin client of the daemon, useful for scripts and
   tests.
@@ -227,8 +238,14 @@ Sources by precedence, highest first:
 1. structured backend events (Codex, OpenCode);
 2. hooks, while fresh; a hook-reported `working` with no event for two
    minutes is re-checked against the lower sources;
-3. OSC 7501 status written by the agent into the terminal, where supported;
-4. screen rules on a pane capture.
+3. screen rules on a pane capture;
+4. OSC 7501 status written by the agent into the terminal, as a last resort.
+
+OSC 7501 is a fallback because tmux does not pass the sequence on and control
+mode only delivers pane output for the attached session. Reading it needs a
+`pipe-pane -O` tap, one process per tapped pane that sees all of its output.
+The daemon taps only agent panes with no hook, no backend and no matching
+screen rule, and removes the tap as soon as a better source shows up.
 
 `done` turns into `idle` when the human looks at the window, as in
 tmux-agentbar. A permission request reported by a hook is confirmed against the
@@ -260,12 +277,14 @@ dividers, errors). Items have stable ids and may be updated in place (a tool
 call going from running to completed, a streamed message growing).
 
 The current `tpp-chatd` items (`user`, `assistant`, `thinking`, `tool_call`,
-`diff`, `system`) map onto these one to one; `tpp-chatd` can keep its own
-wire format and translate.
+`diff`, `system`) map onto these one to one, so the chat view's model changes
+little.
 
 ## Daemon API
 
-On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600:
+On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600, and
+optionally on a loopback TCP port that requires a bearer token (as
+`tpp-chatd`'s `--listen` and `--token` today):
 
 - **`GET /events`** (WebSocket): the only source of state. On connect a
   snapshot of the sessions, then events: `session.added`, `session.updated`,
@@ -278,6 +297,12 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600:
   `/interrupt`, `/focus`, and `POST /sessions` to start a session in a new
   tmux window. A command's reply only says whether it was accepted; the
   resulting change arrives on the event stream.
+- **Phone module**: image uploads, the directory listing for the new-session
+  picker, file and image viewing, and usage meters, as `tpp-chatd` offers them
+  today.
+
+During the migration the daemon also serves `tpp-chatd`'s current endpoints,
+so the TermuxPP app keeps working before it moves to the event stream.
 
 Payloads are JSON with camelCase keys, versioned by a `hello` frame on the
 stream.
@@ -367,28 +392,25 @@ Targets for an idle host with a dozen agent panes and several clients:
 
 ## Plan
 
-1. **Core library.** Move discovery and the transcript parsers out of
-   `tpp-chatd` into `tmux-harness-core`, with fixtures. `tpp-chatd` depends on
-   it; no change in behaviour.
-2. **Hook and daemon.** `tmux-harness hook`, the tmux event source, the
-   transcript followers and the event API. `tpp-chatd` switches from polling to
-   the event stream.
+1. **Move `tpp-chatd` over.** Bring `tpp-chatd`'s code into this repository
+   as the starting point: split it into `tmux-harness-core` (discovery,
+   transcript parsers, with fixtures) and the daemon (its server, as the phone
+   module and the compatibility endpoints). TermuxPP builds and ships it
+   instead of `tpp-chatd`; no change in behaviour.
+2. **Hook and event sources.** `tmux-harness hook`, the tmux event source and
+   the transcript followers replace the per-connection polling and the
+   `/proc` walks; the event API next to the old endpoints.
 3. **Structured backends.** Claude's `PermissionRequest` hook, Codex
    app-server, OpenCode server.
 4. **Configuration and packaging.** The config file, a Nix flake with a Home
-   Manager module, the switch of the hook configuration.
-5. **Later.** tmux-agentbar reads the event stream instead of the pane
+   Manager module and the systemd user unit, the switch of the hook
+   configuration.
+5. **Chat view on events.** The TermuxPP app moves to the event stream;
+   the old endpoints go.
+6. **Later.** tmux-agentbar reads the event stream instead of the pane
    options.
 
 ## Open questions
 
-- One daemon per tmux server, or one per user that follows several tmux
-  servers?
-- Does `tpp-chatd` stay a separate process in front of the daemon, or does it
-  become a module of the daemon behind a TCP listener with a token?
-- How much of OSC 7501 do the agents emit in practice, and is it worth a pty
-  reader (it needs `%output`, which control mode only delivers for the attached
-  session)?
-- Codex's daemon updater: confirm that a daemon started from a Nix-installed
-  `codex` never updates itself (`features.daemon_updates` only takes effect in
-  a managed `requirements.toml`).
+- Which agents emit OSC 7501 in practice, so the fallback tap has something
+  to read?
