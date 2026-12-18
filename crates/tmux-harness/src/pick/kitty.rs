@@ -38,32 +38,51 @@ fn regex_escape(s: &str) -> String {
     out
 }
 
-/// The kitty `cmdline:` regex that matches a window whose foreground process
-/// is an ssh (or mosh, or `kitten ssh`) to one of `names`. A name matches as
-/// a whole word, also as the start of a domain (`build` matches
-/// `build.example.net`) and after a `user@`.
-pub fn match_expression(names: &[String]) -> String {
-    let mut alts: Vec<String> = Vec::new();
-    for n in names.iter().filter(|n| !n.is_empty()) {
-        let e = regex_escape(n);
-        if !alts.contains(&e) {
-            alts.push(e);
-        }
-    }
-    format!(
-        "cmdline:(^|[\\s/])(ssh|mosh|mosh-client|kitten\\s+ssh)\\s.*(?<![\\w.-])({})(?![\\w-])",
-        alts.join("|")
-    )
+/// The kitty user variable that names the host whose tmux a window shows.
+/// `tmux-harness kitty-mark` sets it from that host's tmux hooks.
+pub const USER_VAR: &str = "harness_host";
+
+/// The kitty match for the window whose `harness_host` user variable is
+/// exactly `host` (kitty takes the key and the value as regexes).
+pub fn match_expression(host: &str) -> String {
+    format!("var:^{USER_VAR}$=^{}$", regex_escape(host))
 }
 
-/// The names a terminal window may show a host under: its name, the host
-/// part of the ssh destination, and the configured aliases.
-pub fn host_names(name: &str, dest: &str, aliases: &[String]) -> Vec<String> {
-    let dest = dest.rsplit('@').next().unwrap_or(dest);
-    let mut v = vec![name.to_string(), dest.to_string()];
-    v.extend(aliases.iter().cloned());
-    v.dedup();
-    v
+/// The escape sequence that sets (`Some`) or clears (`None`) the
+/// `harness_host` user variable of the kitty window it is written to:
+/// `OSC 1337 ; SetUserVar=harness_host=BASE64 BEL`. Terminals without user
+/// variables ignore it.
+pub fn user_var_sequence(host: Option<&str>) -> Vec<u8> {
+    match host {
+        Some(h) => format!(
+            "\x1b]1337;SetUserVar={USER_VAR}={}\x07",
+            base64(h.as_bytes())
+        ),
+        None => format!("\x1b]1337;SetUserVar={USER_VAR}\x07"),
+    }
+    .into_bytes()
+}
+
+/// Standard base64 with padding.
+fn base64(data: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ABC[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
 }
 
 /// The bytes of a `focus-window` command for kitty windows matching `expr`:
@@ -99,31 +118,39 @@ mod tests {
     #[test]
     fn exact_bytes() {
         assert_eq!(
-            focus_sequence("cmdline:x"),
-            b"\x1bP@kitty-cmd{\"cmd\":\"focus-window\",\"no_response\":true,\"payload\":{\"match\":\"cmdline:x\"},\"version\":[0,14,2]}\x1b\\"
+            focus_sequence("var:x"),
+            b"\x1bP@kitty-cmd{\"cmd\":\"focus-window\",\"no_response\":true,\"payload\":{\"match\":\"var:x\"},\"version\":[0,14,2]}\x1b\\"
                 .to_vec()
         );
     }
 
     #[test]
-    fn expression_escapes_and_lists_aliases() {
-        let names = host_names(
-            "build.1",
-            "me@build.example.net",
-            &["b1".into(), "b1".into()],
-        );
-        assert_eq!(names, ["build.1", "build.example.net", "b1"]);
-        let e = match_expression(&names);
-        assert!(e.starts_with("cmdline:"), "{e}");
-        assert!(e.contains("(build\\.1|build\\.example\\.net|b1)"), "{e}");
-        assert!(!e.contains("b1|b1"), "{e}");
+    fn matches_the_user_variable_exactly() {
         assert_eq!(
-            match_expression(&["a+b".into(), "".into()]),
-            "cmdline:(^|[\\s/])(ssh|mosh|mosh-client|kitten\\s+ssh)\\s.*(?<![\\w.-])(a\\+b)(?![\\w-])"
+            match_expression("build.1+x"),
+            "var:^harness_host$=^build\\.1\\+x$"
         );
-        // dedup of non-adjacent names happens in the expression
-        let e = match_expression(&["x".into(), "y".into(), "x".into()]);
-        assert!(e.contains("(x|y)"), "{e}");
+    }
+
+    #[test]
+    fn sets_and_clears_the_user_variable() {
+        assert_eq!(
+            user_var_sequence(Some("rofl-wiit-01")),
+            b"\x1b]1337;SetUserVar=harness_host=cm9mbC13aWl0LTAx\x07"
+        );
+        assert_eq!(
+            user_var_sequence(None),
+            b"\x1b]1337;SetUserVar=harness_host\x07"
+        );
+    }
+
+    #[test]
+    fn base64_pads() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foob"), "Zm9vYg==");
     }
 
     #[test]
@@ -153,8 +180,8 @@ mod tests {
         let tty = dir.join("tty");
         assert!(write_to_tty(&tty, b"x").is_err(), "no file, no creation");
         std::fs::write(&tty, b"").unwrap();
-        write_to_tty(&tty, &focus_sequence("cmdline:x")).unwrap();
-        assert_eq!(std::fs::read(&tty).unwrap(), focus_sequence("cmdline:x"));
+        write_to_tty(&tty, &focus_sequence("var:x")).unwrap();
+        assert_eq!(std::fs::read(&tty).unwrap(), focus_sequence("var:x"));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

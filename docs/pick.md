@@ -79,7 +79,6 @@ socket = "/run/user/1000/tmux-harness/default.sock"   # remote daemon socket, ab
                                # default: $XDG_RUNTIME_DIR (else /run/user/UID) on the remote side
 command = "tmux-harness"       # how the remote shell runs tmux-harness; default: tmux-harness
 enabled = true                 # false leaves the host out
-aliases = ["b1"]               # more names for the kitty window match (see below)
 enter = "window"               # "window" (default) or "kitty"; see "Focusing a kitty window"
 
 [[hosts]]
@@ -134,7 +133,6 @@ enter = "kitty"          # default for every host: "window" (default) or "kitty"
 
 [[hosts]]
 name = "build"
-aliases = ["b1"]         # the picker also matches windows that ssh to "b1"
 enter = "window"         # this host wins over [pick]
 ```
 
@@ -142,8 +140,8 @@ With `enter = "kitty"` and a picker whose tmux client is kitty
 (`#{client_termname}` is `xterm-kitty`, or `#{client_termtype}` names kitty),
 Enter does two things and leaves the local tmux alone: `ssh HOST tmux
 select-window ... \; select-pane ...` selects the session's window and pane
-on the host, then the picker asks kitty to focus the window running ssh to the
-host. kitty needs `allow_remote_control yes` (`socket-only` does not accept
+on the host and prints its name (`#{host_short}`), then the picker asks kitty
+to focus the window that shows that host's tmux. kitty needs `allow_remote_control yes` (`socket-only` does not accept
 commands from the terminal). Any other terminal, or a failing
 selection, takes the `@HOST` window as before.
 
@@ -153,20 +151,34 @@ the kitty the client runs in and drives only that kitty, the one you sit at.
 Nothing waits for an answer:
 
 ```
-ESC P @kitty-cmd {"cmd":"focus-window","no_response":true,"payload":{"match":"cmdline:REGEX"},"version":[0,14,2]} ESC \
+ESC P @kitty-cmd {"cmd":"focus-window","no_response":true,"payload":{"match":"var:^harness_host$=^HOST$"},"version":[0,14,2]} ESC \
 ```
 
-`REGEX` matches the command line of a window's foreground process: an `ssh`,
-`mosh` or `kitten ssh` whose arguments contain the host's `name`, the host part
-of its `ssh` destination or one of its `aliases` as a whole word (a name also
-matches the start of a domain, `build` matches `build.example.net`, and
-follows an optional `user@`). Use `aliases` when your terminal tab connects
-under another name, such as an ssh config alias.
+The window is found by its kitty user variable `harness_host`, which the
+host's own tmux sets in the window of every client that attaches, with
+`tmux-harness kitty-mark` from two hooks (put them in the tmux configuration
+of every host that `pick` lists):
+
+```tmux
+set-hook -ga client-attached 'run-shell -b "tmux-harness kitty-mark --tty #{q:hook_client} --host #{q:host_short}"'
+set-hook -ga client-detached 'run-shell -b "tmux-harness kitty-mark --tty #{q:hook_client}"'
+# optional, with `focus-events on`: also marks clients attached earlier
+set-hook -ga client-focus-in 'run-shell -b "tmux-harness kitty-mark --tty #{q:hook_client} --host #{q:host_short}"'
+```
+
+`#{hook_client}` is the client's name, which is its tty (`#{client_tty}` is
+already empty in `client-detached`). `kitty-mark` writes
+`OSC 1337 ; SetUserVar=harness_host=BASE64 BEL` to the
+client's tty (without `--host` it clears the variable); terminals without
+user variables ignore it. The match is exact, so it does not depend on the
+ssh name, the window title or how the window connected. A client attached
+before the hooks were set has no variable until it attaches again (or, with
+the `client-focus-in` hook, until its window gets the focus).
 
 **Limitation.** The picker cannot see the answer, so when no kitty window
-matches (no tab for that host, or it runs something else) the focus does
-nothing and the pick appears to have no effect, though the host's tmux has
-already selected the pane. Press `w` to open the local `@HOST` window instead.
+matches (no window attached to that host's tmux) the focus does nothing and
+the pick appears to have no effect, though the host's tmux has already
+selected the pane. Press `w` to open the local `@HOST` window instead.
 
 **`s` (send)** goes to the remote daemon: `tmux-harness send` runs on the host
 through ssh (the text travels on stdin), and the window is not switched.

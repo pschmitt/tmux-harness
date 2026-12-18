@@ -119,13 +119,19 @@ impl Tmux {
             && let Ok((tty, termname, termtype)) = self.client_term(client)
             && kitty::use_kitty(enter, kitty::is_kitty(&termname, &termtype))
         {
-            let cmd = remote::select_remote_command(&s.tmux_session, s.window_index, &s.pane_id);
-            let names = kitty::host_names(&host.name, &host.dest, &host.aliases);
-            let seq = kitty::focus_sequence(&kitty::match_expression(&names));
-            if ssh
-                .run(&host.dest, &cmd, None, remote::CALL_TIMEOUT)
+            // Select the pane and learn the name the host's tmux hooks put
+            // in its kitty windows (`tmux-harness kitty-mark`).
+            let cmd = format!(
+                "{} \\; display-message -p '#{{host_short}}'",
+                remote::select_remote_command(&s.tmux_session, s.window_index, &s.pane_id)
+            );
+            if let Ok(out) = ssh.run(&host.dest, &cmd, None, remote::CALL_TIMEOUT)
+                && let Some(name) = out.lines().map(str::trim).rfind(|l| !l.is_empty())
+                && kitty::write_to_tty(
+                    std::path::Path::new(&tty),
+                    &kitty::focus_sequence(&kitty::match_expression(name)),
+                )
                 .is_ok()
-                && kitty::write_to_tty(std::path::Path::new(&tty), &seq).is_ok()
             {
                 return Ok(());
             }
@@ -394,7 +400,6 @@ mod tests {
             dest: "me@box".into(),
             socket: None,
             command: "tmux-harness".into(),
-            aliases: Vec::new(),
             enter: None,
         };
         let sess = |session: &str, idx: u32, pane: &str| Session {
@@ -507,7 +512,6 @@ mod tests {
             dest: "me@box".into(),
             socket: None,
             command: "tmux-harness".into(),
-            aliases: Vec::new(),
             enter: None,
         };
         let sess = Session {

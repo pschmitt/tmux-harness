@@ -6,7 +6,7 @@
 mod ansi;
 pub(crate) mod client;
 mod config;
-mod kitty;
+pub mod kitty;
 mod remote;
 mod state;
 mod tmux;

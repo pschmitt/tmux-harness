@@ -1,7 +1,8 @@
 //! `tmux-harness`: the command line side of tmux-harness. `hook` runs on every
 //! agent hook event, so it stays small and starts fast: no async runtime, no
 //! HTTP client. `pick` is an interactive session picker; `sessions`, `send` and
-//! `respond` are thin wrappers of the daemon's endpoints.
+//! `respond` are thin wrappers of the daemon's endpoints; `kitty-mark` tags a
+//! kitty window with the host whose tmux it shows.
 
 mod cli;
 mod hook;
@@ -42,6 +43,19 @@ enum Command {
     Send(cli::SendArgs),
     /// Answer a session's approval or dialog.
     Respond(cli::RespondArgs),
+    /// Set the `harness_host` kitty user variable of the terminal at `--tty`
+    /// to `--host` (clear it without `--host`), so `pick` with
+    /// `enter = "kitty"` on another host can focus that window. For tmux's
+    /// `client-attached`, `client-detached` and `client-focus-in` hooks:
+    /// prints nothing and always exits 0.
+    KittyMark {
+        /// The client's tty (`#{hook_client}` in a hook).
+        #[arg(long)]
+        tty: String,
+        /// This host's name (`#{host_short}`).
+        #[arg(long)]
+        host: Option<String>,
+    },
 }
 
 fn main() {
@@ -51,5 +65,14 @@ fn main() {
         Command::Sessions(args) => std::process::exit(cli::sessions(args)),
         Command::Send(args) => std::process::exit(cli::send(args)),
         Command::Respond(args) => std::process::exit(cli::respond(args)),
+        Command::KittyMark { tty, host } => {
+            let host = host.filter(|h| !h.trim().is_empty());
+            if !tty.is_empty() {
+                let _ = pick::kitty::write_to_tty(
+                    std::path::Path::new(&tty),
+                    &pick::kitty::user_var_sequence(host.as_deref()),
+                );
+            }
+        }
     }
 }

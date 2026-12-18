@@ -184,10 +184,6 @@ pub struct HostEntry {
     pub command: Option<String>,
     /// `false` leaves the host out. Default: `true`.
     pub enabled: Option<bool>,
-    /// Extra names under which a terminal window shows this host (for the
-    /// kitty window match of `enter = "kitty"`), besides `name` and the ssh
-    /// destination. Default: none.
-    pub aliases: Vec<String>,
     /// How `pick` enters a session of this host. Default: the `[pick]`
     /// setting, else `window`.
     pub enter: Option<Enter>,
@@ -247,8 +243,7 @@ pub fn pick_and_hosts_from_toml(text: &str) -> Result<(PickConfig, Vec<HostEntry
         }
         let bad =
             |s: &str| s.starts_with('-') || s.chars().any(|c| c.is_whitespace() || c.is_control());
-        if bad(&h.name) || bad(h.destination()) || h.aliases.iter().any(|a| a.is_empty() || bad(a))
-        {
+        if bad(&h.name) || bad(h.destination()) {
             return Err(format!(
                 "[[hosts]] {:?}: bad name or ssh destination",
                 h.name
@@ -956,14 +951,13 @@ id = "x"
     }
 
     #[test]
-    fn parses_aliases_and_enter() {
+    fn parses_enter() {
         let text = r#"
 [pick]
 enter = "window"
 
 [[hosts]]
 name = "build"
-aliases = ["b1", "builder"]
 enter = "kitty"
 
 [[hosts]]
@@ -971,15 +965,11 @@ name = "nas"
 "#;
         let (pick, hosts) = pick_and_hosts_from_toml(text).unwrap();
         assert_eq!(pick.enter, Enter::Window);
-        assert_eq!(hosts[0].aliases, ["b1", "builder"]);
         assert_eq!(hosts[0].enter, Some(Enter::Kitty));
-        assert!(hosts[1].aliases.is_empty());
         assert_eq!(hosts[1].enter, None);
         assert_eq!(pick_and_hosts_from_toml("").unwrap().0.enter, Enter::Window);
         assert!(AgentConfig::from_toml(text).is_ok());
         assert!(pick_and_hosts_from_toml("[pick]\nenter = \"tab\"").is_err());
-        assert!(hosts_from_toml("[[hosts]]\nname = \"a\"\naliases = [\"b c\"]").is_err());
-        assert!(hosts_from_toml("[[hosts]]\nname = \"a\"\naliases = [\"\"]").is_err());
     }
 
     #[test]
