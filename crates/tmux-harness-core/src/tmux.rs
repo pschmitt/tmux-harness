@@ -152,6 +152,9 @@ pub struct PaneSnapshot {
     pub pane_error: Option<String>,
     pub draft: Option<String>,
     pub attachments: Vec<PendingAttachment>,
+    /// The agent holds prompts sent while it works (Claude's "Press up to
+    /// edit queued messages").
+    pub queued: bool,
 }
 
 impl PaneSnapshot {
@@ -164,6 +167,7 @@ impl PaneSnapshot {
             pane_error: None,
             draft: None,
             attachments: Vec::new(),
+            queued: false,
         }
     }
 }
@@ -201,6 +205,7 @@ pub fn snapshot_from_capture(
     let modal = detect_open_modal_from_capture(&plain_pane);
     let dialog = detect_dialog(&plain_pane);
     let pane_error = detect_pane_error_from_capture(&plain_pane);
+    let queued = detect_queued(&plain_pane);
     let (draft, attachments) = if include_draft {
         let text = extract_pending_prompt(raw_pane);
         let atts = extract_pending_attachments(raw_pane, text.as_deref(), images);
@@ -215,7 +220,19 @@ pub fn snapshot_from_capture(
         pane_error,
         draft,
         attachments,
+        queued,
     }
+}
+
+/// Placeholders an agent shows in its empty input line; never a draft.
+const INPUT_HINTS: &[&str] = &["Press up to edit queued messages"];
+
+/// Whether the agent shows queued prompts: its input line's hint says so.
+fn detect_queued(plain_pane: &str) -> bool {
+    let lines: Vec<&str> = plain_pane.lines().collect();
+    lines[lines.len().saturating_sub(15)..]
+        .iter()
+        .any(|l| l.contains("Press up to edit queued messages"))
 }
 
 /// Capture any unsubmitted prompt text and pending attachments currently staged in a tmux pane.
@@ -401,6 +418,9 @@ fn extract_pending_prompt(raw: &str) -> Option<String> {
             }
         }
         let joined = collected.join("\n").trim().to_string();
+        if INPUT_HINTS.iter().any(|h| joined.starts_with(h)) {
+            return None;
+        }
         return (!joined.is_empty()).then_some(joined);
     }
     None

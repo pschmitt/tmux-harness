@@ -145,3 +145,21 @@ fn dialogs_are_detected_only_when_they_are_open() {
         assert!(dialog(closed).is_none(), "{closed}: dialog found");
     }
 }
+
+/// Claude's hint while prompts are queued is no draft: the pane reports the
+/// queue instead.
+#[test]
+fn queued_messages_hint_is_not_a_draft() {
+    let rule = "─".repeat(40);
+    let raw = format!(
+        "● Working on it\n\n{rule}\n❯ Press up to edit queued messages\n{rule}\n  ⏵⏵ accept edits on\n"
+    );
+    let snap = snapshot_from_capture(&raw, (None, None), true, &store());
+    assert!(snap.draft.is_none(), "draft: {:?}", snap.draft);
+    assert!(snap.queued);
+
+    let idle = format!("● Done\n\n{rule}\n❯ fix the bug\n{rule}\n");
+    let snap = snapshot_from_capture(&idle, (None, None), true, &store());
+    assert_eq!(snap.draft.as_deref(), Some("fix the bug"));
+    assert!(!snap.queued);
+}

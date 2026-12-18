@@ -917,6 +917,7 @@ struct PaneSent {
     modal: Option<String>,
     dialog: Option<Dialog>,
     pane_error: Option<String>,
+    queued: bool,
     draft: Option<String>,
     attachments: Vec<PendingAttachment>,
 }
@@ -932,11 +933,13 @@ impl PaneSent {
             || view.modal != self.modal
             || view.dialog != self.dialog
             || view.pane_error != self.pane_error
+            || view.queued != self.queued
         {
             self.state = state;
             self.modal = view.modal.clone();
             self.dialog = view.dialog.clone();
             self.pane_error = view.pane_error.clone();
+            self.queued = view.queued;
             frames.push(serde_json::json!({
                 "type": "state",
                 "state": view.effective_state(),
@@ -944,6 +947,7 @@ impl PaneSent {
                 "modal": view.modal,
                 "dialog": view.dialog,
                 "paneError": view.pane_error,
+                "queued": view.queued,
             }));
         }
         if include_draft && (view.draft != self.draft || view.attachments != self.attachments) {
