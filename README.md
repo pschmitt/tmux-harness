@@ -31,7 +31,8 @@ the [design](docs/design.md).
   the agent's API or hook where it has one, and the pane otherwise.
 - **Session picker.** `tmux-harness pick` lists the agent sessions in a
   full-screen terminal UI, for `tmux display-popup`: sorted by who needs you,
-  with a preview of the last reply, a filter and a way to send a line.
+  with a preview of the last reply, a filter and a way to send a line. It
+  lists the sessions of other hosts too, over plain `ssh`.
 - **Agent variants.** One config file names variants of an agent (a Claude
   with another config directory, a wrapper) by process, arguments,
   environment or pane option, with a label, icon and colour that the

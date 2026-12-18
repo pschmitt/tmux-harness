@@ -45,6 +45,24 @@ impl AgentStyles {
         }
     }
 
+    /// The badge of a listed session. A remote session brings the look its
+    /// own daemon reports; what that leaves out comes from the local config.
+    pub fn badge_of(&self, s: &super::state::Session, variant: Option<&str>) -> Badge {
+        let mut b = self.badge(&s.agent, variant);
+        if !s.host.is_empty() {
+            if let Some(icon) = s.icon.clone().filter(|i| !i.is_empty()) {
+                b.icon = icon;
+            }
+            if let Some(c) = s.color.as_deref().and_then(parse_color) {
+                b.color = c;
+            }
+            if let Some(l) = s.label.clone().filter(|l| !l.is_empty()) {
+                b.label = l;
+            }
+        }
+        b
+    }
+
     /// The badge of a session: its pane's `@agent` variant first, then the
     /// agent name (an entry id), then the kind.
     pub fn badge(&self, agent: &str, variant: Option<&str>) -> Badge {

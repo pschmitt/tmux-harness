@@ -4,8 +4,9 @@
 //! discovers nothing itself.
 
 mod ansi;
-mod client;
+pub(crate) mod client;
 mod config;
+mod remote;
 mod state;
 mod tmux;
 mod ui;
@@ -19,6 +20,8 @@ use clap::Args as ClapArgs;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 
 use client::{Client, Msg};
+use remote::{Host, Ssh};
+pub(crate) use state::Session;
 use state::{App, DaemonEvent, Key, Outcome, row_cells, sort_sessions};
 
 #[derive(ClapArgs)]
@@ -33,14 +36,15 @@ pub struct Args {
     #[arg(long, env = "TMUX_HARNESS_CLIENT")]
     client: Option<String>,
 
-    /// Print the sessions once, sorted, and exit.
+    /// Print the sessions once, sorted, and exit. The sessions of the
+    /// configured `[[hosts]]` follow, with the host name as a seventh column.
     #[arg(long)]
     list: bool,
 }
 
 /// `explicit`, else `<runtime>/tmux-harness/<name>.sock` with the tmux
 /// server's socket basename from `$TMUX` as the name, else `default`.
-fn socket_path(
+pub(crate) fn socket_path(
     explicit: Option<&Path>,
     runtime: Option<&str>,
     tmux: Option<&str>,
@@ -59,6 +63,31 @@ fn socket_path(
         PathBuf::from(runtime)
             .join("tmux-harness")
             .join(format!("{name}.sock")),
+    )
+}
+
+/// The user id, from the owner of `/proc/self` (Linux).
+pub(crate) fn uid() -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self").map_or(0, |m| m.uid())
+}
+
+/// `$XDG_RUNTIME_DIR`, else `/run/user/UID`: an ssh session without a login
+/// manager may not set it.
+pub(crate) fn runtime_dir() -> String {
+    std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| format!("/run/user/{}", uid()))
+}
+
+/// The configured remote hosts without this machine, and a warning for a
+/// broken config file.
+fn remote_hosts() -> (Vec<Host>, Option<String>) {
+    let (entries, warning) = tmux_harness_core::config::load_hosts();
+    (
+        remote::hosts_from(&entries, &remote::local_hostname()),
+        warning,
     )
 }
 
@@ -96,16 +125,29 @@ pub fn run(args: Args) -> i32 {
             socket.display()
         ));
     }
-    if args.list {
-        return list(&client);
+    let (hosts, warning) = remote_hosts();
+    if let Some(w) = warning {
+        eprintln!("tmux-harness pick: {w}; no remote hosts");
     }
-    match interactive(client, args.client) {
+    if args.list {
+        return list(&client, &hosts);
+    }
+    match interactive(client, hosts, args.client) {
         Ok(code) => code,
         Err(e) => fail(&format!("terminal error: {e}")),
     }
 }
 
-fn list(client: &Client) -> i32 {
+/// Prints sessions as tab-separated rows, sorted.
+pub(crate) fn print_rows(mut sessions: Vec<Session>) {
+    sort_sessions(&mut sessions);
+    let now = now();
+    for s in &sessions {
+        println!("{}", row_cells(s, now).join("\t"));
+    }
+}
+
+fn list(client: &Client, hosts: &[Host]) -> i32 {
     let mut sessions = match client.sessions(true) {
         Ok(s) => s,
         Err(e) => return fail(&e),
@@ -114,6 +156,29 @@ fn list(client: &Client) -> i32 {
     let now = now();
     for s in &sessions {
         println!("{}", row_cells(s, now).join("\t"));
+    }
+    // All hosts at once, printed in config order
+    let ssh = Ssh::from_env();
+    let handles: Vec<_> = hosts
+        .iter()
+        .map(|h| {
+            let (h, ssh) = (h.clone(), ssh.clone());
+            std::thread::spawn(move || (h.fetch_sessions(&ssh), h))
+        })
+        .collect();
+    for handle in handles {
+        let Ok((result, host)) = handle.join() else {
+            continue;
+        };
+        match result {
+            Ok(mut list) => {
+                sort_sessions(&mut list);
+                for s in &list {
+                    println!("{}\t{}", row_cells(s, now).join("\t"), host.name);
+                }
+            }
+            Err(e) => eprintln!("tmux-harness pick: {}: {e}", host.name),
+        }
     }
     0
 }
@@ -165,14 +230,17 @@ fn spawn_workers(client: &Client, tx: &Sender<Msg>) -> Sender<(String, String)> 
     req_tx
 }
 
+/// A pane to capture: the session's key, the host (none: local) and the pane.
+type CaptureRequest = (String, Option<Host>, String);
+
 /// Captures the screen of the selected pane now and then every 500 ms; the
-/// newest requested pane wins.
-fn spawn_capture(tx: &Sender<Msg>) -> Sender<String> {
-    let (req_tx, req_rx) = mpsc::channel::<String>();
-    let t = tx.clone();
+/// newest requested pane wins. A remote pane is captured over ssh.
+fn spawn_capture(tx: &Sender<Msg>, ssh: &Ssh) -> Sender<CaptureRequest> {
+    let (req_tx, req_rx) = mpsc::channel::<CaptureRequest>();
+    let (t, ssh) = (tx.clone(), ssh.clone());
     std::thread::spawn(move || {
         let tmux = tmux::Tmux::default();
-        let mut current: Option<String> = None;
+        let mut current: Option<CaptureRequest> = None;
         loop {
             match req_rx.recv_timeout(Duration::from_millis(500)) {
                 Ok(p) => current = Some(p),
@@ -182,9 +250,17 @@ fn spawn_capture(tx: &Sender<Msg>) -> Sender<String> {
             while let Ok(newer) = req_rx.try_recv() {
                 current = Some(newer);
             }
-            if let Some(pane_id) = current.clone() {
-                let screen = tmux.capture(&pane_id);
-                if t.send(Msg::Screen { pane_id, screen }).is_err() {
+            if let Some((key, host, pane)) = current.clone() {
+                let screen = match &host {
+                    Some(h) => h.capture(&ssh, &pane),
+                    None => tmux.capture(&pane),
+                };
+                if t.send(Msg::Screen {
+                    pane_id: key,
+                    screen,
+                })
+                .is_err()
+                {
                     return;
                 }
             }
@@ -208,34 +284,63 @@ fn to_key(code: KeyCode, mods: KeyModifiers) -> Option<Key> {
     })
 }
 
-fn interactive(client: Client, tmux_client: Option<String>) -> std::io::Result<i32> {
+/// What the event loop needs besides the app and the channels.
+struct Context {
+    client: Client,
+    ssh: Ssh,
+    hosts: Vec<Host>,
+    styles: config::AgentStyles,
+    tmux_client: Option<String>,
+    local_name: String,
+}
+
+fn interactive(
+    client: Client,
+    hosts: Vec<Host>,
+    tmux_client: Option<String>,
+) -> std::io::Result<i32> {
     let (tx, rx): (Sender<Msg>, Receiver<Msg>) = mpsc::channel();
+    let ssh = Ssh::from_env();
     let preview_tx = spawn_workers(&client, &tx);
-    let capture_tx = spawn_capture(&tx);
-    let styles = config::AgentStyles::load();
-    let mut app = App::new();
+    let capture_tx = spawn_capture(&tx, &ssh);
+    remote::spawn_pollers(&hosts, &ssh, &tx);
+    let ctx = Context {
+        client,
+        ssh,
+        styles: config::AgentStyles::load(),
+        tmux_client,
+        local_name: short_hostname(),
+        hosts,
+    };
+    let names: Vec<String> = ctx.hosts.iter().map(|h| h.name.clone()).collect();
+    let mut app = App::with_hosts(&names);
+    app.local_name = ctx.local_name.clone();
     let mut terminal = ratatui::init();
     let result = event_loop(
         &mut terminal,
         &mut app,
-        &client,
+        &ctx,
         &tx,
         &rx,
         &(preview_tx, capture_tx),
-        &(styles, tmux_client.as_deref()),
     );
     ratatui::restore();
     result
 }
 
+/// This machine's name without the domain, for the host column.
+fn short_hostname() -> String {
+    let h = remote::local_hostname();
+    h.split('.').next().unwrap_or(&h).to_string()
+}
+
 fn event_loop(
     terminal: &mut ratatui::DefaultTerminal,
     app: &mut App,
-    client: &Client,
+    ctx: &Context,
     tx: &Sender<Msg>,
     rx: &Receiver<Msg>,
-    (preview_tx, capture_tx): &(Sender<(String, String)>, Sender<String>),
-    (styles, tmux_client): &(config::AgentStyles, Option<&str>),
+    (preview_tx, capture_tx): &(Sender<(String, String)>, Sender<CaptureRequest>),
 ) -> std::io::Result<i32> {
     let tmux = tmux::Tmux::default();
     let mut captured: Option<String> = None;
@@ -247,7 +352,7 @@ fn event_loop(
                 Msg::Disconnected => app.connected = false,
                 Msg::Summary(list) => {
                     // A summary listing can predate the first snapshot
-                    if app.total() == 0 {
+                    if app.local_total() == 0 {
                         app.apply(DaemonEvent::Snapshot(list));
                     } else {
                         app.apply_snippets(&list);
@@ -257,20 +362,25 @@ fn event_loop(
                 Msg::Status(s) => app.status = s,
                 Msg::Screen { pane_id, screen } => app.set_screen(pane_id, screen),
                 Msg::Variants(v) => app.variants = v,
+                Msg::Host { name, result } => app.set_host(&name, result),
             }
         }
-        if let Some(s) = app.take_preview_request() {
+        if let Some(s) = app.take_preview_request()
+            && s.host.is_empty()
+        {
             let _ = preview_tx.send((s.pane_id, s.id));
         }
         // Capture right away when the selection moves
-        let pane = app.selected().map(|s| s.pane_id);
-        if pane != captured {
-            if let Some(p) = &pane {
-                let _ = capture_tx.send(p.clone());
+        let selected = app.selected();
+        let key = selected.as_ref().map(|s| s.key());
+        if key != captured {
+            if let Some(s) = &selected {
+                let host = ctx.hosts.iter().find(|h| h.name == s.host).cloned();
+                let _ = capture_tx.send((s.key(), host, s.pane_id.clone()));
             }
-            captured = pane;
+            captured = key;
         }
-        terminal.draw(|f| ui::draw(f, app, now(), styles))?;
+        terminal.draw(|f| ui::draw(f, app, now(), &ctx.styles))?;
 
         if !event::poll(Duration::from_millis(200))? {
             continue;
@@ -287,15 +397,34 @@ fn event_loop(
         match app.on_key(key) {
             Outcome::Continue => {}
             Outcome::Quit => return Ok(0),
-            Outcome::Switch(s) => match tmux.switch_to(*tmux_client, &s) {
-                Ok(()) => return Ok(0),
-                Err(e) => app.status = e,
-            },
-            Outcome::Send { id, text } => {
+            Outcome::Switch(s) => {
+                let result = if s.host.is_empty() {
+                    tmux.switch_to(ctx.tmux_client.as_deref(), &s)
+                } else {
+                    match ctx.hosts.iter().find(|h| h.name == s.host) {
+                        Some(h) => tmux.switch_remote(ctx.tmux_client.as_deref(), &ctx.ssh, h, &s),
+                        None => Err(format!("unknown host {}", s.host)),
+                    }
+                };
+                match result {
+                    Ok(()) => return Ok(0),
+                    Err(e) => app.status = e,
+                }
+            }
+            Outcome::Send { host, id, text } => {
                 app.status = "sending...".into();
-                let (c, t) = (client.clone(), tx.clone());
+                let (c, t) = (ctx.client.clone(), tx.clone());
+                let remote = ctx
+                    .hosts
+                    .iter()
+                    .find(|h| h.name == host)
+                    .map(|h| (h.clone(), ctx.ssh.clone()));
                 std::thread::spawn(move || {
-                    let msg = match c.send(&id, &text) {
+                    let result = match remote {
+                        Some((h, ssh)) => h.send(&ssh, &id, &text),
+                        None => c.send(&id, &text),
+                    };
+                    let msg = match result {
                         Ok(()) => "sent".to_string(),
                         Err(e) => e,
                     };

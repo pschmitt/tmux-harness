@@ -30,11 +30,17 @@ pub enum Msg {
     Status(String),
     /// The live screen of a pane (`capture-pane -e`), or why it failed.
     Screen {
+        /// The session's `Session::key`.
         pane_id: String,
         screen: Result<String, String>,
     },
     /// The `@agent` option of the panes, by pane id.
     Variants(std::collections::HashMap<String, String>),
+    /// What a remote host answered to the session listing.
+    Host {
+        name: String,
+        result: Result<Vec<Session>, String>,
+    },
 }
 
 #[derive(Clone)]
@@ -160,6 +166,11 @@ impl Client {
             .map_err(|e| e.to_string())
     }
 
+    /// The daemon's listing as it is, for `tmux-harness sessions --json`.
+    pub fn sessions_raw(&self) -> Result<Value, String> {
+        self.get_json("/v1/sessions?summary=1")
+    }
+
     /// The text of the last assistant message, if any.
     pub fn last_reply(&self, id: &str) -> Result<Option<String>, String> {
         let v = self.get_json(&format!("/v1/sessions/{}/messages?limit=40", encode(id)))?;
@@ -190,6 +201,25 @@ impl Client {
                 let detail = String::from_utf8_lossy(&resp);
                 Err(format!("send failed (HTTP {status}): {}", detail.trim()))
             }
+        }
+    }
+
+    /// Answers an approval, dialog or quick option (`option:N`, `approve`, ...).
+    pub fn respond(&self, id: &str, action: &str, text: Option<&str>) -> Result<(), String> {
+        let body = json!({ "action": action, "text": text });
+        let (status, resp) = self
+            .request(
+                "POST",
+                &format!("/v1/sessions/{}/respond", encode(id)),
+                Some(&body),
+            )
+            .map_err(|e| e.to_string())?;
+        match status {
+            200..300 => Ok(()),
+            _ => Err(format!(
+                "respond failed (HTTP {status}): {}",
+                String::from_utf8_lossy(&resp).trim()
+            )),
         }
     }
 

@@ -66,15 +66,81 @@ of that `kind` that is no variant, and the entry listing the agent among its
 `processes`. Fields that an entry leaves out keep the default of the built-in
 entry with the same `id`.
 
+## Other hosts
+
+`[[hosts]]` tables in the same config file add the agent sessions of other
+machines to the list. Only `name` is required:
+
+```toml
+[[hosts]]
+name = "build"                 # shown in the list; names the local window "@build"
+ssh = "me@build.example.net"   # ssh destination; default: name (an ssh config alias works)
+socket = "/run/user/1000/tmux-harness/default.sock"   # remote daemon socket, absolute on that host;
+                               # default: $XDG_RUNTIME_DIR (else /run/user/UID) on the remote side
+command = "tmux-harness"       # how the remote shell runs tmux-harness; default: tmux-harness
+enabled = true                 # false leaves the host out
+
+[[hosts]]
+name = "nas"
+```
+
+The machine `pick` runs on is always listed and is skipped when a host entry
+names it (the host name or the ssh destination, ignoring case, `user@` and the
+domain). The list shows local sessions first, then each host's in config
+order; every row has the host in a column, and the filter matches it too
+(`/ build waiting`).
+
+**Transport.** Plain `ssh`, nothing terminal-specific. Every host gets one
+`ControlMaster` under `$XDG_RUNTIME_DIR/tmux-harness/ssh-%C` (`ControlPersist=10m`,
+`BatchMode=yes`, `ConnectTimeout=2`), so the repeated calls reuse one
+connection. Key authentication must work without a prompt. `$TMUX_HARNESS_SSH`
+names another `ssh` program. Each host is polled every 3 s on its own thread
+with a 6 s limit, so a slow or dead host never blocks the interface. The
+remote side needs `tmux-harness` and a running `tmux-harnessd`; the listing is
+`tmux-harness sessions --json` there. A host that does not answer (no route, no
+`tmux-harness`, no daemon, timeout) shows as a greyed-out line below the
+sessions with the reason; its rows disappear after two failed polls in a row.
+
+**Preview.** The live screen of a remote pane is `ssh HOST tmux capture-pane -e
+-p -t PANE` through the same connection, every 500 ms while it is selected. The
+agent's icon, colour and label are the ones the remote daemon reports.
+
+**Enter** opens the local tmux window `@HOST` in the session of `--client`,
+running `ssh -t HOST tmux attach -t =SESSION \; select-window -t =SESSION:N
+\; select-pane -t PANE`, and selects it. The window carries the window
+options `@harness_remote` (the host) and `@harness_remote_session`. The next
+time, any session of that host reuses the window: when it already shows the
+same remote tmux session, `ssh HOST tmux select-window ... \; select-pane ...`
+moves the remote selection and nothing else happens; for another remote
+session the window's command is replaced. If ssh fails, the window waits for
+Enter so the message stays readable.
+
+**`s` (send)** goes to the remote daemon: `tmux-harness send` runs on the host
+through ssh (the text travels on stdin), and the window is not switched.
+`tmux-harness respond ID ACTION` answers an approval or dialog the same way
+(`approve`, `option:N`, ...); the picker has no key for it yet.
+
+### Commands used on the remote host
+
+| Command | |
+| --- | --- |
+| `tmux-harness sessions [--json] [--socket PATH]` | The daemon's session list (with `--json` the raw `/v1/sessions?summary=1` answer, else tab-separated rows) |
+| `tmux-harness send [--socket PATH] ID [TEXT]` | Send a line; the text comes from stdin when omitted |
+| `tmux-harness respond [--socket PATH] ID ACTION [--text T]` | Answer an approval or dialog |
+
+They work locally too. Without `--socket` they use `$TMUX_HARNESS_SOCKET`, else
+the socket of the current tmux server under `$XDG_RUNTIME_DIR` (`/run/user/UID`
+when that is unset, as in an ssh command).
+
 ## Keys
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Switch the tmux client to the pane and exit |
+| `Enter` | Switch the tmux client to the pane and exit; for a session of another host, open its window (see [Other hosts](#other-hosts)) |
 | `j` `k`, arrows, `Ctrl-n` `Ctrl-p` | Move |
 | `g` `G` | First and last session |
-| `/` | Filter; every word must match a field (agent, state, session, window, directory, title, prompt, last reply). `Enter` keeps the filter, `Esc` clears it |
-| `s` | Send a line of text to the selected session; `Enter` sends, `Esc` cancels |
+| `/` | Filter; every word must match a field (host, agent, state, session, window, directory, title, prompt, last reply). `Enter` keeps the filter, `Esc` clears it |
+| `s` | Send a line of text to the selected session, on any host; `Enter` sends, `Esc` cancels |
 | `q`, `Esc`, `Ctrl-c` | Quit (`Esc` clears an active filter first) |
 
 ## Options
@@ -83,7 +149,7 @@ entry with the same `id`.
 | --- | --- |
 | `--socket PATH` | The daemon's socket. Default: `$TMUX_HARNESS_SOCKET`, else `$XDG_RUNTIME_DIR/tmux-harness/<name>.sock` with the name of the current tmux server (`default` outside tmux) |
 | `--client NAME` | The tmux client to switch |
-| `--list` | Print the sessions once as tab-separated rows and exit, for scripts |
+| `--list` | Print the sessions once as tab-separated rows and exit, for scripts. The configured hosts' sessions follow, with the host name as a seventh column; a host that does not answer is reported on stderr |
 
 When the daemon does not answer, `pick` prints where it looked and how to
 start it, and exits with status 1; inside tmux it waits for Enter first so

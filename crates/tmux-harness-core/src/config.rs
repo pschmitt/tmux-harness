@@ -1,7 +1,8 @@
 //! The config file, `~/.config/tmux-harness/config.toml`: `[[agents]]`
 //! entries that say how to recognise an agent variant and how clients draw
-//! it. The daemon and `tmux-harness pick` read the same file; built-in
-//! entries cover the known agents, so the file is optional.
+//! it, and `[[hosts]]` entries for the other machines `tmux-harness pick`
+//! lists. The daemon and `pick` read the same file; built-in entries cover the
+//! known agents, so the file is optional.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -127,6 +128,84 @@ impl Probe {
 #[serde(default)]
 struct File {
     agents: Vec<AgentEntry>,
+}
+
+/// One `[[hosts]]` entry: another machine whose agent sessions `pick` lists
+/// over ssh. Only `name` is required.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct HostEntry {
+    /// Shown in the picker; also the name of the local tmux window.
+    pub name: String,
+    /// The ssh destination (`host`, `user@host`, an ssh config alias).
+    /// Defaults to `name`.
+    pub ssh: Option<String>,
+    /// The remote daemon's socket (an absolute path on the remote host).
+    /// Default: resolved on the remote side, `$XDG_RUNTIME_DIR` or
+    /// `/run/user/UID`, then `tmux-harness/default.sock`.
+    pub socket: Option<String>,
+    /// How to run `tmux-harness` on the remote host (run by its shell).
+    /// Default: `tmux-harness`.
+    pub command: Option<String>,
+    /// `false` leaves the host out. Default: `true`.
+    pub enabled: Option<bool>,
+}
+
+impl HostEntry {
+    /// The ssh destination.
+    pub fn destination(&self) -> &str {
+        self.ssh
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.name)
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct HostsFile {
+    hosts: Vec<HostEntry>,
+}
+
+/// The enabled `[[hosts]]` of a config file's text, in file order. Entries
+/// without a name, and names or destinations that an ssh command line would
+/// take for an option, are an error.
+pub fn hosts_from_toml(text: &str) -> Result<Vec<HostEntry>, String> {
+    let file: HostsFile = toml::from_str(text).map_err(|e| e.to_string())?;
+    let mut out: Vec<HostEntry> = Vec::new();
+    for h in file.hosts {
+        if h.name.trim().is_empty() {
+            return Err("a [[hosts]] entry has no name".into());
+        }
+        let bad =
+            |s: &str| s.starts_with('-') || s.chars().any(|c| c.is_whitespace() || c.is_control());
+        if bad(&h.name) || bad(h.destination()) {
+            return Err(format!(
+                "[[hosts]] {:?}: bad name or ssh destination",
+                h.name
+            ));
+        }
+        if h.enabled == Some(false) || out.iter().any(|o| o.name == h.name) {
+            continue;
+        }
+        out.push(h);
+    }
+    Ok(out)
+}
+
+/// The hosts of the default config file; a missing or broken file has none
+/// (the second value is the reason for a broken one).
+pub fn load_hosts() -> (Vec<HostEntry>, Option<String>) {
+    let Some(path) = AgentConfig::default_path() else {
+        return (Vec::new(), None);
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match hosts_from_toml(&text) {
+            Ok(h) => (h, None),
+            Err(e) => (Vec::new(), Some(format!("{}: {e}", path.display()))),
+        },
+        Err(_) => (Vec::new(), None),
+    }
 }
 
 /// The agent entries: the built-in ones overlaid with the config file.
@@ -737,5 +816,48 @@ processes = ["mimo", "aider"]
         let (c, warning) = AgentConfig::load_from(&good);
         assert_eq!(warning, None);
         assert_ne!(c, AgentConfig::default());
+    }
+
+    #[test]
+    fn parses_hosts() {
+        let text = r#"
+[[hosts]]
+name = "build"
+
+[[hosts]]
+name = "nas"
+ssh = "me@nas.example.net"
+socket = "/run/user/1001/tmux-harness/default.sock"
+command = "/opt/bin/tmux-harness"
+
+[[hosts]]
+name = "off"
+enabled = false
+
+[[hosts]]
+name = "build"
+ssh = "duplicate"
+
+[[agents]]
+id = "x"
+"#;
+        let hosts = hosts_from_toml(text).unwrap();
+        let names: Vec<&str> = hosts.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["build", "nas"]);
+        assert_eq!(hosts[0].destination(), "build");
+        assert_eq!(hosts[1].destination(), "me@nas.example.net");
+        assert_eq!(hosts[1].command.as_deref(), Some("/opt/bin/tmux-harness"));
+        // the same text still loads as an agent config
+        assert!(AgentConfig::from_toml(text).is_ok());
+        assert!(hosts_from_toml("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_bad_hosts() {
+        assert!(hosts_from_toml("[[hosts]]\nssh = \"x\"").is_err());
+        assert!(hosts_from_toml("[[hosts]]\nname = \"-oProxyCommand=x\"").is_err());
+        assert!(hosts_from_toml("[[hosts]]\nname = \"a\"\nssh = \"-x\"").is_err());
+        assert!(hosts_from_toml("[[hosts]]\nname = \"a b\"").is_err());
+        assert!(hosts_from_toml("hosts = 3").is_err());
     }
 }
