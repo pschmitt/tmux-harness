@@ -32,6 +32,8 @@
               ];
             };
             cargoLock.lockFile = ./Cargo.lock;
+            # The integration tests drive isolated tmux servers
+            nativeCheckInputs = [ pkgs.tmux ];
 
             meta = {
               description = "Structured access to the coding agents running in your tmux panes";
