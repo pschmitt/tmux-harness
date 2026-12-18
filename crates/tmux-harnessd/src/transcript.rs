@@ -1,0 +1,1538 @@
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::path::Path;
+
+use serde_json::Value;
+
+use crate::images::ImageStore;
+use crate::model::{AgentKind, ChatItem, ImageRef, QuickOption, SessionInfo, ToolStatus};
+
+/// Incremental parser state for a single agent JSONL transcript.
+pub struct TranscriptParser {
+    kind: AgentKind,
+    images: ImageStore,
+    session_id: Option<String>,
+    pub items: Vec<ChatItem>,
+    tool_index: HashMap<String, usize>,
+    next_seq: usize,
+    pub byte_offset: u64,
+    last_db_sig: Option<(u64, u64, u64, u64)>,
+}
+
+impl TranscriptParser {
+    pub fn new(kind: AgentKind, images: ImageStore) -> Self {
+        Self {
+            kind,
+            images,
+            session_id: None,
+            items: Vec::new(),
+            tool_index: HashMap::new(),
+            next_seq: 0,
+            byte_offset: 0,
+            last_db_sig: None,
+        }
+    }
+
+    pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.set_session_id(&session_id.into());
+        self
+    }
+
+    pub fn set_session_id(&mut self, session_id: &str) {
+        let raw = session_id
+            .split_once(':')
+            .map_or(session_id, |(_, r)| r)
+            .to_string();
+        if !raw.is_empty() && !raw.starts_with("pane-") {
+            self.session_id = Some(raw);
+        }
+    }
+
+    pub fn has_session_id(&self) -> bool {
+        self.session_id.is_some()
+    }
+
+    /// Read any newly appended lines from `path` starting at `self.byte_offset`.
+    /// Returns the items that were added or updated.
+    pub fn read_new(&mut self, path: &Path) -> std::io::Result<Vec<ChatItem>> {
+        self.read_new_after(path, self.byte_offset)
+    }
+
+    /// Read from `self.byte_offset` to EOF and return every item produced by JSONL lines
+    /// whose end offset is strictly greater than `emit_after_offset`.
+    /// This lets a reconnecting WebSocket prime `tool_index` / `next_seq` from byte 0
+    /// while replaying only items appended after the client's last seen byte offset.
+    pub fn read_new_after(
+        &mut self,
+        path: &Path,
+        emit_after_offset: u64,
+    ) -> std::io::Result<Vec<ChatItem>> {
+        if self.kind == AgentKind::Opencode {
+            return self.read_opencode_sqlite(path, emit_after_offset);
+        }
+        // Check metadata via stat() BEFORE opening the file so idle ticks never trigger IN_OPEN/IN_CLOSE!
+        let len = std::fs::metadata(path)?.len();
+        if len == self.byte_offset {
+            return Ok(Vec::new());
+        }
+        let mut file = File::open(path)?;
+        if len < self.byte_offset {
+            // File was truncated/rotated; reset.
+            self.items.clear();
+            self.tool_index.clear();
+            self.next_seq = 0;
+            self.byte_offset = 0;
+        }
+        file.seek(SeekFrom::Start(self.byte_offset))?;
+        let mut reader = BufReader::new(file);
+        let mut line = String::new();
+        let mut emitted = Vec::new();
+        let mut scratch = Vec::new();
+        loop {
+            line.clear();
+            let n = reader.read_line(&mut line)?;
+            if n == 0 {
+                break;
+            }
+            // Wait for complete newline-terminated lines so partial writes aren't dropped.
+            if !line.ends_with('\n') {
+                break;
+            }
+            self.byte_offset += n as u64;
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+                scratch.clear();
+                self.ingest_value(&value, &mut scratch);
+                if self.byte_offset > emit_after_offset {
+                    emitted.extend(scratch.drain(..));
+                }
+            }
+        }
+        Ok(emitted)
+    }
+
+    /// Parse a single JSON value (also used by unit tests).
+    pub fn ingest_value(&mut self, value: &Value, changed: &mut Vec<ChatItem>) {
+        match self.kind {
+            AgentKind::Claude => self.ingest_claude(value, changed),
+            AgentKind::Codex => self.ingest_codex(value, changed),
+            AgentKind::Agy => self.ingest_agy(value, changed),
+            AgentKind::Opencode => self.ingest_opencode_row(value, changed),
+        }
+    }
+
+    fn read_opencode_sqlite(
+        &mut self,
+        db_path: &Path,
+        emit_after_offset: u64,
+    ) -> std::io::Result<Vec<ChatItem>> {
+        let Some(sid) = self.session_id.clone() else {
+            return Ok(Vec::new());
+        };
+        if !db_path.is_file() {
+            return Ok(Vec::new());
+        }
+        // Avoid forking sqlite3 when neither opencode.db nor opencode.db-wal changed.
+        let sig_for = |p: &Path| -> (u64, u64) {
+            std::fs::metadata(p)
+                .map(|m| {
+                    let mt = m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_nanos() as u64)
+                        .unwrap_or(0);
+                    (m.len(), mt)
+                })
+                .unwrap_or((0, 0))
+        };
+        let wal_path = std::path::PathBuf::from(format!("{}-wal", db_path.display()));
+        let (db_len, db_mt) = sig_for(db_path);
+        let (wal_len, wal_mt) = sig_for(&wal_path);
+        let sig = (db_len, db_mt, wal_len, wal_mt);
+        if self.last_db_sig == Some(sig) && emit_after_offset >= self.items.len() as u64 {
+            return Ok(Vec::new());
+        }
+        self.last_db_sig = Some(sig);
+        let escaped = sid.replace('\'', "''");
+        let sql_v2 = format!(
+            "SELECT COALESCE(p.message_id || ':' || p.ordinal, m.id) AS part_id, \
+                    m.id AS message_id, m.type AS msg_type, \
+                    COALESCE(p.time_created, m.time_created) AS time_created, \
+                    m.data AS msg_data, p.data AS part_data \
+             FROM session_message m LEFT JOIN session_part p ON p.message_id = m.id \
+             WHERE m.session_id = '{escaped}' \
+             ORDER BY m.seq ASC, COALESCE(p.ordinal, 0) ASC;"
+        );
+        let sql_v1 = format!(
+            "SELECT p.id AS part_id, p.message_id, p.time_created, m.data AS msg_data, p.data AS part_data \
+             FROM part p JOIN message m ON m.id = p.message_id \
+             WHERE p.session_id = '{escaped}' \
+             ORDER BY m.time_created ASC, p.time_created ASC, p.id ASC;"
+        );
+        let mut rows: Vec<Value> = Vec::new();
+        for sql in [sql_v2, sql_v1] {
+            if let Ok(output) = std::process::Command::new("sqlite3")
+                .args(["-readonly", "-json", &db_path.to_string_lossy(), &sql])
+                .output()
+            {
+                if output.status.success() {
+                    let parsed: Vec<Value> =
+                        serde_json::from_slice(&output.stdout).unwrap_or_default();
+                    if !parsed.is_empty() {
+                        rows = parsed;
+                        break;
+                    }
+                }
+            }
+        }
+        let prev_items = std::mem::take(&mut self.items);
+        self.tool_index.clear();
+        self.next_seq = 0;
+        let mut scratch = Vec::new();
+        for row in &rows {
+            self.ingest_opencode_row(row, &mut scratch);
+        }
+        let mut emitted = Vec::new();
+        let floor = emit_after_offset as usize;
+        for (idx, item) in self.items.iter().enumerate() {
+            let changed_existing = prev_items.get(idx).is_some_and(|old| old != item);
+            let is_new = idx >= prev_items.len() && idx >= floor;
+            if is_new || changed_existing {
+                emitted.push(item.clone());
+            }
+        }
+        self.byte_offset = self.items.len() as u64;
+        Ok(emitted)
+    }
+
+    fn ingest_opencode_row(&mut self, row: &Value, changed: &mut Vec<ChatItem>) {
+        let msg_str = row.get("msg_data").and_then(Value::as_str).unwrap_or("");
+        let part_str = row.get("part_data").and_then(Value::as_str).unwrap_or("");
+        let Ok(msg) = serde_json::from_str::<Value>(msg_str) else {
+            return;
+        };
+        if msg.get("summary").and_then(Value::as_bool).unwrap_or(false) {
+            return;
+        }
+        let role = row
+            .get("msg_type")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| msg.get("role").and_then(Value::as_str))
+            .unwrap_or("");
+        let part_id = row
+            .get("part_id")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let ts = row
+            .get("time_created")
+            .and_then(Value::as_i64)
+            .map(|n| n.to_string());
+
+        // OpenCode v2 stores user message text directly in session_message.data without a session_part row.
+        if part_str.is_empty() {
+            if role == "user" {
+                let text = msg.get("text").and_then(Value::as_str).unwrap_or("").trim();
+                if !text.is_empty() {
+                    let id = part_id.unwrap_or_else(|| self.next_id("oc-u"));
+                    let images = extract_local_images(text, &self.images);
+                    self.push_item(
+                        ChatItem::User {
+                            id,
+                            timestamp: ts,
+                            text: text.to_string(),
+                            images,
+                        },
+                        changed,
+                    );
+                }
+            }
+            return;
+        }
+
+        let Ok(part) = serde_json::from_str::<Value>(part_str) else {
+            return;
+        };
+        let ptype = part.get("type").and_then(Value::as_str).unwrap_or("");
+
+        match ptype {
+            "text" => {
+                let text = part
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if text.is_empty() {
+                    return;
+                }
+                let id = part_id.unwrap_or_else(|| self.next_id("oc"));
+                let images = extract_local_images(text, &self.images);
+                if role == "user" {
+                    self.push_item(
+                        ChatItem::User {
+                            id,
+                            timestamp: ts,
+                            text: text.to_string(),
+                            images,
+                        },
+                        changed,
+                    );
+                } else {
+                    self.push_item(
+                        ChatItem::Assistant {
+                            id,
+                            timestamp: ts,
+                            markdown: text.to_string(),
+                            images,
+                        },
+                        changed,
+                    );
+                }
+            }
+            "reasoning" => {
+                let text = part
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if !text.is_empty() {
+                    let id = part_id.unwrap_or_else(|| self.next_id("oc-th"));
+                    self.push_item(
+                        ChatItem::Thinking {
+                            id,
+                            timestamp: ts,
+                            text: truncate(text, 4000),
+                        },
+                        changed,
+                    );
+                }
+            }
+            "tool" => {
+                let name = part
+                    .get("name")
+                    .or_else(|| part.get("tool"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("tool")
+                    .to_string();
+                let state = part.get("state");
+                let st_str = state
+                    .and_then(|s| s.get("status"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("running");
+                let status = match st_str {
+                    "completed" => ToolStatus::Ok,
+                    "error" => ToolStatus::Error,
+                    _ => ToolStatus::Running,
+                };
+                let input_val = state.and_then(|s| s.get("input"));
+                let input = input_val.and_then(|v| serde_json::to_string_pretty(v).ok());
+                let output = state
+                    .and_then(|s| {
+                        s.get("output")
+                            .or_else(|| s.get("error"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .or_else(|| {
+                                s.get("content")
+                                    .and_then(Value::as_array)
+                                    .map(|arr| {
+                                        arr.iter()
+                                            .filter_map(|c| c.get("text").and_then(Value::as_str))
+                                            .collect::<Vec<_>>()
+                                            .join("\n")
+                                    })
+                                    .filter(|s| !s.is_empty())
+                            })
+                    })
+                    .map(|s| truncate(s.trim(), 8000));
+                let title = state
+                    .and_then(|s| s.get("title"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let summary = if !title.is_empty() {
+                    title.to_string()
+                } else {
+                    input_val
+                        .and_then(|v| {
+                            v.get("command")
+                                .or_else(|| v.get("path"))
+                                .or_else(|| v.get("file_path"))
+                                .or_else(|| v.get("pattern"))
+                                .and_then(Value::as_str)
+                                .map(|s| format!("{name} · {}", truncate(s.trim(), 80)))
+                        })
+                        .unwrap_or_else(|| name.clone())
+                };
+                let id = part_id.unwrap_or_else(|| self.next_id("oc-tc"));
+                self.push_item(
+                    ChatItem::ToolCall {
+                        id,
+                        timestamp: ts,
+                        name,
+                        summary,
+                        input,
+                        output,
+                        status,
+                        images: Vec::new(),
+                    },
+                    changed,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn next_id(&mut self, prefix: &str) -> String {
+        let id = format!("{prefix}-{}", self.next_seq);
+        self.next_seq += 1;
+        id
+    }
+
+    fn push_item(&mut self, item: ChatItem, changed: &mut Vec<ChatItem>) {
+        changed.push(item.clone());
+        self.items.push(item);
+    }
+
+    fn ingest_claude(&mut self, v: &Value, changed: &mut Vec<ChatItem>) {
+        let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
+        if v.get("isMeta").and_then(Value::as_bool).unwrap_or(false) {
+            return;
+        }
+        let ts = v
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let Some(msg) = v.get("message") else {
+            return;
+        };
+        let Some(content) = msg.get("content") else {
+            return;
+        };
+
+        match kind {
+            "user" => {
+                let is_compact_flag = v
+                    .get("isCompactSummary")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if let Some(text) = content.as_str() {
+                    if is_compact_flag || is_compaction_summary_text(text) {
+                        let id = self.next_id("sys");
+                        self.push_item(
+                            ChatItem::System {
+                                id,
+                                timestamp: ts,
+                                text: "Context compacted".into(),
+                            },
+                            changed,
+                        );
+                        return;
+                    }
+                    let cleaned = strip_system_tags(text);
+                    let text = cleaned.trim();
+                    if !text.is_empty() {
+                        let imgs = extract_local_images(text, &self.images);
+                        let id = self.next_id("u");
+                        self.push_item(
+                            ChatItem::User {
+                                id,
+                                timestamp: ts,
+                                text: text.to_string(),
+                                images: imgs,
+                            },
+                            changed,
+                        );
+                    }
+                    return;
+                }
+                if let Some(blocks) = content.as_array() {
+                    let mut text_parts = Vec::new();
+                    let mut images = Vec::new();
+                    for block in blocks {
+                        match block.get("type").and_then(Value::as_str).unwrap_or("") {
+                            "text" => {
+                                if let Some(t) = block.get("text").and_then(Value::as_str) {
+                                    if is_compact_flag || is_compaction_summary_text(t) {
+                                        let id = self.next_id("sys");
+                                        self.push_item(
+                                            ChatItem::System {
+                                                id,
+                                                timestamp: ts.clone(),
+                                                text: "Context compacted".into(),
+                                            },
+                                            changed,
+                                        );
+                                        return;
+                                    }
+                                    let cleaned = strip_system_tags(t);
+                                    let cleaned = cleaned.trim();
+                                    if !cleaned.is_empty() {
+                                        text_parts.push(cleaned.to_string());
+                                    }
+                                }
+                            }
+                            "image" => {
+                                if let Some(img) = parse_claude_image(block, &self.images) {
+                                    images.push(img);
+                                }
+                            }
+                            "tool_result" => {
+                                self.apply_claude_tool_result(block, changed);
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !text_parts.is_empty() || !images.is_empty() {
+                        let text = text_parts.join("\n\n");
+                        images.extend(extract_local_images(&text, &self.images));
+                        let id = self.next_id("u");
+                        self.push_item(
+                            ChatItem::User {
+                                id,
+                                timestamp: ts,
+                                text,
+                                images,
+                            },
+                            changed,
+                        );
+                    }
+                }
+            }
+            "assistant" => {
+                let Some(blocks) = content.as_array() else {
+                    return;
+                };
+                for block in blocks {
+                    match block.get("type").and_then(Value::as_str).unwrap_or("") {
+                        "thinking" => {
+                            if let Some(t) = block.get("thinking").and_then(Value::as_str) {
+                                let t = t.trim();
+                                if !t.is_empty() {
+                                    let id = self.next_id("th");
+                                    self.push_item(
+                                        ChatItem::Thinking {
+                                            id,
+                                            timestamp: ts.clone(),
+                                            text: truncate(t, 4000),
+                                        },
+                                        changed,
+                                    );
+                                }
+                            }
+                        }
+                        "text" => {
+                            if let Some(t) = block.get("text").and_then(Value::as_str) {
+                                let t = t.trim();
+                                if !t.is_empty() {
+                                    let imgs = extract_local_images(t, &self.images);
+                                    let id = self.next_id("a");
+                                    self.push_item(
+                                        ChatItem::Assistant {
+                                            id,
+                                            timestamp: ts.clone(),
+                                            markdown: t.to_string(),
+                                            images: imgs,
+                                        },
+                                        changed,
+                                    );
+                                }
+                            }
+                        }
+                        "tool_use" => {
+                            let tool_id = block
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                                .unwrap_or_else(|| self.next_id("tc"));
+                            let name = block
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("tool")
+                                .to_string();
+                            let input = block.get("input");
+                            let item = build_tool_or_diff(&tool_id, ts.clone(), &name, input);
+                            let idx = self.items.len();
+                            self.tool_index.insert(tool_id, idx);
+                            self.push_item(item, changed);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_claude_tool_result(&mut self, block: &Value, changed: &mut Vec<ChatItem>) {
+        let Some(tool_id) = block.get("tool_use_id").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(&idx) = self.tool_index.get(tool_id) else {
+            return;
+        };
+        let is_error = block
+            .get("is_error")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let status = if is_error {
+            ToolStatus::Error
+        } else {
+            ToolStatus::Ok
+        };
+        let mut out_parts = Vec::new();
+        let mut imgs = Vec::new();
+        if let Some(s) = block.get("content").and_then(Value::as_str) {
+            out_parts.push(s.to_string());
+        } else if let Some(arr) = block.get("content").and_then(Value::as_array) {
+            for part in arr {
+                match part.get("type").and_then(Value::as_str).unwrap_or("") {
+                    "text" => {
+                        if let Some(t) = part.get("text").and_then(Value::as_str) {
+                            out_parts.push(t.to_string());
+                        }
+                    }
+                    "image" => {
+                        if let Some(img) = parse_claude_image(part, &self.images) {
+                            imgs.push(img);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let output = out_parts.join("\n");
+        imgs.extend(extract_local_images(&output, &self.images));
+        if let Some(item) = self.items.get_mut(idx) {
+            match item {
+                ChatItem::ToolCall {
+                    output: item_out,
+                    status: item_status,
+                    images: item_imgs,
+                    ..
+                } => {
+                    *item_status = status;
+                    if !output.trim().is_empty() {
+                        *item_out = Some(truncate(output.trim(), 8000));
+                    }
+                    item_imgs.extend(imgs);
+                    changed.push(item.clone());
+                }
+                ChatItem::Diff {
+                    status: item_status,
+                    ..
+                } => {
+                    *item_status = status;
+                    changed.push(item.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn ingest_codex(&mut self, v: &Value, changed: &mut Vec<ChatItem>) {
+        if v.get("type").and_then(Value::as_str) != Some("response_item") {
+            return;
+        }
+        let ts = v
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let Some(p) = v.get("payload") else {
+            return;
+        };
+        let ptype = p.get("type").and_then(Value::as_str).unwrap_or("");
+        match ptype {
+            "message" => {
+                let role = p.get("role").and_then(Value::as_str).unwrap_or("");
+                if role != "user" && role != "assistant" {
+                    return;
+                }
+                let mut text_parts = Vec::new();
+                let mut images = Vec::new();
+                if let Some(arr) = p.get("content").and_then(Value::as_array) {
+                    for part in arr {
+                        let kind = part.get("type").and_then(Value::as_str).unwrap_or("");
+                        if let Some(t) = part.get("text").and_then(Value::as_str) {
+                            if !t.trim().is_empty() {
+                                text_parts.push(t.trim().to_string());
+                            }
+                        } else if kind == "input_image" {
+                            if let Some(url) = part.get("image_url").and_then(Value::as_str) {
+                                if let Some(img) = parse_data_url_image(url, &self.images) {
+                                    images.push(img);
+                                }
+                            }
+                        }
+                    }
+                }
+                let text = text_parts.join("\n\n");
+                if text.is_empty() && images.is_empty() {
+                    return;
+                }
+                images.extend(extract_local_images(&text, &self.images));
+                if role == "user" {
+                    if is_compaction_summary_text(&text) {
+                        let id = self.next_id("sys");
+                        self.push_item(
+                            ChatItem::System {
+                                id,
+                                timestamp: ts,
+                                text: "Context compacted".into(),
+                            },
+                            changed,
+                        );
+                        return;
+                    }
+                    let id = self.next_id("u");
+                    self.push_item(
+                        ChatItem::User {
+                            id,
+                            timestamp: ts,
+                            text,
+                            images,
+                        },
+                        changed,
+                    );
+                } else {
+                    let id = self.next_id("a");
+                    self.push_item(
+                        ChatItem::Assistant {
+                            id,
+                            timestamp: ts,
+                            markdown: text,
+                            images,
+                        },
+                        changed,
+                    );
+                }
+            }
+            "reasoning" => {
+                let mut parts = Vec::new();
+                if let Some(arr) = p.get("summary").and_then(Value::as_array) {
+                    for item in arr {
+                        if let Some(t) = item.get("text").and_then(Value::as_str) {
+                            if !t.trim().is_empty() {
+                                parts.push(t.trim().to_string());
+                            }
+                        }
+                    }
+                }
+                if !parts.is_empty() {
+                    let id = self.next_id("th");
+                    self.push_item(
+                        ChatItem::Thinking {
+                            id,
+                            timestamp: ts,
+                            text: truncate(&parts.join("\n"), 4000),
+                        },
+                        changed,
+                    );
+                }
+            }
+            "function_call" | "custom_tool_call" => {
+                let call_id = p
+                    .get("call_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| self.next_id("tc"));
+                let name = p
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("tool")
+                    .to_string();
+                let raw_input = p.get("input").or_else(|| p.get("arguments"));
+                let parsed_input = raw_input
+                    .and_then(Value::as_str)
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok());
+                let input_ref = parsed_input.as_ref().or(raw_input);
+                let item = build_tool_or_diff(&call_id, ts, &name, input_ref);
+                let idx = self.items.len();
+                self.tool_index.insert(call_id, idx);
+                self.push_item(item, changed);
+            }
+            "function_call_output" | "custom_tool_call_output" => {
+                let Some(call_id) = p.get("call_id").and_then(Value::as_str) else {
+                    return;
+                };
+                let Some(&idx) = self.tool_index.get(call_id) else {
+                    return;
+                };
+                let output = p
+                    .get("output")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let imgs = extract_local_images(&output, &self.images);
+                if let Some(item) = self.items.get_mut(idx) {
+                    match item {
+                        ChatItem::ToolCall {
+                            output: item_out,
+                            status,
+                            images,
+                            ..
+                        } => {
+                            *status = ToolStatus::Ok;
+                            if !output.is_empty() {
+                                *item_out = Some(truncate(&output, 8000));
+                            }
+                            images.extend(imgs);
+                            changed.push(item.clone());
+                        }
+                        ChatItem::Diff { status, .. } => {
+                            *status = ToolStatus::Ok;
+                            changed.push(item.clone());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn ingest_agy(&mut self, v: &Value, changed: &mut Vec<ChatItem>) {
+        let step_type = v.get("type").and_then(Value::as_str).unwrap_or("");
+        let ts = v
+            .get("created_at")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        match step_type {
+            "USER_INPUT" => {
+                // Skip SDK/system injected inputs (e.g. Concord watchers, background task wakeups).
+                if let Some(src) = v.get("source").and_then(Value::as_str) {
+                    if src != "USER_EXPLICIT" {
+                        return;
+                    }
+                }
+                if let Some(raw) = v.get("content").and_then(Value::as_str) {
+                    if is_compaction_summary_text(raw) {
+                        let id = self.next_id("sys");
+                        self.push_item(
+                            ChatItem::System {
+                                id,
+                                timestamp: ts,
+                                text: "Context compacted".into(),
+                            },
+                            changed,
+                        );
+                        return;
+                    }
+                    let imgs = extract_local_images(raw, &self.images);
+                    let cleaned = clean_agy_user_input(raw);
+                    if !cleaned.is_empty() || !imgs.is_empty() {
+                        let id = self.next_id("u");
+                        self.push_item(
+                            ChatItem::User {
+                                id,
+                                timestamp: ts,
+                                text: cleaned,
+                                images: imgs,
+                            },
+                            changed,
+                        );
+                    }
+                }
+            }
+            "PLANNER_RESPONSE" => {
+                let step_done = v.get("status").and_then(Value::as_str) == Some("DONE");
+                if let Some(thinking) = v.get("thinking").and_then(Value::as_str) {
+                    let t = thinking.trim();
+                    if !t.is_empty() {
+                        let id = self.next_id("th");
+                        self.push_item(
+                            ChatItem::Thinking {
+                                id,
+                                timestamp: ts.clone(),
+                                text: truncate(t, 4000),
+                            },
+                            changed,
+                        );
+                    }
+                }
+                let body = v
+                    .get("response")
+                    .or_else(|| v.get("content"))
+                    .or_else(|| v.get("text"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if !body.is_empty() {
+                    let imgs = extract_local_images(body, &self.images);
+                    let id = self.next_id("a");
+                    self.push_item(
+                        ChatItem::Assistant {
+                            id,
+                            timestamp: ts.clone(),
+                            markdown: body.to_string(),
+                            images: imgs,
+                        },
+                        changed,
+                    );
+                }
+                if let Some(calls) = v.get("tool_calls").and_then(Value::as_array) {
+                    for call in calls {
+                        let name = call
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("tool")
+                            .to_string();
+                        let id = self.next_id("tc");
+                        let mut item = build_tool_or_diff(&id, ts.clone(), &name, call.get("args"));
+                        if step_done {
+                            match &mut item {
+                                ChatItem::ToolCall { status, .. }
+                                | ChatItem::Diff { status, .. } => *status = ToolStatus::Ok,
+                                _ => {}
+                            }
+                        }
+                        self.push_item(item, changed);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn build_tool_or_diff(
+    id: &str,
+    timestamp: Option<String>,
+    name: &str,
+    input: Option<&Value>,
+) -> ChatItem {
+    // Detect Edit / edit_file / apply_patch and build a clean Diff card.
+    if let Some(obj) = input.and_then(Value::as_object) {
+        let lower = name.to_ascii_lowercase();
+        if lower == "edit" || lower == "edit_file" {
+            let path = obj
+                .get("file_path")
+                .or_else(|| obj.get("Path"))
+                .and_then(Value::as_str)
+                .unwrap_or("file");
+            let old = obj
+                .get("old_string")
+                .or_else(|| obj.get("Target"))
+                .and_then(Value::as_str);
+            let new = obj
+                .get("new_string")
+                .or_else(|| obj.get("Replacement"))
+                .and_then(Value::as_str);
+            if let (Some(old), Some(new)) = (old, new) {
+                return ChatItem::Diff {
+                    id: id.to_string(),
+                    timestamp,
+                    path: path.to_string(),
+                    diff: format_unified_diff(old, new),
+                    status: ToolStatus::Running,
+                };
+            }
+        }
+    }
+    if name == "apply_patch" {
+        if let Some(patch) = input.and_then(Value::as_str) {
+            return ChatItem::Diff {
+                id: id.to_string(),
+                timestamp,
+                path: "patch".to_string(),
+                diff: truncate(patch, 8000),
+                status: ToolStatus::Running,
+            };
+        }
+    }
+
+    let summary = summarize_tool(name, input);
+    let input_str = input.map(|v| {
+        if let Some(s) = v.as_str() {
+            truncate(s, 4000)
+        } else {
+            truncate(&serde_json::to_string_pretty(v).unwrap_or_default(), 4000)
+        }
+    });
+    ChatItem::ToolCall {
+        id: id.to_string(),
+        timestamp,
+        name: name.to_string(),
+        summary,
+        input: input_str,
+        output: None,
+        status: ToolStatus::Running,
+        images: Vec::new(),
+    }
+}
+
+fn clean_agy_user_input(raw: &str) -> String {
+    if let (Some(start), Some(end)) = (raw.find("<USER_REQUEST>"), raw.find("</USER_REQUEST>")) {
+        let inner = &raw[start + "<USER_REQUEST>".len()..end];
+        return inner.trim().to_string();
+    }
+    let stripped = if let Some(idx) = raw.find("<ADDITIONAL_METADATA>") {
+        &raw[..idx]
+    } else {
+        raw
+    };
+    stripped.trim().to_string()
+}
+
+fn short_tool_name(name: &str) -> String {
+    let n = name.strip_prefix("default_api:").unwrap_or(name);
+    if let Some(rest) = n.strip_prefix("mcp__") {
+        let parts: Vec<&str> = rest.split("__").collect();
+        if parts.len() >= 2 {
+            let server = parts[0]
+                .strip_prefix("plugin_hm_")
+                .or_else(|| parts[0].strip_prefix("plugin_"))
+                .unwrap_or(parts[0]);
+            return format!("{server}/{}", parts[1..].join("/"));
+        }
+        return rest.to_string();
+    }
+    n.to_string()
+}
+
+fn summarize_tool(name: &str, input: Option<&Value>) -> String {
+    let display = short_tool_name(name);
+    let Some(obj) = input.and_then(Value::as_object) else {
+        return display;
+    };
+    for key in [
+        "toolSummary",
+        "description",
+        "command",
+        "CommandLine",
+        "file_path",
+        "Path",
+        "pattern",
+        "query",
+    ] {
+        if let Some(val) = obj.get(key).and_then(Value::as_str) {
+            let line = val.lines().next().unwrap_or("").trim();
+            if !line.is_empty() {
+                return format!("{display}: {}", truncate(line, 120));
+            }
+        }
+    }
+    display
+}
+
+fn format_unified_diff(old: &str, new: &str) -> String {
+    let mut out = String::new();
+    for line in old.lines().take(60) {
+        out.push('-');
+        out.push_str(line);
+        out.push('\n');
+    }
+    for line in new.lines().take(60) {
+        out.push('+');
+        out.push_str(line);
+        out.push('\n');
+    }
+    truncate(&out, 8000)
+}
+
+fn parse_claude_image(block: &Value, images: &ImageStore) -> Option<ImageRef> {
+    let source = block.get("source")?;
+    if source.get("type").and_then(Value::as_str) != Some("base64") {
+        return None;
+    }
+    let mime = source
+        .get("media_type")
+        .and_then(Value::as_str)
+        .unwrap_or("image/png");
+    let data = source.get("data").and_then(Value::as_str)?;
+    images.register_base64(mime, data, None)
+}
+
+fn parse_data_url_image(url: &str, images: &ImageStore) -> Option<ImageRef> {
+    let rest = url.strip_prefix("data:")?;
+    let (meta, data) = rest.split_once(',')?;
+    if !meta.ends_with(";base64") {
+        return None;
+    }
+    let mime = meta.strip_suffix(";base64").unwrap_or("image/png");
+    images.register_base64(mime, data, None)
+}
+
+/// Find local image file paths mentioned in markdown or text (e.g. `file:///.../foo.png` or `/.../foo.png`).
+fn extract_local_images(text: &str, images: &ImageStore) -> Vec<ImageRef> {
+    let mut found = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for token in text.split(|c: char| {
+        c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '"' | '\'' | '<' | '>' | '`')
+    }) {
+        let candidate = token.strip_prefix("file://").unwrap_or(token);
+        if !candidate.starts_with('/') {
+            continue;
+        }
+        let lower = candidate.to_ascii_lowercase();
+        if !(lower.ends_with(".png")
+            || lower.ends_with(".jpg")
+            || lower.ends_with(".jpeg")
+            || lower.ends_with(".webp")
+            || lower.ends_with(".gif"))
+        {
+            continue;
+        }
+        if !seen.insert(candidate.to_string()) {
+            continue;
+        }
+        if let Some(img) = images.register_file(Path::new(candidate), None) {
+            found.push(img);
+        }
+    }
+    found
+}
+
+/// Remove injected hook/system XML blocks (`<system-reminder>`, `<task-notification>`, etc.)
+/// so they do not clutter the chat thread as user bubbles.
+fn is_compaction_summary_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.starts_with("This session is being continued from a previous conversation")
+        || trimmed.contains("If you need specific details from before compaction")
+        || trimmed.contains(
+            "The messages after this summary are the most recent messages from before compaction",
+        )
+        || trimmed.contains("<CONTEXT_SUMMARY>")
+}
+
+fn strip_system_tags(input: &str) -> String {
+    let mut text = input.to_string();
+    for tag in [
+        "system-reminder",
+        "task-notification",
+        "command-message",
+        "command-name",
+        "command-args",
+        "local-command-caveat",
+        "local-command-stdout",
+        "user-prompt-submit-hook",
+    ] {
+        let open = format!("<{tag}>");
+        let close = format!("</{tag}>");
+        while let Some(start) = text.find(&open) {
+            if let Some(rel_end) = text[start..].find(&close) {
+                text.replace_range(start..start + rel_end + close.len(), "");
+            } else {
+                text.truncate(start);
+                break;
+            }
+        }
+        // Also strip any stray closing tag if the opening tag was truncated earlier.
+        text = text.replace(&close, "");
+    }
+    text
+}
+
+fn truncate(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars).collect();
+    out.push_str("…");
+    out
+}
+
+/// Populate `title`, `last_snippet`, and `options` on a `SessionInfo` from its transcript and state.
+pub fn summarize_session(session: &mut SessionInfo, images: &ImageStore) {
+    let mut last_assistant: Option<String> = None;
+    let mut last_snippet: Option<String> = None;
+    let mut first_user: Option<String> = None;
+
+    if !session.transcript_path.is_empty() {
+        let mut parser =
+            TranscriptParser::new(session.agent, images.clone()).with_session_id(&session.id);
+        if parser.read_new(Path::new(&session.transcript_path)).is_ok() {
+            for item in &parser.items {
+                match item {
+                    ChatItem::User { text, .. } => {
+                        let cleaned = single_line_excerpt(text, 80);
+                        if !cleaned.is_empty() {
+                            if first_user.is_none() {
+                                first_user = Some(truncate_chars(&cleaned, 52));
+                            }
+                            last_snippet = Some(format!("You: {}", single_line_excerpt(text, 140)));
+                        }
+                    }
+                    ChatItem::Assistant { markdown, .. } => {
+                        let trimmed = markdown.trim();
+                        if !trimmed.is_empty() {
+                            last_assistant = Some(trimmed.to_string());
+                            let excerpt = single_line_excerpt(trimmed, 160);
+                            if !excerpt.is_empty() {
+                                last_snippet = Some(excerpt);
+                            }
+                        }
+                    }
+                    ChatItem::ToolCall {
+                        name,
+                        summary,
+                        status,
+                        ..
+                    } if *status == ToolStatus::Running => {
+                        let s = if summary.trim().is_empty() {
+                            format!("Running {name}…")
+                        } else {
+                            format!("{name}: {}", single_line_excerpt(summary, 120))
+                        };
+                        last_snippet = Some(s);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if let Some(prompt) = session.prompt.as_deref() {
+        let trimmed = prompt.trim();
+        let is_internal_xml = trimmed.starts_with("<task-notification")
+            || trimmed.starts_with("<system-reminder")
+            || trimmed.starts_with("<command-name")
+            || trimmed.starts_with("<local-command");
+        if !is_internal_xml {
+            let p = single_line_excerpt(trimmed, 160);
+            if !p.is_empty() && matches!(session.state.as_deref(), Some("waiting" | "error")) {
+                last_snippet = Some(p);
+            }
+        }
+    }
+
+    session.title = first_user;
+    session.last_snippet = last_snippet;
+    session.options = detect_quick_options(
+        session.state.as_deref(),
+        session.prompt.as_deref(),
+        last_assistant.as_deref(),
+    );
+}
+
+fn single_line_excerpt(text: &str, max_chars: usize) -> String {
+    let mut parts = Vec::new();
+    for line in text.lines() {
+        let trimmed = line
+            .trim()
+            .trim_start_matches('#')
+            .trim_start_matches(['-', '*', '>'])
+            .trim();
+        if trimmed.is_empty() || trimmed.starts_with("```") {
+            continue;
+        }
+        parts.push(trimmed);
+        if parts.iter().map(|s| s.len()).sum::<usize>() >= max_chars {
+            break;
+        }
+    }
+    let joined = parts.join(" ").replace("**", "").replace('`', "");
+    truncate_chars(joined.trim(), max_chars)
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i >= max_chars {
+            out.push('…');
+            return out;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Extract up to 2 direct quick-answer buttons from the waiting prompt or last assistant message.
+pub fn detect_quick_options(
+    state: Option<&str>,
+    prompt: Option<&str>,
+    last_assistant: Option<&str>,
+) -> Vec<QuickOption> {
+    // 1. Look for explicit numbered options in the waiting prompt first, then the last assistant message.
+    for source in [prompt, last_assistant].into_iter().flatten() {
+        let numbered = extract_numbered_options(source);
+        if numbered.len() >= 2 {
+            return numbered.into_iter().take(2).collect();
+        }
+    }
+
+    // 2. Look for explicit yes/no prompts.
+    for source in [prompt, last_assistant].into_iter().flatten() {
+        let lower = source.to_lowercase();
+        if lower.contains("(y/n)")
+            || lower.contains("[y/n]")
+            || lower.contains("yes/no")
+            || lower.contains("yes or no")
+        {
+            return vec![
+                QuickOption {
+                    label: "Yes".into(),
+                    action: "send".into(),
+                    value: "yes".into(),
+                },
+                QuickOption {
+                    label: "No".into(),
+                    action: "send".into(),
+                    value: "no".into(),
+                },
+            ];
+        }
+    }
+
+    // 3. When waiting for tool/action approval, offer Approve / Deny.
+    if state == Some("waiting") {
+        return vec![
+            QuickOption {
+                label: "Approve".into(),
+                action: "respond".into(),
+                value: "approve".into(),
+            },
+            QuickOption {
+                label: "Deny".into(),
+                action: "respond".into(),
+                value: "deny".into(),
+            },
+        ];
+    }
+
+    Vec::new()
+}
+
+fn extract_numbered_options(text: &str) -> Vec<QuickOption> {
+    let lines: Vec<&str> = text.lines().collect();
+    // Inspect only the tail of the message where options are presented.
+    let start = lines.len().saturating_sub(14);
+    let mut found: Vec<(u32, String)> = Vec::new();
+    for line in &lines[start..] {
+        let trimmed = line.trim().trim_start_matches(['-', '*', '>', '•']).trim();
+        let Some((num, rest)) = parse_option_prefix(trimmed) else {
+            continue;
+        };
+        let clean = rest.replace("**", "").replace('`', "");
+        let clean = clean.trim();
+        if clean.is_empty() || clean.len() > 140 {
+            continue;
+        }
+        // Options must start at 1 and be sequential (1, 2, 3...) to avoid matching arbitrary lists.
+        let expected = (found.len() as u32) + 1;
+        if num == expected {
+            found.push((num, clean.to_string()));
+        } else if num == 1 {
+            found.clear();
+            found.push((1, clean.to_string()));
+        }
+    }
+    if found.len() < 2 || found.len() > 4 {
+        return Vec::new();
+    }
+    found
+        .into_iter()
+        .map(|(num, label)| {
+            // Shorten at sentence/colon boundary for compact notification buttons.
+            let short = label
+                .split([':', '—', '–', '('])
+                .next()
+                .unwrap_or(&label)
+                .trim();
+            let display = truncate_chars(short, 14);
+            QuickOption {
+                label: format!("{num} · {display}"),
+                action: "send".into(),
+                value: num.to_string(),
+            }
+        })
+        .collect()
+}
+
+fn parse_option_prefix(line: &str) -> Option<(u32, &str)> {
+    let bytes = line.as_bytes();
+    if bytes.len() < 3 {
+        return None;
+    }
+    // "[1] text"
+    if bytes[0] == b'[' && bytes[1].is_ascii_digit() && bytes[2] == b']' {
+        let num = (bytes[1] - b'0') as u32;
+        return Some((num, line[3..].trim()));
+    }
+    // "1. text" or "1) text"
+    if bytes[0].is_ascii_digit() && (bytes[1] == b'.' || bytes[1] == b')') && bytes[2] == b' ' {
+        let num = (bytes[0] - b'0') as u32;
+        return Some((num, line[3..].trim()));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_claude_turns_tools_and_diffs() {
+        let store = ImageStore::new(std::env::temp_dir().join("tpp-chatd-test-claude"));
+        let mut parser = TranscriptParser::new(AgentKind::Claude, store);
+        let mut changed = Vec::new();
+
+        parser.ingest_value(
+            &json!({
+                "type": "user",
+                "timestamp": "2026-12-17T10:00:00Z",
+                "message": { "content": "Fix the bug" }
+            }),
+            &mut changed,
+        );
+        parser.ingest_value(
+            &json!({
+                "type": "assistant",
+                "timestamp": "2026-12-17T10:00:02Z",
+                "message": {
+                    "content": [
+                        { "type": "thinking", "thinking": "Checking the file" },
+                        { "type": "tool_use", "id": "tu_1", "name": "Edit", "input": { "file_path": "a.rs", "old_string": "foo", "new_string": "bar" } },
+                        { "type": "text", "text": "Fixed it." }
+                    ]
+                }
+            }),
+            &mut changed,
+        );
+        parser.ingest_value(
+            &json!({
+                "type": "user",
+                "timestamp": "2026-12-17T10:00:03Z",
+                "message": {
+                    "content": [
+                        { "type": "tool_result", "tool_use_id": "tu_1", "content": "ok", "is_error": false }
+                    ]
+                }
+            }),
+            &mut changed,
+        );
+
+        assert_eq!(parser.items.len(), 4);
+        assert!(matches!(parser.items[0], ChatItem::User { .. }));
+        assert!(matches!(parser.items[1], ChatItem::Thinking { .. }));
+        assert!(matches!(
+            parser.items[2],
+            ChatItem::Diff {
+                status: ToolStatus::Ok,
+                ..
+            }
+        ));
+        assert!(matches!(parser.items[3], ChatItem::Assistant { .. }));
+    }
+
+    #[test]
+    fn parses_codex_and_agy_turns() {
+        let store = ImageStore::new(std::env::temp_dir().join("tpp-chatd-test-codex"));
+        let mut codex = TranscriptParser::new(AgentKind::Codex, store.clone());
+        let mut changed = Vec::new();
+        codex.ingest_value(
+            &json!({
+                "type": "response_item",
+                "timestamp": "2026-12-17T10:00:00Z",
+                "payload": {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{ "type": "output_text", "text": "Hello from Codex" }]
+                }
+            }),
+            &mut changed,
+        );
+        assert_eq!(codex.items.len(), 1);
+
+        let mut agy = TranscriptParser::new(AgentKind::Agy, store);
+        agy.ingest_value(
+            &json!({
+                "type": "USER_INPUT",
+                "created_at": "2026-12-17T10:00:00Z",
+                "content": "Hi agy"
+            }),
+            &mut changed,
+        );
+        agy.ingest_value(
+            &json!({
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-17T10:00:01Z",
+                "thinking": "Thinking...",
+                "response": "Hello from agy",
+                "tool_calls": [{ "name": "run_command", "args": { "CommandLine": "ls" } }]
+            }),
+            &mut changed,
+        );
+        assert_eq!(agy.items.len(), 4);
+    }
+
+    #[test]
+    fn strips_claude_system_reminder_blocks() {
+        let store = ImageStore::new(std::env::temp_dir().join("tpp-chatd-test-strip"));
+        let mut parser = TranscriptParser::new(AgentKind::Claude, store);
+        let mut changed = Vec::new();
+
+        parser.ingest_value(
+            &json!({
+                "type": "user",
+                "message": { "content": "<task-notification>hook</task-notification>\n<system-reminder>noise</system-reminder>" }
+            }),
+            &mut changed,
+        );
+        assert!(parser.items.is_empty());
+
+        parser.ingest_value(
+            &json!({
+                "type": "user",
+                "message": { "content": "Real prompt\n<system-reminder>hidden</system-reminder>" }
+            }),
+            &mut changed,
+        );
+        assert_eq!(parser.items.len(), 1);
+        match &parser.items[0] {
+            ChatItem::User { text, .. } => assert_eq!(text, "Real prompt"),
+            other => panic!("expected User, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn replays_only_items_after_initial_offset() {
+        let dir = std::env::temp_dir().join("tpp-chatd-test-replay");
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("replay.jsonl");
+        let line1 = "{\"type\":\"user\",\"message\":{\"content\":\"first\"}}\n";
+        let line2 = "{\"type\":\"user\",\"message\":{\"content\":\"second\"}}\n";
+        std::fs::write(&file, format!("{line1}{line2}")).unwrap();
+
+        let store = ImageStore::new(dir.join("imgs"));
+        let mut parser = TranscriptParser::new(AgentKind::Claude, store);
+        let replayed = parser.read_new_after(&file, line1.len() as u64).unwrap();
+        assert_eq!(parser.items.len(), 2);
+        assert_eq!(replayed.len(), 1);
+        match &replayed[0] {
+            ChatItem::User { id, text, .. } => {
+                assert_eq!(id, "u-1");
+                assert_eq!(text, "second");
+            }
+            other => panic!("expected User u-1, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detects_numbered_and_approval_quick_options() {
+        let numbered = detect_quick_options(
+            Some("done"),
+            None,
+            Some(
+                "Which approach do you want?\n1. Keep it simple: inline reply only\n2. Full Live Update with buttons",
+            ),
+        );
+        assert_eq!(numbered.len(), 2);
+        assert_eq!(numbered[0].value, "1");
+        assert_eq!(numbered[0].label, "1 · Keep it simple");
+        assert_eq!(numbered[1].value, "2");
+
+        let approval = detect_quick_options(Some("waiting"), Some("Allow bash tool?"), None);
+        assert_eq!(approval.len(), 2);
+        assert_eq!(approval[0].action, "respond");
+        assert_eq!(approval[0].value, "approve");
+        assert_eq!(approval[1].value, "deny");
+    }
+}

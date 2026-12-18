@@ -1,0 +1,1127 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde_json::Value;
+
+use crate::images::ImageStore;
+use crate::model::{AgentKind, PendingAttachment, SessionInfo};
+
+struct RawPane {
+    tmux_session: String,
+    window_id: String,
+    window_index: u32,
+    window_name: String,
+    pane_id: String,
+    pane_pid: u32,
+    cwd: String,
+    state: Option<String>,
+    prompt: Option<String>,
+}
+
+/// Discover all live tmux panes running Claude Code, Codex, or Antigravity (`agy`).
+pub fn discover_sessions() -> Vec<SessionInfo> {
+    let panes = list_panes();
+    if panes.is_empty() {
+        return Vec::new();
+    }
+    let children_map = build_process_tree();
+    let mut sessions = Vec::new();
+    for pane in panes {
+        if let Some((kind, sid, transcript)) =
+            find_pane_agent(pane.pane_pid, &pane.cwd, &pane.pane_id, &children_map)
+        {
+            sessions.push(SessionInfo {
+                id: format!("{}:{sid}", kind.as_str()),
+                agent: kind,
+                tmux_session: pane.tmux_session,
+                window_id: pane.window_id,
+                window_index: pane.window_index,
+                window_name: pane.window_name,
+                pane_id: pane.pane_id,
+                cwd: pane.cwd,
+                state: pane.state,
+                prompt: pane.prompt,
+                transcript_path: transcript.to_string_lossy().into_owned(),
+                title: None,
+                last_snippet: None,
+                options: Vec::new(),
+            });
+        }
+    }
+    sessions
+}
+
+/// Read the current `@agb_state` and `@agb_prompt` of a single tmux pane.
+pub fn pane_state(pane_id: &str) -> (Option<String>, Option<String>) {
+    let output = Command::new("tmux")
+        .args([
+            "display-message",
+            "-p",
+            "-t",
+            pane_id,
+            "#{@agb_state}\t#{@agb_prompt}",
+        ])
+        .output();
+    let Ok(out) = output else {
+        return (None, None);
+    };
+    if !out.status.success() {
+        return (None, None);
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.trim_end_matches(['\r', '\n']);
+    let mut parts = line.splitn(2, '\t');
+    let state = parts
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let prompt = parts
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    (state, prompt)
+}
+
+pub struct PaneSnapshot {
+    pub state: (Option<String>, Option<String>),
+    pub modal: Option<String>,
+    pub pane_error: Option<String>,
+    pub draft: Option<String>,
+    pub attachments: Vec<PendingAttachment>,
+}
+
+/// Poll state, modal, pane error, and optional pending draft in a SINGLE `tmux` process
+/// (instead of 4 separate forks per tick).
+pub fn poll_pane_snapshot(pane_id: &str, images: &ImageStore, include_draft: bool) -> PaneSnapshot {
+    let Ok(output) = Command::new("tmux")
+        .args([
+            "display-message",
+            "-p",
+            "-t",
+            pane_id,
+            "#{@agb_state}\t#{@agb_prompt}",
+            ";",
+            "capture-pane",
+            "-e",
+            "-p",
+            "-t",
+            pane_id,
+            "-S",
+            "-30",
+        ])
+        .output()
+    else {
+        return PaneSnapshot {
+            state: (None, None),
+            modal: None,
+            pane_error: None,
+            draft: None,
+            attachments: Vec::new(),
+        };
+    };
+    if !output.status.success() {
+        return PaneSnapshot {
+            state: (None, None),
+            modal: None,
+            pane_error: None,
+            draft: None,
+            attachments: Vec::new(),
+        };
+    }
+    let full = String::from_utf8_lossy(&output.stdout);
+    let (first_line, raw_pane) = full.split_once('\n').unwrap_or((full.as_ref(), ""));
+    let line = first_line.trim_end_matches(['\r', '\n']);
+    let mut parts = line.splitn(2, '\t');
+    let st = parts
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let pr = parts
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let plain_pane: String = raw_pane
+        .lines()
+        .map(strip_ansi)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let modal = detect_open_modal_from_capture(&plain_pane);
+    let pane_error = detect_pane_error_from_capture(&plain_pane);
+    let (draft, attachments) = if include_draft {
+        let text = extract_pending_prompt(raw_pane);
+        let atts = extract_pending_attachments(raw_pane, text.as_deref(), images);
+        (text, atts)
+    } else {
+        (None, Vec::new())
+    };
+    PaneSnapshot {
+        state: (st, pr),
+        modal,
+        pane_error,
+        draft,
+        attachments,
+    }
+}
+
+/// Capture any unsubmitted prompt text and pending attachments currently staged in a tmux pane.
+pub fn capture_pending_state(
+    pane_id: &str,
+    images: &ImageStore,
+) -> (Option<String>, Vec<PendingAttachment>) {
+    let Ok(output) = Command::new("tmux")
+        .args(["capture-pane", "-e", "-p", "-t", pane_id, "-S", "-30"])
+        .output()
+    else {
+        return (None, Vec::new());
+    };
+    if !output.status.success() {
+        return (None, Vec::new());
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let text = extract_pending_prompt(&raw);
+    let attachments = extract_pending_attachments(&raw, text.as_deref(), images);
+    (text, attachments)
+}
+
+/// Capture any unsubmitted prompt text currently typed into a Claude/Codex/Antigravity tmux pane.
+pub fn capture_pending_prompt(pane_id: &str) -> Option<String> {
+    let output = Command::new("tmux")
+        .args(["capture-pane", "-e", "-p", "-t", pane_id, "-S", "-30"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    extract_pending_prompt(&raw)
+}
+
+fn extract_pending_attachments(
+    raw: &str,
+    prompt_text: Option<&str>,
+    images: &ImageStore,
+) -> Vec<PendingAttachment> {
+    let mut out = Vec::new();
+    let plain_lines: Vec<String> = raw.lines().map(strip_ansi).collect();
+
+    // 1. Antigravity ("1 media attached (clipboard, 60 KB, image/png)") in bottom ~12 lines
+    for line in plain_lines.iter().rev().take(12) {
+        let trimmed = line.trim();
+        if let Some(idx) = trimmed.find("media attached") {
+            let start = trimmed[..idx]
+                .rfind(|c: char| !c.is_ascii_digit() && c != ' ')
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            let rest = trimmed[start..].trim();
+            let clean = rest
+                .split("(ctrl+o")
+                .next()
+                .unwrap_or(rest)
+                .trim()
+                .to_string();
+            let mime = if clean.contains("image/") {
+                Some("image/png".to_string())
+            } else {
+                None
+            };
+            if !clean.is_empty() && !out.iter().any(|a: &PendingAttachment| a.label == clean) {
+                out.push(PendingAttachment {
+                    label: clean,
+                    mime_type: mime,
+                    image_url: None,
+                });
+            }
+        }
+    }
+
+    // 2. Claude Code "[Image #N]" tokens and local file paths inside the pending prompt text
+    if let Some(text) = prompt_text {
+        let mut cursor = text;
+        while let Some(start) = cursor.find("[Image #") {
+            let after = &cursor[start + 1..];
+            if let Some(end) = after.find(']') {
+                let label = after[..end].to_string();
+                if !out.iter().any(|a| a.label == label) {
+                    out.push(PendingAttachment {
+                        label,
+                        mime_type: Some("image/*".into()),
+                        image_url: None,
+                    });
+                }
+                cursor = &after[end + 1..];
+            } else {
+                break;
+            }
+        }
+        for tok in text.split_whitespace() {
+            let candidate = tok.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | ','));
+            if !candidate.starts_with('/') {
+                continue;
+            }
+            let p = Path::new(candidate);
+            if !p.is_file() {
+                continue;
+            }
+            let name = p
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| candidate.to_string());
+            if out.iter().any(|a| a.label == name) {
+                continue;
+            }
+            if let Some(img) = images.register_file(p, None) {
+                out.push(PendingAttachment {
+                    label: name,
+                    mime_type: Some(img.mime_type),
+                    image_url: Some(img.url),
+                });
+            } else {
+                out.push(PendingAttachment {
+                    label: name,
+                    mime_type: None,
+                    image_url: None,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn extract_pending_prompt(raw: &str) -> Option<String> {
+    let lines: Vec<&str> = raw.lines().collect();
+    let plain: Vec<String> = lines.iter().map(|l| strip_ansi(l)).collect();
+
+    // Find horizontal rule lines (16+ box-drawing dashes) near the bottom of the pane.
+    let mut rules: Vec<usize> = Vec::new();
+    for (i, line) in plain.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.chars().count() >= 16 && trimmed.chars().all(|c| matches!(c, '─' | '━' | '-'))
+        {
+            rules.push(i);
+        }
+    }
+
+    // Walk rule pairs from bottom to top looking for the prompt box starting with ❯, >, or ›.
+    for pair in rules.windows(2).rev() {
+        let (top, bot) = (pair[0], pair[1]);
+        if bot <= top + 1 || bot - top > 12 {
+            continue;
+        }
+        let block_raw = &lines[top + 1..bot];
+        let block_plain = &plain[top + 1..bot];
+        let Some(first_idx) = block_plain.iter().position(|l| !l.trim().is_empty()) else {
+            continue;
+        };
+        let first_plain = block_plain[first_idx].trim_start();
+        let prompt_prefix = if first_plain.starts_with('❯') {
+            '❯'
+        } else if first_plain.starts_with('>') {
+            '>'
+        } else if first_plain.starts_with('›') {
+            '›'
+        } else {
+            continue;
+        };
+
+        // Ignore dim/gray ghost placeholder text (e.g. Claude's dim suggestion).
+        let raw_first = block_raw[first_idx];
+        if let Some(pos) = raw_first.find(prompt_prefix) {
+            let after_raw = &raw_first[pos + prompt_prefix.len_utf8()..];
+            if starts_with_dim_ansi(after_raw) {
+                return None;
+            }
+        }
+
+        let mut collected = Vec::new();
+        let first_rest = first_plain[prompt_prefix.len_utf8()..]
+            .trim_start_matches([' ', '\u{a0}'])
+            .trim_end();
+        if !first_rest.is_empty() {
+            collected.push(first_rest.to_string());
+        }
+        for extra in &block_plain[first_idx + 1..] {
+            let t = extra.trim();
+            if !t.is_empty() {
+                collected.push(t.to_string());
+            }
+        }
+        let joined = collected.join("\n").trim().to_string();
+        return (!joined.is_empty()).then_some(joined);
+    }
+    None
+}
+
+fn starts_with_dim_ansi(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut dim = false;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            let start = i + 2;
+            let mut end = start;
+            while end < bytes.len() && !(bytes[end] >= 0x40 && bytes[end] <= 0x7e) {
+                end += 1;
+            }
+            if end < bytes.len() && bytes[end] == b'm' {
+                let code = &s[start..end];
+                if code == "2" || code == "90" || code.starts_with("2;") || code.ends_with(";2") {
+                    dim = true;
+                } else if code == "0" || code == "22" || code == "39" {
+                    dim = false;
+                }
+            }
+            i = (end + 1).min(bytes.len());
+            continue;
+        }
+        let ch = s[i..].chars().next().unwrap_or(' ');
+        if ch == ' ' || ch == '\u{a0}' {
+            i += ch.len_utf8();
+            continue;
+        }
+        return dim;
+    }
+    false
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for ch in chars.by_ref() {
+                    if ('@'..='~').contains(&ch) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Send a user prompt (possibly multiline) into a live tmux pane via load-buffer + paste-buffer (+ optional Enter).
+pub fn send_text(pane_id: &str, text: &str) -> Result<(), String> {
+    send_text_opts(pane_id, text, true, false)
+}
+
+pub fn send_text_opts(
+    pane_id: &str,
+    text: &str,
+    submit: bool,
+    clear_first: bool,
+) -> Result<(), String> {
+    if clear_first {
+        let _ = send_keys(pane_id, &["C-e", "C-u"]);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    if !text.is_empty() {
+        let mut child = Command::new("tmux")
+            .args(["load-buffer", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("failed to spawn tmux load-buffer: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write;
+            stdin
+                .write_all(text.as_bytes())
+                .map_err(|e| format!("failed to write tmux buffer: {e}"))?;
+        }
+        let status = child
+            .wait()
+            .map_err(|e| format!("tmux load-buffer failed: {e}"))?;
+        if !status.success() {
+            return Err("tmux load-buffer returned non-zero".into());
+        }
+        let paste = Command::new("tmux")
+            .args(["paste-buffer", "-d", "-p", "-t", pane_id])
+            .status()
+            .map_err(|e| format!("tmux paste-buffer failed: {e}"))?;
+        if !paste.success() {
+            return Err("tmux paste-buffer returned non-zero".into());
+        }
+    }
+    if submit {
+        let enter = Command::new("tmux")
+            .args(["send-keys", "-t", pane_id, "Enter"])
+            .status()
+            .map_err(|e| format!("tmux send-keys Enter failed: {e}"))?;
+        if !enter.success() {
+            return Err("tmux send-keys Enter returned non-zero".into());
+        }
+    }
+    Ok(())
+}
+
+/// Send an approval or response key sequence into a live tmux pane.
+pub fn send_response(pane_id: &str, action: &str, text: Option<&str>) -> Result<(), String> {
+    match action {
+        "approve" => send_keys(pane_id, &["y", "Enter"]),
+        "deny" => send_keys(pane_id, &["n", "Enter"]),
+        "escape" => send_keys(pane_id, &["Escape"]),
+        "keys" => {
+            if let Some(t) = text {
+                send_text(pane_id, t)
+            } else {
+                Ok(())
+            }
+        }
+        other => Err(format!("unknown response action: {other}")),
+    }
+}
+
+fn send_keys(pane_id: &str, keys: &[&str]) -> Result<(), String> {
+    let mut cmd = Command::new("tmux");
+    cmd.args(["send-keys", "-t", pane_id]);
+    cmd.args(keys);
+    let status = cmd
+        .status()
+        .map_err(|e| format!("tmux send-keys failed: {e}"))?;
+    if !status.success() {
+        return Err("tmux send-keys returned non-zero".into());
+    }
+    Ok(())
+}
+
+fn list_panes() -> Vec<RawPane> {
+    let output = Command::new("tmux")
+        .args([
+            "list-panes",
+            "-a",
+            "-F",
+            "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{@agb_state}\t#{@agb_prompt}",
+        ])
+        .output();
+    let Ok(out) = output else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut panes = Vec::new();
+    for line in text.lines() {
+        let fields: Vec<&str> = line.splitn(9, '\t').collect();
+        if fields.len() < 7 {
+            continue;
+        }
+        let Ok(window_index) = fields[2].parse::<u32>() else {
+            continue;
+        };
+        let Ok(pane_pid) = fields[5].parse::<u32>() else {
+            continue;
+        };
+        let state = fields
+            .get(7)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let prompt = fields
+            .get(8)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        panes.push(RawPane {
+            tmux_session: fields[0].to_string(),
+            window_id: fields[1].to_string(),
+            window_index,
+            window_name: fields[3].to_string(),
+            pane_id: fields[4].to_string(),
+            pane_pid,
+            cwd: fields[6].to_string(),
+            state,
+            prompt,
+        });
+    }
+    panes
+}
+
+fn build_process_tree() -> HashMap<u32, Vec<u32>> {
+    let mut tree: HashMap<u32, Vec<u32>> = HashMap::new();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return tree;
+    };
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if let Some(ppid) = read_ppid(pid) {
+            tree.entry(ppid).or_default().push(pid);
+        }
+    }
+    tree
+}
+
+fn read_ppid(pid: u32) -> Option<u32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after_comm = stat.rsplit_once(')')?.1;
+    after_comm.split_whitespace().nth(1)?.parse().ok()
+}
+
+fn find_pane_agent(
+    root_pid: u32,
+    cwd: &str,
+    pane_id: &str,
+    tree: &HashMap<u32, Vec<u32>>,
+) -> Option<(AgentKind, String, PathBuf)> {
+    let mut stack = vec![root_pid];
+    while let Some(pid) = stack.pop() {
+        let comm = fs::read_to_string(format!("/proc/{pid}/comm"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if matches!(comm.as_str(), "claude" | ".claude-wrapped") || is_version_name(&comm) {
+            let (sid, path) = resolve_claude(pid, cwd).unwrap_or_else(|| {
+                (
+                    format!("pane-{}", pane_id.trim_start_matches('%')),
+                    PathBuf::new(),
+                )
+            });
+            return Some((AgentKind::Claude, sid, path));
+        } else if matches!(comm.as_str(), "codex" | ".codex-wrapped") {
+            let (sid, path) = resolve_codex(pid).unwrap_or_else(|| {
+                (
+                    format!("pane-{}", pane_id.trim_start_matches('%')),
+                    PathBuf::new(),
+                )
+            });
+            return Some((AgentKind::Codex, sid, path));
+        } else if matches!(comm.as_str(), "agy" | ".agy-wrapped")
+            || comm.starts_with("antigravity")
+            || comm.starts_with(".antigravity")
+        {
+            let (sid, path) = resolve_agy(pid).unwrap_or_else(|| {
+                (
+                    format!("pane-{}", pane_id.trim_start_matches('%')),
+                    PathBuf::new(),
+                )
+            });
+            return Some((AgentKind::Agy, sid, path));
+        } else if matches!(comm.as_str(), "opencode" | ".opencode-wrapped") {
+            let (sid, path) = resolve_opencode(cwd).unwrap_or_else(|| {
+                (
+                    format!("pane-{}", pane_id.trim_start_matches('%')),
+                    opencode_db_path().unwrap_or_default(),
+                )
+            });
+            return Some((AgentKind::Opencode, sid, path));
+        }
+        if let Some(children) = tree.get(&pid) {
+            stack.extend(children.iter().copied());
+        }
+    }
+    None
+}
+
+fn is_version_name(comm: &str) -> bool {
+    let parts: Vec<&str> = comm.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn proc_env(pid: u32, key: &str) -> Option<String> {
+    let raw = fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let prefix = format!("{key}=");
+    for item in raw.split(|&b| b == 0) {
+        if let Ok(s) = std::str::from_utf8(item) {
+            if let Some(val) = s.strip_prefix(&prefix) {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn resolve_claude(pid: u32, cwd: &str) -> Option<(String, PathBuf)> {
+    let home = std::env::var("HOME").ok()?;
+    let cfg = proc_env(pid, "CLAUDE_CONFIG_DIR")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("{home}/.claude"));
+    let session_meta = PathBuf::from(&cfg)
+        .join("sessions")
+        .join(format!("{pid}.json"));
+    let sid = fs::read_to_string(&session_meta)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| {
+            v.get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })?;
+
+    let encoded_cwd = encode_claude_cwd(cwd);
+    let direct = PathBuf::from(&cfg)
+        .join("projects")
+        .join(&encoded_cwd)
+        .join(format!("{sid}.jsonl"));
+    if direct.is_file() {
+        return Some((sid, direct));
+    }
+    // Fallback: search projects/*/<sid>.jsonl
+    let projects = PathBuf::from(&cfg).join("projects");
+    if let Ok(dirs) = fs::read_dir(&projects) {
+        for dir in dirs.flatten() {
+            let candidate = dir.path().join(format!("{sid}.jsonl"));
+            if candidate.is_file() {
+                return Some((sid, candidate));
+            }
+        }
+    }
+    None
+}
+
+fn encode_claude_cwd(cwd: &str) -> String {
+    cwd.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+fn resolve_codex(pid: u32) -> Option<(String, PathBuf)> {
+    let fds = fs::read_dir(format!("/proc/{pid}/fd")).ok()?;
+    for entry in fds.flatten() {
+        let Ok(target) = fs::read_link(entry.path()) else {
+            continue;
+        };
+        let name = target.file_name()?.to_string_lossy();
+        if name.starts_with("rollout-") && name.ends_with(".jsonl") {
+            let sid =
+                extract_uuid(&name).unwrap_or_else(|| name.trim_end_matches(".jsonl").to_string());
+            return Some((sid, target));
+        }
+    }
+    None
+}
+
+fn resolve_agy(pid: u32) -> Option<(String, PathBuf)> {
+    // Only match open file descriptors owned by THIS exact agy process so a fresh
+    // conversation never steals another pane's transcript ID.
+    if let Ok(fds) = fs::read_dir(format!("/proc/{pid}/fd")) {
+        for entry in fds.flatten() {
+            let Ok(target) = fs::read_link(entry.path()) else {
+                continue;
+            };
+            if let Some((sid, transcript)) = agy_transcript_from_path(&target) {
+                return Some((sid, transcript));
+            }
+        }
+    }
+    None
+}
+
+fn agy_transcript_from_path(path: &Path) -> Option<(String, PathBuf)> {
+    let s = path.to_string_lossy();
+    // Match <appDataDir>/brain/<id>/...
+    if let Some(idx) = s.find("/brain/") {
+        let rest = &s[idx + "/brain/".len()..];
+        let id = rest.split('/').next().unwrap_or("").to_string();
+        if !id.is_empty() {
+            let root = &s[..idx];
+            let transcript = PathBuf::from(root)
+                .join("brain")
+                .join(&id)
+                .join(".system_generated/logs/transcript.jsonl");
+            return Some((id, transcript));
+        }
+    }
+    // Match <appDataDir>/conversations/<id>.db(.wal/.shm) or <appDataDir>/presence/<id>.lock
+    for marker in ["/conversations/", "/presence/"] {
+        if let Some(idx) = s.find(marker) {
+            let rest = &s[idx + marker.len()..];
+            let file = rest.split('/').next().unwrap_or("");
+            let id = file
+                .strip_suffix(".db-wal")
+                .or_else(|| file.strip_suffix(".db-shm"))
+                .or_else(|| file.strip_suffix(".db"))
+                .or_else(|| file.strip_suffix(".lock"))
+                .unwrap_or("")
+                .to_string();
+            if !id.is_empty() {
+                let root = &s[..idx];
+                let transcript = PathBuf::from(root)
+                    .join("brain")
+                    .join(&id)
+                    .join(".system_generated/logs/transcript.jsonl");
+                return Some((id, transcript));
+            }
+        }
+    }
+    None
+}
+
+/// Detect whether an interactive TUI modal/picker (e.g. /model, /resume, /config, /permissions)
+/// is currently open in `pane_id`. Returns a short human-readable label when detected.
+pub fn detect_open_modal(pane_id: &str) -> Option<String> {
+    let output = Command::new("tmux")
+        .args(["capture-pane", "-p", "-t", pane_id, "-S", "-18"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    detect_open_modal_from_capture(&text)
+}
+
+pub fn detect_open_modal_from_capture(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    // Only inspect the bottom portion of the pane where modal footers and titles live.
+    let tail_start = lines.len().saturating_sub(14);
+    let tail = &lines[tail_start..];
+    let footer_start = lines.len().saturating_sub(4);
+    let footer = &lines[footer_start..];
+
+    // If an active agent prompt line (`>` / `❯`) is visible near the bottom, the composer is open
+    // and accepting input (even when agy displays a task list or "esc to cancel" status bar below).
+    let prompt_window_start = lines.len().saturating_sub(12);
+    let has_active_prompt = lines[prompt_window_start..]
+        .iter()
+        .any(|l| *l == ">" || l.starts_with("> ") || *l == "❯" || l.starts_with("❯ "));
+    if has_active_prompt {
+        return None;
+    }
+
+    let has_nav_footer = footer.iter().any(|l| {
+        let lower = l.to_lowercase();
+        lower.contains("enter to select")
+            || lower.contains("enter to confirm")
+            || lower.contains("↑/↓ to navigate")
+            || lower.contains("↑↓ to navigate")
+            || lower.contains("space to toggle")
+    });
+    if !has_nav_footer {
+        return None;
+    }
+
+    // Look for a recognizable modal title in the tail lines above the footer.
+    for line in tail {
+        let lower = line.to_lowercase();
+        if lower.contains("select model")
+            || lower.contains("choose a model")
+            || lower.contains("switch model")
+        {
+            return Some("Select model".into());
+        }
+        if lower.contains("resume") && lower.contains("session") {
+            return Some("Resume session".into());
+        }
+        if lower.contains("settings") || lower.contains("configuration") {
+            return Some("Settings".into());
+        }
+        if lower.contains("permissions") {
+            return Some("Permissions".into());
+        }
+    }
+    Some("Menu open in terminal".into())
+}
+
+/// Detect whether the agent pane is currently displaying a usage/quota limit or API error
+/// (e.g. "You've hit your limit", "API Error: 529", "credit balance is too low", "token expired").
+pub fn detect_pane_error(pane_id: &str) -> Option<String> {
+    let output = Command::new("tmux")
+        .args(["capture-pane", "-p", "-t", pane_id, "-S", "-18"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    detect_pane_error_from_capture(&text)
+}
+
+pub fn detect_pane_error_from_capture(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let start = lines.len().saturating_sub(14);
+    for line in lines[start..].iter().rev() {
+        // Skip user input prompt lines or normal status bars so discussing errors doesn't false-trigger.
+        if line.starts_with('>') || line.starts_with('❯') || line.contains("/tasks") {
+            continue;
+        }
+        let lower = line.to_lowercase();
+        let is_quota = lower.contains("you've hit your limit")
+            || lower.contains("usage limit")
+            || lower.contains("quota exceeded")
+            || lower.contains("exceeded your current quota")
+            || lower.contains("out of extra usage")
+            || lower.contains("credit balance is too low")
+            || lower.contains("rate limit exceeded")
+            || lower.contains("rate_limit_error")
+            || lower.contains("weekly limit reached")
+            || lower.contains("5-hour limit reached")
+            || lower.contains("hit your usage limit");
+        let is_api_err = lower.starts_with("api error")
+            || lower.contains("api error:")
+            || lower.contains("overloaded_error")
+            || lower.contains("authentication_error")
+            || lower.contains("invalid x-api-key")
+            || lower.contains("invalid api key")
+            || lower.contains("oauth token has expired")
+            || lower.contains("token expired")
+            || lower.contains("529 overloaded")
+            || lower.contains("500 internal server error")
+            || lower.contains("502 bad gateway")
+            || lower.contains("503 service unavailable");
+        if is_quota || is_api_err {
+            let clean: String = line.chars().take(140).collect();
+            return Some(clean);
+        }
+    }
+    None
+}
+
+/// Spawn a new detached tmux window running the requested coding agent.
+pub fn create_session(
+    agent: AgentKind,
+    command: Option<&str>,
+    cwd: Option<&str>,
+    tmux_session: Option<&str>,
+    window_name: Option<&str>,
+) -> Result<SessionInfo, String> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    let resolved_cwd = match cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) if raw == "~" => home.clone(),
+        Some(raw) if raw.starts_with("~/") => format!("{home}/{}", &raw[2..]),
+        Some(raw) => raw.to_string(),
+        None => home.clone(),
+    };
+    let dir_path = Path::new(&resolved_cwd);
+    let final_cwd = if dir_path.is_dir() {
+        resolved_cwd
+    } else {
+        home
+    };
+
+    let default_cmd = match agent {
+        AgentKind::Claude => "claude",
+        AgentKind::Codex => "codex",
+        AgentKind::Agy => "agy",
+        AgentKind::Opencode => "opencode",
+    };
+    let cmd = command
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_cmd);
+
+    let default_name = Path::new(&final_cwd)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(cmd);
+    let win_name = window_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_name);
+
+    let mut args = vec![
+        "new-window".to_string(),
+        "-d".to_string(),
+        "-P".to_string(),
+        "-F".to_string(),
+        "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}".to_string(),
+        "-c".to_string(),
+        final_cwd.clone(),
+        "-n".to_string(),
+        win_name.to_string(),
+    ];
+    if let Some(ts) = tmux_session.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("-t".to_string());
+        args.push(ts.to_string());
+    }
+    args.push(cmd.to_string());
+
+    let output = Command::new("tmux")
+        .args(&args)
+        .output()
+        .map_err(|e| format!("tmux new-window failed: {e}"))?;
+    let output = if output.status.success() {
+        output
+    } else {
+        // No tmux server/session running yet — bootstrap a detached "main" session automatically.
+        let session_name = tmux_session
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with('$'))
+            .unwrap_or("main");
+        let fallback = Command::new("tmux")
+            .args([
+                "new-session",
+                "-d",
+                "-s",
+                session_name,
+                "-P",
+                "-F",
+                "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}",
+                "-c",
+                &final_cwd,
+                "-n",
+                win_name,
+                cmd,
+            ])
+            .output()
+            .map_err(|e| format!("tmux new-session failed: {e}"))?;
+        if !fallback.status.success() {
+            let stderr = String::from_utf8_lossy(&fallback.stderr);
+            return Err(format!("tmux new-session failed: {}", stderr.trim()));
+        }
+        fallback
+    };
+    let line = String::from_utf8_lossy(&output.stdout);
+    let fields: Vec<&str> = line.trim().split('\t').collect();
+    if fields.len() < 5 {
+        return Err(format!("unexpected tmux output: {}", line.trim()));
+    }
+    let window_index = fields[2].parse::<u32>().unwrap_or(0);
+    let pane_id = fields[4].to_string();
+    let sid = format!("pane-{}", pane_id.trim_start_matches('%'));
+    let transcript_path = if agent == AgentKind::Opencode {
+        opencode_db_path()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    Ok(SessionInfo {
+        id: format!("{}:{sid}", agent.as_str()),
+        agent,
+        tmux_session: fields[0].to_string(),
+        window_id: fields[1].to_string(),
+        window_index,
+        window_name: fields[3].to_string(),
+        pane_id,
+        cwd: final_cwd,
+        state: Some("idle".into()),
+        prompt: None,
+        transcript_path,
+        title: None,
+        last_snippet: None,
+        options: Vec::new(),
+    })
+}
+
+fn opencode_db_path() -> Option<PathBuf> {
+    let home = std::env::var("HOME").ok()?;
+    let db = PathBuf::from(home).join(".local/share/opencode/opencode.db");
+    db.is_file().then_some(db)
+}
+
+fn resolve_opencode(cwd: &str) -> Option<(String, PathBuf)> {
+    let db = opencode_db_path()?;
+    let escaped = cwd.replace('\'', "''");
+    for table in ["session_v2", "session"] {
+        let sql = format!(
+            "SELECT id FROM {table} WHERE parent_id IS NULL AND directory = '{escaped}' ORDER BY time_updated DESC LIMIT 1;"
+        );
+        let Ok(out) = Command::new("sqlite3")
+            .args(["-readonly", &db.to_string_lossy(), &sql])
+            .output()
+        else {
+            continue;
+        };
+        if out.status.success() {
+            let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !id.is_empty() {
+                return Some((id, db));
+            }
+        }
+    }
+    None
+}
+
+/// Focus the tmux window and pane of an agent session.
+/// If another pane in that window is currently zoomed (hiding `pane_id`), unzoom it first.
+pub fn focus_pane(window_id: &str, pane_id: &str) -> Result<(), String> {
+    if !window_id.is_empty() {
+        let status = Command::new("tmux")
+            .args(["select-window", "-t", window_id])
+            .status()
+            .map_err(|e| format!("tmux select-window failed: {e}"))?;
+        if !status.success() {
+            return Err(format!("tmux select-window exited with {status}"));
+        }
+
+        // Check whether a *different* pane in this window is zoomed and hiding our target pane.
+        if let Ok(out) = Command::new("tmux")
+            .args([
+                "display-message",
+                "-p",
+                "-t",
+                window_id,
+                "#{window_zoomed_flag}\t#{pane_id}",
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let mut parts = text.trim().split('\t');
+                let zoomed = parts.next().unwrap_or("0") == "1";
+                let active_pane = parts.next().unwrap_or("");
+                if zoomed && !pane_id.is_empty() && active_pane != pane_id {
+                    let _ = Command::new("tmux")
+                        .args(["resize-pane", "-Z", "-t", window_id])
+                        .status();
+                }
+            }
+        }
+    }
+
+    if !pane_id.is_empty() {
+        let status = Command::new("tmux")
+            .args(["select-pane", "-t", pane_id])
+            .status()
+            .map_err(|e| format!("tmux select-pane failed: {e}"))?;
+        if !status.success() {
+            return Err(format!("tmux select-pane exited with {status}"));
+        }
+    }
+    Ok(())
+}
+
+fn extract_uuid(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 36 {
+        return None;
+    }
+    for i in (0..=bytes.len() - 36).rev() {
+        let slice = &text[i..i + 36];
+        let b = slice.as_bytes();
+        if b[8] == b'-'
+            && b[13] == b'-'
+            && b[18] == b'-'
+            && b[23] == b'-'
+            && slice
+                .bytes()
+                .enumerate()
+                .all(|(j, ch)| matches!(j, 8 | 13 | 18 | 23) || ch.is_ascii_hexdigit())
+        {
+            return Some(slice.to_string());
+        }
+    }
+    None
+}
