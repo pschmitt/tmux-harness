@@ -193,22 +193,39 @@ impl Shared {
     fn watch_dir(self: &Arc<Self>, registry: &mut Registry, dir: &Path) {
         if registry.watcher.is_none() {
             let weak: Weak<Shared> = Arc::downgrade(self);
-            // Only Modify and Create wake a follower, never Access, Open or
-            // Close: reading the transcript would feed back on itself.
-            registry.watcher =
-                notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-                    let Ok(event) = res else {
-                        return;
-                    };
-                    if !matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
-                        return;
+            // The watcher's event thread never takes the registry lock: we
+            // hold it while (un)watching, and notify's `unwatch` waits for that
+            // thread, so a callback that locked it deadlocked both. Events go
+            // to a thread of their own, which ends with the watcher (its
+            // sender lives in the callback).
+            let (tx, rx) = std::sync::mpsc::channel::<Vec<PathBuf>>();
+            let spawned = std::thread::Builder::new()
+                .name("harness-wake".into())
+                .spawn(move || {
+                    while let Ok(paths) = rx.recv() {
+                        let Some(shared) = weak.upgrade() else {
+                            break;
+                        };
+                        shared.wake(&paths);
                     }
-                    if let Some(shared) = weak.upgrade() {
-                        shared.wake(&event.paths);
-                    }
-                })
-                .inspect_err(|e| tracing::warn!("cannot create the file watcher: {e}"))
-                .ok();
+                });
+            if let Err(e) = spawned {
+                tracing::warn!("cannot start the file watcher thread: {e}");
+            } else {
+                // Only Modify and Create wake a follower, never Access, Open
+                // or Close: reading the transcript would feed back on itself.
+                registry.watcher =
+                    notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                        let Ok(event) = res else {
+                            return;
+                        };
+                        if matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
+                            let _ = tx.send(event.paths);
+                        }
+                    })
+                    .inspect_err(|e| tracing::warn!("cannot create the file watcher: {e}"))
+                    .ok();
+            }
         }
         let ok = registry
             .watcher
@@ -508,6 +525,8 @@ pub struct PaneView {
     pub pane_error: Option<String>,
     pub draft: Option<String>,
     pub attachments: Vec<PendingAttachment>,
+    /// The agent holds queued prompts.
+    pub queued: bool,
 }
 
 impl PaneView {
@@ -675,6 +694,7 @@ async fn poll_pane(
                         pane_error: snap.pane_error,
                         draft: snap.draft,
                         attachments: snap.attachments,
+                        queued: snap.queued,
                     };
                     let changed = *view != next;
                     *view = next;
