@@ -174,12 +174,15 @@ pub fn run_with_timeout(
 /// How to run ssh.
 #[derive(Clone, Debug)]
 pub struct Ssh {
-    program: String,
+    /// The program and its leading arguments (`TMUX_HARNESS_SSH` may hold a
+    /// command line, split on whitespace; the tests use `sh stub.sh` so that
+    /// no freshly written file is executed, which races with forks).
+    program: Vec<String>,
     control_dir: PathBuf,
 }
 
 impl Ssh {
-    /// `ssh` (or `$TMUX_HARNESS_SSH`) with its control sockets in
+    /// `ssh` (or `$TMUX_HARNESS_SSH`, a program with optional arguments) with its control sockets in
     /// `$XDG_RUNTIME_DIR/tmux-harness`.
     pub fn from_env() -> Self {
         let program = std::env::var("TMUX_HARNESS_SSH")
@@ -195,6 +198,10 @@ impl Ssh {
     }
 
     pub fn new(program: String, control_dir: PathBuf) -> Self {
+        let mut program: Vec<String> = program.split_whitespace().map(Into::into).collect();
+        if program.is_empty() {
+            program.push("ssh".into());
+        }
         Self {
             program,
             control_dir,
@@ -238,8 +245,8 @@ impl Ssh {
         timeout: Duration,
     ) -> Result<String, String> {
         self.ensure_control_dir();
-        let mut cmd = Command::new(&self.program);
-        cmd.args(self.options(true)).args(["--", dest, remote]);
+        let mut cmd = Command::new(&self.program[0]);
+        cmd.args(&self.program[1..]).args(self.options(true)).args(["--", dest, remote]);
         let out = run_with_timeout(cmd, stdin.map(|s| s.as_bytes().to_vec()), timeout)?;
         if out.status.success() {
             return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
@@ -262,14 +269,22 @@ impl Ssh {
     /// window does not vanish with the message.
     pub fn attach_shell_command(&self, dest: &str, remote: &str) -> String {
         self.ensure_control_dir();
-        let opts: Vec<String> = self.options(false).iter().map(|o| sh_quote(o)).collect();
-        format!(
-            "{} -t {} -- {} {} || {{ printf 'ssh failed; press Enter to close\\n'; read dummy; }}",
-            sh_quote(&self.program),
-            opts.join(" "),
+        let words: Vec<String> = self
+            .program
+            .iter()
+            .map(|w| sh_quote(w))
+            .chain(["-t".to_string()])
+            .chain(self.options(false).iter().map(|o| sh_quote(o)))
+            .collect();
+        let inner = format!(
+            "{} -- {} {} || {{ printf 'ssh failed; press Enter to close\\n'; read dummy; }}",
+            words.join(" "),
             sh_quote(dest),
             sh_quote(remote)
-        )
+        );
+        // Through `sh -c`, so the user's login shell (fish, nologin in a
+        // sandbox) never parses it
+        format!("sh -c {}", sh_quote(&inner))
     }
 }
 
@@ -371,7 +386,9 @@ pub mod tests {
     pub fn stub_ssh(dir: &Path, body: &str) -> Ssh {
         let p = dir.join("ssh-stub");
         script(&p, body);
-        Ssh::new(p.to_string_lossy().into_owned(), dir.join("ctl"))
+        // Run through sh: executing a file this process just wrote races
+        // with forks of other test threads (ETXTBSY)
+        Ssh::new(format!("/bin/sh {}", p.display()), dir.join("ctl"))
     }
 
     pub fn temp(name: &str) -> PathBuf {
@@ -440,12 +457,13 @@ pub mod tests {
         // A shell that stands in for ssh's remote end: the `;` must be an
         // argument of tmux, not a command separator
         let dir = temp("attach");
-        let tmux = dir.join("tmux");
-        script(&tmux, "for a; do printf '[%s]' \"$a\"; done");
-        let remote = attach_remote_command("a;b", 2, "%3");
+        // `tmux` is a shell function: no executable to write and exec
+        let remote = format!(
+            "tmux() {{ for a; do printf '[%s]' \"$a\"; done; }}; {}",
+            attach_remote_command("a;b", 2, "%3")
+        );
         let out = Command::new("/bin/sh")
             .args(["-c", &remote])
-            .env("PATH", &dir)
             .output()
             .unwrap();
         assert_eq!(
@@ -486,8 +504,16 @@ pub mod tests {
         assert!(o.contains("ConnectTimeout=2"), "{o}");
         assert!(!ssh.options(false).join(" ").contains("BatchMode"));
         let c = ssh.attach_shell_command("me@h", "tmux attach \\; x");
-        assert!(c.starts_with("ssh -t -o ControlMaster=auto"), "{c}");
-        assert!(c.contains("-- me@h 'tmux attach \\; x' ||"), "{c}");
+        assert!(c.starts_with("sh -c "), "{c}");
+        assert!(c.contains("ssh -t -o ControlMaster=auto"), "{c}");
+        assert!(c.contains("tmux attach \\; x"), "{c}");
+        // the inner command line is one POSIX word: `printf` stands in for ssh
+        let echo = Ssh::new("printf [%s]".into(), "/run/u/tmux-harness".into());
+        let c = echo.attach_shell_command("me@h", "tmux attach \\; x");
+        let out = Command::new("/bin/sh").args(["-c", &c]).output().unwrap();
+        let out = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.starts_with("[-t][-o][ControlMaster=auto]"), "{out}");
+        assert!(out.ends_with("[--][me@h][tmux attach \\; x]"), "{out}");
     }
 
     #[test]

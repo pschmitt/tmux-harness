@@ -94,7 +94,7 @@ order; every row has the host in a column, and the filter matches it too
 `ControlMaster` under `$XDG_RUNTIME_DIR/tmux-harness/ssh-%C` (`ControlPersist=10m`,
 `BatchMode=yes`, `ConnectTimeout=2`), so the repeated calls reuse one
 connection. Key authentication must work without a prompt. `$TMUX_HARNESS_SSH`
-names another `ssh` program. Each host is polled every 3 s on its own thread
+names another `ssh` program (arguments allowed, split on whitespace). Each host is polled every 3 s on its own thread
 with a 6 s limit, so a slow or dead host never blocks the interface. The
 remote side needs `tmux-harness` and a running `tmux-harnessd`; the listing is
 `tmux-harness sessions --json` there. A host that does not answer (no route, no

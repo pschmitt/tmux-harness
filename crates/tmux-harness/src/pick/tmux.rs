@@ -109,11 +109,11 @@ impl Tmux {
             "-t",
             &local,
             "-F",
-            "#{window_id}\t#{window_name}\t#{@harness_remote}\t#{@harness_remote_session}",
+            "#{window_id}||#{window_name}||#{@harness_remote}||#{@harness_remote_session}",
         ])?;
         let name = window_name(&host.name);
         let existing = windows.lines().find_map(|l| {
-            let mut f = l.split('\t');
+            let mut f = l.split("||");
             let (id, n, h, sess) = (f.next()?, f.next()?, f.next()?, f.next()?);
             (n == name && h == host.name).then(|| (id.to_string(), sess.to_string()))
         });
@@ -206,12 +206,19 @@ mod tests {
                     "24",
                 ])
                 .env_remove("TMUX")
+                // Windows run through the default shell, which falls back to
+                // the passwd entry: `/noshell` in a Nix sandbox
+                .env("SHELL", "/bin/sh")
                 .stdout(Stdio::null())
                 .status()
                 .unwrap()
                 .success();
             assert!(ok);
-            Self(name)
+            let srv = Self(name);
+            srv.tmux()
+                .run(&["set-option", "-g", "default-shell", "/bin/sh"])
+                .unwrap();
+            srv
         }
 
         fn tmux(&self) -> Tmux {

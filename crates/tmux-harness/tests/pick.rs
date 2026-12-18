@@ -91,8 +91,6 @@ fn list_sorts_sessions_that_need_you_first() {
 
 // --- remote hosts ----------------------------------------------------------
 
-use std::os::unix::fs::PermissionsExt;
-
 /// Serves `n` requests on `sock`, answering from `answer(request line, body)`
 /// and returning the requests it saw.
 fn serve(
@@ -154,16 +152,17 @@ fn answer(sessions: String) -> impl Fn(&str, &str) -> String + Send + 'static {
 }
 
 /// An `ssh` that drops its options and the destination and runs the command
-/// line locally, as the remote shell would.
-fn local_ssh(dir: &std::path::Path) -> PathBuf {
-    let p = dir.join("ssh");
+/// line locally, as the remote shell would. Returned as the command line
+/// `sh SCRIPT`: executing a file the test just wrote races with the forks of
+/// other test threads (ETXTBSY).
+fn local_ssh(dir: &std::path::Path) -> String {
+    let p = dir.join("ssh.sh");
     std::fs::write(
         &p,
-        "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in -o) shift 2;; -t|-T) shift;; --) shift; break;; *) break;; esac\ndone\nshift\nexec sh -c \"$*\"\n",
+        "while [ $# -gt 0 ]; do\n  case \"$1\" in -o) shift 2;; -t|-T) shift;; --) shift; break;; *) break;; esac\ndone\nshift\nexec sh -c \"$*\"\n",
     )
     .unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-    p
+    format!("/bin/sh {}", p.display())
 }
 
 #[test]
