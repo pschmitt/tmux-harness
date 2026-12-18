@@ -216,6 +216,30 @@ daemon recovers the mapping after a restart without walking `/proc`. Walking
 `/proc` remains the fallback for agents without hooks and for sessions that
 started before the hooks were installed.
 
+#### `tmux-harness hook`
+
+Each hook event runs these steps in order; every failure is ignored, the
+command always exits 0 and prints nothing (some agents interpret a hook's
+stdout):
+
+1. Read the event JSON from stdin (at most 4 MiB). Without `$TMUX_PANE` the
+   command exits at once.
+2. Write the pane options exactly like `tmux-agentbar hook`: `@agb_state`,
+   `@agb_since` and `@agb_prompt`, in one batched tmux invocation (with the
+   `if-shell -F` conditions for resume and finish), then run the global
+   `@agb-on-state-change` for the pane with `run-shell -C`. The phone
+   notifications depend on that option.
+3. Send SIGUSR1 to the tmux-agentbar render processes of the user, so the
+   sidebar refreshes.
+4. `POST /v1/hook` with `{"pane_id": "%N", "event": <the hook JSON>}` on the
+   daemon's Unix socket, with 300 ms timeouts. Events that agentbar ignores
+   are reported too. The socket is `$TMUX_HARNESS_SOCKET` if set, else
+   `$XDG_RUNTIME_DIR/tmux-harness/<name>.sock`, where `<name>` is the basename
+   of the tmux socket path in `$TMUX` (the first comma-separated field), for
+   example `default`.
+
+The blocking `PermissionRequest` handling (`--wait`) is phase 3.
+
 ### Transcripts
 
 One inotify watch per transcript directory, waking only on modify and create

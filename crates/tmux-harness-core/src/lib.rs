@@ -4,5 +4,6 @@
 
 pub mod images;
 pub mod model;
+pub mod state;
 pub mod tmux;
 pub mod transcript;

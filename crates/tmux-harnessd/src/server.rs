@@ -70,6 +70,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/focus", post(focus_session))
         .route("/v1/sessions/{id}/file", get(get_session_file))
         .route("/v1/images/{id}", get(get_image))
+        .merge(crate::hooks::routes())
         .with_state(state)
 }
 

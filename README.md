@@ -49,6 +49,9 @@ sock=$XDG_RUNTIME_DIR/tmux-harness/default.sock
 curl -s --unix-socket "$sock" http://h/v1/sessions # the agents in your tmux panes
 ```
 
+Point the agents' hook configuration at `tmux-harness hook` (it replaces
+`tmux-agentbar hook` and also reports each event to the daemon).
+
 To reach it from another machine, forward the socket over SSH
 (`LocalForward /path/local.sock /run/user/UID/tmux-harness/default.sock`).
 
