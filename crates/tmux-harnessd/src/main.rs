@@ -1,6 +1,8 @@
+mod events_api;
 mod followers;
 mod hooks;
 mod hub;
+mod registry;
 mod server;
 #[cfg(test)]
 mod ws_tests;
@@ -81,6 +83,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         hub,
     };
 
+    registry::spawn(state.hub.clone());
     let app = server::router(state);
     if let Some(parent) = socket_path.parent() {
         fs::create_dir_all(parent)?;

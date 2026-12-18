@@ -66,6 +66,7 @@ fn session_for(kind: AgentKind, path: &Path, state: &str, prompt: Option<&str>) 
         pane_id: "%1".into(),
         cwd: "/home/user/project".into(),
         state: Some(state.into()),
+        since: None,
         prompt: prompt.map(str::to_string),
         transcript_path: path.to_string_lossy().into_owned(),
         title: None,

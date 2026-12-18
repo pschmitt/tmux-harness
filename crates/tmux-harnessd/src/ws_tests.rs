@@ -123,6 +123,7 @@ async fn two_clients_get_each_appended_item_once() {
         pane_id: "%0".into(),
         cwd: "/".into(),
         state: None,
+        since: None,
         prompt: None,
         transcript_path: transcript.to_string_lossy().into_owned(),
         title: None,

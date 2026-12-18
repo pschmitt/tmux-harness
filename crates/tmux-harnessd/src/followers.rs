@@ -977,6 +977,7 @@ mod tests {
             pane_id: pane.into(),
             cwd: "/".into(),
             state: state.map(str::to_string),
+            since: None,
             prompt: None,
             transcript_path: String::new(),
             title: None,

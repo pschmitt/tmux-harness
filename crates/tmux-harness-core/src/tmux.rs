@@ -8,16 +8,26 @@ use serde_json::Value;
 use crate::images::ImageStore;
 use crate::model::{AgentKind, PendingAttachment, SessionInfo};
 
-struct RawPane {
-    tmux_session: String,
-    window_id: String,
-    window_index: u32,
-    window_name: String,
-    pane_id: String,
-    pane_pid: u32,
-    cwd: String,
-    state: Option<String>,
-    prompt: Option<String>,
+/// The hidden tmux session the daemon's control-mode client lives in. Its
+/// panes are never reported.
+pub const HARNESS_SESSION: &str = "_harness";
+
+/// One tmux pane as `list-panes` reports it, before any agent detection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaneRow {
+    pub tmux_session: String,
+    pub window_id: String,
+    pub window_index: u32,
+    pub window_name: String,
+    pub pane_id: String,
+    pub pane_pid: u32,
+    pub cwd: String,
+    /// `#{pane_current_command}`: changes when the foreground program does.
+    pub command: String,
+    pub state: Option<String>,
+    /// Unix seconds of the last state change (`@harness_since`).
+    pub since: Option<u64>,
+    pub prompt: Option<String>,
 }
 
 /// Discover all live tmux panes running Claude Code, Codex, or Antigravity (`agy`).
@@ -27,66 +37,121 @@ pub fn discover_sessions() -> Vec<SessionInfo> {
         return Vec::new();
     }
     let children_map = build_process_tree();
-    let mut sessions = Vec::new();
-    for pane in panes {
-        if let Some((kind, sid, transcript)) =
-            find_pane_agent(pane.pane_pid, &pane.cwd, &pane.pane_id, &children_map)
-        {
-            sessions.push(SessionInfo {
-                id: format!("{}:{sid}", kind.as_str()),
-                agent: kind,
-                tmux_session: pane.tmux_session,
-                window_id: pane.window_id,
-                window_index: pane.window_index,
-                window_name: pane.window_name,
-                pane_id: pane.pane_id,
-                cwd: pane.cwd,
-                state: pane.state,
-                prompt: pane.prompt,
-                transcript_path: transcript.to_string_lossy().into_owned(),
-                title: None,
-                last_snippet: None,
-                options: Vec::new(),
-            });
-        }
-    }
-    sessions
+    panes
+        .iter()
+        .filter_map(|pane| inspect_with_tree(pane, &children_map))
+        .collect()
 }
 
-/// Read the current `@agb_state` and `@agb_prompt` of a single tmux pane.
-pub fn pane_state(pane_id: &str) -> (Option<String>, Option<String>) {
-    let output = Command::new("tmux")
+/// Detects the agent in one pane. Unlike [`discover_sessions`] this does not
+/// walk all of `/proc`: it only descends from the pane's own process.
+pub fn inspect_pane(pane: &PaneRow) -> Option<SessionInfo> {
+    inspect_with_tree(pane, &process_subtree(pane.pane_pid))
+}
+
+fn inspect_with_tree(pane: &PaneRow, tree: &HashMap<u32, Vec<u32>>) -> Option<SessionInfo> {
+    let (kind, sid, transcript) = find_pane_agent(pane.pane_pid, &pane.cwd, &pane.pane_id, tree)?;
+    Some(SessionInfo {
+        id: format!("{}:{sid}", kind.as_str()),
+        agent: kind,
+        tmux_session: pane.tmux_session.clone(),
+        window_id: pane.window_id.clone(),
+        window_index: pane.window_index,
+        window_name: pane.window_name.clone(),
+        pane_id: pane.pane_id.clone(),
+        cwd: pane.cwd.clone(),
+        state: pane.state.clone(),
+        since: pane.since,
+        prompt: pane.prompt.clone(),
+        transcript_path: transcript.to_string_lossy().into_owned(),
+        title: None,
+        last_snippet: None,
+        options: Vec::new(),
+    })
+}
+
+/// All panes of the tmux server, or of the pane `only`, except those of the
+/// hidden [`HARNESS_SESSION`]. `None` when tmux could not be asked (no
+/// server, tmux missing), as opposed to `Some` of an empty list.
+pub fn list_pane_rows(only: Option<&str>) -> Option<Vec<PaneRow>> {
+    let filter = match only {
+        Some(pane) => {
+            format!(
+                "#{{&&:#{{!=:#{{session_name}},{HARNESS_SESSION}}},#{{==:#{{pane_id}},{pane}}}}}"
+            )
+        }
+        None => format!("#{{!=:#{{session_name}},{HARNESS_SESSION}}}"),
+    };
+    let out = Command::new("tmux")
+        .args(["list-panes", "-a", "-f", &filter, "-F", LIST_FORMAT])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(parse_pane_rows(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// True when the pane's window is the active one of an attached session: the
+/// user is looking at it.
+pub fn pane_looked_at(pane_id: &str) -> bool {
+    Command::new("tmux")
         .args([
             "display-message",
             "-p",
             "-t",
             pane_id,
-            "#{@agb_state}\t#{@agb_prompt}",
+            "#{&&:#{window_active},#{session_attached}}",
         ])
-        .output();
-    let Ok(out) = output else {
-        return (None, None);
-    };
-    if !out.status.success() {
-        return (None, None);
+        .output()
+        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "1")
+}
+
+/// Writes the pane's state options (`@harness_state`, `@harness_since`,
+/// `@harness_prompt`; a `None` unsets one) in one tmux call and, with
+/// `notify`, then runs the global `@harness-on-state-change` for the pane.
+pub fn write_pane_state(
+    pane_id: &str,
+    state: Option<&str>,
+    since: Option<u64>,
+    prompt: Option<&str>,
+    notify: bool,
+) {
+    let since = since.map(|s| s.to_string());
+    let mut args: Vec<&str> = Vec::new();
+    for (option, value) in [
+        ("@harness_state", state),
+        ("@harness_since", since.as_deref()),
+        ("@harness_prompt", prompt),
+    ] {
+        if !args.is_empty() {
+            args.push(";");
+        }
+        args.extend(["set-option", "-p"]);
+        if value.is_none() {
+            args.push("-u");
+        }
+        args.extend(["-t", pane_id, option]);
+        args.extend(value);
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let line = text.trim_end_matches(['\r', '\n']);
-    let mut parts = line.splitn(2, '\t');
-    let state = parts
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let prompt = parts
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    (state, prompt)
+    if notify {
+        args.extend([
+            ";",
+            "run-shell",
+            "-C",
+            "-t",
+            pane_id,
+            "#{E:@harness-on-state-change}",
+        ]);
+    }
+    let _ = Command::new("tmux")
+        .args(&args)
+        .stdin(Stdio::null())
+        .output();
 }
 
 pub struct PaneSnapshot {
+    /// Always empty: the agent state comes from the registry, not the pane.
     pub state: (Option<String>, Option<String>),
     pub modal: Option<String>,
     pub pane_error: Option<String>,
@@ -94,25 +159,11 @@ pub struct PaneSnapshot {
     pub attachments: Vec<PendingAttachment>,
 }
 
-/// Poll state, modal, pane error, and optional pending draft in a SINGLE `tmux` process
-/// (instead of 4 separate forks per tick).
+/// Poll modal, pane error, and optional pending draft in a SINGLE `tmux` process
+/// (instead of 3 separate forks per tick).
 pub fn poll_pane_snapshot(pane_id: &str, images: &ImageStore, include_draft: bool) -> PaneSnapshot {
     let Ok(output) = Command::new("tmux")
-        .args([
-            "display-message",
-            "-p",
-            "-t",
-            pane_id,
-            "#{@agb_state}\t#{@agb_prompt}",
-            ";",
-            "capture-pane",
-            "-e",
-            "-p",
-            "-t",
-            pane_id,
-            "-S",
-            "-30",
-        ])
+        .args(["capture-pane", "-e", "-p", "-t", pane_id, "-S", "-30"])
         .output()
     else {
         return PaneSnapshot {
@@ -133,21 +184,7 @@ pub fn poll_pane_snapshot(pane_id: &str, images: &ImageStore, include_draft: boo
         };
     }
     let full = String::from_utf8_lossy(&output.stdout);
-    let (first_line, raw_pane) = full.split_once('\n').unwrap_or((full.as_ref(), ""));
-    let line = first_line.trim_end_matches(['\r', '\n']);
-    let mut parts = line.splitn(2, '\t');
-    let st = parts
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let pr = parts
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-
-    snapshot_from_capture(raw_pane, (st, pr), include_draft, images)
+    snapshot_from_capture(&full, (None, None), include_draft, images)
 }
 
 /// Analyse an ANSI pane capture (`capture-pane -e -p`): open modal, pane error and, when
@@ -507,26 +544,17 @@ fn send_keys(pane_id: &str, keys: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-fn list_panes() -> Vec<RawPane> {
-    let output = Command::new("tmux")
-        .args([
-            "list-panes",
-            "-a",
-            "-F",
-            "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{@agb_state}\t#{@agb_prompt}",
-        ])
-        .output();
-    let Ok(out) = output else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
+const LIST_FORMAT: &str = "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{pane_current_command}\t#{@harness_state}\t#{@harness_since}\t#{@harness_prompt}";
+
+fn list_panes() -> Vec<PaneRow> {
+    list_pane_rows(None).unwrap_or_default()
+}
+
+fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
     let mut panes = Vec::new();
     for line in text.lines() {
-        let fields: Vec<&str> = line.splitn(9, '\t').collect();
-        if fields.len() < 7 {
+        let fields: Vec<&str> = line.splitn(11, '\t').collect();
+        if fields.len() < 8 {
             continue;
         }
         let Ok(window_index) = fields[2].parse::<u32>() else {
@@ -536,16 +564,17 @@ fn list_panes() -> Vec<RawPane> {
             continue;
         };
         let state = fields
-            .get(7)
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let prompt = fields
             .get(8)
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        panes.push(RawPane {
+        let since = fields.get(9).and_then(|s| s.trim().parse().ok());
+        let prompt = fields
+            .get(10)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        panes.push(PaneRow {
             tmux_session: fields[0].to_string(),
             window_id: fields[1].to_string(),
             window_index,
@@ -553,11 +582,43 @@ fn list_panes() -> Vec<RawPane> {
             pane_id: fields[4].to_string(),
             pane_pid,
             cwd: fields[6].to_string(),
+            command: fields[7].to_string(),
             state,
+            since,
             prompt,
         });
     }
     panes
+}
+
+/// The process tree below `root` only, in the shape of [`build_process_tree`],
+/// from `/proc/PID/task/TID/children`. Falls back to the full walk on kernels
+/// without that file.
+fn process_subtree(root: u32) -> HashMap<u32, Vec<u32>> {
+    let mut tree: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut stack = vec![root];
+    while let Some(pid) = stack.pop() {
+        let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) else {
+            continue;
+        };
+        for task in tasks.flatten() {
+            let path = task.path().join("children");
+            let Ok(text) = fs::read_to_string(&path) else {
+                if pid == root {
+                    return build_process_tree();
+                }
+                continue;
+            };
+            for child in text
+                .split_whitespace()
+                .filter_map(|c| c.parse::<u32>().ok())
+            {
+                tree.entry(pid).or_default().push(child);
+                stack.push(child);
+            }
+        }
+    }
+    tree
 }
 
 fn build_process_tree() -> HashMap<u32, Vec<u32>> {
@@ -908,6 +969,27 @@ pub fn detect_pane_error_from_capture(text: &str) -> Option<String> {
     None
 }
 
+/// The most recently active session other than [`HARNESS_SESSION`]. Without a
+/// client tmux would pick the newest session, which is the daemon's hidden one.
+fn default_session() -> Option<String> {
+    let out = Command::new("tmux")
+        .args([
+            "list-sessions",
+            "-f",
+            &format!("#{{!=:#{{session_name}},{HARNESS_SESSION}}}"),
+            "-F",
+            "#{session_activity} #{session_id}",
+        ])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .filter_map(|(t, id)| Some((t.parse::<u64>().ok()?, id)))
+        .max()
+        .map(|(_, id)| id.to_string())
+}
+
 /// Spawn a new detached tmux window running the requested coding agent.
 pub fn create_session(
     agent: AgentKind,
@@ -962,9 +1044,14 @@ pub fn create_session(
         "-n".to_string(),
         win_name.to_string(),
     ];
-    if let Some(ts) = tmux_session.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(ts) = tmux_session
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(default_session)
+    {
         args.push("-t".to_string());
-        args.push(ts.to_string());
+        args.push(ts);
     }
     args.push(cmd.to_string());
 
@@ -1029,6 +1116,7 @@ pub fn create_session(
         pane_id,
         cwd: final_cwd,
         state: Some("idle".into()),
+        since: None,
         prompt: None,
         transcript_path,
         title: None,
@@ -1135,4 +1223,39 @@ fn extract_uuid(text: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_pane_rows() {
+        let text = "$1\t@2\t3\tname\t%4\t1234\t/home/u\tclaude\tworking\t1766063000\tfix it\tand more\n\
+                    $1\t@2\t3\tname\t%5\t1235\t/home/u\tzsh\t\t\t\n\
+                    broken line\n";
+        let rows = parse_pane_rows(text);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].pane_id, "%4");
+        assert_eq!(rows[0].pane_pid, 1234);
+        assert_eq!(rows[0].command, "claude");
+        assert_eq!(rows[0].state.as_deref(), Some("working"));
+        assert_eq!(rows[0].since, Some(1766063000));
+        assert_eq!(rows[0].prompt.as_deref(), Some("fix it\tand more"));
+        assert_eq!(rows[1].command, "zsh");
+        assert_eq!(rows[1].state, None);
+        assert_eq!(rows[1].prompt, None);
+    }
+
+    #[test]
+    fn subtree_of_this_process_contains_its_children() {
+        let mut child = Command::new("sleep").arg("5").spawn().unwrap();
+        let tree = process_subtree(std::process::id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            tree.get(&std::process::id())
+                .is_some_and(|c| c.contains(&child.id()))
+        );
+    }
 }

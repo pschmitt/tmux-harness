@@ -59,6 +59,7 @@ pub struct UsageCache {
 pub fn router(state: AppState) -> Router {
     // Warm usage cache asynchronously on startup so the first UI open is instant.
     trigger_usage_refresh(state.usage_cache.clone());
+    let _ = HUB.set(state.hub.clone());
 
     Router::new()
         .route("/v1/health", get(health))
@@ -77,6 +78,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/file", get(get_session_file))
         .route("/v1/images/{id}", get(get_image))
         .merge(crate::hooks::routes())
+        .merge(crate::events_api::routes())
         .with_state(state)
 }
 
@@ -98,22 +100,25 @@ async fn list_sessions(
     State(state): State<AppState>,
     Query(query): Query<SessionsQuery>,
 ) -> Json<SessionsResponse> {
-    let images = state.images.clone();
     let want_summary = matches!(
         query.summary.as_deref().map(str::trim),
         Some("1" | "true" | "yes")
     );
-    let sessions = tokio::task::spawn_blocking(move || {
-        let mut sessions = tmux::discover_sessions();
-        if want_summary {
+    let mut sessions = state.hub.sessions();
+    if want_summary {
+        // Summaries read transcript tails, so they stay per request: a cache
+        // would need invalidating on every transcript write, which is the
+        // transcript followers' job.
+        let images = state.images.clone();
+        sessions = tokio::task::spawn_blocking(move || {
             for session in &mut sessions {
                 crate::transcript::summarize_session(session, &images);
             }
-        }
-        sessions
-    })
-    .await
-    .unwrap_or_default();
+            sessions
+        })
+        .await
+        .unwrap_or_default();
+    }
     Json(SessionsResponse {
         host: state.host,
         sessions,
@@ -121,6 +126,7 @@ async fn list_sessions(
 }
 
 async fn create_session(
+    State(state): State<AppState>,
     Json(req): Json<CreateSessionRequest>,
 ) -> Result<Json<SessionInfo>, (StatusCode, String)> {
     let session = tokio::task::spawn_blocking(move || {
@@ -140,7 +146,9 @@ async fn create_session(
         )
     })?
     .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(session))
+    // Show it in the registry (and to event subscribers) right away.
+    state.hub.rescan().await;
+    Ok(Json(state.hub.find(&session.pane_id).unwrap_or(session)))
 }
 
 #[derive(Deserialize, Default)]
@@ -603,11 +611,11 @@ struct LocateQuery {
     session: Option<String>,
 }
 
-async fn locate_session(Query(query): Query<LocateQuery>) -> Result<Json<SessionInfo>, StatusCode> {
-    let sessions = tokio::task::spawn_blocking(tmux::discover_sessions)
-        .await
-        .unwrap_or_default();
-    let found = sessions.into_iter().find(|s| {
+async fn locate_session(
+    State(state): State<AppState>,
+    Query(query): Query<LocateQuery>,
+) -> Result<Json<SessionInfo>, StatusCode> {
+    let found = state.hub.sessions().into_iter().find(|s| {
         let win_ok = query
             .window
             .as_deref()
@@ -1504,14 +1512,20 @@ async fn get_image(
         .into_response())
 }
 
+/// A session by id, window id or pane id from the registry; one rescan when
+/// it is not there, so a session created a moment ago is still found.
+async fn lookup_session(hub: &crate::hub::Hub, id: &str) -> Option<SessionInfo> {
+    if let Some(session) = hub.find(id) {
+        return Some(session);
+    }
+    hub.rescan().await;
+    hub.find(id)
+}
+
+/// The daemon's hub, for [`find_session`], which has no `AppState`.
+static HUB: std::sync::OnceLock<Arc<crate::hub::Hub>> = std::sync::OnceLock::new();
+
+/// [`lookup_session`] for handlers that do not take the `AppState` (yet).
 async fn find_session(id: &str) -> Option<SessionInfo> {
-    let id = id.to_string();
-    tokio::task::spawn_blocking(move || {
-        tmux::discover_sessions()
-            .into_iter()
-            .find(|s| s.id == id || s.window_id == id || s.pane_id == id)
-    })
-    .await
-    .ok()
-    .flatten()
+    lookup_session(HUB.get()?, id).await
 }

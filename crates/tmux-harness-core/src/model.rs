@@ -41,6 +41,9 @@ pub struct SessionInfo {
     pub cwd: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// Unix seconds of the last state change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
     pub transcript_path: String,
