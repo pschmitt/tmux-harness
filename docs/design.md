@@ -182,7 +182,7 @@ harness schema uses it.
    |     forwards each event to the daemon
    v
  tmux-harnessd  (one per tmux server)
-   - tmux event source: control-mode client + tmux hooks + safety poll
+   - tmux event source: a 2 s `list-panes` poll, hook events, explicit rescans
    - hook socket: events and blocking permission requests
    - transcript followers (inotify)
    - structured backends: Codex app-server, OpenCode server
@@ -227,59 +227,41 @@ structural notifications for all sessions (`%sessions-changed`,
 Pane splits and kills in other sessions, and pane option changes, produce
 nothing.
 
+**Control mode was evaluated and dropped.** It needs a client attached to a
+session, so the daemon would own a hidden one (`_harness`). A hidden session
+becomes tmux's default target: with the real session created first, an
+untargeted `tmux new-window` or `tmux attach` (for instance after a reboot,
+when the daemon starts before the user) lands in `_harness`. That regression
+is not worth the latency it saves.
+
 So the daemon combines:
 
-1. **One control-mode client** attached to a hidden session:
-   `tmux -C new-session -A -s _harness cat` with `refresh-client -f
-   no-output,ignore-size`. It never sends `refresh-client -C`, so it never
-   resizes windows. It must never use `refresh-client -A '%N:off'`: as the
-   only client that makes tmux stop reading the pane and blocks the agent.
-   These notifications mark the state dirty: `%window-add`, `%window-close`,
-   `%window-renamed`, `%window-pane-changed`, `%unlinked-window-add`,
-   `%unlinked-window-close`, `%unlinked-window-renamed`, `%layout-change`,
-   `%session-window-changed`, `%session-renamed` and `%sessions-changed`
-   (`%output`, `%pane-mode-changed`, `%message` and the rest are ignored;
-   `%begin` ... `%end` reply blocks are skipped). After a 150 ms debounce (at
-   most 750 ms under a steady stream) one `list-panes -a` reads all panes; only
-   new panes, panes whose pid or current command changed, and panes already
-   holding a session are inspected again, from their own process subtree
-   (`/proc/PID/task/TID/children`), never by walking all of `/proc`. That walk
-   happens once, at startup.
+1. **A poll every 2 s**: one `tmux list-panes -a` with the pane, window and
+   session ids, the pid, the current command and path, and the `@harness_*`
+   options. Structural changes (windows and panes added, closed or renamed,
+   sessions changed) and agents started in an existing shell (the pane's
+   current command changes) show up in it at most 2 s late. Only new panes,
+   panes whose pid or current command changed, and panes already holding a
+   session with an unresolved id are inspected again, from their own process
+   subtree (`/proc/PID/task/TID/children`), never by walking all of `/proc`;
+   that walk happens once, at startup. When tmux does not answer (no server)
+   the registry is emptied and the next tick asks again. The daemon only asks:
+   it never starts a tmux server and never keeps one alive.
+2. **Hook events**: the daemon applies the agent's state and re-inspects the
+   pane on `SessionStart`, `SessionEnd` or an unknown pane; see
+   [State](#state).
+3. **Explicit rescans**: `POST /v1/sessions/new` and a lookup of a session
+   that is not known rescan at once.
 
-   The `_harness` session:
-   - is filtered out of every listing (`list-panes -f`), so it never appears
-     as a session;
-   - is only attached when a server already accepts connections on the socket
-     (`$TMUX`, else `$TMUX_TMPDIR` or `/tmp`, `tmux-UID/default`); the daemon
-     never starts a tmux server, and a stale socket file is not a server;
-   - is killed as soon as no pane outside it is left, so the server exits as
-     it would without the daemon (`exit-empty`);
-   - has `destroy-unattached`, so a killed daemon leaves nothing behind;
-   - makes tmux's default session for commands without a client (`tmux
-     new-window` from a script) the newest one, which is `_harness`: the
-     daemon's own session creation therefore targets the most recently active
-     real session, and scripts should pass `-t`.
-2. **tmux hooks** for the gaps, set at a fixed index so reloading replaces
-   them: `after-split-window`, `after-kill-pane`, `pane-exited`,
-   `session-closed`, each running `run-shell -b` to poke the daemon. Not
-   needed so far: `%layout-change` and the safety poll cover splits and kills.
-   Agent state does not need tmux hooks: `tmux-harness hook` reports it
-   directly.
-3. **A safety poll** every 2 s: one `list-panes -a`, in case anything was
-   missed and for what produces no notification at all: an agent started in
-   an existing shell (the pane's current command changes) and a pane that
-   exited. The registry also answers lookups of a session that is not known
-   (one rescan) and `POST /v1/sessions/new` (immediate rescan).
+Later, **tmux hooks** (`after-split-window`, `after-kill-pane`, `pane-exited`,
+`session-closed`, `window-linked` and so on, set at a fixed index so reloading
+replaces them, each running `run-shell -b` to poke the daemon) could cut the
+latency of structural changes to milliseconds without a hidden session. They
+fork once per event, which is fine for structural changes.
+
 4. **`capture-pane` only on demand**: when a client opens a session, when a
    state rule needs the screen, or when a send needs the menu check. The
    activity signal is `#{window_activity}` from the pane listing.
-
-On `%exit` or EOF the daemon waits for a server to accept connections again
-(checked every 2 s, after a 2 s pause so a server that is exiting is gone),
-re-attaches, re-applies its setup and syncs. `_harness` shows up as an
-attached session with a client whose flags include `control-mode`; clients
-that count attached clients (agentbar's "seen" logic, TermuxPP) must ignore
-control-mode clients.
 
 ### Agent hooks
 

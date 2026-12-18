@@ -8,10 +8,6 @@ use serde_json::Value;
 use crate::images::ImageStore;
 use crate::model::{AgentKind, PendingAttachment, SessionInfo};
 
-/// The hidden tmux session the daemon's control-mode client lives in. Its
-/// panes are never reported.
-pub const HARNESS_SESSION: &str = "_harness";
-
 /// One tmux pane as `list-panes` reports it, before any agent detection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaneRow {
@@ -70,20 +66,15 @@ fn inspect_with_tree(pane: &PaneRow, tree: &HashMap<u32, Vec<u32>>) -> Option<Se
     })
 }
 
-/// All panes of the tmux server, or of the pane `only`, except those of the
-/// hidden [`HARNESS_SESSION`]. `None` when tmux could not be asked (no
-/// server, tmux missing), as opposed to `Some` of an empty list.
+/// All panes of the tmux server, or only the pane `only`. `None` when tmux
+/// could not be asked (no server, tmux missing), as opposed to `Some` of an
+/// empty list. Never starts a server.
 pub fn list_pane_rows(only: Option<&str>) -> Option<Vec<PaneRow>> {
-    let filter = match only {
-        Some(pane) => {
-            format!(
-                "#{{&&:#{{!=:#{{session_name}},{HARNESS_SESSION}}},#{{==:#{{pane_id}},{pane}}}}}"
-            )
-        }
-        None => format!("#{{!=:#{{session_name}},{HARNESS_SESSION}}}"),
-    };
+    let filter = only.map(|pane| format!("#{{==:#{{pane_id}},{pane}}}"));
     let out = Command::new("tmux")
-        .args(["list-panes", "-a", "-f", &filter, "-F", LIST_FORMAT])
+        .args(["list-panes", "-a"])
+        .args(filter.iter().flat_map(|f| ["-f", f.as_str()]))
+        .args(["-F", LIST_FORMAT])
         .output()
         .ok()?;
     if !out.status.success() {
@@ -969,27 +960,6 @@ pub fn detect_pane_error_from_capture(text: &str) -> Option<String> {
     None
 }
 
-/// The most recently active session other than [`HARNESS_SESSION`]. Without a
-/// client tmux would pick the newest session, which is the daemon's hidden one.
-fn default_session() -> Option<String> {
-    let out = Command::new("tmux")
-        .args([
-            "list-sessions",
-            "-f",
-            &format!("#{{!=:#{{session_name}},{HARNESS_SESSION}}}"),
-            "-F",
-            "#{session_activity} #{session_id}",
-        ])
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| l.split_once(' '))
-        .filter_map(|(t, id)| Some((t.parse::<u64>().ok()?, id)))
-        .max()
-        .map(|(_, id)| id.to_string())
-}
-
 /// Spawn a new detached tmux window running the requested coding agent.
 pub fn create_session(
     agent: AgentKind,
@@ -1044,14 +1014,9 @@ pub fn create_session(
         "-n".to_string(),
         win_name.to_string(),
     ];
-    if let Some(ts) = tmux_session
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(default_session)
-    {
+    if let Some(ts) = tmux_session.map(str::trim).filter(|s| !s.is_empty()) {
         args.push("-t".to_string());
-        args.push(ts);
+        args.push(ts.to_string());
     }
     args.push(cmd.to_string());
 

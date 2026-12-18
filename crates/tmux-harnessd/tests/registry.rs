@@ -155,7 +155,7 @@ async fn get_sessions(sock: &Path) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn registry_follows_tmux_and_hides_its_session() {
+async fn registry_follows_tmux_through_the_poll() {
     let mut env = Env::new();
     env.tmux_ok(&[
         "-f",
@@ -173,7 +173,7 @@ async fn registry_follows_tmux_and_hides_its_session() {
     assert_eq!(snapshot["sessions"].as_array().unwrap().len(), 0);
     assert!(snapshot["host"].is_string());
 
-    // A window that starts as an agent: a structural event finds it.
+    // A window that starts as an agent: the next poll finds it.
     let agent = env.agent();
     let pane = env.tmux_ok(&[
         "new-window",
@@ -211,8 +211,8 @@ async fn registry_follows_tmux_and_hides_its_session() {
         ""
     );
 
-    // An agent typed into an existing shell: no structural event follows the
-    // window's creation, the safety poll finds it.
+    // An agent typed into an existing shell: no tmux structural change at
+    // all, only the pane's current command changes.
     let shell_pane = env.tmux_ok(&["new-window", "-d", "-t", "main", "-P", "-F", "#{pane_id}"]);
     std::thread::sleep(Duration::from_millis(500));
     env.tmux_ok(&["send-keys", "-t", &shell_pane, &agent, "Enter"]);
@@ -222,9 +222,9 @@ async fn registry_follows_tmux_and_hides_its_session() {
     .await;
     assert_eq!(typed["session"]["agent"], "claude");
 
-    // The control client's session exists but is never reported.
+    // The daemon adds no session of its own to the server.
     let sessions = env.tmux_ok(&["list-sessions", "-F", "#{session_name}"]);
-    assert!(sessions.lines().any(|s| s == "_harness"), "{sessions}");
+    assert_eq!(sessions, "main");
     let listed = get_sessions(&sock).await;
     let panes: Vec<&str> = listed["sessions"]
         .as_array()
@@ -240,7 +240,7 @@ async fn registry_follows_tmux_and_hides_its_session() {
     let removed = next_event(&mut ws, "session.removed", |e| is(e, "session.removed")).await;
     assert_eq!(removed["paneId"], pane.as_str());
 
-    // The last real session closes: the daemon must not keep the server alive.
+    // The last session closes: the daemon must not keep the server alive.
     env.tmux_ok(&["kill-session", "-t", "main"]);
     next_event(&mut ws, "last removal", |e| {
         is(e, "session.removed") && e["paneId"] == shell_pane.as_str()
@@ -256,7 +256,8 @@ async fn registry_follows_tmux_and_hides_its_session() {
             .is_empty()
     );
 
-    // The daemon did not start a new server in its place.
+    // The daemon does not start a new server in its place, however often it
+    // polls.
     std::thread::sleep(Duration::from_secs(5));
     assert!(!env.tmux(&["list-sessions"]).status.success());
 

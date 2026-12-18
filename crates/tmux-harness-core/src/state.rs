@@ -1,9 +1,10 @@
 //! Agent states and the mapping from agent hook events to them.
 //!
 //! Claude Code and Codex share the hook payload schema: a JSON object on
-//! stdin with `hook_event_name` and event-specific fields. The state lives
-//! in pane options (`@agb_state`, `@agb_since`, `@agb_prompt`), so it costs
-//! nothing while nobody looks and survives sidebar restarts.
+//! stdin with `hook_event_name` and event-specific fields. The daemon applies
+//! the resulting [`Action`] to an agent's state and mirrors it to the pane
+//! options `@harness_state`, `@harness_since` and `@harness_prompt`, so it
+//! survives a daemon restart.
 
 use serde_json::Value;
 

@@ -1,14 +1,17 @@
-//! The session registry: keeps [`Hub`]'s session list current from events, so
-//! no request ever walks `/proc` or asks tmux.
+//! The session registry: keeps [`Hub`]'s session list current, so no request
+//! ever walks `/proc` or asks tmux.
 //!
-//! Sources, from cheap to expensive:
+//! Sources:
 //!
-//! 1. **A control-mode client** in the hidden session `_harness`
-//!    (`tmux -C new-session -A -s _harness`, then `refresh-client -f
-//!    no-output,ignore-size`; it never sends `refresh-client -C`, which would
-//!    resize windows, and never `-A '%N:off'`, which would stall the panes).
-//!    Structural notifications (windows added, closed or renamed, sessions
-//!    changed, layouts changed) schedule a sync after a 150 ms debounce.
+//! 1. **A poll every 2 s**: one `list-panes -a`. A pane's pid or current
+//!    command changing (someone types `claude` in a shell), a new or a gone
+//!    pane, window renames and the like all show up in it; structural changes
+//!    are at most 2 s late. Only new panes, panes whose pid or command changed
+//!    and panes with an unresolved session id are inspected, from their own
+//!    process subtree; nothing walks all of `/proc` after the initial scan.
+//!    When tmux does not answer (no server) the registry is emptied and the
+//!    next tick tries again. The daemon only ever asks, so it never starts a
+//!    tmux server and never keeps one alive.
 //! 2. **Agent hooks** (`HubEvent::Hook`): the daemon owns the agent state. The
 //!    event is mapped with `state::action_for` and applied with tmux-agentbar's
 //!    semantics; a change is published as `session.updated` and mirrored into
@@ -17,50 +20,28 @@
 //!    `@harness-on-state-change`), so a restarted daemon recovers it. The
 //!    `@agb_*` options are never read or written. On `SessionStart`,
 //!    `SessionEnd` or an unknown pane the pane is inspected again.
-//! 3. **A safety poll every 2 s**: one `list-panes -a`. An agent can start in
-//!    a pane with no structural event at all (someone types `claude` in a
-//!    shell), and pane options change silently. Only panes whose pid or
-//!    current command changed, new panes, and panes with an unresolved
-//!    session id are inspected, from their own process subtree; nothing walks
-//!    all of `/proc` after the initial scan.
+//! 3. **Explicit rescans** ([`Hub::rescan`]): after creating a session, and
+//!    when a lookup misses. They also re-resolve every agent.
 //!
-//! # The `_harness` session
-//!
-//! * It never shows up: `list-panes` filters it out ([`HARNESS_SESSION`]).
-//! * The daemon never starts a tmux server. It connects only when a server
-//!   accepts connections on the socket (`$TMUX`, else `$TMUX_TMPDIR` or
-//!   `/tmp`, `tmux-UID/default`), and waits for it again after `%exit` or EOF,
-//!   polling every 2 s. A stale socket file does not count.
-//! * When no real session is left, the daemon kills `_harness`, so the server
-//!   exits as it would without the daemon (`exit-empty`).
-//! * It is created with `destroy-unattached`, so it disappears with the
-//!   daemon's control client even if the daemon is killed.
+//! tmux's control mode would deliver structural notifications at once, but it
+//! needs a client attached to some session, and a hidden one becomes tmux's
+//! default target for untargeted commands; see `docs/design.md`.
 
 use std::collections::HashMap;
-use std::io;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
 use tokio::sync::{broadcast, mpsc};
-use tokio::time::{Instant, MissedTickBehavior};
+use tokio::time::MissedTickBehavior;
 
 use tmux_harness_core::state::{Action, State, action_for};
 
 use crate::hub::{Hub, HubEvent, RescanRequest};
 use crate::model::SessionInfo;
-use crate::tmux::{self, HARNESS_SESSION, PaneRow};
+use crate::tmux::{self, PaneRow};
 
-/// How long structural notifications are collected before one sync.
-const DEBOUNCE: Duration = Duration::from_millis(150);
-/// A steady stream of notifications still syncs at least this often.
-const DEBOUNCE_MAX: Duration = Duration::from_millis(750);
-/// The safety poll, and the wait between server liveness checks.
+/// The poll interval.
 const POLL: Duration = Duration::from_secs(2);
 
 /// Starts the registry. Call once, from within the runtime.
@@ -69,93 +50,7 @@ pub fn spawn(hub: Arc<Hub>) {
         tracing::warn!("registry already running");
         return;
     };
-    tokio::spawn(run(hub, rescans, server_socket_path()));
-}
-
-// ---------------------------------------------------------------------------
-// Control-mode notifications
-
-#[derive(Debug, PartialEq, Eq)]
-enum Notification {
-    /// The window or pane layout of some session changed.
-    Structural,
-    /// The server detached the client or is exiting.
-    Exit,
-    Ignored,
-}
-
-/// Classifies the lines of a control-mode client. Command replies between
-/// `%begin` and `%end` are skipped, as they can contain anything.
-#[derive(Default)]
-struct ControlParser {
-    in_reply: bool,
-}
-
-impl ControlParser {
-    fn feed(&mut self, line: &str) -> Notification {
-        let name = line.split_ascii_whitespace().next().unwrap_or("");
-        if self.in_reply {
-            if matches!(name, "%end" | "%error") {
-                self.in_reply = false;
-            }
-            return Notification::Ignored;
-        }
-        match name {
-            "%begin" => {
-                self.in_reply = true;
-                Notification::Ignored
-            }
-            "%exit" => Notification::Exit,
-            // What tmux 3.5 and later send about windows, panes and sessions
-            // of any session; `%output`, `%pane-mode-changed`, `%message`,
-            // buffers and client notifications do not matter.
-            "%window-add"
-            | "%window-close"
-            | "%window-renamed"
-            | "%window-pane-changed"
-            | "%unlinked-window-add"
-            | "%unlinked-window-close"
-            | "%unlinked-window-renamed"
-            | "%layout-change"
-            | "%session-window-changed"
-            | "%session-renamed"
-            | "%sessions-changed" => Notification::Structural,
-            _ => Notification::Ignored,
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Debounce
-
-/// Trailing-edge debounce with a cap, so a busy stream cannot starve the sync.
-#[derive(Default)]
-struct Debounce {
-    first: Option<Instant>,
-    last: Option<Instant>,
-}
-
-impl Debounce {
-    fn mark(&mut self, now: Instant) {
-        self.first.get_or_insert(now);
-        self.last = Some(now);
-    }
-
-    /// When the pending sync is due, if one is pending.
-    fn deadline(&self) -> Option<Instant> {
-        Some((self.last? + DEBOUNCE).min(self.first? + DEBOUNCE_MAX))
-    }
-
-    /// True once, when the sync is due.
-    fn fire(&mut self, now: Instant) -> bool {
-        match self.deadline() {
-            Some(d) if d <= now => {
-                *self = Self::default();
-                true
-            }
-            _ => false,
-        }
-    }
+    tokio::spawn(run(hub, rescans));
 }
 
 // ---------------------------------------------------------------------------
@@ -165,8 +60,8 @@ impl Debounce {
 enum Mode {
     /// The safety poll: inspect only panes that changed.
     Poll,
-    /// A structural event or an explicit rescan: also re-resolve every agent.
-    Structural,
+    /// An explicit rescan: also re-resolve every agent.
+    Full,
 }
 
 /// The id of a session that has no real agent session id yet.
@@ -208,7 +103,7 @@ fn build(
             .get(&row.pane_id)
             .is_none_or(|(pid, cmd)| *pid != row.pane_pid || *cmd != row.command);
         let again = known.is_some_and(|s| {
-            mode == Mode::Structural || is_fallback_id(s) || s.transcript_path.is_empty()
+            mode == Mode::Full || is_fallback_id(s) || s.transcript_path.is_empty()
         });
         let session = if changed || again {
             inspect(row).map(|mut s| {
@@ -233,16 +128,6 @@ struct Syncer {
     seen: HashMap<String, (u32, String)>,
 }
 
-/// What a sync found.
-#[derive(PartialEq, Eq, Debug)]
-enum Outcome {
-    /// tmux could not be asked; the registry is untouched.
-    Unavailable,
-    /// The server has no pane outside `_harness`.
-    NoSessions,
-    Synced,
-}
-
 impl Syncer {
     fn remember(&mut self, rows: &[PaneRow]) {
         self.seen = rows
@@ -260,18 +145,14 @@ impl Syncer {
         self.remember(&rows);
     }
 
-    fn sync(&mut self, hub: &Hub, mode: Mode) -> Outcome {
+    fn sync(&mut self, hub: &Hub, mode: Mode) {
         let Some(rows) = tmux::list_pane_rows(None) else {
-            return Outcome::Unavailable;
+            // No server: no sessions. The next tick asks again.
+            return self.clear(hub);
         };
         let fresh = build(&rows, &self.seen, &hub.sessions(), mode, tmux::inspect_pane);
         self.remember(&rows);
         hub.replace_sessions(fresh);
-        if rows.is_empty() {
-            Outcome::NoSessions
-        } else {
-            Outcome::Synced
-        }
     }
 
     /// The server is gone: so are its sessions.
@@ -406,203 +287,45 @@ fn event_name(event: &Value) -> Option<&str> {
 }
 
 // ---------------------------------------------------------------------------
-// The tmux server's socket
-
-/// The socket tmux uses without `-S` or `-L`: from `$TMUX`, else
-/// `$TMUX_TMPDIR` (default `/tmp`) / `tmux-UID` / `default`.
-fn server_socket_path() -> PathBuf {
-    let uid = std::fs::metadata("/proc/self")
-        .map(|m| m.uid())
-        .unwrap_or(0);
-    socket_path_from(
-        std::env::var("TMUX").ok().as_deref(),
-        std::env::var_os("TMUX_TMPDIR").map(PathBuf::from),
-        uid,
-    )
-}
-
-fn socket_path_from(tmux_env: Option<&str>, tmpdir: Option<PathBuf>, uid: u32) -> PathBuf {
-    if let Some(path) = tmux_env
-        .and_then(|t| t.split(',').next())
-        .filter(|p| !p.is_empty())
-    {
-        return PathBuf::from(path);
-    }
-    tmpdir
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join(format!("tmux-{uid}"))
-        .join("default")
-}
-
-/// True when a tmux server accepts connections on `socket`; a stale socket
-/// file left by a crashed server is not a server.
-async fn server_running(socket: &Path) -> bool {
-    tokio::net::UnixStream::connect(socket).await.is_ok()
-}
-
-// ---------------------------------------------------------------------------
-// The control-mode client
-
-/// Keeps a control-mode client attached to `_harness` whenever a server runs.
-/// Sends `()` whenever the sessions may have changed: a structural
-/// notification, and the client attaching or detaching.
-async fn run_control(
-    socket: PathBuf,
-    events: mpsc::UnboundedSender<()>,
-    mut kill: mpsc::UnboundedReceiver<()>,
-) {
-    loop {
-        while !server_running(&socket).await {
-            tokio::time::sleep(POLL).await;
-        }
-        // A kill requested while detached refers to a world that is gone.
-        while kill.try_recv().is_ok() {}
-        if let Err(e) = control_session(&socket, &events, &mut kill).await {
-            tracing::debug!(error = %e, "control client ended");
-        }
-        if events.send(()).is_err() {
-            return;
-        }
-        // A server that just exited must be gone before the next check, or
-        // `new-session -A` would start a new one.
-        tokio::time::sleep(POLL).await;
-    }
-}
-
-async fn control_session(
-    socket: &Path,
-    events: &mpsc::UnboundedSender<()>,
-    kill: &mut mpsc::UnboundedReceiver<()>,
-) -> io::Result<()> {
-    let mut child = Command::new("tmux")
-        .arg("-S")
-        .arg(socket)
-        .args(["-C", "new-session", "-A", "-s", HARNESS_SESSION, "cat"])
-        .env_remove("TMUX")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
-    let mut stdin = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
-    let stdout = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
-    stdin
-        .write_all(
-            format!(
-                "refresh-client -f no-output,ignore-size\n\
-                 set-option -t {HARNESS_SESSION} destroy-unattached on\n"
-            )
-            .as_bytes(),
-        )
-        .await?;
-    let _ = events.send(());
-    let mut lines = BufReader::new(stdout).lines();
-    let mut parser = ControlParser::default();
-    loop {
-        tokio::select! {
-            line = lines.next_line() => match line? {
-                None => break,
-                Some(line) => match parser.feed(&line) {
-                    Notification::Structural => {
-                        let _ = events.send(());
-                    }
-                    Notification::Exit => break,
-                    Notification::Ignored => {}
-                },
-            },
-            Some(()) = kill.recv() => {
-                stdin
-                    .write_all(format!("kill-session -t {HARNESS_SESSION}\n").as_bytes())
-                    .await?;
-            }
-        }
-    }
-    drop(stdin);
-    let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
 // The loop
 
-/// A job for a blocking thread, with the syncer's state locked.
-type Work = Box<dyn FnOnce(&mut Syncer, &Hub) -> Outcome + Send>;
+/// A job for a blocking thread, with the syncer locked.
+type Work = Box<dyn FnOnce(&mut Syncer, &Hub) + Send>;
 
-async fn run(hub: Arc<Hub>, mut rescans: mpsc::UnboundedReceiver<RescanRequest>, socket: PathBuf) {
+async fn run(hub: Arc<Hub>, mut rescans: mpsc::UnboundedReceiver<RescanRequest>) {
     let syncer = Arc::new(Mutex::new(Syncer::default()));
-    let (control_tx, mut control_rx) = mpsc::unbounded_channel();
-    let (kill_tx, kill_rx) = mpsc::unbounded_channel();
-    tokio::spawn(run_control(socket.clone(), control_tx, kill_rx));
-
+    // Runs `f` on a blocking thread with the syncer's state locked.
     let work = |f: Work| {
         let (syncer, hub) = (syncer.clone(), hub.clone());
         async move {
-            tokio::task::spawn_blocking(move || {
-                let mut syncer = syncer.lock().unwrap_or_else(|e| e.into_inner());
-                f(&mut syncer, &hub)
+            let _ = tokio::task::spawn_blocking(move || {
+                f(&mut syncer.lock().unwrap_or_else(|e| e.into_inner()), &hub)
             })
-            .await
-            .unwrap_or(Outcome::Unavailable)
+            .await;
         }
     };
-    // One sync of the given mode; kills `_harness` once nothing else is left.
-    let sync = |mode: Mode| {
-        let present = socket.exists();
-        let kill_tx = kill_tx.clone();
-        let task = work(Box::new(move |syncer, hub| {
-            if present {
-                syncer.sync(hub, mode)
-            } else {
-                syncer.clear(hub);
-                Outcome::Unavailable
-            }
-        }));
-        async move {
-            if task.await == Outcome::NoSessions {
-                let _ = kill_tx.send(());
-            }
-        }
-    };
+    let sync = |mode: Mode| work(Box::new(move |syncer, hub| syncer.sync(hub, mode)));
 
-    if socket.exists() {
-        work(Box::new(|syncer, hub| {
-            syncer.initial(hub);
-            Outcome::Synced
-        }))
-        .await;
-    }
+    work(Box::new(|syncer, hub| syncer.initial(hub))).await;
 
     let mut hook_events = hub.subscribe();
-    let mut debounce = Debounce::default();
     let mut poll = tokio::time::interval(POLL);
     poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
     poll.tick().await;
     loop {
-        // Never fires while nothing is pending.
-        let due = debounce.deadline();
         tokio::select! {
             Some(ack) = rescans.recv() => {
-                sync(Mode::Structural).await;
+                sync(Mode::Full).await;
                 let _ = ack.send(());
             }
             event = hook_events.recv() => match event {
                 Ok(HubEvent::Hook { pane_id, event }) => {
-                    work(Box::new(move |syncer, hub| {
-                        syncer.hook(hub, &pane_id, &event);
-                        Outcome::Synced
-                    }))
-                    .await;
+                    work(Box::new(move |syncer, hub| syncer.hook(hub, &pane_id, &event))).await;
                 }
                 Ok(_) => {}
-                Err(broadcast::error::RecvError::Lagged(_)) => sync(Mode::Structural).await,
+                Err(broadcast::error::RecvError::Lagged(_)) => sync(Mode::Full).await,
                 Err(broadcast::error::RecvError::Closed) => return,
             },
-            Some(()) = control_rx.recv() => debounce.mark(Instant::now()),
-            _ = tokio::time::sleep_until(due.unwrap_or_else(|| Instant::now() + POLL)), if due.is_some() => {
-                if debounce.fire(Instant::now()) {
-                    sync(Mode::Structural).await;
-                }
-            }
             _ = poll.tick() => sync(Mode::Poll).await,
         }
     }
@@ -647,69 +370,6 @@ mod tests {
             last_snippet: None,
             options: Vec::new(),
         }
-    }
-
-    #[test]
-    fn parser_classifies_notifications() {
-        let mut p = ControlParser::default();
-        for line in [
-            "%window-add @3",
-            "%window-close @3",
-            "%unlinked-window-close @3",
-            "%sessions-changed",
-            "%session-window-changed $1 @2",
-            "%layout-change @1 a,b,c,d 0",
-            "%window-renamed @1 name",
-        ] {
-            assert_eq!(p.feed(line), Notification::Structural, "{line}");
-        }
-        for line in [
-            "%output %1 hello",
-            "%pane-mode-changed %1",
-            "%message hi",
-            "%client-detached x",
-            "",
-            "garbage",
-        ] {
-            assert_eq!(p.feed(line), Notification::Ignored, "{line}");
-        }
-        assert_eq!(p.feed("%exit"), Notification::Exit);
-    }
-
-    #[test]
-    fn parser_skips_command_replies() {
-        let mut p = ControlParser::default();
-        assert_eq!(p.feed("%begin 1 2 1"), Notification::Ignored);
-        assert_eq!(p.feed("%window-add @9"), Notification::Ignored);
-        assert_eq!(p.feed("%exit"), Notification::Ignored);
-        assert_eq!(p.feed("%end 1 2 1"), Notification::Ignored);
-        assert_eq!(p.feed("%window-add @9"), Notification::Structural);
-        assert_eq!(p.feed("%begin 1 3 1"), Notification::Ignored);
-        assert_eq!(p.feed("%error 1 3 1"), Notification::Ignored);
-        assert_eq!(p.feed("%exit"), Notification::Exit);
-    }
-
-    #[test]
-    fn debounce_waits_for_quiet_but_not_forever() {
-        let t0 = Instant::now();
-        let ms = Duration::from_millis;
-        let mut d = Debounce::default();
-        assert_eq!(d.deadline(), None);
-        assert!(!d.fire(t0));
-
-        d.mark(t0);
-        d.mark(t0 + ms(100));
-        assert_eq!(d.deadline(), Some(t0 + ms(250)));
-        assert!(!d.fire(t0 + ms(200)));
-        assert!(d.fire(t0 + ms(250)));
-        assert!(!d.fire(t0 + ms(300)), "fires once");
-        assert_eq!(d.deadline(), None);
-
-        // A notification every 100 ms still syncs after the cap.
-        for i in 0..20 {
-            d.mark(t0 + ms(i * 100));
-        }
-        assert_eq!(d.deadline(), Some(t0 + DEBOUNCE_MAX));
     }
 
     #[test]
@@ -768,7 +428,7 @@ mod tests {
             std::slice::from_ref(&b),
             &seen,
             &[sb],
-            Mode::Structural,
+            Mode::Full,
             &mut inspect,
         );
         assert_eq!(*calls.borrow(), ["%2"]);
@@ -851,21 +511,5 @@ mod tests {
         );
         assert_eq!(event_name(&v(r#"{"event":"Stop"}"#)), Some("Stop"));
         assert_eq!(event_name(&v(r#"{}"#)), None);
-    }
-
-    #[test]
-    fn socket_path_resolution() {
-        assert_eq!(
-            socket_path_from(Some("/run/x/sock,123,0"), None, 1000),
-            PathBuf::from("/run/x/sock")
-        );
-        assert_eq!(
-            socket_path_from(Some(""), Some("/var/tmp".into()), 1000),
-            PathBuf::from("/var/tmp/tmux-1000/default")
-        );
-        assert_eq!(
-            socket_path_from(None, None, 42),
-            PathBuf::from("/tmp/tmux-42/default")
-        );
     }
 }
