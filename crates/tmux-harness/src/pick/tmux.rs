@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::process::Command;
 
+use super::remote::{self, Host, Ssh};
 use super::state::Session;
 
 /// How to reach tmux; `socket` selects a private server (`tmux -L name`),
@@ -13,7 +14,7 @@ pub struct Tmux {
 }
 
 impl Tmux {
-    fn run(&self, args: &[&str]) -> Result<String, String> {
+    pub(super) fn run(&self, args: &[&str]) -> Result<String, String> {
         let mut cmd = Command::new("tmux");
         if let Some(name) = &self.socket_name {
             cmd.args(["-L", name]);
@@ -70,6 +71,108 @@ impl Tmux {
         } else {
             return Err("not inside tmux: selected the pane, no client to switch".into());
         }
+        Ok(())
+    }
+}
+
+/// The local window that holds the ssh client of a remote host.
+fn window_name(host: &str) -> String {
+    format!("@{host}")
+}
+
+impl Tmux {
+    /// Shows a session of another host: reuses or opens the local window
+    /// `@HOST` (marked with the window option `@harness_remote`) in the
+    /// session of `client`. The window runs `ssh -t HOST tmux attach ...`.
+    /// When it already shows that remote session, the remote tmux is only told
+    /// to select the window and pane (through the shared ssh connection); when
+    /// it shows another one, the window's command is replaced. Then the local
+    /// window is selected.
+    pub fn switch_remote(
+        &self,
+        client: Option<&str>,
+        ssh: &Ssh,
+        host: &Host,
+        s: &Session,
+    ) -> Result<(), String> {
+        if client.is_none() && std::env::var_os("TMUX").is_none() && self.socket_name.is_none() {
+            return Err("not inside tmux: cannot open a window for the remote session".into());
+        }
+        let mut display = vec!["display-message", "-p"];
+        if let Some(c) = client {
+            display.extend(["-c", c]);
+        }
+        display.push("#{session_id}");
+        let local = self.run(&display)?.trim().to_string();
+        let windows = self.run(&[
+            "list-windows",
+            "-t",
+            &local,
+            "-F",
+            "#{window_id}\t#{window_name}\t#{@harness_remote}\t#{@harness_remote_session}",
+        ])?;
+        let name = window_name(&host.name);
+        let existing = windows.lines().find_map(|l| {
+            let mut f = l.split('\t');
+            let (id, n, h, sess) = (f.next()?, f.next()?, f.next()?, f.next()?);
+            (n == name && h == host.name).then(|| (id.to_string(), sess.to_string()))
+        });
+        let attach = ssh.attach_shell_command(
+            &host.dest,
+            &remote::attach_remote_command(&s.tmux_session, s.window_index, &s.pane_id),
+        );
+        let window = match existing {
+            Some((id, shown)) if shown == s.tmux_session => {
+                // Already attached to that session: move the remote selection
+                let cmd =
+                    remote::select_remote_command(&s.tmux_session, s.window_index, &s.pane_id);
+                ssh.run(&host.dest, &cmd, None, remote::CALL_TIMEOUT)?;
+                id
+            }
+            Some((id, _)) => {
+                self.run(&["respawn-window", "-k", "-t", &id, &attach])?;
+                self.mark_remote(&id, host, s)?;
+                id
+            }
+            None => {
+                let id = self.run(&[
+                    "new-window",
+                    "-d",
+                    "-P",
+                    "-F",
+                    "#{window_id}",
+                    "-t",
+                    &format!("{local}:"),
+                    "-n",
+                    &name,
+                    &attach,
+                ])?;
+                let id = id.trim().to_string();
+                self.mark_remote(&id, host, s)?;
+                id
+            }
+        };
+        self.run(&["select-window", "-t", &window])?;
+        Ok(())
+    }
+
+    fn mark_remote(&self, window: &str, host: &Host, s: &Session) -> Result<(), String> {
+        self.run(&[
+            "set-option",
+            "-w",
+            "-t",
+            window,
+            "@harness_remote",
+            &host.name,
+        ])?;
+        self.run(&[
+            "set-option",
+            "-w",
+            "-t",
+            window,
+            "@harness_remote_session",
+            &s.tmux_session,
+        ])?;
         Ok(())
     }
 }
@@ -207,5 +310,125 @@ mod tests {
             ..Session::default()
         };
         assert!(srv.tmux().switch_to(None, &s).is_err());
+    }
+
+    fn count_windows(t: &Tmux) -> usize {
+        t.run(&["list-windows", "-t", "one", "-F", "#{window_id}"])
+            .unwrap()
+            .lines()
+            .count()
+    }
+
+    #[test]
+    fn opens_and_reuses_the_window_of_a_remote_host() {
+        let srv = Server::start();
+        let t = srv.tmux();
+        let dir = super::super::remote::tests::temp("switch");
+        // A stub ssh that records its command line; as a window's interactive
+        // client (`-t` first) it fails, so the window waits for Enter
+        let ssh = super::super::remote::tests::stub_ssh(
+            &dir,
+            "echo \"$@\" >> \"$0.log\"; [ \"$1\" = -t ] && exit 1; exit 0",
+        );
+        let host = Host {
+            name: "box".into(),
+            dest: "me@box".into(),
+            socket: None,
+            command: "tmux-harness".into(),
+        };
+        let sess = |session: &str, idx: u32, pane: &str| Session {
+            tmux_session: session.into(),
+            window_index: idx,
+            pane_id: pane.into(),
+            host: "box".into(),
+            ..Session::default()
+        };
+        let before = count_windows(&t);
+
+        t.switch_remote(None, &ssh, &host, &sess("work", 2, "%5"))
+            .unwrap();
+        assert_eq!(count_windows(&t), before + 1);
+        let info = t
+            .run(&[
+                "list-windows",
+                "-t",
+                "one",
+                "-F",
+                "#{window_name}|#{@harness_remote}|#{@harness_remote_session}|#{window_active}",
+            ])
+            .unwrap();
+        assert!(info.lines().any(|l| l == "@box|box|work|1"), "{info}");
+        // The window runs ssh with the attach command (the stub exits at once
+        // and leaves the window to its "press Enter" wait)
+        let mut log = String::new();
+        for _ in 0..50 {
+            log = std::fs::read_to_string(dir.join("ssh-stub.log")).unwrap_or_default();
+            if !log.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(log.contains("-t"), "{log}");
+        assert!(
+            log.contains(
+                "-- me@box tmux attach -t =work \\; select-window -t =work:2 \\; select-pane -t %5"
+            ),
+            "{log}"
+        );
+
+        // Same remote session: no new window, the remote selection moves
+        std::fs::remove_file(dir.join("ssh-stub.log")).unwrap();
+        t.run(&["select-window", "-t", "one:0"]).unwrap();
+        t.switch_remote(None, &ssh, &host, &sess("work", 4, "%9"))
+            .unwrap();
+        assert_eq!(count_windows(&t), before + 1);
+        let log = std::fs::read_to_string(dir.join("ssh-stub.log")).unwrap();
+        assert!(log.contains("BatchMode=yes"), "{log}");
+        assert!(
+            log.contains("tmux select-window -t =work:4 \\; select-pane -t %9"),
+            "{log}"
+        );
+        assert!(!log.contains("attach"), "{log}");
+        let info = t
+            .run(&[
+                "list-windows",
+                "-t",
+                "one",
+                "-F",
+                "#{window_name}|#{window_active}",
+            ])
+            .unwrap();
+        assert!(info.lines().any(|l| l == "@box|1"), "{info}");
+
+        // Another remote session: the same window, new command
+        t.switch_remote(None, &ssh, &host, &sess("play", 1, "%2"))
+            .unwrap();
+        assert_eq!(count_windows(&t), before + 1);
+        let info = t
+            .run(&[
+                "list-windows",
+                "-t",
+                "one",
+                "-F",
+                "#{window_name}|#{@harness_remote_session}",
+            ])
+            .unwrap();
+        assert!(info.lines().any(|l| l == "@box|play"), "{info}");
+
+        // A local window of the same name that is not ours is left alone
+        t.run(&["new-window", "-d", "-t", "one:", "-n", "@other"])
+            .unwrap();
+        let other = Host {
+            name: "other".into(),
+            ..host.clone()
+        };
+        t.switch_remote(None, &ssh, &other, &sess("work", 1, "%1"))
+            .unwrap();
+        assert_eq!(
+            count_windows(&t),
+            before + 3,
+            "no window with the marker: a new one"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

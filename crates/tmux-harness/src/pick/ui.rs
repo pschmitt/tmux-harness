@@ -134,9 +134,9 @@ fn row<'a>(
     now: u64,
     styles: &AgentStyles,
     width: usize,
-    name_w: usize,
+    (name_w, host_w): (usize, usize),
 ) -> ListItem<'a> {
-    let badge = styles.badge(&s.agent, app.variant(s));
+    let badge = styles.badge_of(s, app.variant(s));
     let (glyph, color) = state_glyph(s.state.as_deref());
     let name = truncate(&name_of(s), name_w);
     let name = format!("{name:<name_w$}");
@@ -145,17 +145,31 @@ fn row<'a>(
         None => short_path(&s.cwd),
     };
     let age = age(now, s.since);
-    let fixed = 2 + 3 + name.chars().count() + 2 + age.chars().count() + 1;
+    let host = if host_w == 0 {
+        String::new()
+    } else {
+        let h = if s.host.is_empty() {
+            &app.local_name
+        } else {
+            &s.host
+        };
+        format!("{:<host_w$}  ", truncate(h, host_w))
+    };
+    let host_len = host.chars().count();
+    let fixed = 2 + 3 + host_len + name.chars().count() + 2 + age.chars().count() + 1;
     let room = width.saturating_sub(fixed);
     let title = truncate(&title, room);
     let pad = width
-        .saturating_sub(5 + name.chars().count() + 2 + title.chars().count() + age.chars().count())
+        .saturating_sub(
+            5 + host_len + name.chars().count() + 2 + title.chars().count() + age.chars().count(),
+        )
         .max(1);
     ListItem::new(Line::from(vec![
         accent(glyph, color),
         Span::raw(" "),
         accent(badge.icon, badge.color),
         Span::raw("  "),
+        accent(host, BLUE),
         Span::styled(name, Style::default().fg(TEXT)),
         dim(format!("  {title}")),
         Span::raw(" ".repeat(pad)),
@@ -163,12 +177,33 @@ fn row<'a>(
     ]))
 }
 
+/// One greyed-out line per remote host that has not answered, with the
+/// reason; they follow the sessions and cannot be selected.
+fn host_rows<'a>(app: &App) -> Vec<ListItem<'a>> {
+    app.hosts
+        .iter()
+        .filter_map(|h| {
+            let what = match (&h.error, h.loaded) {
+                (Some(e), _) => format!("unreachable: {e}"),
+                (None, false) => "connecting...".to_string(),
+                (None, true) => return None,
+            };
+            Some(ListItem::new(Line::from(vec![
+                dim("  \u{f0318} "),
+                dim(h.name.clone()),
+                dim(format!("  {what}")),
+            ])))
+        })
+        .collect()
+}
+
 fn draw_list(f: &mut Frame, app: &App, now: u64, styles: &AgentStyles, area: Rect) {
     let block = panel(accent(" Sessions ", VIOLET).into(), VIOLET);
     let inner = block.inner(area);
     f.render_widget(block, area);
     let visible = app.visible();
-    if visible.is_empty() {
+    let down = host_rows(app);
+    if visible.is_empty() && down.is_empty() {
         let msg = if app.total() == 0 {
             "  No agent sessions found"
         } else {
@@ -184,10 +219,22 @@ fn draw_list(f: &mut Frame, app: &App, now: u64, styles: &AgentStyles, area: Rec
         .max()
         .unwrap_or(0)
         .min(28);
-    let items: Vec<ListItem> = visible
+    let host_w = if app.has_hosts() {
+        app.hosts
+            .iter()
+            .map(|h| h.name.chars().count())
+            .chain([app.local_name.chars().count()])
+            .max()
+            .unwrap_or(0)
+            .min(14)
+    } else {
+        0
+    };
+    let mut items: Vec<ListItem> = visible
         .iter()
-        .map(|s| row(app, s, now, styles, width, name_w))
+        .map(|s| row(app, s, now, styles, width, (name_w, host_w)))
         .collect();
+    items.extend(down);
     let mut state = ListState::default().with_selected(app.selected_index());
     f.render_stateful_widget(
         List::new(items)
@@ -203,7 +250,7 @@ fn draw_preview(f: &mut Frame, app: &App, now: u64, styles: &AgentStyles, area: 
         f.render_widget(panel(dim(" Preview ").into(), BORDER), area);
         return;
     };
-    let badge = styles.badge(&s.agent, app.variant(&s));
+    let badge = styles.badge_of(&s, app.variant(&s));
     let (glyph, state_color) = state_glyph(s.state.as_deref());
     let title = Line::from(vec![
         Span::raw(" "),
@@ -215,6 +262,11 @@ fn draw_preview(f: &mut Frame, app: &App, now: u64, styles: &AgentStyles, area: 
             format!("{}:{}", s.tmux_session, s.window_name),
             Style::default().fg(TEXT),
         ),
+        if s.host.is_empty() {
+            Span::raw("")
+        } else {
+            accent(format!("  @{}", s.host), BLUE)
+        },
         Span::raw(" "),
     ]);
     let bottom = Line::from(vec![
@@ -239,18 +291,23 @@ fn draw_preview(f: &mut Frame, app: &App, now: u64, styles: &AgentStyles, area: 
 fn preview_lines(app: &App, s: &Session, inner: Rect) -> Vec<Line<'static>> {
     let height = usize::from(inner.height);
     match &app.screen {
-        Some((pane, Ok(text))) if *pane == s.pane_id => ansi::bottom(ansi::parse(text), height),
+        Some((pane, Ok(text))) if *pane == s.key() => ansi::bottom(ansi::parse(text), height),
         screen => {
             let mut out = Vec::new();
             if let Some((pane, Err(e))) = screen
-                && *pane == s.pane_id
+                && *pane == s.key()
             {
                 out.push(Line::from(dim(format!("cannot capture the pane: {e}"))));
                 out.push(Line::default());
             }
             let reply = match &app.preview {
-                Some((pane, text)) if *pane == s.pane_id => text.as_str(),
-                _ if matches!(screen, Some((p, Err(_))) if *p == s.pane_id) => "",
+                Some((pane, text)) if *pane == s.pane_id && s.host.is_empty() => text.as_str(),
+                _ if matches!(screen, Some((p, Err(_))) if *p == s.key()) => "",
+                _ if !s.host.is_empty() => s
+                    .last_snippet
+                    .as_deref()
+                    .or(s.prompt.as_deref())
+                    .unwrap_or("loading..."),
                 _ => "loading...",
             };
             out.extend(
@@ -392,5 +449,36 @@ mod tests {
         let out = frame(&app, 110, 14);
         assert!(out.contains("the last reply"), "{out}");
         assert!(out.contains("cannot capture the pane"), "{out}");
+    }
+
+    #[test]
+    fn shows_hosts_their_sessions_and_the_ones_that_are_down() {
+        let mut app = App::with_hosts(&["build".into(), "nas".into(), "away".into()]);
+        app.local_name = "here".into();
+        app.apply(DaemonEvent::Snapshot(vec![session(
+            "%1",
+            "claude",
+            "idle",
+            10,
+            "local-win",
+        )]));
+        let mut remote = session("%1", "codex", "waiting", 90, "remote-win");
+        remote.icon = Some("R".into());
+        remote.label = Some("Remote Codex".into());
+        app.set_host("build", Ok(vec![remote]));
+        app.set_host("nas", Err("ssh: connect to host nas: timed out".into()));
+        let out = frame(&app, 110, 14);
+        assert!(out.contains("here"), "{out}");
+        assert!(out.contains("build"), "{out}");
+        assert!(out.contains("work:remote-win"), "{out}");
+        assert!(out.contains("nas  unreachable: ssh: connect"), "{out}");
+        assert!(out.contains("away  connecting..."), "{out}");
+        // local first, the host's session after it
+        assert!(out.find("local-win") < out.find("remote-win"), "{out}");
+        // the preview names the host and the label comes from its daemon
+        app.on_key(super::super::state::Key::Down);
+        let out = frame(&app, 110, 14);
+        assert!(out.contains("@build"), "{out}");
+        assert!(out.contains("Remote Codex"), "{out}");
     }
 }

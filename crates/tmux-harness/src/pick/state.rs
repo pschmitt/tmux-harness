@@ -21,6 +21,30 @@ pub struct Session {
     pub prompt: Option<String>,
     pub title: Option<String>,
     pub last_snippet: Option<String>,
+    /// The look the daemon reports (from its config), used for remote hosts.
+    pub agent_id: Option<String>,
+    pub label: Option<String>,
+    pub icon: Option<String>,
+    pub color: Option<String>,
+    /// The host the session runs on: empty for the local one, else the
+    /// `[[hosts]]` name. Not part of the daemon's JSON.
+    #[serde(skip)]
+    pub host: String,
+    /// Position of the host in the list: 0 local, then config order.
+    #[serde(skip)]
+    pub host_rank: usize,
+}
+
+impl Session {
+    /// Identifies the session across hosts (pane ids repeat on every host).
+    /// For a local session this is the pane id.
+    pub fn key(&self) -> String {
+        if self.host.is_empty() {
+            self.pane_id.clone()
+        } else {
+            format!("{}\u{1f}{}", self.host, self.pane_id)
+        }
+    }
 }
 
 /// An event of the daemon's `/v1/events` stream that the picker uses.
@@ -71,10 +95,12 @@ pub fn state_label(state: Option<&str>) -> &'static str {
     }
 }
 
-/// Sessions that need attention first, then most recently changed first.
+/// By host (local first, then config order), then sessions that need
+/// attention first, then most recently changed first.
 pub fn compare_sessions(a: &Session, b: &Session) -> std::cmp::Ordering {
-    attention_rank(a.state.as_deref())
-        .cmp(&attention_rank(b.state.as_deref()))
+    a.host_rank
+        .cmp(&b.host_rank)
+        .then_with(|| attention_rank(a.state.as_deref()).cmp(&attention_rank(b.state.as_deref())))
         .then(b.since.cmp(&a.since))
         .then_with(|| a.tmux_session.cmp(&b.tmux_session))
         .then(a.window_index.cmp(&b.window_index))
@@ -89,6 +115,11 @@ pub fn sort_sessions(sessions: &mut [Session]) {
 /// in one of the session's visible fields.
 pub fn matches_filter(s: &Session, query: &str) -> bool {
     let hay = [
+        if s.host.is_empty() {
+            "local"
+        } else {
+            s.host.as_str()
+        },
         s.agent.as_str(),
         state_label(s.state.as_deref()),
         s.tmux_session.as_str(),
@@ -212,7 +243,11 @@ pub enum Outcome {
     Continue,
     Quit,
     Switch(Box<Session>),
-    Send { id: String, text: String },
+    Send {
+        host: String,
+        id: String,
+        text: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,16 +263,36 @@ pub enum Key {
     End,
 }
 
+/// What the picker knows about one remote host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostState {
+    pub name: String,
+    /// Why the host is greyed out; `None` while it answers or is still being
+    /// asked for the first time.
+    pub error: Option<String>,
+    /// Whether it answered at least once.
+    pub loaded: bool,
+    fails: u32,
+}
+
+/// Failed polls in a row before a host's sessions are dropped; one lost
+/// answer must not make the rows flicker.
+const FAILS_BEFORE_DROP: u32 = 2;
+
 pub struct App {
     sessions: Vec<Session>,
+    /// The configured remote hosts, in config order (rank 1, 2, ...).
+    pub hosts: Vec<HostState>,
     pub filter: String,
     pub mode: Mode,
     pub input: String,
     pub connected: bool,
     pub status: String,
+    /// This machine's name, for the host column.
+    pub local_name: String,
     /// Pane id of the selected session; the selection follows the session
     /// when the order changes.
-    selected_pane: Option<String>,
+    selected_pane: Option<String>, // a `Session::key`
     /// Row index used when the selected session is gone or none is chosen.
     cursor: usize,
     /// The last reply of the previewed session and its pane.
@@ -257,13 +312,34 @@ impl Default for App {
 
 impl App {
     pub fn new() -> Self {
+        Self::with_hosts(&[])
+    }
+
+    /// An app that also lists the given remote hosts.
+    pub fn with_hosts(hosts: &[String]) -> Self {
+        let mut app = Self::empty();
+        app.hosts = hosts
+            .iter()
+            .map(|name| HostState {
+                name: name.clone(),
+                error: None,
+                loaded: false,
+                fails: 0,
+            })
+            .collect();
+        app
+    }
+
+    fn empty() -> Self {
         Self {
             sessions: Vec::new(),
+            hosts: Vec::new(),
             filter: String::new(),
             mode: Mode::Normal,
             input: String::new(),
             connected: true,
             status: String::new(),
+            local_name: "local".into(),
             selected_pane: None,
             cursor: 0,
             preview: None,
@@ -288,6 +364,16 @@ impl App {
         self.sessions.len()
     }
 
+    /// Sessions of this machine.
+    pub fn local_total(&self) -> usize {
+        self.sessions.iter().filter(|s| s.host.is_empty()).count()
+    }
+
+    /// Whether remote hosts are configured (the list then has a host column).
+    pub fn has_hosts(&self) -> bool {
+        !self.hosts.is_empty()
+    }
+
     /// Index of the selected row in [`App::visible`].
     pub fn selected_index(&self) -> Option<usize> {
         let vis = self.visible();
@@ -297,7 +383,7 @@ impl App {
         let by_pane = self
             .selected_pane
             .as_ref()
-            .and_then(|p| vis.iter().position(|s| &s.pane_id == p));
+            .and_then(|p| vis.iter().position(|s| &s.key() == p));
         Some(by_pane.unwrap_or_else(|| self.cursor.min(vis.len() - 1)))
     }
 
@@ -307,7 +393,7 @@ impl App {
     }
 
     fn select_index(&mut self, i: usize) {
-        let pane = self.visible().get(i).map(|s| s.pane_id.clone());
+        let pane = self.visible().get(i).map(|s| s.key());
         self.cursor = i;
         self.selected_pane = pane;
     }
@@ -326,7 +412,11 @@ impl App {
     pub fn apply(&mut self, ev: DaemonEvent) {
         match ev {
             DaemonEvent::Snapshot(list) => {
-                let old = std::mem::take(&mut self.sessions);
+                // Only the local sessions: the remote ones come from `set_host`
+                let (old, remote): (Vec<Session>, Vec<Session>) =
+                    std::mem::take(&mut self.sessions)
+                        .into_iter()
+                        .partition(|s| s.host.is_empty());
                 self.sessions = list;
                 for s in &mut self.sessions {
                     if s.last_snippet.is_none() {
@@ -336,10 +426,15 @@ impl App {
                             .and_then(|o| o.last_snippet.clone());
                     }
                 }
+                self.sessions.extend(remote);
             }
             DaemonEvent::Upsert(s) => {
                 let mut s = *s;
-                match self.sessions.iter_mut().find(|o| o.pane_id == s.pane_id) {
+                match self
+                    .sessions
+                    .iter_mut()
+                    .find(|o| o.host.is_empty() && o.pane_id == s.pane_id)
+                {
                     Some(o) => {
                         if s.last_snippet.is_none() {
                             s.last_snippet = o.last_snippet.take();
@@ -349,7 +444,9 @@ impl App {
                     None => self.sessions.push(s),
                 }
             }
-            DaemonEvent::Removed { pane_id } => self.sessions.retain(|s| s.pane_id != pane_id),
+            DaemonEvent::Removed { pane_id } => self
+                .sessions
+                .retain(|s| !(s.host.is_empty() && s.pane_id == pane_id)),
         }
         // Keep the cursor inside the list
         let n = self.visible().len();
@@ -358,7 +455,7 @@ impl App {
 
     /// Takes over the snippets of a `?summary=1` listing.
     pub fn apply_snippets(&mut self, list: &[Session]) {
-        for s in &mut self.sessions {
+        for s in self.sessions.iter_mut().filter(|s| s.host.is_empty()) {
             if let Some(n) = list.iter().find(|n| n.pane_id == s.pane_id)
                 && n.last_snippet.is_some()
             {
@@ -367,13 +464,42 @@ impl App {
         }
     }
 
+    /// Takes over the answer of a remote host. A host that fails twice in a
+    /// row loses its sessions and shows the reason; one failure keeps what was
+    /// shown. An answer for a host that is not configured is ignored.
+    pub fn set_host(&mut self, name: &str, result: Result<Vec<Session>, String>) {
+        let Some(i) = self.hosts.iter().position(|h| h.name == name) else {
+            return;
+        };
+        match result {
+            Ok(list) => {
+                let h = &mut self.hosts[i];
+                (h.error, h.loaded, h.fails) = (None, true, 0);
+                self.sessions.retain(|s| s.host != name);
+                for mut s in list {
+                    s.host = name.to_string();
+                    s.host_rank = i + 1;
+                    self.sessions.push(s);
+                }
+            }
+            Err(e) => {
+                let h = &mut self.hosts[i];
+                h.fails += 1;
+                if h.fails >= FAILS_BEFORE_DROP || !h.loaded {
+                    h.error = Some(e);
+                    self.sessions.retain(|s| s.host != name);
+                }
+            }
+        }
+        let n = self.visible().len();
+        self.cursor = self.cursor.min(n.saturating_sub(1));
+    }
+
     /// The session whose last reply should be fetched now: the selected one,
     /// when it or its state changed since the last request.
     pub fn take_preview_request(&mut self) -> Option<Session> {
         let s = self.selected();
-        let key = s
-            .as_ref()
-            .map(|s| (s.pane_id.clone(), s.state.clone(), s.since));
+        let key = s.as_ref().map(|s| (s.key(), s.state.clone(), s.since));
         if key == self.requested {
             return None;
         }
@@ -386,7 +512,10 @@ impl App {
     }
 
     /// The `@agent` variant of a session's pane.
-    pub fn variant(&self, s: &Session) -> Option<&str> {
+    pub fn variant<'a>(&'a self, s: &'a Session) -> Option<&'a str> {
+        if !s.host.is_empty() {
+            return s.agent_id.as_deref();
+        }
         self.variants.get(&s.pane_id).map(String::as_str)
     }
 
@@ -475,7 +604,11 @@ impl App {
                 self.mode = Mode::Normal;
                 let text = std::mem::take(&mut self.input);
                 match self.selected() {
-                    Some(s) if !text.trim().is_empty() => Outcome::Send { id: s.id, text },
+                    Some(s) if !text.trim().is_empty() => Outcome::Send {
+                        host: s.host,
+                        id: s.id,
+                        text,
+                    },
                     _ => Outcome::Continue,
                 }
             }
@@ -718,6 +851,7 @@ mod tests {
         assert_eq!(
             app.on_key(Key::Enter),
             Outcome::Send {
+                host: String::new(),
                 id: "id-%1".into(),
                 text: "hi there".into()
             }
@@ -728,5 +862,91 @@ mod tests {
         app.on_key(Key::Char('x'));
         app.on_key(Key::Esc);
         assert_eq!((app.mode, app.input.as_str()), (Mode::Normal, ""));
+    }
+
+    fn remote(host: &str, pane: &str, state: &str, since: u64) -> Session {
+        Session {
+            host: host.into(),
+            ..s(pane, state, since)
+        }
+    }
+
+    #[test]
+    fn hosts_merge_local_first_then_config_order() {
+        let mut app = App::with_hosts(&["b".into(), "a".into()]);
+        app.apply(DaemonEvent::Snapshot(vec![
+            s("%1", "idle", 1),
+            s("%2", "idle", 9),
+        ]));
+        // "a" answers first, but "b" comes first in the config
+        app.set_host("a", Ok(vec![remote("", "%1", "waiting", 50)]));
+        app.set_host(
+            "b",
+            Ok(vec![
+                remote("", "%1", "idle", 5),
+                remote("", "%7", "working", 6),
+            ]),
+        );
+        let order: Vec<String> = app
+            .visible()
+            .iter()
+            .map(|s| format!("{}{}", s.host, s.pane_id))
+            .collect();
+        assert_eq!(order, ["%2", "%1", "b%7", "b%1", "a%1"]);
+        // identical pane ids on two hosts stay distinct
+        let keys: std::collections::HashSet<String> =
+            app.visible().iter().map(|s| s.key()).collect();
+        assert_eq!(keys.len(), 5);
+        // a local snapshot and local removal leave the remote sessions alone
+        app.apply(DaemonEvent::Snapshot(vec![s("%1", "idle", 1)]));
+        app.apply(DaemonEvent::Removed {
+            pane_id: "%1".into(),
+        });
+        assert_eq!(app.visible().len(), 3);
+        assert_eq!(app.local_total(), 0);
+        // the host is part of the filter
+        app.filter = "b".into();
+        assert!(app.visible().iter().all(|s| s.host == "b"));
+        app.filter = "local".into();
+        assert!(app.visible().is_empty());
+    }
+
+    #[test]
+    fn selection_stays_on_the_session_of_its_host() {
+        let mut app = App::with_hosts(&["h".into()]);
+        app.apply(DaemonEvent::Snapshot(vec![s("%1", "idle", 1)]));
+        app.set_host("h", Ok(vec![remote("", "%1", "idle", 1)]));
+        app.on_key(Key::Down);
+        assert_eq!(app.selected().unwrap().host, "h");
+        app.apply(DaemonEvent::Upsert(Box::new(s("%1", "waiting", 9))));
+        assert_eq!(app.selected().unwrap().host, "h");
+        assert!(matches!(app.on_key(Key::Enter), Outcome::Switch(x) if x.host == "h"));
+        app.on_key(Key::Char('s'));
+        app.on_key(Key::Char('x'));
+        assert!(matches!(app.on_key(Key::Enter), Outcome::Send { host, .. } if host == "h"));
+    }
+
+    #[test]
+    fn a_failing_host_is_greyed_out_after_two_misses() {
+        let mut app = App::with_hosts(&["h".into()]);
+        // never answered: shown as unreachable at once
+        app.set_host("h", Err("timed out after 6s".into()));
+        assert_eq!(app.hosts[0].error.as_deref(), Some("timed out after 6s"));
+        app.set_host("h", Ok(vec![remote("", "%1", "idle", 1)]));
+        assert_eq!(app.hosts[0].error, None);
+        assert_eq!(app.visible().len(), 1);
+        // one lost answer keeps the rows, the second drops them
+        app.set_host("h", Err("exit status 255".into()));
+        assert_eq!(app.visible().len(), 1);
+        assert_eq!(app.hosts[0].error, None);
+        app.set_host("h", Err("exit status 255".into()));
+        assert!(app.visible().is_empty());
+        assert_eq!(app.hosts[0].error.as_deref(), Some("exit status 255"));
+        // it comes back
+        app.set_host("h", Ok(vec![remote("", "%1", "idle", 1)]));
+        assert_eq!((app.visible().len(), app.hosts[0].error.clone()), (1, None));
+        // unknown hosts are ignored
+        app.set_host("zz", Ok(vec![remote("", "%9", "idle", 1)]));
+        assert_eq!(app.visible().len(), 1);
     }
 }

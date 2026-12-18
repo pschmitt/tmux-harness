@@ -221,9 +221,9 @@ harness schema uses it.
   template (`tmux-harnessd@default`) or on demand by the hook and the CLI,
   which find it from `$TMUX`. Clients that care about several servers (the
   phone already aggregates several sockets and hosts) connect to each.
-- **`tmux-harness`** CLI: `ls`, `show SESSION`, `events` (JSON lines), `send`,
-  `answer`, `interrupt`; a thin client of the daemon, useful for scripts and
-  tests.
+- **`tmux-harness`** CLI: `pick`, `sessions`, `send`, `respond` today (thin
+  clients of the daemon, for scripts, tests and `pick`'s remote hosts); `show
+  SESSION`, `events` (JSON lines) and `interrupt` are planned.
 - **`tmux-harness-core`** library: schema, agent adapters and transcript
   parsers, without the daemon's I/O, so they are tested on fixtures.
 
@@ -780,6 +780,13 @@ it when its modification time or size changed, or on SIGHUP. When the agents
 changed, every pane is resolved again, so sessions follow the file without a
 restart. The `@agent` option is part of what the registry watches: a wrapper
 that sets it after the agent started still gets its variant.
+
+**Hosts.** `[[hosts]]` tables, read only by `tmux-harness pick`, name other
+machines whose sessions it lists over ssh (`name`, and optionally `ssh`,
+`socket`, `command` and `enabled`); the daemon ignores them. A broken `[[hosts]]`
+section disables the hosts without touching the agent entries. The transport,
+the remote CLI (`sessions`, `send`, `respond`) and what Enter does are in
+[Session picker](pick.md#other-hosts).
 
 Custom usage commands and similar client concerns stay in the clients.
 
