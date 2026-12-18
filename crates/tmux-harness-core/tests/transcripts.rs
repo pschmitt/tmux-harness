@@ -316,7 +316,6 @@ fn shrinking_file_resets_the_parser() {
 
 /// After a rotation the new content must be reported to the caller as new items.
 #[test]
-#[ignore = "bug: read_new passes the pre-reset byte offset as emit_after, so a rotated file emits nothing"]
 fn rotated_file_emits_its_new_items() {
     let (_, emitted) = read_rotated_file("rotated-emit");
     assert_eq!(emitted.len(), 1);
@@ -325,9 +324,8 @@ fn rotated_file_emits_its_new_items() {
 /// Claude transcripts from older versions keep sub-agent (sidechain) records in the main
 /// file; they are the sub-agent's own conversation and should not show up as chat items.
 #[test]
-#[ignore = "bug: isSidechain records are parsed as normal user/assistant items"]
 fn claude_sidechain_records_are_not_chat_items() {
-    let path = fixtures_dir().join("transcripts/known_bugs/claude_sidechain_records.jsonl");
+    let path = fixtures_dir().join("transcripts/regressions/claude_sidechain_records.jsonl");
     let mut parser = TranscriptParser::new(AgentKind::Claude, store("sidechain"));
     parser.read_new(&path).unwrap();
     let texts: Vec<String> = parser
@@ -353,7 +351,6 @@ fn claude_sidechain_records_are_not_chat_items() {
 
 /// A planner step that ended in ERROR must not leave its tool calls shown as running forever.
 #[test]
-#[ignore = "bug: agy tool calls of a step with status ERROR stay `running` (only DONE sets ok)"]
 fn agy_errored_step_tool_calls_are_not_running() {
     let mut parser = TranscriptParser::new(AgentKind::Agy, store("agy-error-step"));
     let mut changed = Vec::new();

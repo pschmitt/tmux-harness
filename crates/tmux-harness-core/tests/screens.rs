@@ -103,7 +103,7 @@ fn quick_options_match_goldens() {
 #[test]
 #[ignore = "bug: a `❯ 1.` selection cursor is taken for the composer, so Claude pickers are not detected as modals"]
 fn claude_picker_with_selection_cursor_is_a_modal() {
-    let path = fixtures_dir().join("screens/known_bugs/claude_model_picker_cursor.txt");
+    let path = fixtures_dir().join("screens/regressions/claude_model_picker_cursor.txt");
     assert_eq!(
         detect_open_modal_from_capture(&load_capture(&path)).as_deref(),
         Some("Select model")

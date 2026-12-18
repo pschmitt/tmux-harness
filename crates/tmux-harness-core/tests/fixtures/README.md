@@ -10,8 +10,8 @@ UPDATE_GOLDEN=1 cargo test -p tmux-harness-core # rewrite every *.expected.json
 ```
 
 After `UPDATE_GOLDEN=1`, read `git diff` on the goldens: a golden that records a wrong result
-is worse than none. Known parser bugs are not recorded as goldens; they are `#[ignore]`d tests
-(`cargo test -- --ignored` runs them) with their input under `known_bugs/`.
+is worse than none. A parser bug is not recorded as a golden: it gets a test that fails until
+the bug is fixed (`#[ignore = "bug: ..."]` meanwhile), with its input under `regressions/`.
 
 ## Layout
 
@@ -40,7 +40,7 @@ Present for Claude, Codex and agy unless noted.
 | `diffs` (Claude, agy), `apply_patch` (Codex) | Edit / edit_file / apply_patch turned into diff items, failed and pending edits, edits missing their arguments |
 | `images` | base64 and data-URL images in user messages and tool results, malformed image data, remote URLs, paths of images that do not exist |
 | `compaction` | compaction summaries shown as a system divider |
-| `subagent` (Claude) | a `Task` tool call and its result. Sidechain records themselves: `known_bugs/` |
+| `subagent` (Claude) | a `Task` tool call and its result. Sidechain records themselves, which are skipped: `regressions/` |
 | `errors` | error tool results, malformed lines, blank lines, records without content |
 | `unknown_records` | record and block types the parser does not know, which must be skipped without disturbing the rest |
 | `truncated` | the last line is cut off (file being written): it is not parsed and `byteOffset` stays before it |

@@ -68,6 +68,7 @@ impl TranscriptParser {
         path: &Path,
         emit_after_offset: u64,
     ) -> std::io::Result<Vec<ChatItem>> {
+        let mut emit_after_offset = emit_after_offset;
         if self.kind == AgentKind::Opencode {
             return self.read_opencode_sqlite(path, emit_after_offset);
         }
@@ -83,6 +84,8 @@ impl TranscriptParser {
             self.tool_index.clear();
             self.next_seq = 0;
             self.byte_offset = 0;
+            // Everything in the new file is new to the caller
+            emit_after_offset = 0;
         }
         file.seek(SeekFrom::Start(self.byte_offset))?;
         let mut reader = BufReader::new(file);
@@ -398,7 +401,11 @@ impl TranscriptParser {
 
     fn ingest_claude(&mut self, v: &Value, changed: &mut Vec<ChatItem>) {
         let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
-        if v.get("isMeta").and_then(Value::as_bool).unwrap_or(false) {
+        // Meta records and sub-agent (sidechain) conversations are not chat
+        if ["isMeta", "isSidechain"]
+            .iter()
+            .any(|k| v.get(*k).and_then(Value::as_bool).unwrap_or(false))
+        {
             return;
         }
         let ts = v
@@ -837,7 +844,11 @@ impl TranscriptParser {
                 }
             }
             "PLANNER_RESPONSE" => {
-                let step_done = v.get("status").and_then(Value::as_str) == Some("DONE");
+                let step_status = match v.get("status").and_then(Value::as_str) {
+                    Some("DONE") => Some(ToolStatus::Ok),
+                    Some("ERROR") => Some(ToolStatus::Error),
+                    _ => None,
+                };
                 if let Some(thinking) = v.get("thinking").and_then(Value::as_str) {
                     let t = thinking.trim();
                     if !t.is_empty() {
@@ -881,10 +892,10 @@ impl TranscriptParser {
                             .to_string();
                         let id = self.next_id("tc");
                         let mut item = build_tool_or_diff(&id, ts.clone(), &name, call.get("args"));
-                        if step_done {
+                        if let Some(done) = step_status {
                             match &mut item {
                                 ChatItem::ToolCall { status, .. }
-                                | ChatItem::Diff { status, .. } => *status = ToolStatus::Ok,
+                                | ChatItem::Diff { status, .. } => *status = done,
                                 _ => {}
                             }
                         }
