@@ -65,6 +65,52 @@ process to run and debug. They stay a separate module, so the agent layer does
 not depend on them. tmux-agentbar stays as it is; it keeps reading the
 `@agb_*` pane options, which the harness hook keeps writing.
 
+### What tpp-chatd serves today
+
+The checklist for the migration: the daemon serves all of this, unchanged,
+until the app has moved to the event stream.
+
+**Transport.** HTTP and WebSocket on `127.0.0.1:7502` (or a Unix socket with
+`--socket`; a bearer token is required off loopback), run as a systemd user
+service. The phone reaches it only through SSH: its ssh configuration forwards
+`$PREFIX/tmp/tpp-chatd-<host>.sock` and TCP 7502 to the host's
+`127.0.0.1:7502` whenever it connects. The app finds every
+`tpp-chatd-*.sock`, plus its `chat-url` setting (default
+`http://127.0.0.1:7502`), queries them all and merges the sessions by host.
+
+**Endpoints**, all under `/v1`, all but `health` behind the token:
+
+| Endpoint | Used for |
+| --- | --- |
+| `GET /health` | host name and version |
+| `GET /sessions[?summary=1]` | session list; with titles, last snippet and quick options for the session sheet and the Live Update notification |
+| `GET /locate?window=` | the session of a tmux window, when the chat opens from the terminal |
+| `POST /sessions/new` | start an agent in a new tmux window (bootstraps a tmux session if none runs) |
+| `GET /dirs` | folder picker for new sessions |
+| `GET`, `POST /usage` | usage meters (built-in agy, codexbar, custom commands) |
+| `GET /sessions/{id}/messages` | paged history with byte offset, pending draft and attachments |
+| `GET /sessions/{id}/ws` | live items after an offset, drafts and errors; draft and send from the phone |
+| `GET /sessions/{id}/events` | the older SSE variant of `ws` |
+| `POST /sessions/{id}/send` | send a prompt (with uploaded images) |
+| `POST /sessions/{id}/upload` | upload an image from the phone |
+| `POST /sessions/{id}/respond` | approvals and quick options as keys |
+| `POST /sessions/{id}/focus` | switch tmux to the session's window |
+| `GET /sessions/{id}/file` | a file the transcript mentions (`path:line` allowed) |
+| `GET /images/{id}` | images extracted from transcripts or uploaded |
+
+**Consumers in the app:** the Chat View (everything above) and the agent Live
+Update notification (`/sessions?summary=1`, at most every 1.2 s).
+
+**Not from tpp-chatd:** agent states and the notifications themselves. The
+hook writes `@agb_state`, `@agb-on-state-change` runs the TermuxPP tmux
+plugin's `notify.sh report`, which writes a private `OSC 7769;tmux-windows`
+sequence to the attached terminals; the app reads it from the terminal
+stream. That path needs no daemon and no forward, and stays.
+
+One daemon per tmux server meets one forwarded port per host: the default
+server's daemon keeps 7502. More servers per host would need one forwarded
+socket each, which the app's discovery already handles.
+
 ## Prior art
 
 | Project | Model | Take from it |
