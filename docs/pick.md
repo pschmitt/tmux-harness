@@ -43,8 +43,9 @@ The glyphs are Nerd Font glyphs.
 `pick` reads `$TMUX_HARNESS_CONFIG`, else
 `${XDG_CONFIG_HOME:-~/.config}/tmux-harness/config.toml`. The file is optional
 (built-in defaults cover claude, codex, agy and opencode, and claude-work and
-claude-auto as variants) and the daemon does not read it yet. Entries are
-`[[agents]]` tables:
+claude-auto as variants) and `tmux-harnessd` reads the same file, to
+recognise variants and to tell its clients how to draw them (see
+[Configuration](design.md#configuration)). Entries are `[[agents]]` tables:
 
 ```toml
 [[agents]]
@@ -56,6 +57,7 @@ processes = ["claude"]
 command = "claude-work"
 icon = "..."              # a Nerd Font glyph
 color = "#af87ff"         # #rrggbb
+# also read by the daemon: args = ["--profile=*"], env = { VAR = "*pat*" }
 ```
 
 A session matches, in this order, the entry whose `pane-agent` (or `id`) equals

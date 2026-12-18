@@ -130,6 +130,7 @@ async fn two_clients_get_each_appended_item_once() {
         last_snippet: None,
         options: Vec::new(),
         dialog: None,
+        look: Default::default(),
     };
     let sock = dir.path().join("h.sock");
     let listener = UnixListener::bind(&sock).unwrap();

@@ -5,9 +5,10 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
+use crate::config::{self, Probe};
 use crate::dialog::detect_dialog;
 use crate::images::ImageStore;
-use crate::model::{AgentKind, Dialog, PendingAttachment, SessionInfo};
+use crate::model::{AgentKind, AgentLook, Dialog, PendingAttachment, SessionInfo};
 
 /// One tmux pane as `list-panes` reports it, before any agent detection.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +26,9 @@ pub struct PaneRow {
     /// Unix seconds of the last state change (`@harness_since`).
     pub since: Option<u64>,
     pub prompt: Option<String>,
+    /// The pane's `@agent` option, which agent wrappers set to name the
+    /// variant they start (`claude-work`).
+    pub agent_option: Option<String>,
 }
 
 /// Discover all live tmux panes running Claude Code, Codex, or Antigravity (`agy`).
@@ -47,7 +51,9 @@ pub fn inspect_pane(pane: &PaneRow) -> Option<SessionInfo> {
 }
 
 fn inspect_with_tree(pane: &PaneRow, tree: &HashMap<u32, Vec<u32>>) -> Option<SessionInfo> {
-    let (kind, sid, transcript) = find_pane_agent(pane.pane_pid, &pane.cwd, &pane.pane_id, tree)?;
+    let (kind, sid, transcript, process) =
+        find_pane_agent(pane.pane_pid, &pane.cwd, &pane.pane_id, tree)?;
+    let look = agent_look(kind, &process, pane.agent_option.as_deref());
     Some(SessionInfo {
         id: format!("{}:{sid}", kind.as_str()),
         agent: kind,
@@ -65,7 +71,38 @@ fn inspect_with_tree(pane: &PaneRow, tree: &HashMap<u32, Vec<u32>>) -> Option<Se
         last_snippet: None,
         options: Vec::new(),
         dialog: None,
+        look,
     })
+}
+
+/// The agent process found in a pane.
+struct AgentProcess {
+    pid: u32,
+    comm: String,
+}
+
+/// The variant, label, icon and colour of an agent: the config's rules (the
+/// pane's `@agent` option, then the process's arguments and environment),
+/// else the built-in entry of its kind.
+fn agent_look(kind: AgentKind, process: &AgentProcess, agent_option: Option<&str>) -> AgentLook {
+    let config = config::current();
+    let probe = config.needs_probe().then(|| Probe::from_proc(process.pid));
+    match config.resolve(
+        kind.as_str(),
+        Some(&process.comm),
+        agent_option,
+        probe.as_ref(),
+    ) {
+        Some(entry) => {
+            let mut look = entry.look();
+            look.agent_id.get_or_insert_with(|| kind.as_str().into());
+            look
+        }
+        None => AgentLook {
+            agent_id: Some(kind.as_str().into()),
+            ..AgentLook::default()
+        },
+    }
 }
 
 /// All panes of the tmux server, or only the pane `only`. `None` when tmux
@@ -593,7 +630,7 @@ fn send_keys(pane_id: &str, keys: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-const LIST_FORMAT: &str = "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{pane_current_command}\t#{@harness_state}\t#{@harness_since}\t#{@harness_prompt}";
+const LIST_FORMAT: &str = "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{pane_current_command}\t#{@harness_state}\t#{@harness_since}\t#{@agent}\t#{@harness_prompt}";
 
 fn list_panes() -> Vec<PaneRow> {
     list_pane_rows(None).unwrap_or_default()
@@ -602,7 +639,7 @@ fn list_panes() -> Vec<PaneRow> {
 fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
     let mut panes = Vec::new();
     for line in text.lines() {
-        let fields: Vec<&str> = line.splitn(11, '\t').collect();
+        let fields: Vec<&str> = line.splitn(12, '\t').collect();
         if fields.len() < 8 {
             continue;
         }
@@ -619,6 +656,11 @@ fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
             .map(str::to_string);
         let since = fields.get(9).and_then(|s| s.trim().parse().ok());
         let prompt = fields
+            .get(11)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let agent_option = fields
             .get(10)
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
@@ -635,6 +677,7 @@ fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
             state,
             since,
             prompt,
+            agent_option,
         });
     }
     panes
@@ -697,48 +740,47 @@ fn find_pane_agent(
     cwd: &str,
     pane_id: &str,
     tree: &HashMap<u32, Vec<u32>>,
-) -> Option<(AgentKind, String, PathBuf)> {
+) -> Option<(AgentKind, String, PathBuf, AgentProcess)> {
+    let config = config::current();
+    let fallback_id = || format!("pane-{}", pane_id.trim_start_matches('%'));
     let mut stack = vec![root_pid];
     while let Some(pid) = stack.pop() {
         let comm = fs::read_to_string(format!("/proc/{pid}/comm"))
             .unwrap_or_default()
             .trim()
             .to_string();
-        if matches!(comm.as_str(), "claude" | ".claude-wrapped") || is_version_name(&comm) {
-            let (sid, path) = resolve_claude(pid, cwd).unwrap_or_else(|| {
-                (
-                    format!("pane-{}", pane_id.trim_start_matches('%')),
-                    PathBuf::new(),
-                )
+        // The built-in rules first, then the config's `processes`.
+        let kind =
+            if matches!(comm.as_str(), "claude" | ".claude-wrapped") || is_version_name(&comm) {
+                Some(AgentKind::Claude)
+            } else if matches!(comm.as_str(), "codex" | ".codex-wrapped") {
+                Some(AgentKind::Codex)
+            } else if matches!(comm.as_str(), "agy" | ".agy-wrapped")
+                || comm.starts_with("antigravity")
+                || comm.starts_with(".antigravity")
+            {
+                Some(AgentKind::Agy)
+            } else if matches!(comm.as_str(), "opencode" | ".opencode-wrapped") {
+                Some(AgentKind::Opencode)
+            } else {
+                config.kind_for_process(&comm)
+            };
+        if let Some(kind) = kind {
+            let (sid, path) = match kind {
+                AgentKind::Claude => resolve_claude(pid, cwd),
+                AgentKind::Codex => resolve_codex(pid),
+                AgentKind::Agy => resolve_agy(pid),
+                AgentKind::Opencode => resolve_opencode(cwd),
+            }
+            .unwrap_or_else(|| {
+                let path = if kind == AgentKind::Opencode {
+                    opencode_db_path().unwrap_or_default()
+                } else {
+                    PathBuf::new()
+                };
+                (fallback_id(), path)
             });
-            return Some((AgentKind::Claude, sid, path));
-        } else if matches!(comm.as_str(), "codex" | ".codex-wrapped") {
-            let (sid, path) = resolve_codex(pid).unwrap_or_else(|| {
-                (
-                    format!("pane-{}", pane_id.trim_start_matches('%')),
-                    PathBuf::new(),
-                )
-            });
-            return Some((AgentKind::Codex, sid, path));
-        } else if matches!(comm.as_str(), "agy" | ".agy-wrapped")
-            || comm.starts_with("antigravity")
-            || comm.starts_with(".antigravity")
-        {
-            let (sid, path) = resolve_agy(pid).unwrap_or_else(|| {
-                (
-                    format!("pane-{}", pane_id.trim_start_matches('%')),
-                    PathBuf::new(),
-                )
-            });
-            return Some((AgentKind::Agy, sid, path));
-        } else if matches!(comm.as_str(), "opencode" | ".opencode-wrapped") {
-            let (sid, path) = resolve_opencode(cwd).unwrap_or_else(|| {
-                (
-                    format!("pane-{}", pane_id.trim_start_matches('%')),
-                    opencode_db_path().unwrap_or_default(),
-                )
-            });
-            return Some((AgentKind::Opencode, sid, path));
+            return Some((kind, sid, path, AgentProcess { pid, comm }));
         }
         if let Some(children) = tree.get(&pid) {
             stack.extend(children.iter().copied());
@@ -1050,7 +1092,15 @@ pub fn create_session(
     cwd: Option<&str>,
     tmux_session: Option<&str>,
     window_name: Option<&str>,
+    agent_id: Option<&str>,
 ) -> Result<SessionInfo, String> {
+    let config = config::current();
+    let entry = agent_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .and_then(|id| config.entries().iter().find(|e| e.id == id));
+    let entry_command = entry.and_then(|e| e.launch_command());
+    let command = command.or(entry_command.as_deref());
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     let resolved_cwd = match cwd.map(str::trim).filter(|s| !s.is_empty()) {
         Some("~") => home.clone(),
@@ -1146,6 +1196,19 @@ pub fn create_session(
     let window_index = fields[2].parse::<u32>().unwrap_or(0);
     let pane_id = fields[4].to_string();
     let sid = format!("pane-{}", pane_id.trim_start_matches('%'));
+    // Name the variant, as the wrappers do, so that detection finds it again.
+    if let Some(variant) = entry.and_then(|e| e.pane_agent.as_deref()) {
+        let _ = Command::new("tmux")
+            .args(["set-option", "-p", "-t", &pane_id, "@agent", variant])
+            .output();
+    }
+    let look = match entry {
+        Some(e) => e.look(),
+        None => AgentLook {
+            agent_id: Some(agent.as_str().into()),
+            ..AgentLook::default()
+        },
+    };
     let transcript_path = if agent == AgentKind::Opencode {
         opencode_db_path()
             .map(|p| p.to_string_lossy().into_owned())
@@ -1171,6 +1234,7 @@ pub fn create_session(
         last_snippet: None,
         options: Vec::new(),
         dialog: None,
+        look,
     })
 }
 
@@ -1280,8 +1344,8 @@ mod tests {
 
     #[test]
     fn parses_pane_rows() {
-        let text = "$1\t@2\t3\tname\t%4\t1234\t/home/u\tclaude\tworking\t1766063000\tfix it\tand more\n\
-                    $1\t@2\t3\tname\t%5\t1235\t/home/u\tzsh\t\t\t\n\
+        let text = "$1\t@2\t3\tname\t%4\t1234\t/home/u\tclaude\tworking\t1766063000\t\tfix it\tand more\n\
+                    $1\t@2\t3\tname\t%5\t1235\t/home/u\tzsh\t\t\t\t\n\
                     broken line\n";
         let rows = parse_pane_rows(text);
         assert_eq!(rows.len(), 2);
@@ -1291,9 +1355,15 @@ mod tests {
         assert_eq!(rows[0].state.as_deref(), Some("working"));
         assert_eq!(rows[0].since, Some(1766063000));
         assert_eq!(rows[0].prompt.as_deref(), Some("fix it\tand more"));
+        assert_eq!(rows[0].agent_option, None);
         assert_eq!(rows[1].command, "zsh");
         assert_eq!(rows[1].state, None);
         assert_eq!(rows[1].prompt, None);
+
+        let with_option =
+            parse_pane_rows("$1\t@2\t3\tn\t%6\t1\t/h\tclaude\tidle\t5\tclaude-work\tp\tq\n");
+        assert_eq!(with_option[0].agent_option.as_deref(), Some("claude-work"));
+        assert_eq!(with_option[0].prompt.as_deref(), Some("p\tq"));
     }
 
     #[test]
