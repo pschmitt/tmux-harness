@@ -167,6 +167,10 @@ impl Syncer {
     /// caused is cleared again.
     fn scan_dialogs(&mut self, hub: &Hub) {
         for session in hub.sessions() {
+            // A structured backend owns the state and the dialog.
+            if hub.is_backend(&session.pane_id) {
+                continue;
+            }
             let state = session.state.as_deref();
             let watch = matches!(state, None | Some("unknown" | "waiting"));
             let dialog = if watch {
@@ -210,6 +214,10 @@ impl Syncer {
         let Some(session) = hub.find(pane_id) else {
             return;
         };
+        // A structured backend outranks hooks.
+        if hub.is_backend(pane_id) {
+            return;
+        }
         let current = AgentState {
             state: session.state.clone(),
             since: session.since,
@@ -270,16 +278,16 @@ fn unix_now() -> u64 {
 
 /// An agent's state as the registry and the `@harness_*` options hold it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct AgentState {
-    state: Option<String>,
-    since: Option<u64>,
-    prompt: Option<String>,
+pub(crate) struct AgentState {
+    pub(crate) state: Option<String>,
+    pub(crate) since: Option<u64>,
+    pub(crate) prompt: Option<String>,
 }
 
 /// What a hook event does to `cur`, with the semantics of tmux-agentbar's
 /// hook: `None` when nothing changes. `looked_at` tells whether the user
 /// watches the agent's window; it is asked only for `Finished`.
-fn next_state(
+pub(crate) fn next_state(
     action: &Action,
     cur: &AgentState,
     now: u64,

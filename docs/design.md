@@ -349,14 +349,39 @@ to it as a second client. Both spikes were verified on 2026-12-18.
   after the first prompt (before that there is no rollout). The thread id is
   the rollout session id; the hook gives the pane.
 - **OpenCode** (2.5.1): every TUI uses one background server per user,
-  described by `~/.local/state/opencode/service.json` (URL, pid, Basic auth
-  password; the port changes on every start). `GET /api/event` (SSE, global,
-  lossy by contract), `GET /api/session/active`, structured messages, and
-  commands for prompts, permission replies and interrupts. TUIs started with
-  `--standalone` are invisible. There is no pid-to-session mapping: sessions
-  the harness starts get `opencode -s ID`; otherwise match the working
-  directory and the title shown in the pane.
+  described by `$XDG_STATE_HOME/opencode/service.json` (default
+  `~/.local/state/opencode/`; URL on loopback, pid, Basic auth password; the
+  port changes on every start). `GET /api/event` (SSE, global, lossy by
+  contract), `GET /api/session/active`, `GET /api/permission/request`,
+  structured messages, and commands for prompts, permission replies and
+  interrupts. TUIs started with `--standalone` or `--server URL` are
+  invisible. There is no pid-to-session mapping: a pane's session is the id
+  resolved from OpenCode's database (the newest session of its working
+  directory), unless that directory holds one OpenCode pane only, in which
+  case the session of the directory that is running or waiting wins.
 
+  **Implemented** (`tmux-harnessd`'s `opencode` module, parsing and tracking in
+  `tmux-harness-core::opencode`): while a pane runs OpenCode the daemon finds the
+  server from `service.json` (descriptor present and pid alive; retried every
+  5 s), follows the event stream and folds `session.execution.*`,
+  `session.inbox.enqueued` and `permission.asked`/`replied` into one track per
+  session. It asks `session/active` and `permission/request` on connect and every
+  20 s, because the stream drops events, and re-applies the derived state every
+  second. No setup is needed beyond running OpenCode as a TUI on the shared
+  service (the default); there is no flag to add. Messages still come from the
+  database (the message API's shapes are much richer than the chat items need;
+  the swap is open).
+
+  A pane whose session the tracker knows is *attached*: its state and dialog
+  come from the server and nothing else (the registry skips its screen scan and
+  its hooks, the pane pollers report the server's dialog). Turn started is
+  `working`, a turn that ended is `done` or `idle`, a failed one `error`, an
+  open permission request `waiting` with the request as the [dialog](#dialogs).
+  If the connection drops, the pane goes back to the screen and hook sources.
+  Verified live with OpenCode 2.5.1 in a private tmux server: a prompt typed
+  by the daemon, the dialog with the command, `option:1` through the API
+  (the file was written, the TUI moved on), and a second prompt sent through
+  the API that showed up in the TUI.
 Both APIs are marked experimental. The adapters check the version, tolerate
 unknown events and fields, and fall back to transcript following when the
 backend is missing or fails.
@@ -381,7 +406,7 @@ offer.
 | --- | --- | --- | --- | --- | --- |
 | Claude Code | hooks | transcript JSONL (path from the hook) | paste into the pane | blocking `PermissionRequest` hook; AskUserQuestion through `updatedInput.answers` | Escape |
 | Codex | app-server status, hooks | app-server items, rollout JSONL as fallback | `turn/start` | `item/*/requestApproval` server requests | `turn/interrupt` |
-| OpenCode | server events | server messages | `POST /api/session/{id}/prompt` | `POST .../permission/{id}/reply` | `POST .../interrupt` |
+| OpenCode | server events (implemented) | database (server messages later) | `POST /api/session/{id}/prompt` (implemented; paste as fallback) | `POST .../permission/{id}/reply` (implemented) | `POST .../interrupt` (implemented, as `escape` while a turn runs) |
 | agy | hooks | brain transcript JSONL | paste into the pane | screen rules plus keys | Escape |
 | others (gemini, ...) | hooks or screen rules | none at first | paste into the pane | screen rules plus keys | Escape |
 
@@ -502,8 +527,13 @@ stream.
 - **Codex approvals**: the daemon answers `item/commandExecution/requestApproval`
   (and the other approval requests) as a second app-server client; the first
   answer wins, a late one is ignored, the TUI dismisses its own prompt.
-- **OpenCode approvals**: `permission.asked` events and replies through the
-  API; a late reply gets 404.
+- **OpenCode approvals**: `permission.asked` is the session's dialog, with
+  three options: `1` Yes (`once`), `2` Yes and don't ask again for the
+  request's patterns (`always`), `3` No (`reject`). `approve`, `deny` and
+  `option:N` answer it with `POST /api/session/{id}/permission/{request}/reply`
+  (`{"decision": ...}`); a reply that got 404 means the TUI answered first. An
+  answer in the TUI (`permission.replied`) clears the dialog. When the pane is
+  not attached, or no request is open, the keys are sent as before.
 - **Everything else**: screen rules find the dialog and the daemon sends the
   keys for the chosen option.
 

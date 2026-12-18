@@ -34,6 +34,8 @@ pub type RescanRequest = oneshot::Sender<()>;
 
 pub struct Hub {
     sessions: RwLock<Vec<SessionInfo>>,
+    /// Panes whose state and dialog a structured backend owns.
+    backend_panes: RwLock<HashSet<String>>,
     events: broadcast::Sender<HubEvent>,
     rescan_tx: mpsc::UnboundedSender<RescanRequest>,
     rescan_rx: Mutex<Option<mpsc::UnboundedReceiver<RescanRequest>>>,
@@ -51,6 +53,7 @@ impl Hub {
         let (rescan_tx, rescan_rx) = mpsc::unbounded_channel();
         Self {
             sessions: RwLock::new(Vec::new()),
+            backend_panes: RwLock::new(HashSet::new()),
             events,
             rescan_tx,
             rescan_rx: Mutex::new(Some(rescan_rx)),
@@ -72,6 +75,29 @@ impl Hub {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
+    }
+
+    /// Marks a pane as owned (or no longer owned) by a structured backend
+    /// (OpenCode's server): the registry then neither scans its screen for
+    /// dialogs nor applies its hooks, and the pane pollers report the
+    /// session's dialog instead of the screen's.
+    pub fn set_backend(&self, pane_id: &str, on: bool) {
+        let mut panes = self
+            .backend_panes
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if on {
+            panes.insert(pane_id.to_string());
+        } else {
+            panes.remove(pane_id);
+        }
+    }
+
+    pub fn is_backend(&self, pane_id: &str) -> bool {
+        self.backend_panes
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(pane_id)
     }
 
     /// The current sessions, as the registry last saw them.
