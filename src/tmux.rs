@@ -876,10 +876,37 @@ pub fn create_session(
         .args(&args)
         .output()
         .map_err(|e| format!("tmux new-window failed: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("tmux new-window failed: {}", stderr.trim()));
-    }
+    let output = if output.status.success() {
+        output
+    } else {
+        // No tmux server/session running yet — bootstrap a detached "main" session automatically.
+        let session_name = tmux_session
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with('$'))
+            .unwrap_or("main");
+        let fallback = Command::new("tmux")
+            .args([
+                "new-session",
+                "-d",
+                "-s",
+                session_name,
+                "-P",
+                "-F",
+                "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}",
+                "-c",
+                &final_cwd,
+                "-n",
+                win_name,
+                cmd,
+            ])
+            .output()
+            .map_err(|e| format!("tmux new-session failed: {e}"))?;
+        if !fallback.status.success() {
+            let stderr = String::from_utf8_lossy(&fallback.stderr);
+            return Err(format!("tmux new-session failed: {}", stderr.trim()));
+        }
+        fallback
+    };
     let line = String::from_utf8_lossy(&output.stdout);
     let fields: Vec<&str> = line.trim().split('\t').collect();
     if fields.len() < 5 {

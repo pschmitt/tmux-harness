@@ -1302,6 +1302,17 @@ async fn get_session_file(
     if let Some((before, _)) = cleaned.split_once('#') {
         cleaned = before.to_string();
     }
+    // Strip trailing :line, :line:col, or :line-end suffixes (e.g. src/tmux.rs:710 or foo.java:12:4)
+    while let Some((before, after)) = cleaned.rsplit_once(':') {
+        if !after.is_empty()
+            && after.chars().all(|c| c.is_ascii_digit() || c == '-')
+            && after.chars().any(|c| c.is_ascii_digit())
+        {
+            cleaned = before.to_string();
+        } else {
+            break;
+        }
+    }
     if let Some(rest) = cleaned.strip_prefix("~/") {
         if let Ok(home) = std::env::var("HOME") {
             cleaned = format!("{home}/{rest}");
