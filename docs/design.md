@@ -1,0 +1,394 @@
+# Design
+
+Status: draft, nothing implemented yet. This document records the decisions
+and the spike results the implementation starts from.
+
+## Goal
+
+tmux-harness makes the coding agents that run as ordinary interactive TUIs in
+tmux panes observable and drivable by other programs: which agents run where,
+what state each is in, their conversation as structured items, and a way to
+send prompts, answer permission prompts and questions, and interrupt them.
+
+The first client is the chat view of [TermuxPP](https://github.com/pschmitt/termuxpp)
+(its `tpp-chatd` server). Other clients, such as
+[tmux-agentbar](https://github.com/pschmitt/tmux-agentbar) or notification
+scripts, can use the same events later.
+
+The human keeps working in the TUI. The harness never replaces it: whatever a
+client does must show up in the TUI, and whatever the human does in the TUI
+must show up in the clients.
+
+### Non-goals
+
+- **Headless sessions.** Sessions always start as a TUI in a tmux window, never
+  as an ACP, Agent SDK or `codex app-server --stdio` child without a terminal.
+  The terminal is half of the workflow.
+- **Other multiplexers.** tmux only. The core does not abstract the
+  multiplexer.
+- **A user interface.** No sidebar, no web UI. Clients draw.
+- **Remote access and authentication.** The daemon listens on a Unix socket
+  for the local user. Exposing it to a phone (TLS, tokens, uploads) is the job
+  of a client such as `tpp-chatd`.
+
+## Where it comes from
+
+Today the pieces are spread over two projects:
+
+- `tmux-agentbar hook` turns agent hook events into the pane options
+  `@agb_state` and `@agb_prompt`, and runs `@agb-on-state-change`, which
+  TermuxPP uses for notifications.
+- `tpp-chatd` finds agent panes by walking `/proc` under every pane, reads each
+  agent's transcript (Claude and Codex JSONL, the agy brain directory, the
+  OpenCode SQLite database), scrapes `capture-pane` for open menus, drafts,
+  attachments and errors, and sends input with `send-keys` and
+  `paste-buffer`.
+
+That works, but:
+
+- every chat connection polls tmux every 750 ms, and every session listing
+  walks all of `/proc`, so cost grows with clients times sessions;
+- the transcript path is guessed from `/proc/PID/fd`, the agent's own session
+  files or the working directory, while the hooks already know it;
+- agent detection exists twice (agentbar's command names, chatd's process
+  walk);
+- approvals are answered by typing into the TUI's dialog, although Claude,
+  Codex and OpenCode offer structured ways.
+
+tmux-harness takes over the agent layer of `tpp-chatd` and the hook of
+tmux-agentbar. `tpp-chatd` stays in TermuxPP as the phone-facing layer
+(authentication, uploads, directory picker, file viewing, usage meters) on top
+of the daemon. tmux-agentbar stays as it is; it keeps reading the `@agb_*`
+pane options, which the harness hook keeps writing.
+
+## Prior art
+
+| Project | Model | Take from it |
+| --- | --- | --- |
+| [Moshi](https://github.com/rjyo/homebrew-moshi) (closed daemon, public [API docs](https://github.com/rjyo/homebrew-moshi/blob/main/docs/api.md)) | TUI in tmux, hooks report to a daemon, chat view from native transcripts, input through the multiplexer | One event stream as the only source of state, HTTP for commands; verify a permission prompt against the pane before notifying; hold a queued prompt while a question is pending |
+| [agent-deck](https://github.com/asheshgoplani/agent-deck) (Go, MIT) | TUI in tmux, hooks while fresh, pane scraping otherwise | Golden corpus of pane captures for the screen rules |
+| [Orca](https://github.com/stablyai/orca) (MIT) | Own PTYs, structured chat through SDKs, hooks plus OSC 7501 plus screen rules | Declarative per-agent screen rules (`src/main/runtime/agent-state-rules/*.json`); precedence hooks, then OSC, then screen rules |
+| [Paseo](https://github.com/getpaseo/paseo), [agent-of-empires](https://github.com/agent-of-empires/agent-of-empires), [happy](https://github.com/slopus/happy) | Spawn agents headless through ACP, Agent SDK or app-server | Timeline item types; ACP cannot attach to a running TUI |
+
+No reusable transcript library and no vendor-neutral session schema exist.
+ACP's `session/update` vocabulary is the closest common language, so the
+harness schema uses it.
+
+## Architecture
+
+```text
+ agent TUI (claude, codex, opencode, agy, ...) in a tmux pane
+   |  hooks: tmux-harness hook [--wait]
+   |     writes @agb_* and @harness_* pane options, runs @agb-on-state-change
+   v
+ tmux-harnessd  (one per user and tmux server)
+   - tmux event source: control-mode client + tmux hooks + safety poll
+   - hook socket: events and blocking permission requests
+   - transcript followers (inotify)
+   - structured backends: Codex app-server, OpenCode server
+   - session registry, state machine, normalized items
+   |  Unix socket: WebSocket event stream + HTTP commands
+   v
+ clients: tpp-chatd (phone), tmux-harness CLI, later tmux-agentbar
+```
+
+### Components
+
+- **`tmux-harness hook`**: called by the agents' hook configuration with the
+  event JSON on stdin. Writes the pane options, forwards the event to the
+  daemon if it runs, and never fails or prints anything for ordinary events.
+  With `--wait` (Claude's `PermissionRequest`) it blocks for the daemon's
+  decision; see [Approvals](#input-and-approvals).
+- **`tmux-harnessd`**: the daemon. One process per user and tmux server,
+  started by a systemd user unit or on demand by the CLI.
+- **`tmux-harness`** CLI: `ls`, `show SESSION`, `events` (JSON lines), `send`,
+  `answer`, `interrupt`; a thin client of the daemon, useful for scripts and
+  tests.
+- **`tmux-harness-core`** library: schema, agent adapters and transcript
+  parsers, without the daemon's I/O, so they are tested on fixtures.
+
+## Event sources
+
+### tmux
+
+Spike result (tmux 3.8): a control-mode client only gets `%output` and
+format subscriptions for the session it is attached to, but it gets
+structural notifications for all sessions (`%sessions-changed`,
+`%unlinked-window-add`, `%unlinked-window-close`, `%unlinked-window-renamed`,
+`%session-window-changed`, `%window-pane-changed`, `%pane-mode-changed`).
+Pane splits and kills in other sessions, and pane option changes, produce
+nothing.
+
+So the daemon combines:
+
+1. **One control-mode client** attached to a hidden session:
+   `tmux -C new-session -A -s _harness` with `refresh-client -f
+   no-output,ignore-size`. It never sends `refresh-client -C`, so it never
+   resizes windows. Every notification marks the tmux state dirty; after a
+   50-100 ms debounce one `list-panes -a -F ...` reads all panes with their
+   options. It must never use `refresh-client -A '%N:off'`: as the only client
+   that makes tmux stop reading the pane and blocks the agent.
+2. **tmux hooks** for the gaps, set at a fixed index so reloading replaces
+   them: `after-split-window`, `after-kill-pane`, `pane-exited`,
+   `session-closed`, each running `run-shell -b` to poke the daemon. They fork
+   once per event, which is fine for structural changes. Agent state does not
+   need tmux hooks: `tmux-harness hook` reports it directly.
+3. **A safety poll**: `list-panes -a` every 10 s, in case anything was missed.
+4. **`capture-pane` only on demand**: when a client opens a session, when a
+   state rule needs the screen, or when a send needs the menu check. The
+   activity signal is `#{window_activity}` from the pane listing.
+
+On `%exit` or EOF the daemon reconnects with backoff (0.5 s up to 5 s),
+re-applies its setup and does a full resync. `_harness` shows up as an
+attached session with a client whose flags include `control-mode`; clients
+that count attached clients (agentbar's "seen" logic, TermuxPP) must ignore
+control-mode clients.
+
+### Agent hooks
+
+The hook payloads of Claude Code and Codex carry `session_id`,
+`transcript_path` and `cwd`; with `$TMUX_PANE` from the environment that maps
+a pane to its session and transcript exactly. The hook stores them in pane
+options (`@harness_agent`, `@harness_session`, `@harness_transcript`), so the
+daemon recovers the mapping after a restart without walking `/proc`. Walking
+`/proc` remains the fallback for agents without hooks and for sessions that
+started before the hooks were installed.
+
+### Transcripts
+
+One inotify watch per transcript directory, waking only on modify and create
+(never on access, open or close, which fed back on themselves in
+`tpp-chatd`). The followers parse appended lines incrementally from a byte
+offset, as `tpp-chatd` does today.
+
+### Structured backends
+
+Where an agent offers a local API that its TUI also uses, the daemon connects
+to it as a second client. Both spikes were verified on 2026-12-18.
+
+- **Codex** (0.177.3): with `features.daemon_auto_start` at its default, the
+  TUI attaches to a shared app-server daemon at
+  `$CODEX_HOME/app-server-control/app-server-control.sock` (WebSocket over
+  the Unix socket, JSON-RPC, `initialize` with `experimentalApi: true`).
+  `thread/loaded/list` and the broadcasts `thread/started` and
+  `thread/status/changed` track threads; `thread/resume` with
+  `excludeTurns: true` subscribes to `turn/*`, `item/*` and
+  `item/agentMessage/delta` without disturbing the TUI. Resume only works
+  after the first prompt (before that there is no rollout). The thread id is
+  the rollout session id; the hook gives the pane.
+- **OpenCode** (2.5.1): every TUI uses one background server per user,
+  described by `~/.local/state/opencode/service.json` (URL, pid, Basic auth
+  password; the port changes on every start). `GET /api/event` (SSE, global,
+  lossy by contract), `GET /api/session/active`, structured messages, and
+  commands for prompts, permission replies and interrupts. TUIs started with
+  `--standalone` are invisible. There is no pid-to-session mapping: sessions
+  the harness starts get `opencode -s ID`; otherwise match the working
+  directory and the title shown in the pane.
+
+Both APIs are marked experimental. The adapters check the version, tolerate
+unknown events and fields, and fall back to transcript following when the
+backend is missing or fails.
+
+## Agent adapters
+
+Each agent is one adapter with the same interface:
+
+- **detect**: match a pane's process tree (and the config's rules) to the
+  agent and a variant;
+- **locate**: find the session id and transcript, from the hook options first;
+- **follow**: produce normalized items and state changes, from the structured
+  backend or the transcript;
+- **screen rules**: recognise menus, questions and errors in a pane capture;
+- **input**: send a prompt, answer a permission request or a question,
+  interrupt.
+
+Each adapter declares its capabilities per session, so clients know what to
+offer.
+
+| Agent | State | Conversation | Prompts | Approvals and questions | Interrupt |
+| --- | --- | --- | --- | --- | --- |
+| Claude Code | hooks | transcript JSONL (path from the hook) | paste into the pane | blocking `PermissionRequest` hook; AskUserQuestion through `updatedInput.answers` | Escape |
+| Codex | app-server status, hooks | app-server items, rollout JSONL as fallback | `turn/start` | `item/*/requestApproval` server requests | `turn/interrupt` |
+| OpenCode | server events | server messages | `POST /api/session/{id}/prompt` | `POST .../permission/{id}/reply` | `POST .../interrupt` |
+| agy | hooks | brain transcript JSONL | paste into the pane | screen rules plus keys | Escape |
+| others (gemini, ...) | hooks or screen rules | none at first | paste into the pane | screen rules plus keys | Escape |
+
+agy's `remote-control` is Google's WebRTC relay and `agy --hub` replaces the
+TUI, so neither is a local attach point.
+
+## State
+
+States as today: `working`, `waiting` (needs you: a permission request or a
+question), `done` (finished while you looked elsewhere), `idle`, `error`, plus
+`unknown` for an agent with no signal yet.
+
+Sources by precedence, highest first:
+
+1. structured backend events (Codex, OpenCode);
+2. hooks, while fresh; a hook-reported `working` with no event for two
+   minutes is re-checked against the lower sources;
+3. OSC 7501 status written by the agent into the terminal, where supported;
+4. screen rules on a pane capture.
+
+`done` turns into `idle` when the human looks at the window, as in
+tmux-agentbar. A permission request reported by a hook is confirmed against the
+backend or the pane before clients are told, to avoid phantom approvals.
+
+## Schema
+
+Sessions:
+
+```json
+{
+  "id": "codex:019b...",
+  "agent": "codex",
+  "variant": "work",
+  "pane": "%12", "window": "@4", "tmuxSession": "$1",
+  "cwd": "/home/user/src/project",
+  "state": "waiting", "since": 1766063000,
+  "title": "Fix the parser", "lastPrompt": "...",
+  "backend": "app-server",
+  "capabilities": ["prompt", "approve", "question", "interrupt", "history"]
+}
+```
+
+Conversation items follow ACP's names, extended where the chat view needs
+more: `user_message`, `agent_message`, `agent_thought`, `tool_call` (with
+`kind`, `title`, `status`, `rawInput`, and `content` of text, diff or terminal
+output), `plan`, `permission_request`, `question`, and `system` (compaction
+dividers, errors). Items have stable ids and may be updated in place (a tool
+call going from running to completed, a streamed message growing).
+
+The current `tpp-chatd` items (`user`, `assistant`, `thinking`, `tool_call`,
+`diff`, `system`) map onto these one to one; `tpp-chatd` can keep its own
+wire format and translate.
+
+## Daemon API
+
+On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600:
+
+- **`GET /events`** (WebSocket): the only source of state. On connect a
+  snapshot of the sessions, then events: `session.added`, `session.updated`,
+  `session.removed`, `item.added`, `item.updated`, `item.delta`,
+  `permission.requested`, `permission.resolved`, `question.asked`. Every event
+  carries a per-session sequence number; a client that reconnects with its
+  last numbers gets what it missed, or a fresh snapshot.
+- **`GET /sessions/{id}/items?before=...`**: paged history.
+- **Commands**: `POST /sessions/{id}/prompt`, `/answer`, `/keys`,
+  `/interrupt`, `/focus`, and `POST /sessions` to start a session in a new
+  tmux window. A command's reply only says whether it was accepted; the
+  resulting change arrives on the event stream.
+
+Payloads are JSON with camelCase keys, versioned by a `hello` frame on the
+stream.
+
+## Input and approvals
+
+- **Prompts** go through the structured backend when there is one, otherwise
+  through `load-buffer` and `paste-buffer` plus Enter, as in `tpp-chatd`. A
+  prompt that arrives while a permission request or question is pending is
+  held and sent once it is resolved. Before pasting into a pane, the daemon
+  checks for an open menu and refuses with a clear error instead of typing
+  into it.
+- **Claude approvals**: the `PermissionRequest` hook runs `tmux-harness hook
+  --wait`, which sends the request to the daemon and blocks for the answer.
+  Verified with Claude Code 2.1.346:
+  - the TUI dialog stays visible and usable while the hook waits;
+  - an answer from the hook dismisses the dialog; allow runs the tool, deny
+    passes the message to the model (keep it a plain reason);
+  - an answer in the TUI first wins; the hook is not killed and its late
+    output is ignored, nothing runs twice; the daemon withdraws the request
+    on the next `PreToolUse`, `PostToolUse` or `Stop` of that session;
+  - no answer (daemon down, timeout) leaves the dialog in place;
+  - AskUserQuestion also arrives as `PermissionRequest` with
+    `tool_input.questions`; returning allow with `updatedInput.answers`
+    answers it.
+
+  The hook's timeout is long (300-600 s), and it exits at once with no output
+  when the daemon is not running.
+- **Codex approvals**: the daemon answers `item/commandExecution/requestApproval`
+  (and the other approval requests) as a second app-server client; the first
+  answer wins, a late one is ignored, the TUI dismisses its own prompt.
+- **OpenCode approvals**: `permission.asked` events and replies through the
+  API; a late reply gets 404.
+- **Everything else**: screen rules find the dialog and the daemon sends the
+  keys for the chosen option.
+
+## Compatibility
+
+- `tmux-harness hook` replaces `tmux-agentbar hook` in the agents' hook
+  configuration. It writes `@agb_state`, `@agb_since` and `@agb_prompt` with
+  the same transitions as tmux-agentbar (including idle instead of done when
+  the window is being looked at) and runs `@agb-on-state-change` afterwards,
+  so tmux-agentbar and the TermuxPP notifications keep working unchanged.
+- The rollout changes the hook configuration (Home Manager) in the same step
+  that installs tmux-harness: `tmux-harness hook` for SessionStart,
+  UserPromptSubmit, PreToolUse, PostToolUse, Notification, Stop, StopFailure
+  and SessionEnd, and `tmux-harness hook --wait` for PermissionRequest.
+
+## Configuration
+
+A TOML file, `~/.config/tmux-harness/config.toml`, with agent rules matched in
+order against a pane's process: command name, arguments, environment and
+working directory. A match yields the agent, a variant and optional display
+hints that clients may use or override:
+
+```toml
+[[agent]]
+match = { comm = ["claude", ".claude-wrapped"], env = { CLAUDE_CONFIG_DIR = "*work*" } }
+agent = "claude"
+variant = "work"
+icon = "claude"
+color = "#8b5cf6"
+```
+
+Built-in rules cover the known agents; the file adds variants and other
+agents. Custom usage commands and similar client concerns stay in the
+clients.
+
+## Performance
+
+Targets for an idle host with a dozen agent panes and several clients:
+
+- no process forks per second while nothing happens, apart from the safety
+  poll every 10 s;
+- cost per event independent of the number of clients (one broadcast);
+- transcript reads only on inotify events, from the last offset;
+- `capture-pane` only on demand.
+
+## Testing
+
+- Golden fixtures per agent and version: transcripts, backend event logs and
+  pane captures, checked into the repository, with the expected items and
+  states. A new agent version gets new fixtures, so format changes fail a test
+  instead of a chat view.
+- An end-to-end test against a private tmux server (`tmux -L`), like
+  tmux-agentbar's smoke test.
+
+## Plan
+
+1. **Core library.** Move discovery and the transcript parsers out of
+   `tpp-chatd` into `tmux-harness-core`, with fixtures. `tpp-chatd` depends on
+   it; no change in behaviour.
+2. **Hook and daemon.** `tmux-harness hook`, the tmux event source, the
+   transcript followers and the event API. `tpp-chatd` switches from polling to
+   the event stream.
+3. **Structured backends.** Claude's `PermissionRequest` hook, Codex
+   app-server, OpenCode server.
+4. **Configuration and packaging.** The config file, a Nix flake with a Home
+   Manager module, the switch of the hook configuration.
+5. **Later.** tmux-agentbar reads the event stream instead of the pane
+   options.
+
+## Open questions
+
+- One daemon per tmux server, or one per user that follows several tmux
+  servers?
+- Does `tpp-chatd` stay a separate process in front of the daemon, or does it
+  become a module of the daemon behind a TCP listener with a token?
+- How much of OSC 7501 do the agents emit in practice, and is it worth a pty
+  reader (it needs `%output`, which control mode only delivers for the attached
+  session)?
+- Codex's daemon updater: confirm that a daemon started from a Nix-installed
+  `codex` never updates itself (`features.daemon_updates` only takes effect in
+  a managed `requirements.toml`).
