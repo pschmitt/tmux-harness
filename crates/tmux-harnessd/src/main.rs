@@ -1,3 +1,4 @@
+mod hub;
 mod server;
 
 // The core modules, reachable as `crate::images` and so on from `server`.
@@ -68,6 +69,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         host: host.clone(),
         images: ImageStore::new(upload_dir),
         usage_cache: Arc::new(std::sync::Mutex::new(server::UsageCache::default())),
+        hub: Arc::new(hub::Hub::new()),
     };
 
     let app = server::router(state);

@@ -31,6 +31,9 @@ pub struct AppState {
     pub host: String,
     pub images: ImageStore,
     pub usage_cache: Arc<Mutex<UsageCache>>,
+    /// Session registry and event bus shared by all handlers.
+    #[allow(dead_code)] // Read once phase 2 lands.
+    pub hub: Arc<crate::hub::Hub>,
 }
 
 #[derive(Default)]
