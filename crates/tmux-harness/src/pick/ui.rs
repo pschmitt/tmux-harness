@@ -1,142 +1,396 @@
-//! Drawing. Everything with content logic lives in `state`.
+//! Drawing. Everything with content logic lives in `state`. The look follows
+//! the other pickers (`resume`, `kc`, `osp`): rounded panels, a coloured
+//! selection bar, a nerd-font glyph and colour per agent and per state, a
+//! compact header and a key bar.
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState};
+use ratatui::widgets::{Block, BorderType, List, ListItem, ListState, Paragraph};
 
-use super::state::{App, Mode, row_cells, wrap_text};
+use super::ansi;
+use super::config::AgentStyles;
+use super::state::{App, Mode, Session, age, one_line, short_path, state_label, wrap_text};
 
-fn state_style(state: Option<&str>) -> Style {
+const BASE: Color = Color::Rgb(19, 22, 31);
+const PANEL: Color = Color::Rgb(26, 30, 43);
+const PICK: Color = Color::Rgb(52, 57, 80);
+const TEXT: Color = Color::Rgb(220, 226, 245);
+const DIM: Color = Color::Rgb(145, 155, 183);
+const BORDER: Color = Color::Rgb(65, 73, 101);
+const VIOLET: Color = Color::Rgb(190, 164, 250);
+const MINT: Color = Color::Rgb(156, 224, 191);
+const GOLD: Color = Color::Rgb(250, 217, 152);
+const RED: Color = Color::Rgb(243, 139, 168);
+const BLUE: Color = Color::Rgb(137, 180, 250);
+
+/// Nerd-font glyph and colour of a session state.
+fn state_glyph(state: Option<&str>) -> (&'static str, Color) {
     match state {
-        Some("waiting") => Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-        Some("error") => Style::new().fg(Color::Red),
-        Some("done") => Style::new().fg(Color::Green),
-        Some("working") => Style::new().fg(Color::Cyan),
-        _ => Style::new().fg(Color::DarkGray),
+        Some("waiting") => ("\u{f0f3}", GOLD),
+        Some("error") => ("\u{f057}", RED),
+        Some("done") => ("\u{f058}", MINT),
+        Some("working") => ("\u{f110}", BLUE),
+        _ => ("\u{f10c}", DIM),
     }
 }
 
-pub fn draw(f: &mut Frame, app: &App, now: u64) {
-    let [header, list, preview, footer] = Layout::vertical([
+fn dim<'a>(text: impl Into<std::borrow::Cow<'a, str>>) -> Span<'a> {
+    Span::styled(text, Style::default().fg(DIM))
+}
+
+fn accent<'a>(text: impl Into<std::borrow::Cow<'a, str>>, color: Color) -> Span<'a> {
+    Span::styled(
+        text,
+        Style::default().fg(color).add_modifier(Modifier::BOLD),
+    )
+}
+
+fn panel<'a>(title: Line<'a>, color: Color) -> Block<'a> {
+    Block::bordered()
+        .title(title)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(color))
+        .style(Style::default().bg(PANEL).fg(TEXT))
+}
+
+fn name_of(s: &Session) -> String {
+    format!("{}:{}", s.tmux_session, s.window_name)
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut t: String = s.chars().take(max.saturating_sub(1)).collect();
+    t.push('…');
+    t
+}
+
+pub fn draw(f: &mut Frame, app: &App, now: u64, styles: &AgentStyles) {
+    let area = f.area();
+    f.render_widget(
+        Block::default().style(Style::default().bg(BASE).fg(TEXT)),
+        area,
+    );
+    let [header, content, footer] = Layout::vertical([
         Constraint::Length(1),
-        Constraint::Percentage(55),
-        Constraint::Min(0),
+        Constraint::Min(3),
         Constraint::Length(1),
     ])
-    .areas(f.area());
+    .areas(area);
+    draw_header(f, app, header);
 
-    // Header
+    let (left, right) = if content.width >= 100 {
+        let [l, r] = Layout::horizontal([Constraint::Percentage(42), Constraint::Percentage(58)])
+            .areas(content);
+        (l, r)
+    } else if content.height >= 14 {
+        let [l, r] = Layout::vertical([Constraint::Percentage(40), Constraint::Percentage(60)])
+            .areas(content);
+        (l, r)
+    } else {
+        (content, Rect::default())
+    };
+    draw_list(f, app, now, styles, left);
+    if right.height > 2 && right.width > 2 {
+        draw_preview(f, app, now, styles, right);
+    }
+    draw_footer(f, app, footer);
+}
+
+fn draw_header(f: &mut Frame, app: &App, area: Rect) {
+    let visible = app.visible();
+    let needs = app
+        .visible()
+        .iter()
+        .filter(|s| s.state.as_deref() == Some("waiting"))
+        .count();
     let mut spans = vec![
-        Span::styled(
-            "tmux-harness pick",
-            Style::new().add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(format!(
-            "  {} of {} sessions",
-            app.visible().len(),
-            app.total()
-        )),
+        accent("  \u{f489} tmux-harness", VIOLET),
+        dim("  /  "),
+        accent("Agents", TEXT),
+        dim(format!("  ·  {}/{}", visible.len(), app.total())),
     ];
-    if !app.filter.is_empty() {
-        spans.push(Span::raw(format!("  filter: {}", app.filter)));
+    if needs > 0 {
+        spans.push(dim("  ·  "));
+        spans.push(accent(format!("\u{f0f3} {needs} need you"), GOLD));
+    }
+    if !app.filter.is_empty() && app.mode != Mode::Filter {
+        spans.push(dim("  ·  filter "));
+        spans.push(accent(app.filter.clone(), MINT));
     }
     if !app.connected {
-        spans.push(Span::styled(
-            "  daemon disconnected, retrying",
-            Style::new().fg(Color::Red),
-        ));
+        spans.push(dim("  ·  "));
+        spans.push(accent("daemon disconnected, retrying", RED));
     }
-    f.render_widget(Paragraph::new(Line::from(spans)), header);
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
 
-    // List
+fn row<'a>(
+    app: &App,
+    s: &Session,
+    now: u64,
+    styles: &AgentStyles,
+    width: usize,
+    name_w: usize,
+) -> ListItem<'a> {
+    let badge = styles.badge(&s.agent, app.variant(s));
+    let (glyph, color) = state_glyph(s.state.as_deref());
+    let name = truncate(&name_of(s), name_w);
+    let name = format!("{name:<name_w$}");
+    let title = match s.title.as_deref().filter(|t| !t.trim().is_empty()) {
+        Some(t) => one_line(t, 80),
+        None => short_path(&s.cwd),
+    };
+    let age = age(now, s.since);
+    let fixed = 2 + 3 + name.chars().count() + 2 + age.chars().count() + 1;
+    let room = width.saturating_sub(fixed);
+    let title = truncate(&title, room);
+    let pad = width
+        .saturating_sub(5 + name.chars().count() + 2 + title.chars().count() + age.chars().count())
+        .max(1);
+    ListItem::new(Line::from(vec![
+        accent(glyph, color),
+        Span::raw(" "),
+        accent(badge.icon, badge.color),
+        Span::raw("  "),
+        Span::styled(name, Style::default().fg(TEXT)),
+        dim(format!("  {title}")),
+        Span::raw(" ".repeat(pad)),
+        dim(age),
+    ]))
+}
+
+fn draw_list(f: &mut Frame, app: &App, now: u64, styles: &AgentStyles, area: Rect) {
+    let block = panel(accent(" Sessions ", VIOLET).into(), VIOLET);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
     let visible = app.visible();
-    let rows: Vec<Row> = visible
-        .iter()
-        .map(|s| {
-            let c = row_cells(s, now);
-            Row::new(vec![
-                Cell::from(c[0].clone()).style(state_style(s.state.as_deref())),
-                Cell::from(c[1].clone()),
-                Cell::from(c[2].clone()),
-                Cell::from(c[3].clone()),
-                Cell::from(c[4].clone()).style(Style::new().fg(Color::DarkGray)),
-                Cell::from(c[5].clone()).style(Style::new().fg(Color::Gray)),
-            ])
-        })
-        .collect();
-    let table = Table::new(
-        rows,
-        [
-            Constraint::Length(9),
-            Constraint::Length(8),
-            Constraint::Length(22),
-            Constraint::Length(26),
-            Constraint::Length(4),
-            Constraint::Fill(1),
-        ],
-    )
-    .header(
-        Row::new(["STATE", "AGENT", "SESSION:WINDOW", "TITLE", "AGE", "LAST"])
-            .style(Style::new().add_modifier(Modifier::DIM)),
-    )
-    .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
-    .highlight_symbol("> ")
-    .block(Block::bordered());
-    let mut table_state = TableState::default().with_selected(app.selected_index());
-    f.render_stateful_widget(table, list, &mut table_state);
     if visible.is_empty() {
         let msg = if app.total() == 0 {
-            "No agent sessions found."
+            "  No agent sessions found"
         } else {
-            "No session matches the filter."
+            "  No session matches the filter"
         };
-        let inner = Block::bordered().inner(list);
-        f.render_widget(
-            Paragraph::new(msg),
-            inner.offset(ratatui::layout::Offset { x: 0, y: 1 }),
-        );
+        f.render_widget(Paragraph::new(dim(msg)), inner);
+        return;
     }
+    let width = usize::from(inner.width).saturating_sub(2);
+    let name_w = visible
+        .iter()
+        .map(|s| name_of(s).chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(28);
+    let items: Vec<ListItem> = visible
+        .iter()
+        .map(|s| row(app, s, now, styles, width, name_w))
+        .collect();
+    let mut state = ListState::default().with_selected(app.selected_index());
+    f.render_stateful_widget(
+        List::new(items)
+            .highlight_symbol("▸ ")
+            .highlight_style(Style::default().bg(PICK).add_modifier(Modifier::BOLD)),
+        inner,
+        &mut state,
+    );
+}
 
-    // Preview: the tail of the selected session's last reply
-    if preview.height > 2 {
-        let selected = app.selected();
-        let title = selected.as_ref().map_or("preview".to_string(), |s| {
-            format!(" {} {}:{} ", s.agent, s.tmux_session, s.window_name)
-        });
-        let block = Block::bordered().title(title);
-        let inner = block.inner(preview);
-        let text = match (&app.preview, &selected) {
-            (Some((pane, text)), Some(s)) if *pane == s.pane_id => text.as_str(),
-            (_, Some(_)) => "loading...",
-            _ => "",
-        };
-        let lines = wrap_text(text, inner.width as usize);
-        let skip = lines.len().saturating_sub(inner.height as usize);
-        let shown: Vec<Line> = lines.into_iter().skip(skip).map(Line::from).collect();
-        f.render_widget(Paragraph::new(shown).block(block), preview);
+fn draw_preview(f: &mut Frame, app: &App, now: u64, styles: &AgentStyles, area: Rect) {
+    let Some(s) = app.selected() else {
+        f.render_widget(panel(dim(" Preview ").into(), BORDER), area);
+        return;
+    };
+    let badge = styles.badge(&s.agent, app.variant(&s));
+    let (glyph, state_color) = state_glyph(s.state.as_deref());
+    let title = Line::from(vec![
+        Span::raw(" "),
+        accent(badge.icon.clone(), badge.color),
+        Span::raw(" "),
+        accent(badge.label.clone(), badge.color),
+        dim("  "),
+        Span::styled(
+            format!("{}:{}", s.tmux_session, s.window_name),
+            Style::default().fg(TEXT),
+        ),
+        Span::raw(" "),
+    ]);
+    let bottom = Line::from(vec![
+        Span::raw(" "),
+        accent(glyph, state_color),
+        accent(format!(" {}", state_label(s.state.as_deref())), state_color),
+        dim(format!(
+            "  ·  {}  ·  {} ",
+            age(now, s.since),
+            short_path(&s.cwd)
+        )),
+    ]);
+    let block = panel(title, badge.color).title_bottom(bottom);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let lines = preview_lines(app, &s, inner);
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+/// The live screen of the pane, cropped to the bottom of `inner`; the tail of
+/// the last reply when the pane cannot be captured.
+fn preview_lines(app: &App, s: &Session, inner: Rect) -> Vec<Line<'static>> {
+    let height = usize::from(inner.height);
+    match &app.screen {
+        Some((pane, Ok(text))) if *pane == s.pane_id => ansi::bottom(ansi::parse(text), height),
+        screen => {
+            let mut out = Vec::new();
+            if let Some((pane, Err(e))) = screen
+                && *pane == s.pane_id
+            {
+                out.push(Line::from(dim(format!("cannot capture the pane: {e}"))));
+                out.push(Line::default());
+            }
+            let reply = match &app.preview {
+                Some((pane, text)) if *pane == s.pane_id => text.as_str(),
+                _ if matches!(screen, Some((p, Err(_))) if *p == s.pane_id) => "",
+                _ => "loading...",
+            };
+            out.extend(
+                wrap_text(reply, usize::from(inner.width))
+                    .into_iter()
+                    .map(|l| Line::from(Span::styled(l, Style::default().fg(TEXT)))),
+            );
+            let skip = out.len().saturating_sub(height);
+            out.drain(..skip);
+            out
+        }
     }
+}
 
-    // Footer: input line or help
-    let footer_line = match app.mode {
+fn key<'a>(k: &'a str, label: &'a str) -> [Span<'a>; 2] {
+    [accent(format!("  {k}"), VIOLET), dim(format!(" {label}"))]
+}
+
+fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
+    let line = match app.mode {
         Mode::Filter => Line::from(vec![
-            Span::styled("/", Style::new().fg(Color::Yellow)),
-            Span::raw(app.filter.clone()),
-            Span::styled("█", Style::new().fg(Color::Gray)),
+            accent("  \u{f002} /", GOLD),
+            Span::styled(app.filter.clone(), Style::default().fg(TEXT)),
+            dim("█"),
+            dim("   Enter keep  Esc clear"),
         ]),
         Mode::Send => Line::from(vec![
-            Span::styled("send> ", Style::new().fg(Color::Yellow)),
-            Span::raw(app.input.clone()),
-            Span::styled("█", Style::new().fg(Color::Gray)),
+            accent("  \u{f1d8} send ", GOLD),
+            Span::styled(app.input.clone(), Style::default().fg(TEXT)),
+            dim("█"),
+            dim("   Enter send  Esc cancel"),
         ]),
         Mode::Normal if !app.status.is_empty() => {
-            Line::styled(app.status.clone(), Style::new().fg(Color::Yellow))
+            Line::from(accent(format!("  {}", app.status), GOLD))
         }
-        Mode::Normal => Line::styled(
-            "enter switch  / filter  s send  j/k move  q quit",
-            Style::new().add_modifier(Modifier::DIM),
+        Mode::Normal => Line::from(
+            [
+                key("Enter", "switch"),
+                key("/", "filter"),
+                key("s", "send"),
+                key("j/k", "move"),
+                key("q", "quit"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>(),
         ),
     };
-    f.render_widget(Paragraph::new(footer_line), footer);
+    f.render_widget(Paragraph::new(line), area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::state::DaemonEvent;
+    use super::*;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn session(pane: &str, agent: &str, state: &str, since: u64, window: &str) -> Session {
+        Session {
+            id: format!("id-{pane}"),
+            agent: agent.into(),
+            tmux_session: "work".into(),
+            window_name: window.into(),
+            pane_id: pane.into(),
+            cwd: "/home/u/src/project".into(),
+            state: Some(state.into()),
+            since: Some(since),
+            title: Some("Redesign the picker".into()),
+            ..Session::default()
+        }
+    }
+
+    /// One frame rendered to text.
+    pub fn frame(app: &App, w: u16, h: u16) -> String {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| draw(f, app, 100, &AgentStyles::default()))
+            .unwrap();
+        let buf = term.backend().buffer().clone();
+        (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn demo() -> App {
+        let mut app = App::new();
+        app.apply(DaemonEvent::Snapshot(vec![
+            session("%1", "claude", "waiting", 90, "picker"),
+            session("%2", "codex", "working", 40, "api"),
+            session("%3", "claude", "idle", 10, "notes"),
+        ]));
+        app.variants.insert("%1".into(), "claude-work".into());
+        app.set_screen(
+            "%1".into(),
+            Ok("old line\n\x1b[32m✔\x1b[0m tests pass\n╭──────╮\n│ > ask │\n╰──────╯\n\n\n".into()),
+        );
+        app
+    }
+
+    #[test]
+    fn renders_the_live_pane_and_the_list() {
+        let out = frame(&demo(), 110, 14);
+        println!("{out}");
+        assert!(out.contains("tmux-harness"), "{out}");
+        assert!(out.contains("work:picker"), "{out}");
+        assert!(out.contains("Claude Work"), "{out}");
+        assert!(out.contains("✔ tests pass"), "{out}");
+        assert!(out.contains("1 need you"), "{out}");
+        assert!(out.contains("Enter switch"), "{out}");
+        // rounded borders
+        assert!(out.contains('╭') && out.contains('╯'), "{out}");
+    }
+
+    #[test]
+    fn preview_shows_the_bottom_of_the_screen() {
+        let mut app = App::new();
+        app.apply(DaemonEvent::Snapshot(vec![session(
+            "%1", "claude", "idle", 1, "w",
+        )]));
+        let text: String = (1..=30).map(|n| format!("row {n}\n")).collect();
+        app.set_screen("%1".into(), Ok(text));
+        let out = frame(&app, 70, 16);
+        assert!(out.contains("row 30"), "{out}");
+        assert!(!out.contains("row 1 "), "{out}");
+    }
+
+    #[test]
+    fn falls_back_to_the_last_reply() {
+        let mut app = demo();
+        app.set_screen("%1".into(), Err("can't find pane".into()));
+        app.set_preview("%1".into(), "the last reply".into());
+        let out = frame(&app, 110, 14);
+        assert!(out.contains("the last reply"), "{out}");
+        assert!(out.contains("cannot capture the pane"), "{out}");
+    }
 }

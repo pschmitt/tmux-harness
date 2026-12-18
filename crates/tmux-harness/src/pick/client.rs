@@ -28,6 +28,13 @@ pub enum Msg {
         text: String,
     },
     Status(String),
+    /// The live screen of a pane (`capture-pane -e`), or why it failed.
+    Screen {
+        pane_id: String,
+        screen: Result<String, String>,
+    },
+    /// The `@agent` option of the panes, by pane id.
+    Variants(std::collections::HashMap<String, String>),
 }
 
 #[derive(Clone)]

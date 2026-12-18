@@ -131,7 +131,7 @@ pub fn one_line(text: &str, max: usize) -> String {
 }
 
 /// The last two path components, for rows without a title.
-fn short_path(cwd: &str) -> String {
+pub fn short_path(cwd: &str) -> String {
     let parts: Vec<&str> = cwd.trim_end_matches('/').rsplit('/').take(2).collect();
     match parts.as_slice() {
         [last] => (*last).to_string(),
@@ -242,6 +242,10 @@ pub struct App {
     cursor: usize,
     /// The last reply of the previewed session and its pane.
     pub preview: Option<(String, String)>,
+    /// The live screen of a pane, or why it could not be captured.
+    pub screen: Option<(String, Result<String, String>)>,
+    /// The `@agent` option of the panes (agent variants), by pane id.
+    pub variants: std::collections::HashMap<String, String>,
     requested: Option<(String, Option<String>, Option<u64>)>,
 }
 
@@ -263,6 +267,8 @@ impl App {
             selected_pane: None,
             cursor: 0,
             preview: None,
+            screen: None,
+            variants: std::collections::HashMap::new(),
             requested: None,
         }
     }
@@ -373,6 +379,15 @@ impl App {
         }
         self.requested = key;
         s
+    }
+
+    pub fn set_screen(&mut self, pane_id: String, screen: Result<String, String>) {
+        self.screen = Some((pane_id, screen));
+    }
+
+    /// The `@agent` variant of a session's pane.
+    pub fn variant(&self, s: &Session) -> Option<&str> {
+        self.variants.get(&s.pane_id).map(String::as_str)
     }
 
     pub fn set_preview(&mut self, pane_id: String, text: String) {

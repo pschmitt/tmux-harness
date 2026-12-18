@@ -1,5 +1,6 @@
 //! Switching the tmux client to a session's pane.
 
+use std::collections::HashMap;
 use std::process::Command;
 
 use super::state::Session;
@@ -27,6 +28,25 @@ impl Tmux {
             let err = String::from_utf8_lossy(&out.stderr);
             Err(format!("tmux {}: {}", args[0], err.trim()))
         }
+    }
+
+    /// The pane's visible screen with its colours (`capture-pane -p -e`).
+    pub fn capture(&self, pane_id: &str) -> Result<String, String> {
+        self.run(&["capture-pane", "-p", "-e", "-t", pane_id])
+    }
+
+    /// The `@agent` option of every pane that sets it (the variant of an
+    /// agent, for example `claude-work`), by pane id.
+    pub fn pane_agents(&self) -> HashMap<String, String> {
+        self.run(&["list-panes", "-a", "-F", "#{pane_id} #{@agent}"])
+            .map(|out| {
+                out.lines()
+                    .filter_map(|l| l.split_once(' '))
+                    .filter(|(_, a)| !a.is_empty())
+                    .map(|(p, a)| (p.to_string(), a.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Selects the window and pane, then points `client` (or the client tmux
@@ -139,6 +159,42 @@ mod tests {
             .run(&["display-message", "-p", "#{window_id} #{pane_id}"])
             .unwrap();
         assert_eq!(now.trim(), format!("{win} {pane}"));
+    }
+
+    #[test]
+    fn captures_the_screen_with_colours_and_reads_the_variant() {
+        let srv = Server::start();
+        let t = srv.tmux();
+        let pane = t
+            .run(&[
+                "new-window",
+                "-P",
+                "-F",
+                "#{pane_id}",
+                "-t",
+                "one",
+                "printf '\\033[31mRED\\033[0m plain\\n'; read _",
+            ])
+            .unwrap();
+        let pane = pane.trim();
+        t.run(&["set-option", "-p", "-t", pane, "@agent", "claude-work"])
+            .unwrap();
+        let mut shot = String::new();
+        for _ in 0..50 {
+            shot = t.capture(pane).unwrap();
+            if shot.contains("plain") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(shot.contains("\x1b[31m"), "{shot:?}");
+        let lines = super::super::ansi::parse(&shot);
+        assert_eq!(lines[0].spans[0].content, "RED");
+        assert_eq!(
+            t.pane_agents().get(pane).map(String::as_str),
+            Some("claude-work")
+        );
+        assert!(t.capture("%999").is_err());
     }
 
     #[test]

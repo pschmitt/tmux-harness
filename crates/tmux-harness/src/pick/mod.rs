@@ -3,7 +3,9 @@
 //! the daemon's socket (`/v1/sessions`, `/v1/events`, messages and send); it
 //! discovers nothing itself.
 
+mod ansi;
 mod client;
+mod config;
 mod state;
 mod tmux;
 mod ui;
@@ -131,6 +133,11 @@ fn spawn_workers(client: &Client, tx: &Sender<Msg>) -> Sender<(String, String)> 
             {
                 return;
             }
+            if t.send(Msg::Variants(tmux::Tmux::default().pane_agents()))
+                .is_err()
+            {
+                return;
+            }
             std::thread::sleep(Duration::from_secs(5));
         }
     });
@@ -158,6 +165,34 @@ fn spawn_workers(client: &Client, tx: &Sender<Msg>) -> Sender<(String, String)> 
     req_tx
 }
 
+/// Captures the screen of the selected pane now and then every 500 ms; the
+/// newest requested pane wins.
+fn spawn_capture(tx: &Sender<Msg>) -> Sender<String> {
+    let (req_tx, req_rx) = mpsc::channel::<String>();
+    let t = tx.clone();
+    std::thread::spawn(move || {
+        let tmux = tmux::Tmux::default();
+        let mut current: Option<String> = None;
+        loop {
+            match req_rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(p) => current = Some(p),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+            while let Ok(newer) = req_rx.try_recv() {
+                current = Some(newer);
+            }
+            if let Some(pane_id) = current.clone() {
+                let screen = tmux.capture(&pane_id);
+                if t.send(Msg::Screen { pane_id, screen }).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    req_tx
+}
+
 fn to_key(code: KeyCode, mods: KeyModifiers) -> Option<Key> {
     Some(match code {
         KeyCode::Char(c) if mods.contains(KeyModifiers::CONTROL) => Key::Ctrl(c),
@@ -176,6 +211,8 @@ fn to_key(code: KeyCode, mods: KeyModifiers) -> Option<Key> {
 fn interactive(client: Client, tmux_client: Option<String>) -> std::io::Result<i32> {
     let (tx, rx): (Sender<Msg>, Receiver<Msg>) = mpsc::channel();
     let preview_tx = spawn_workers(&client, &tx);
+    let capture_tx = spawn_capture(&tx);
+    let styles = config::AgentStyles::load();
     let mut app = App::new();
     let mut terminal = ratatui::init();
     let result = event_loop(
@@ -184,8 +221,8 @@ fn interactive(client: Client, tmux_client: Option<String>) -> std::io::Result<i
         &client,
         &tx,
         &rx,
-        &preview_tx,
-        tmux_client.as_deref(),
+        &(preview_tx, capture_tx),
+        &(styles, tmux_client.as_deref()),
     );
     ratatui::restore();
     result
@@ -197,10 +234,11 @@ fn event_loop(
     client: &Client,
     tx: &Sender<Msg>,
     rx: &Receiver<Msg>,
-    preview_tx: &Sender<(String, String)>,
-    tmux_client: Option<&str>,
+    (preview_tx, capture_tx): &(Sender<(String, String)>, Sender<String>),
+    (styles, tmux_client): &(config::AgentStyles, Option<&str>),
 ) -> std::io::Result<i32> {
     let tmux = tmux::Tmux::default();
+    let mut captured: Option<String> = None;
     loop {
         while let Ok(msg) = rx.try_recv() {
             match msg {
@@ -217,12 +255,22 @@ fn event_loop(
                 }
                 Msg::Preview { pane_id, text } => app.set_preview(pane_id, text),
                 Msg::Status(s) => app.status = s,
+                Msg::Screen { pane_id, screen } => app.set_screen(pane_id, screen),
+                Msg::Variants(v) => app.variants = v,
             }
         }
         if let Some(s) = app.take_preview_request() {
             let _ = preview_tx.send((s.pane_id, s.id));
         }
-        terminal.draw(|f| ui::draw(f, app, now()))?;
+        // Capture right away when the selection moves
+        let pane = app.selected().map(|s| s.pane_id);
+        if pane != captured {
+            if let Some(p) = &pane {
+                let _ = capture_tx.send(p.clone());
+            }
+            captured = pane;
+        }
+        terminal.draw(|f| ui::draw(f, app, now(), styles))?;
 
         if !event::poll(Duration::from_millis(200))? {
             continue;
@@ -239,7 +287,7 @@ fn event_loop(
         match app.on_key(key) {
             Outcome::Continue => {}
             Outcome::Quit => return Ok(0),
-            Outcome::Switch(s) => match tmux.switch_to(tmux_client, &s) {
+            Outcome::Switch(s) => match tmux.switch_to(*tmux_client, &s) {
                 Ok(()) => return Ok(0),
                 Err(e) => app.status = e,
             },

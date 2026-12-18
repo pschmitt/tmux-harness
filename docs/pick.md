@@ -9,27 +9,60 @@ endpoints) and discovers nothing itself, so the daemon must run.
 ## Binding
 
 ```tmux
-bind-key b display-popup -E -w 90% -h 80% "tmux-harness pick --client '#{client_name}'"
+bind-key b display-popup -E -w 90% -h 90% "tmux-harness pick --client '#{client_name}'"
 ```
 
 `--client` names the tmux client that Enter switches. Without it, tmux chooses a
 client itself, which is right when a single client is attached. The environment variable `TMUX_HARNESS_CLIENT` does the same.
 
-## Columns
+## Layout
 
-| Column | Content |
-| --- | --- |
-| State | `needs you`, `error`, `done`, `working` or `idle`, in colour |
-| Agent | `claude`, `codex`, `opencode` or `agy` |
-| Session:window | The tmux session and window name |
-| Title | The session title, else the last two parts of the working directory |
-| Age | Time since the last state change |
-| Last | The last reply, else the last prompt |
+A compact header (count, sessions that need you), the session list on the left
+and the live pane on the right (below the list in a narrow terminal), and a
+key bar. Both panels have rounded borders; the selected row has a coloured bar.
 
-Sessions that need you come first (`needs you`, `error`, `done`, `working`,
-`idle`), the most recently changed first within a state. The list follows the
-daemon's event stream, and the selection stays on its session when the order
-changes. The lower pane previews the selected session's last reply.
+Each row shows a state glyph in colour (bell `needs you`, cross `error`,
+check `done`, spinner `working`, circle `idle`), the agent's icon in its
+colour, `session:window`, the title (else the last two parts of the working
+directory) and the time since the last state change. Sessions that need you
+come first (`needs you`, `error`, `done`, `working`, `idle`), the most recently
+changed first within a state. The list follows the daemon's event stream, and
+the selection stays on its session when the order changes.
+
+The right panel is the selected pane's actual screen, with its colours:
+`tmux capture-pane -p -e`, refreshed every 500 ms and at once when the
+selection moves, cropped to the bottom of the panel. Its border takes the
+agent's colour; the title shows the agent and `session:window`, the bottom
+edge the state, age and directory. When tmux cannot capture the pane, the
+panel shows the tail of the session's last reply instead.
+
+The glyphs are Nerd Font glyphs.
+
+## Agent icons and colours
+
+`pick` reads `$TMUX_HARNESS_CONFIG`, else
+`${XDG_CONFIG_HOME:-~/.config}/tmux-harness/config.toml`. The file is optional
+(built-in defaults cover claude, codex, agy and opencode, and claude-work and
+claude-auto as variants) and the daemon does not read it yet. Entries are
+`[[agents]]` tables:
+
+```toml
+[[agents]]
+id = "claude-work"        # required; an id that exists overrides the built-in entry
+kind = "claude"           # the agent name the daemon reports
+label = "Claude Work"
+pane-agent = "claude-work" # value of the pane's @agent option: selects a variant
+processes = ["claude"]
+command = "claude-work"
+icon = "..."              # a Nerd Font glyph
+color = "#af87ff"         # #rrggbb
+```
+
+A session matches, in this order, the entry whose `pane-agent` (or `id`) equals
+the pane's `@agent` option, the entry whose `id` is the agent name, the entry
+of that `kind` that is no variant, and the entry listing the agent among its
+`processes`. Fields that an entry leaves out keep the default of the built-in
+entry with the same `id`.
 
 ## Keys
 

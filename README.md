@@ -63,7 +63,7 @@ To reach it from another machine, forward the socket over SSH
 | Topic | |
 | --- | --- |
 | [Design](docs/design.md) | Goals, architecture, event sources, adapters, schema, API and plan |
-| [Session picker](docs/pick.md) | `tmux-harness pick`: keys, columns and the tmux binding |
+| [Session picker](docs/pick.md) | `tmux-harness pick`: layout, keys, agent icons and the tmux binding |
 
 ## License
 
