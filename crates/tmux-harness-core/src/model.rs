@@ -147,6 +147,17 @@ pub enum ChatItem {
         timestamp: Option<String>,
         text: String,
     },
+    /// A shell command the user ran themselves (Claude Code's `!` prompts):
+    /// the command, and its output once it arrives.
+    Shell {
+        id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        timestamp: Option<String>,
+        command: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        status: ToolStatus,
+    },
 }
 
 impl ChatItem {
@@ -157,7 +168,8 @@ impl ChatItem {
             | Self::Thinking { id, .. }
             | Self::ToolCall { id, .. }
             | Self::Diff { id, .. }
-            | Self::System { id, .. } => id,
+            | Self::System { id, .. }
+            | Self::Shell { id, .. } => id,
         }
     }
 }

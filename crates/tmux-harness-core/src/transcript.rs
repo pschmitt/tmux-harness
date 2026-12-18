@@ -15,6 +15,8 @@ pub struct TranscriptParser {
     session_id: Option<String>,
     pub items: Vec<ChatItem>,
     tool_index: HashMap<String, usize>,
+    /// The `!` command whose output has not arrived yet.
+    pending_shell: Option<usize>,
     next_seq: usize,
     pub byte_offset: u64,
     last_db_sig: Option<(u64, u64, u64, u64)>,
@@ -28,6 +30,7 @@ impl TranscriptParser {
             session_id: None,
             items: Vec::new(),
             tool_index: HashMap::new(),
+            pending_shell: None,
             next_seq: 0,
             byte_offset: 0,
             last_db_sig: None,
@@ -82,6 +85,7 @@ impl TranscriptParser {
             // File was truncated/rotated; reset.
             self.items.clear();
             self.tool_index.clear();
+            self.pending_shell = None;
             self.next_seq = 0;
             self.byte_offset = 0;
             // Everything in the new file is new to the caller
@@ -438,6 +442,9 @@ impl TranscriptParser {
                         );
                         return;
                     }
+                    if self.apply_claude_shell(text, ts.clone(), changed) {
+                        return;
+                    }
                     let cleaned = strip_system_tags(text);
                     let text = cleaned.trim();
                     if !text.is_empty() {
@@ -473,6 +480,9 @@ impl TranscriptParser {
                                             changed,
                                         );
                                         return;
+                                    }
+                                    if self.apply_claude_shell(t, ts.clone(), changed) {
+                                        continue;
                                     }
                                     let cleaned = strip_system_tags(t);
                                     let cleaned = cleaned.trim();
@@ -571,6 +581,61 @@ impl TranscriptParser {
             }
             _ => {}
         }
+    }
+
+    /// Claude Code's `!` prompts: `<bash-input>` is the command the user ran,
+    /// the next record's `<bash-stdout>`/`<bash-stderr>` its output. Returns
+    /// whether `text` was one of them.
+    fn apply_claude_shell(
+        &mut self,
+        text: &str,
+        ts: Option<String>,
+        changed: &mut Vec<ChatItem>,
+    ) -> bool {
+        let trimmed = text.trim_start();
+        if let Some(command) = tag_body(trimmed, "bash-input") {
+            let id = self.next_id("sh");
+            self.pending_shell = Some(self.items.len());
+            self.push_item(
+                ChatItem::Shell {
+                    id,
+                    timestamp: ts,
+                    command: command.trim().to_string(),
+                    output: None,
+                    status: ToolStatus::Running,
+                },
+                changed,
+            );
+            return true;
+        }
+        if !(trimmed.starts_with("<bash-stdout>") || trimmed.starts_with("<bash-stderr>")) {
+            return false;
+        }
+        let stdout = tag_body(trimmed, "bash-stdout").unwrap_or_default();
+        let stderr = tag_body(trimmed, "bash-stderr").unwrap_or_default();
+        let output = [stdout.trim_end(), stderr.trim_end()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let failed = stdout.trim().is_empty() && !stderr.trim().is_empty();
+        // Output without its command (cut off by a resume): nothing to show
+        if let Some(idx) = self.pending_shell.take()
+            && let Some(ChatItem::Shell {
+                output: item_out,
+                status,
+                ..
+            }) = self.items.get_mut(idx)
+        {
+            *item_out = (!output.is_empty()).then_some(output);
+            *status = if failed {
+                ToolStatus::Error
+            } else {
+                ToolStatus::Ok
+            };
+            changed.push(self.items[idx].clone());
+        }
+        true
     }
 
     fn apply_claude_tool_result(&mut self, block: &Value, changed: &mut Vec<ChatItem>) {
@@ -1108,6 +1173,17 @@ fn is_compaction_summary_text(text: &str) -> bool {
         || trimmed.contains("<CONTEXT_SUMMARY>")
 }
 
+/// The text between `<tag>` and `</tag>`, or to the end when it is not closed.
+fn tag_body<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let start = text.find(&open)? + open.len();
+    let rest = &text[start..];
+    Some(
+        rest.find(&format!("</{tag}>"))
+            .map_or(rest, |end| &rest[..end]),
+    )
+}
+
 fn strip_system_tags(input: &str) -> String {
     let mut text = input.to_string();
     for tag in [
@@ -1454,6 +1530,67 @@ mod tests {
             }
         ));
         assert!(matches!(parser.items[3], ChatItem::Assistant { .. }));
+    }
+
+    #[test]
+    fn claude_bang_command_becomes_a_shell_item_with_its_output() {
+        let store = ImageStore::new(std::env::temp_dir().join("tmux-harness-test-shell"));
+        let mut parser = TranscriptParser::new(AgentKind::Claude, store);
+        let mut changed = Vec::new();
+        parser.ingest_value(
+            &json!({
+                "type": "user",
+                "message": { "content": "<bash-input> echo 'hello there'</bash-input>" }
+            }),
+            &mut changed,
+        );
+        assert_eq!(parser.items.len(), 1);
+        assert!(matches!(
+            &parser.items[0],
+            ChatItem::Shell { command, output: None, status: ToolStatus::Running, .. }
+                if command == "echo 'hello there'"
+        ));
+        changed.clear();
+        parser.ingest_value(
+            &json!({
+                "type": "user",
+                "message": { "content": "<bash-stdout>hello there</bash-stdout><bash-stderr></bash-stderr>" }
+            }),
+            &mut changed,
+        );
+        // The output updates the command; no extra bubble
+        assert_eq!(parser.items.len(), 1);
+        assert_eq!(changed.len(), 1);
+        assert!(matches!(
+            &parser.items[0],
+            ChatItem::Shell { output: Some(out), status: ToolStatus::Ok, .. } if out == "hello there"
+        ));
+        let json = serde_json::to_value(&parser.items[0]).unwrap();
+        assert_eq!(json["kind"], "shell");
+    }
+
+    #[test]
+    fn claude_bang_command_with_only_stderr_failed() {
+        let store = ImageStore::new(std::env::temp_dir().join("tmux-harness-test-shell-err"));
+        let mut parser = TranscriptParser::new(AgentKind::Claude, store);
+        let mut changed = Vec::new();
+        for content in [
+            "<bash-input>false-cmd</bash-input>",
+            "<bash-stdout></bash-stdout><bash-stderr>zsh: command not found: false-cmd</bash-stderr>",
+            // Output of a command from before the transcript was read: dropped
+            "<bash-stdout>stray</bash-stdout><bash-stderr></bash-stderr>",
+        ] {
+            parser.ingest_value(
+                &json!({ "type": "user", "message": { "content": content } }),
+                &mut changed,
+            );
+        }
+        assert_eq!(parser.items.len(), 1);
+        assert!(matches!(
+            &parser.items[0],
+            ChatItem::Shell { output: Some(out), status: ToolStatus::Error, .. }
+                if out.contains("command not found")
+        ));
     }
 
     #[test]
