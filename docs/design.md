@@ -1212,9 +1212,10 @@ while they work. The budget for a host with a dozen agent panes and a client:
   (so that the first output of the pane is seen at once), and still zero
   captures.
 - **Working**: every changed pane is captured at most once per 2 s by the
-  registry, in one `tmux` process for all of them; a followed pane that is
-  active (output in the last 10 s, or a prompt just sent) is captured every
-  750 ms by its poller, one process each.
+  registry; a followed pane that is active (output in the last 10 s, or a
+  prompt just sent) is captured every 750 ms. Every capture of a tick goes
+  out in one `tmux` process, and one capture serves every reader of the pane
+  (see the screen cache below).
 
 How it is done:
 
@@ -1232,11 +1233,46 @@ How it is done:
   at the first error (a pane that closed), so panes that did not come back are
   captured one by one. The marker takes the pane id through `#{pane_id}`: a
   literal `%1` in a format is eaten by strftime.
-- **Pane pollers share the listing.** The registry publishes the stamps into
-  the hub after every poll; a pane poller (one per followed pane) wakes on
-  that, captures if its stamp changed and goes back to sleep. While the pane
-  is active it ticks every 750 ms by itself. Without a registry (unit tests)
-  it ticks every 750 ms.
+- **One screen cache, one capture per pane per tick** (`screens`, in the
+  hub). The registry's rules (dialogs, permission mode, canary, spinner) and
+  the chat views (draft, attachments, queued banner, modal, dialog) read the
+  same screen, so nobody captures for itself: a reader asks the cache for a
+  capture no older than it accepts (`ScreenCache::ensure`, 1.9 s for the
+  registry, 600 ms for an active followed pane), and the cache captures what
+  is older or missing, for all panes asked, in one process. A capture is the
+  union of what the readers need: the last 60 history lines and the visible
+  pane with SGR (`capture-pane -e`), plus the cursor and pane height from a
+  `display-message` of the same process (the marker line of the batch carries
+  them, `capture_screens_many`). The plain text is derived by stripping the
+  SGR sequences and trailing blanks (`plain_of_raw`, tested equal to
+  `capture-pane -p`), and a reader that wants fewer lines gets the tail
+  (`tail_rows`: the last N history lines plus the pane's height, exactly what
+  `-S -N` returns). Each capture notes the pane's stamp it was taken under, so
+  the registry's gate treats a capture a follower took as its own and a change
+  since then still makes the pane due again.
+- **One ticker for the followed panes.** The pane pollers (one per followed
+  pane) no longer capture: a single task ticks every 750 ms while any followed
+  pane is active, asks the cache for all the due followed panes at once (one
+  process for all of them), and sleeps on the registry's stamps otherwise
+  (idle panes cost nothing; the 60 s safety refresh applies). The active
+  panes are also registered as standing wants: when the registry captures
+  its own due panes, the active followed panes whose capture is older than
+  600 ms ride along in the same process, and a pane that was just captured
+  by either is not captured again by the other. **While the ticker runs
+  fast, the registry captures nothing itself**: the panes its gate says are
+  due are deferred to the ticker (`ScreenCache::defer`), which takes them
+  along in its next process and wakes the registry (`react`: the screen
+  rules, without a listing) when done. That costs the registry's rules of the
+  other panes up to 750 ms more latency while a pane is followed and active;
+  in exchange a tick is one process for everything due. A poller rebuilds its
+  view from the cache whenever the cache changes; without a registry (unit
+  tests) the ticker captures every followed pane every 750 ms.
+- **The listing stays its own process.** The stamps come from `list-panes`
+  (every 2 s while something is active); folding it into the capture process
+  would need the set of due panes before the stamps that decide it are known,
+  so it was left alone. The pane option mirror (`set-option`) is written only
+  when the state, since or prompt really changes (`next_state` returns nothing
+  for a repeated event), never on a poll.
 - **Control mode stays out.** `tmux -C` with no session creates one, and with
   an attached session it is the hidden-session problem described under
   [tmux](#tmux); batching gets the same saving (no fork per pane) without it.
@@ -1251,9 +1287,12 @@ How it is done:
   setters compare first).
 
 Measured with `scripts/bench-idle.sh` (an isolated tmux server, 7 idle agent
-stubs, 3 more that redraw a spinner every second in the last phase, the daemon
-against it and a fake follower on the SSE stream; 60 s per phase, tmux 3.8, 16
-cores). CPU is in clock ticks (1/100 s) summed over all threads:
+stubs, 3 more that redraw a spinner every second in the last two phases, the
+daemon against it and a fake follower on the SSE stream; tmux 3.8, 16 cores).
+CPU is in clock ticks (1/100 s) summed over all threads.
+
+First the activity gating (60 s per phase, `list-panes` included in the
+processes):
 
 | phase | `tmux` processes | `capture-pane` commands | `list-panes` | daemon CPU | tmux server CPU | threads |
 |---|---|---|---|---|---|---|
@@ -1263,6 +1302,21 @@ cores). CPU is in clock ticks (1/100 s) summed over all threads:
 | following an idle pane, after | 32 | 8 | 30 | 3 | 1 | 5 |
 | active (3 spinners, 1 followed), before | 411 | 380 | 30 | 13 | 17 | 19 |
 | active, after | 119 | 156 | 30 | 7 | 10 | 5 |
+
+Then the screen cache (40 s per phase; "gating" is the build of the table
+above, "cache" this one):
+
+| phase | `tmux` processes | captured panes | `list-panes` | daemon CPU | tmux server CPU |
+|---|---|---|---|---|---|
+| idle, gating / cache | 14 / 14 | 0 / 0 | 14 / 14 | 1 / 0 | 1 / 1 |
+| following an idle pane | 21 / 21 | 7 / 6 | 20 / 20 | 2 / 1 | 1 / 2 |
+| active (3 spinners), nobody following | 40 / 40 | 67 / 67 | 20 / 20 | 3 / 4 | 5 / 6 |
+| active, one spinner followed | 80 / 73 | 107 / 82 | 20 / 20 | 5 / 6 | 7 / 7 |
+
+The last row is the point: with a followed active pane there is one process
+per 750 ms tick (53 in 40 s) plus the 2 s listing (20), where there were the
+ticker's, the registry's own and the listing; the screen of the followed pane
+is captured once per tick however many readers it has.
 
 The idle "after" row is 18 listings (2 s for the first 30 s, then 5 s), one
 safety batch (the 7 captures) and nothing else; at steady state that is 13

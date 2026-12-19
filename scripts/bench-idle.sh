@@ -9,11 +9,15 @@
 #   idle        IDLE_AGENTS idle agent panes, nobody following
 #   follow-idle the same, one client following an idle pane
 #   active      BUSY_AGENTS more panes that redraw every second (a spinner),
-#               one client following one of them
+#               nobody following
+#   active-followed
+#               the same, one client following one of the busy panes (the
+#               case where the chat view's poller and the registry both
+#               want the screen of the same pane)
 #
 # For each phase it prints the `tmux` processes the daemon started (counted by
-# a shim in front of tmux), how many `capture-pane` and `list-panes` commands
-# they ran, and the CPU ticks (1/100 s, all threads) of the daemon and of the
+# a shim in front of tmux), how many `capture-pane`, `list-panes`,
+# `display-message` and `set-option` commands they ran, and the CPU ticks (1/100 s, all threads) of the daemon and of the
 # tmux server. Nothing touches your own tmux server or daemon.
 #
 # Usage: BIN=/path/to/tmux-harnessd scripts/bench-idle.sh
@@ -92,15 +96,20 @@ ticks() { # PID: utime+stime of all threads, in clock ticks
 }
 TMUXPID=$(tm display-message -p '#{pid}')
 
+count() { grep -o "$1" "$LOG" | wc -l; }
+
 phase() { # NAME
-    s0=$(wc -l < "$LOG"); c0=$(grep -o 'capture-pane' "$LOG" | wc -l); l0=$(grep -c '^list-panes' "$LOG" || true)
+    s0=$(wc -l < "$LOG"); c0=$(count capture-pane); l0=$(grep -c '^list-panes' "$LOG" || true)
+    m0=$(count display-message); o0=$(count set-option)
     d0=$(ticks "$DAEMON"); t0=$(ticks "$TMUXPID")
     sleep "$DURATION"
-    s1=$(wc -l < "$LOG"); c1=$(grep -o 'capture-pane' "$LOG" | wc -l); l1=$(grep -c '^list-panes' "$LOG" || true)
+    s1=$(wc -l < "$LOG"); c1=$(count capture-pane); l1=$(grep -c '^list-panes' "$LOG" || true)
+    m1=$(count display-message); o1=$(count set-option)
     d1=$(ticks "$DAEMON"); t1=$(ticks "$TMUXPID")
     threads=$(ls /proc/"$DAEMON"/task | wc -l)
-    printf '| %-11s | %6d | %8d | %10d | %11d | %11d | %7d |\n' "$1" \
-        $((s1 - s0)) $((c1 - c0)) $((l1 - l0)) $((d1 - d0)) $((t1 - t0)) "$threads"
+    printf '| %-15s | %6d | %8d | %10d | %8d | %10d | %11d | %11d | %7d |\n' "$1" \
+        $((s1 - s0)) $((c1 - c0)) $((l1 - l0)) $((m1 - m0)) $((o1 - o0)) \
+        $((d1 - d0)) $((t1 - t0)) "$threads"
 }
 
 follow() { # PANE
@@ -110,8 +119,8 @@ follow() { # PANE
 }
 
 echo "tmux $("$REAL_TMUX" -V | cut -d' ' -f2), daemon $BIN, ${DURATION}s per phase, ${IDLE_AGENTS} idle + ${BUSY_AGENTS} busy agents"
-echo "| phase       | spawns | captures | list-panes | daemon CPU* | tmux CPU*   | threads |"
-echo "|-------------|--------|----------|------------|-------------|-------------|---------|"
+echo "| phase           | spawns | captures | list-panes | disp-msg | set-option | daemon CPU* | tmux CPU*   | threads |"
+echo "|-----------------|--------|----------|------------|----------|------------|-------------|-------------|---------|"
 phase idle
 
 follow "$(tm list-panes -a -F '#{pane_id}' | sed -n 2p)"
@@ -123,7 +132,9 @@ for i in $(seq "$BUSY_AGENTS"); do
     busy_first=${busy_first:-$p}
 done
 kill "$FOLLOWER" 2>/dev/null || true
+FOLLOWER=
 sleep "$WARMUP"
-follow "$busy_first"
 phase active
+follow "$busy_first"
+phase active-followed
 echo "* CPU in clock ticks (1/100 s), summed over all threads, per phase"

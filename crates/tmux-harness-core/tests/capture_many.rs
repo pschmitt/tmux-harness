@@ -7,7 +7,9 @@
 use std::path::Path;
 use std::process::Command;
 
-use tmux_harness_core::tmux::{capture_plain, capture_plain_many};
+use tmux_harness_core::tmux::{
+    capture_plain, capture_plain_many, capture_screens_many, plain_of_raw, tail_rows,
+};
 
 fn tmux(socket: &Path, args: &[&str]) -> String {
     let out = Command::new("tmux")
@@ -128,6 +130,42 @@ fn several_panes_in_one_call() {
         got[&a],
         capture_plain(&a, 20).unwrap(),
         "same text as a single capture"
+    );
+
+    // SGR captures: one process, the cursor with them, and the plain text
+    // derived from them is the plain capture
+    let d = tmux(
+        &socket,
+        &[
+            "new-window",
+            "-d",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "printf '\\033[1;31mred\\033[0m plain\\n\\033[44mblue bg   \\033[0m\\nend  \\n'; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do echo row$i; done; sleep 600",
+        ],
+    );
+    wait_for(&socket, &d, "row15");
+    let before = spawns();
+    let screens = capture_screens_many(&ask(&[&a, &d, &c]));
+    assert_eq!(spawns() - before, 1, "three panes, one tmux process");
+    assert_eq!(screens.len(), 3);
+    for pane in [&a, &c, &d] {
+        assert_eq!(
+            plain_of_raw(&screens[pane].raw),
+            capture_plain(pane, 20).unwrap(),
+            "SGR stripped = plain capture of {pane}"
+        );
+    }
+    assert!(screens[&d].raw.contains("\x1b["), "carries the SGR");
+    let cursor = screens[&d].cursor.expect("cursor");
+    assert_eq!(cursor.pane_height, 10);
+    // A shorter capture is the tail of a longer one
+    let long = capture_screens_many(&[(d.clone(), 60), (a.clone(), 60)]);
+    let short_raw = tmux(&socket, &["capture-pane", "-e", "-p", "-t", &d, "-S", "-4"]);
+    assert_eq!(
+        tail_rows(&long[&d].raw, 4, Some(cursor.pane_height)).trim_end(),
+        short_raw.trim_end()
     );
 
     // A pane that is gone in the middle of the request: the rest still comes

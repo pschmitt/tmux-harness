@@ -195,6 +195,7 @@ pub fn write_pane_state(
         .output();
 }
 
+#[derive(Clone, Debug)]
 pub struct PaneSnapshot {
     /// Always empty: the agent state comes from the registry, not the pane.
     pub state: (Option<String>, Option<String>),
@@ -1274,6 +1275,155 @@ pub(crate) fn parse_marked_captures(
         .into_iter()
         .map(|(pane, text)| (pane.to_string(), text))
         .collect()
+}
+
+const SCREEN_MARK: &str = "@@th-screen@@ ";
+
+/// An `-e` capture of a pane's last lines and the pane's cursor, from
+/// [`capture_screens_many`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawScreen {
+    /// `capture-pane -e -p`: the history lines asked for and the visible pane,
+    /// with SGR sequences.
+    pub raw: String,
+    pub cursor: Option<PaneCursor>,
+}
+
+/// SGR-carrying captures of several panes (`(pane id, last lines)`) from a
+/// single `tmux` process: per pane one `display-message` (marker, cursor and
+/// pane height) and one `capture-pane -e`, joined with `;`. As with
+/// [`capture_plain_many`], panes that did not come back (one closed meanwhile:
+/// tmux stops the list at the first error) are captured one by one, and panes
+/// that cannot be captured are left out.
+pub fn capture_screens_many(requests: &[(String, u32)]) -> HashMap<String, RawScreen> {
+    let one = |pane: &str, lines: u32| {
+        capture_with_cursor_rows(pane, lines as usize).map(|out| {
+            let (raw, cursor) = split_cursor(&out);
+            RawScreen {
+                raw: raw.to_string(),
+                cursor,
+            }
+        })
+    };
+    match requests {
+        [] => return HashMap::new(),
+        [(pane, lines)] => {
+            return one(pane, *lines)
+                .map(|s| HashMap::from([(pane.clone(), s)]))
+                .unwrap_or_default();
+        }
+        _ => {}
+    }
+    let mut cmd = Command::new("tmux");
+    for (i, (pane, lines)) in requests.iter().enumerate() {
+        if i > 0 {
+            cmd.arg(";");
+        }
+        cmd.args(["display-message", "-p", "-t", pane])
+            .arg(format!(
+                "{SCREEN_MARK}#{{pane_id}} #{{cursor_x}} #{{cursor_y}} #{{pane_height}}"
+            ))
+            .args([";", "capture-pane", "-e", "-p", "-t", pane, "-S"])
+            .arg(format!("-{lines}"));
+    }
+    let panes: Vec<&str> = requests.iter().map(|(p, _)| p.as_str()).collect();
+    let mut found = match cmd.output() {
+        Ok(out) => parse_marked_screens(
+            &String::from_utf8_lossy(&out.stdout),
+            &panes,
+            out.status.success(),
+        ),
+        Err(_) => HashMap::new(),
+    };
+    for (pane, lines) in requests {
+        if !found.contains_key(pane)
+            && let Some(screen) = one(pane, *lines)
+        {
+            found.insert(pane.clone(), screen);
+        }
+    }
+    found
+}
+
+/// Splits the output of [`capture_screens_many`]'s command, like
+/// [`parse_marked_captures`], reading the cursor from the marker line
+/// (`MARK %pane x y height`).
+pub(crate) fn parse_marked_screens(
+    output: &str,
+    panes: &[&str],
+    complete: bool,
+) -> HashMap<String, RawScreen> {
+    let mut sections: Vec<(&str, Option<PaneCursor>, String)> = Vec::new();
+    let mut next = 0;
+    for line in output.split_inclusive('\n') {
+        let bare = line.trim_end_matches('\n');
+        let header = panes.get(next).and_then(|pane| {
+            let rest = bare.strip_prefix(SCREEN_MARK)?.strip_prefix(*pane)?;
+            let mut nums = rest.split_whitespace().map(|n| n.parse::<usize>().ok());
+            // (A pane id that merely starts with `pane` leaves no space.)
+            (rest.is_empty() || rest.starts_with(' ')).then(|| {
+                match (
+                    nums.next().flatten(),
+                    nums.next().flatten(),
+                    nums.next().flatten(),
+                ) {
+                    (Some(x), Some(y), Some(pane_height)) => Some(PaneCursor { x, y, pane_height }),
+                    _ => None,
+                }
+            })
+        });
+        if let Some(cursor) = header {
+            sections.push((panes[next], cursor, String::new()));
+            next += 1;
+        } else if let Some((_, _, text)) = sections.last_mut() {
+            text.push_str(line);
+        }
+    }
+    if !complete {
+        sections.pop();
+    }
+    sections
+        .into_iter()
+        .map(|(pane, cursor, raw)| (pane.to_string(), RawScreen { raw, cursor }))
+        .collect()
+}
+
+/// The last `lines` history lines and the visible pane of a capture taken
+/// with at least that many history lines: what `capture-pane -S -LINES` would
+/// have returned. A capture with less history comes back whole.
+pub fn tail_rows(capture: &str, lines: u32, pane_height: Option<usize>) -> &str {
+    let Some(height) = pane_height else {
+        return capture;
+    };
+    let keep = lines as usize + height;
+    let total = capture.matches('\n').count() + usize::from(!capture.ends_with('\n'));
+    if total <= keep {
+        return capture;
+    }
+    let skip = total - keep;
+    let mut at = 0;
+    for _ in 0..skip {
+        match capture[at..].find('\n') {
+            Some(i) => at += i + 1,
+            None => return "",
+        }
+    }
+    &capture[at..]
+}
+
+/// The plain text of an `-e` capture: what `capture-pane -p` shows of the same
+/// screen (SGR sequences removed, trailing spaces of a line trimmed).
+pub fn plain_of_raw(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.split_inclusive('\n') {
+        let (body, nl) = match line.strip_suffix('\n') {
+            Some(b) => (b, "\n"),
+            None => (line, ""),
+        };
+        out.push_str(strip_ansi(body).trim_end());
+        out.push_str(nl);
+    }
+    out
 }
 
 /// One Shift-Tab into `pane_id`.
@@ -2539,6 +2689,53 @@ mod tests {
             })
         );
         assert_eq!(split_cursor("a\nb\n"), ("a\nb\n", None));
+    }
+
+    #[test]
+    fn marked_screens_carry_the_cursor_and_split_per_pane() {
+        let out = "@@th-screen@@ %1 4 9 24\nline a\n\n@@th-screen@@ %12 0 1 10\nline b\n";
+        let got = parse_marked_screens(out, &["%1", "%12"], true);
+        assert_eq!(got["%1"].raw, "line a\n\n");
+        assert_eq!(
+            got["%1"].cursor,
+            Some(PaneCursor {
+                x: 4,
+                y: 9,
+                pane_height: 24
+            })
+        );
+        assert_eq!(got["%12"].raw, "line b\n");
+        assert_eq!(got["%12"].cursor.unwrap().pane_height, 10);
+        // A failed run loses the section it stopped in
+        let got = parse_marked_screens(out, &["%1", "%12"], false);
+        assert!(got.contains_key("%1") && !got.contains_key("%12"));
+        // `%1` must not match the header of `%12`
+        let got = parse_marked_screens("@@th-screen@@ %12 0 0 5\nx\n", &["%1"], true);
+        assert!(got.is_empty());
+        // Garbled numbers: the screen without a cursor
+        let got = parse_marked_screens("@@th-screen@@ %1 x\nx\n", &["%1"], true);
+        assert_eq!(got["%1"].cursor, None);
+    }
+
+    #[test]
+    fn tail_rows_cut_like_a_shorter_capture() {
+        let text = "1\n2\n3\n4\n5\n6\n";
+        // Visible pane of 2 rows plus 2 history lines
+        assert_eq!(tail_rows(text, 2, Some(2)), "3\n4\n5\n6\n");
+        assert_eq!(tail_rows(text, 0, Some(2)), "5\n6\n");
+        // Less history than asked: all of it
+        assert_eq!(tail_rows(text, 60, Some(2)), text);
+        // Without the pane's height nothing is cut
+        assert_eq!(tail_rows(text, 0, None), text);
+        // No trailing newline
+        assert_eq!(tail_rows("1\n2\n3", 0, Some(2)), "2\n3");
+    }
+
+    #[test]
+    fn plain_of_raw_strips_sgr_and_trailing_blanks() {
+        let raw = "\x1b[1;31mred\x1b[0m plain\n\x1b[44mblue   \x1b[0m\n\nend\n";
+        assert_eq!(plain_of_raw(raw), "red plain\nblue\n\nend\n");
+        assert_eq!(plain_of_raw("a  "), "a");
     }
 }
 

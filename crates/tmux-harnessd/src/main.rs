@@ -10,6 +10,7 @@ mod opencode;
 mod overlay;
 mod permissions;
 mod registry;
+mod screens;
 mod sending;
 mod server;
 mod summaries;

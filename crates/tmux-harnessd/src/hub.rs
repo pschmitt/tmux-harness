@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 use tmux_harness_core::gate::PaneStamp;
 
+use crate::screens::ScreenCache;
+
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
@@ -68,6 +70,8 @@ pub struct Hub {
     /// Ids that were replaced, with their successor and the time.
     replaced: Mutex<HashMap<String, (String, Instant)>>,
     pulse: Pulse,
+    /// The latest capture of each pane somebody reads (see `screens`).
+    pub screens: ScreenCache,
 }
 
 /// How long after the last publication the stamps still count as live.
@@ -125,6 +129,7 @@ impl Hub {
             permissions: Permissions::default(),
             replaced: Mutex::new(HashMap::new()),
             pulse: Pulse::default(),
+            screens: ScreenCache::default(),
         }
     }
 

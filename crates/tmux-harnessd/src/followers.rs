@@ -24,6 +24,7 @@ use crate::hub::{Hub, HubEvent};
 use crate::images::ImageStore;
 use crate::model::{AgentKind, ChatItem, Dialog, PendingAttachment};
 use crate::registry::SAFETY_REFRESH;
+use crate::screens::{Capture, Want};
 use crate::tmux;
 use crate::transcript::TranscriptParser;
 
@@ -37,8 +38,14 @@ const FALLBACK_INTERVAL: Duration = Duration::from_secs(5);
 const ACTIVE_FOR: Duration = Duration::from_secs(10);
 /// The missed-event net runs every this many fallback ticks.
 const NET_EVERY: u32 = 6;
-/// Screen scrape cadence of a pane poller.
+/// Screen capture cadence of an active followed pane.
 const PANE_POLL_INTERVAL: Duration = Duration::from_millis(750);
+/// The age of a screen the chat view accepts of an active pane: a little
+/// under [`PANE_POLL_INTERVAL`], so that a tick that comes a bit early still
+/// captures.
+const FOLLOW_AGE: Duration = Duration::from_millis(600);
+/// History lines of the capture the draft and the dialogs are read from.
+const SCRAPE_ROWS: u32 = 30;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -608,6 +615,9 @@ struct PaneShared {
     images: ImageStore,
     hub: Arc<Hub>,
     panes: Mutex<HashMap<String, PaneEntry>>,
+    /// The one task that captures the followed panes (see [`tick_panes`]);
+    /// runs while any pane is followed.
+    ticker: Mutex<Option<AbortHandle>>,
 }
 
 /// The pane pollers of the daemon: one per pane with subscribers. Cheap to clone.
@@ -633,6 +643,13 @@ impl Drop for PaneSub {
                 entry.task.abort();
                 self.shared.hub.set_followed(&self.pane_id, false);
             }
+            if panes.is_empty() {
+                if let Some(ticker) = lock(&self.shared.ticker).take() {
+                    ticker.abort();
+                }
+                self.shared.hub.screens.set_standing(HashMap::new());
+                self.shared.hub.screens.set_driving(None);
+            }
         }
     }
 }
@@ -644,6 +661,7 @@ impl PaneWatchers {
                 images,
                 hub,
                 panes: Mutex::new(HashMap::new()),
+                ticker: Mutex::new(None),
             }),
         }
     }
@@ -661,6 +679,10 @@ impl PaneWatchers {
                 None => {
                     let (tx, rx) = watch::channel(PaneView::default());
                     self.shared.hub.set_followed(pane_id, true);
+                    if panes.is_empty() {
+                        *lock(&self.shared.ticker) =
+                            Some(tokio::spawn(tick_panes(self.shared.hub.clone())).abort_handle());
+                    }
                     let task = tokio::spawn(poll_pane(
                         pane_id.to_string(),
                         self.shared.images.clone(),
@@ -702,30 +724,40 @@ impl PaneWatchers {
     }
 }
 
-/// Looks at the pane's screen once and publishes what changed.
-async fn scrape(pane_id: &str, images: &ImageStore, hub: &Hub, tx: &watch::Sender<PaneView>) {
-    let (p, imgs) = (pane_id.to_string(), images.clone());
-    let snap = tokio::task::spawn_blocking(move || tmux::poll_pane_snapshot(&p, &imgs, true))
-        .await
-        .unwrap_or_else(|_| tmux::PaneSnapshot::empty());
-    // A pending hook request is the same dialog, structured
+/// What the pane's capture says (nothing, when it could not be captured).
+fn snapshot_of(capture: Option<&Capture>, images: &ImageStore) -> tmux::PaneSnapshot {
+    match capture {
+        Some(c) => tmux::snapshot_from_capture_at(
+            c.raw_rows(SCRAPE_ROWS),
+            c.cursor,
+            (None, None),
+            true,
+            images,
+        ),
+        None => tmux::PaneSnapshot::empty(),
+    }
+}
+
+/// Publishes what changed in the view: the screen's snapshot combined with
+/// what the hub knows (a pending hook request, a backend's dialog).
+fn publish(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub, tx: &watch::Sender<PaneView>) {
     let hook_dialog = hub.permissions.dialog(pane_id);
     tx.send_if_modified(|view| {
         let next = PaneView {
             polled: true,
             state: view.state.clone(),
             prompt: view.prompt.clone(),
-            modal: snap.modal,
+            modal: snap.modal.clone(),
             // A structured backend's dialog replaces the screen's;
             // a pending hook request is the same dialog, structured.
             dialog: if hub.is_backend(pane_id) {
                 hub.find(pane_id).and_then(|s| s.dialog)
             } else {
-                hook_dialog.or(snap.dialog)
+                hook_dialog.or_else(|| snap.dialog.clone())
             },
-            pane_error: snap.pane_error,
-            draft: snap.draft,
-            attachments: snap.attachments,
+            pane_error: snap.pane_error.clone(),
+            draft: snap.draft.clone(),
+            attachments: snap.attachments.clone(),
             queued: snap.queued,
         };
         let changed = *view != next;
@@ -749,12 +781,79 @@ fn pane_active(hub: &Hub, pane_id: &str) -> bool {
             .is_some_and(|s| s.activity + ACTIVE_FOR.as_secs() >= unix_now())
 }
 
-/// The screen scrape of a followed pane. While the pane is active it captures
-/// every [`PANE_POLL_INTERVAL`] (one `tmux` process: output is what the chat
-/// view shows live). Once it is quiet it captures only when the registry's
-/// listing says the screen changed, and as a safety net every
+/// Captures the followed panes, all of them in one `tmux` process per tick,
+/// through the hub's screen cache (see `screens`): a pane that is active (see
+/// [`pane_active`]) every [`PANE_POLL_INTERVAL`]; once it is quiet only when
+/// the registry's listing says the screen changed, and as a safety net every
 /// [`SAFETY_REFRESH`]: an idle pane costs nothing. Where no registry
-/// publishes stamps (unit tests) it captures every [`PANE_POLL_INTERVAL`].
+/// publishes stamps (unit tests) every pane is captured every
+/// [`PANE_POLL_INTERVAL`].
+///
+/// The active panes are also handed to the cache as standing wants, so that
+/// the registry's own captures take them along instead of starting a process
+/// of their own, and a capture the registry just made is not taken again.
+async fn tick_panes(hub: Arc<Hub>) {
+    let mut stamps = hub.subscribe_stamps();
+    let mut gate = CaptureGate::new(SAFETY_REFRESH);
+    loop {
+        let panes = hub.followed_panes();
+        let (unix, now, live) = (unix_now(), Instant::now(), hub.stamps_live());
+        gate.retain(|p| panes.iter().any(|q| q == p));
+        let (mut wants, mut standing, mut any_fast) = (Vec::new(), HashMap::new(), false);
+        for pane in &panes {
+            let fast = !live || pane_active(&hub, pane);
+            any_fast |= fast;
+            if fast {
+                standing.insert(pane.clone(), FOLLOW_AGE);
+            }
+            if fast || gate.due(pane, hub.stamp(pane).as_ref(), now) {
+                wants.push(Want::new(pane.clone(), FOLLOW_AGE));
+            }
+        }
+        hub.screens.set_standing(standing);
+        // While the ticker runs fast it captures for the registry too: its
+        // panes go into the same process (the registry gates them itself)
+        let deferred = hub.screens.take_pending();
+        wants.extend(
+            deferred
+                .iter()
+                .map(|p| Want::new(p.clone(), Duration::ZERO)),
+        );
+        hub.screens
+            .set_driving(any_fast.then_some(PANE_POLL_INTERVAL * 2));
+        if !wants.is_empty() {
+            let (h, w) = (hub.clone(), wants.clone());
+            let _ = tokio::task::spawn_blocking(move || {
+                h.screens.ensure(&w, |pane| h.stamp(pane));
+            })
+            .await;
+            for want in &wants {
+                match hub.screens.get(&want.pane) {
+                    Some(c) => gate.captured(&want.pane, c.stamp.as_ref(), c.unix, c.at),
+                    None => gate.captured(&want.pane, None, unix, now),
+                }
+            }
+        }
+        // The pollers also combine the screen with what the hub knows
+        hub.screens.notify();
+        if !deferred.is_empty() {
+            hub.screens.notify_ready();
+        }
+        if any_fast {
+            tokio::time::sleep(PANE_POLL_INTERVAL).await;
+        } else {
+            tokio::select! {
+                _ = stamps.changed() => {}
+                _ = hub.screens.deferred() => {}
+                _ = tokio::time::sleep(SAFETY_REFRESH) => {}
+            }
+        }
+    }
+}
+
+/// The view of one followed pane: rebuilt from the screen cache whenever a
+/// capture of the pane arrives (taken by [`tick_panes`] or the registry), and
+/// from the hub's events for the state.
 async fn poll_pane(
     pane_id: String,
     images: ImageStore,
@@ -762,8 +861,7 @@ async fn poll_pane(
     tx: watch::Sender<PaneView>,
 ) {
     let mut hub_events = hub.subscribe();
-    let mut stamps = hub.subscribe_stamps();
-    let mut gate = CaptureGate::new(SAFETY_REFRESH);
+    let mut screens = hub.screens.subscribe();
     // The agent state is not scraped: it comes from the registry, first as
     // its snapshot, then as `session.updated` events.
     if let Some(session) = hub.find(&pane_id) {
@@ -772,28 +870,35 @@ async fn poll_pane(
             view.prompt = session.prompt;
         });
     }
+    // The first look does not wait for the next tick
+    {
+        let (h, p) = (hub.clone(), pane_id.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            h.screens
+                .ensure(&[Want::new(p, FOLLOW_AGE)], |pane| h.stamp(pane));
+        })
+        .await;
+    }
+    let mut seen: Option<Instant> = None;
+    let mut snap = tmux::PaneSnapshot::empty();
     let mut look = true;
     loop {
         if look {
             look = false;
-            let (stamp, unix, now) = (hub.stamp(&pane_id), unix_now(), Instant::now());
-            scrape(&pane_id, &images, &hub, &tx).await;
-            gate.captured(&pane_id, stamp.as_ref(), unix, now);
-        }
-        let fast = !hub.stamps_live() || pane_active(&hub, &pane_id);
-        let wait = if fast {
-            PANE_POLL_INTERVAL
-        } else {
-            SAFETY_REFRESH
-        };
-        tokio::select! {
-            _ = stamps.changed() => {
-                look = !fast && gate.due(&pane_id, hub.stamp(&pane_id).as_ref(), Instant::now());
-                // The pane just became active (or was nudged): look now
-                look |= !fast && pane_active(&hub, &pane_id);
+            let capture = hub.screens.get(&pane_id);
+            let at = capture.as_ref().map(|c| c.at);
+            if at != seen {
+                seen = at;
+                snap = snapshot_of(capture.as_deref(), &images);
             }
-            _ = tokio::time::sleep(wait) => {
-                look = fast || gate.due(&pane_id, hub.stamp(&pane_id).as_ref(), Instant::now());
+            publish(&pane_id, &snap, &hub, &tx);
+        }
+        tokio::select! {
+            changed = screens.changed() => {
+                if changed.is_err() {
+                    std::future::pending::<()>().await;
+                }
+                look = true;
             }
             event = hub_events.recv() => {
                 match event {
@@ -1082,6 +1187,44 @@ mod tests {
         drop(b);
         assert_eq!(panes.poller_count(), 0);
         assert!(panes.peek("%nonexistent-pane").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_pane_view_is_built_from_the_screen_cache() {
+        isolate_tmux();
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Arc::new(Hub::new());
+        let put = |raw: &str| {
+            hub.screens.ensure_with(
+                &[Want::new("%77", Duration::ZERO)],
+                |_| None,
+                |reqs| {
+                    reqs.iter()
+                        .map(|(p, _)| {
+                            (
+                                p.clone(),
+                                tmux::RawScreen {
+                                    raw: raw.to_string(),
+                                    cursor: None,
+                                },
+                            )
+                        })
+                        .collect()
+                },
+            )
+        };
+        put("hello\n  Press up to edit queued messages\n");
+        let panes = PaneWatchers::new(ImageStore::new(dir.path().join("images")), hub.clone());
+        let mut sub = panes.watch("%77").await;
+        // A capture somebody else took is the view: the poller took none
+        assert!(sub.rx.borrow().queued);
+        assert_eq!(hub.screens.counters().0, 1);
+        // A newer capture (the registry's) reaches the view
+        put("hello\n");
+        tokio::time::timeout(Duration::from_secs(3), sub.rx.wait_for(|v| !v.queued))
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]

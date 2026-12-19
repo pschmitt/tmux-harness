@@ -51,6 +51,7 @@ use tmux_harness_core::state::{Action, State, action_for};
 use crate::fallback;
 use crate::hub::{Hub, HubEvent, RescanRequest};
 use crate::model::SessionInfo;
+use crate::screens::Want;
 use crate::tmux::{self, PaneRow};
 
 /// The poll interval.
@@ -191,6 +192,8 @@ struct Syncer {
     screens: HashMap<String, Screen>,
     /// Which panes need a capture (see `tmux_harness_core::gate`).
     gate: ScreenGate,
+    /// When the capture of each pane in `screens` was taken.
+    consumed: HashMap<String, Instant>,
     /// The stamps of the last pass, to see whether anything changed.
     stamps: HashMap<String, PaneStamp>,
     /// When a stamp or the set of panes last changed.
@@ -207,8 +210,8 @@ impl Default for ScreenGate {
     }
 }
 
-/// How many lines of a pane the rules read.
-const SCREEN_LINES: u32 = 60;
+/// How many lines of a pane the rules read (what the screen cache keeps).
+const SCREEN_LINES: u32 = crate::screens::CACHE_ROWS;
 
 /// A pane's canary and the transcript it counts prompts in.
 #[derive(Default)]
@@ -295,19 +298,20 @@ impl Syncer {
                 || self.fallback.contains(&s.pane_id))
     }
 
-    /// Captures the screens that need it, in one `tmux` process: the
-    /// permission mode, the working spinner and the dialog rules read the
-    /// same text. Only panes whose stamp changed are captured (idle panes
-    /// cost nothing, see [`CaptureGate`]); the others keep their last screen.
+    /// Reads the screens that need it: the permission mode, the working
+    /// spinner and the dialog rules read the same text. Only panes whose
+    /// stamp changed are due (idle panes cost nothing, see [`CaptureGate`]);
+    /// the others keep their last screen. What is due is asked of the hub's
+    /// screen cache, which captures it in one `tmux` process together with
+    /// whatever the chat views' pollers need, or serves a capture they took
+    /// a moment ago.
     fn observe_screens(&mut self, hub: &Hub) {
-        self.observe_screens_with(hub, tmux::capture_plain_many);
+        self.observe_screens_with(hub, |wants| {
+            hub.screens.ensure(wants, |pane| hub.stamp(pane))
+        });
     }
 
-    fn observe_screens_with(
-        &mut self,
-        hub: &Hub,
-        capture: impl FnOnce(&[(String, u32)]) -> HashMap<String, String>,
-    ) {
+    fn observe_screens_with(&mut self, hub: &Hub, ensure: impl FnOnce(&[Want])) {
         let sessions: Vec<SessionInfo> = hub
             .sessions()
             .into_iter()
@@ -316,8 +320,18 @@ impl Syncer {
         let live = |pane: &str| sessions.iter().any(|s| s.pane_id == pane);
         self.screens.retain(|pane, _| live(pane));
         self.gate.0.retain(live);
-        let (now, unix) = (Instant::now(), unix_now());
-        let due: Vec<(String, u32)> = sessions
+        self.consumed.retain(|pane, _| live(pane));
+        // Nobody reads the screen of a pane that is gone
+        if !self.stamps.is_empty() {
+            hub.screens.retain(|pane| self.stamps.contains_key(pane));
+        }
+        // Whatever somebody captured since the last look: the chat views'
+        // ticker takes the screens of the followed panes, and ours
+        for s in &sessions {
+            self.take_capture(hub, &s.pane_id);
+        }
+        let now = Instant::now();
+        let due: Vec<String> = sessions
             .iter()
             .filter(|s| {
                 !self.screens.contains_key(&s.pane_id)
@@ -326,22 +340,62 @@ impl Syncer {
                         .0
                         .due(&s.pane_id, self.stamps.get(&s.pane_id), now)
             })
-            .map(|s| (s.pane_id.clone(), SCREEN_LINES))
+            .map(|s| s.pane_id.clone())
             .collect();
-        let mut captured = capture(&due);
-        for (pane, _) in due {
-            self.gate
-                .0
-                .captured(&pane, self.stamps.get(&pane), unix, now);
-            match captured.remove(&pane) {
-                Some(text) => {
-                    self.screens.insert(pane, Screen::of(text));
-                }
-                None => {
-                    self.screens.remove(&pane);
-                }
+        if due.is_empty() {
+            return;
+        }
+        // The chat views' ticker runs every 750 ms anyway: it takes these
+        // along in its next process and wakes us (`react`) when done. Else
+        // they are captured now, in one process.
+        if hub.screens.driven() {
+            hub.screens.defer(&due);
+            return;
+        }
+        let wants: Vec<Want> = due
+            .iter()
+            .map(|pane| Want::new(pane.clone(), CAPTURE_GAP))
+            .collect();
+        ensure(&wants);
+        for pane in due {
+            // (A capture that is not newer than the one read leaves the pane
+            // due: the gap has not passed yet.)
+            if !self.take_capture(hub, &pane) && hub.screens.get(&pane).is_none() {
+                // Not capturable: no screen, and no new try before the gap
+                self.gate.0.captured(&pane, None, unix_now(), now);
+                self.screens.remove(&pane);
             }
         }
+    }
+
+    /// Reads the cache's capture of `pane` into the screen the rules read, if
+    /// it is newer than the one read last. A capture is noted in the gate as
+    /// of its own time and stamp: a change since then makes the pane due again.
+    fn take_capture(&mut self, hub: &Hub, pane: &str) -> bool {
+        let Some(capture) = hub.screens.get(pane) else {
+            return false;
+        };
+        if self.consumed.get(pane) == Some(&capture.at) {
+            return false;
+        }
+        self.consumed.insert(pane.to_string(), capture.at);
+        self.gate
+            .0
+            .captured(pane, capture.stamp.as_ref(), capture.unix, capture.at);
+        self.screens.insert(
+            pane.to_string(),
+            Screen::of(capture.plain_rows(SCREEN_LINES).to_string()),
+        );
+        true
+    }
+
+    /// The panes this registry deferred to the chat views' ticker were
+    /// captured: apply the rules to the new screens, without a listing.
+    fn react(&mut self, hub: &Hub) {
+        self.observe_screens(hub);
+        self.apply_canary(hub);
+        self.apply_fallback(hub);
+        self.scan_dialogs(hub);
     }
 
     /// Judges whether each Claude session's hooks reach the daemon and
@@ -729,6 +783,10 @@ async fn run(hub: Arc<Hub>, mut rescans: mpsc::UnboundedReceiver<RescanRequest>)
             _ = hub.nudged_notify() => {
                 sync(Mode::Poll).await;
                 next = tokio::time::Instant::now() + delay();
+            }
+            // The ticker captured the panes this registry deferred to it
+            _ = hub.screens.ready() => {
+                work(Box::new(|syncer, hub| syncer.react(hub))).await;
             }
             _ = sighup(&mut hangup) => sync(reload_config(true)).await,
         }
@@ -1158,13 +1216,28 @@ mod tests {
     /// What `observe_screens_with` asked a fake `tmux` for, pane by pane.
     fn observe(syncer: &mut Syncer, hub: &Hub, screen: &str) -> Vec<String> {
         let asked = std::cell::RefCell::new(Vec::new());
-        syncer.observe_screens_with(hub, |due| {
-            asked
-                .borrow_mut()
-                .extend(due.iter().map(|(p, _)| p.clone()));
-            due.iter()
-                .map(|(p, _)| (p.clone(), screen.to_string()))
-                .collect()
+        let stamps = syncer.stamps.clone();
+        syncer.observe_screens_with(hub, |wants| {
+            hub.screens.ensure_with(
+                wants,
+                |pane| stamps.get(pane).copied(),
+                |due| {
+                    asked
+                        .borrow_mut()
+                        .extend(due.iter().map(|(p, _)| p.clone()));
+                    due.iter()
+                        .map(|(p, _)| {
+                            (
+                                p.clone(),
+                                tmux_harness_core::tmux::RawScreen {
+                                    raw: screen.to_string(),
+                                    cursor: None,
+                                },
+                            )
+                        })
+                        .collect()
+                },
+            )
         });
         asked.into_inner()
     }
@@ -1206,6 +1279,84 @@ mod tests {
         assert_eq!(syncer.screens["%1"].text, "one");
         assert_eq!(syncer.screens["%2"].text, "three");
         assert!(observe(&mut syncer, &hub, "x").is_empty());
+    }
+
+    #[test]
+    fn the_registry_reads_a_capture_a_follower_just_took() {
+        let hub = Hub::new();
+        hub.upsert_session(session(&row("%1", 1, "claude"), "uuid"));
+        let mut syncer = Syncer::default();
+        let quiet = PaneStamp {
+            activity: 1,
+            history: 0,
+            cursor_x: 4,
+            cursor_y: 9,
+        };
+        syncer.stamps = HashMap::from([("%1".into(), quiet)]);
+        // The chat view's ticker captured the pane a moment ago
+        hub.screens.ensure_with(
+            &[Want::new("%1", Duration::ZERO)],
+            |_| Some(quiet),
+            |reqs| {
+                reqs.iter()
+                    .map(|(p, _)| {
+                        (
+                            p.clone(),
+                            tmux_harness_core::tmux::RawScreen {
+                                raw: "followed".into(),
+                                cursor: None,
+                            },
+                        )
+                    })
+                    .collect()
+            },
+        );
+        // The registry is due (never captured) but needs no process of its own
+        assert!(observe(&mut syncer, &hub, "registry").is_empty());
+        assert_eq!(syncer.screens["%1"].text, "followed");
+        assert_eq!(hub.screens.counters(), (1, 1));
+        // ... and it is not due again until the stamp changes
+        assert!(observe(&mut syncer, &hub, "registry").is_empty());
+    }
+
+    #[test]
+    fn while_the_ticker_runs_the_registry_defers_its_captures_to_it() {
+        let hub = Hub::new();
+        hub.upsert_session(session(&row("%1", 1, "claude"), "uuid"));
+        let mut syncer = Syncer::default();
+        let quiet = PaneStamp {
+            activity: 1,
+            history: 0,
+            cursor_x: 0,
+            cursor_y: 0,
+        };
+        syncer.stamps = HashMap::from([("%1".into(), quiet)]);
+        hub.screens.set_driving(Some(Duration::from_secs(5)));
+        // No process of its own: the pane is left to the ticker
+        assert!(observe(&mut syncer, &hub, "x").is_empty());
+        assert_eq!(hub.screens.take_pending(), ["%1"]);
+        assert!(syncer.screens.is_empty());
+        // The ticker captures it; the next look (`react`) reads it, once
+        hub.screens.ensure_with(
+            &[Want::new("%1", Duration::ZERO)],
+            |_| Some(quiet),
+            |reqs| {
+                reqs.iter()
+                    .map(|(p, _)| {
+                        (
+                            p.clone(),
+                            tmux_harness_core::tmux::RawScreen {
+                                raw: "ticked".into(),
+                                cursor: None,
+                            },
+                        )
+                    })
+                    .collect()
+            },
+        );
+        assert!(observe(&mut syncer, &hub, "x").is_empty());
+        assert_eq!(syncer.screens["%1"].text, "ticked");
+        assert!(hub.screens.take_pending().is_empty(), "not due again");
     }
 
     #[test]
