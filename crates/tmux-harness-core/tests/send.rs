@@ -223,6 +223,26 @@ fn verified_send_scenarios() {
     assert!(r.verified, "{r:?}");
     assert_eq!(submitted(&h), ["my own draft"]);
 
+    // The app showed a draft typed in the terminal and the user edited it there: with
+    // `replaces` naming what was shown, the composer is cleared and the edit sent.
+    let e = srv.stub(&[], false);
+    srv.type_text(&e, "typed at the desk");
+    let with = |replaces: &str| SendOptions {
+        replaces: Some(replaces.to_string()),
+        ..opts(true, true)
+    };
+    // Not what the composer shows: left alone
+    expect_err(
+        send_prompt(&e.pane, "edited on the phone", &with("something else")),
+        "foreign_draft",
+        Phase::BeforeWrite,
+        false,
+    );
+    assert!(submitted(&e).is_empty());
+    let r = send_prompt(&e.pane, "edited on the phone", &with("typed at the desk")).unwrap();
+    assert!(r.verified, "{r:?}");
+    assert_eq!(submitted(&e), ["edited on the phone"]);
+
     // The daemon's own leftover is cleared by clearFirst, once, and replaced.
     let o = srv.stub(&[], false);
     send(&o, "first version of the draft", false, false).unwrap();

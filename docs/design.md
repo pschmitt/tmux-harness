@@ -140,8 +140,8 @@ camelCase keys.
 - Ping every 20 s. If the session had no transcript when the connection
   opened, the stream starts as soon as one appears, with all of its items.
 
-Client to server: `{"type":"draft","text","clearFirst"}` types into the pane
-without Enter; `{"type":"send","text","images":[ids],"clearFirst"}` sends
+Client to server: `{"type":"draft","text","clearFirst","replaces"}` types into the pane
+without Enter; `{"type":"send","text","images":[ids],"clearFirst","replaces"}` sends
 (uploaded images as file paths, one per line before the text), refused with
 `modal_open` while a menu is open (a `send` is answered with `sent` or `error`
 once the agent took the prompt, off the connection's loop, so drafts and
@@ -1461,14 +1461,23 @@ it fails. Ideas borrowed from the verified-delivery code of
    colour) is the placeholder or a suggestion and never a draft, also for the
    `draft` frames and the `GET .../messages` pending prompt; text typed by a
    person is not dim. The daemon keeps, per pane, a log of the text it pasted
-   itself (in memory; dropped when the composer is seen empty or the text is
-   submitted). `clearFirst` clears only text that matches this log: Escape and
-   a new capture, twice at most (while the agent generates, Escape would
-   interrupt the turn, so the line editing keys clear the text instead). Any
-   other text in the composer is a human's draft and is never destroyed: the
-   send fails with `foreign_draft` before anything is written, also with
-   `clearFirst`. A daemon that restarted has lost its log, so a draft of the
-   app that was pasted before is foreign to it until someone clears it.
+   itself (`own-drafts.json` in the state directory, so it survives a restart;
+   dropped when the composer is seen empty or the text is submitted). Claude
+   shows a pasted image path as an `[Image #N]` chip, and a pasted block as
+   `[Pasted text #N]`: both stand for some of the logged text. `clearFirst`
+   clears only text that matches this log: Escape and a new capture, twice at
+   most (while the agent generates, Escape would interrupt the turn, so the
+   line editing keys clear the text instead). Any other text in the composer
+   is a human's draft and is never destroyed: the send fails with
+   `foreign_draft` before anything is written, also with `clearFirst`, with
+   two exceptions. A `send` whose text the composer already shows exactly is
+   submitted with Enter, nothing typed. And `replaces`, the draft the client
+   showed the user and the user edited, lets `clearFirst` clear a composer
+   that shows exactly that text, part of it typed in the terminal. Before the
+   new text is typed, each `[Image #N]` in it becomes the path of the image
+   that chip shows (the chips of the composer, in order, against the image
+   paths the daemon pasted); a chip of an image pasted in the terminal has no
+   path, and the send fails with `image_unknown`.
 
 **Failures.** Every failed send (HTTP and WebSocket `send` or `draft`) is
 `{"code":S,"message":S,"phase":P,"duplicateRisk":B}`, over HTTP with the status

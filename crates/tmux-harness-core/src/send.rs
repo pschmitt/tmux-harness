@@ -133,13 +133,17 @@ impl Default for Timing {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct SendOptions {
     pub agent: AgentKind,
     /// Press Enter after the paste (a prompt) or leave the text as a draft.
     pub submit: bool,
     /// Clear the daemon's own leftover in the composer first (never a draft someone else typed).
     pub clear_first: bool,
+    /// The draft the client showed the user and is replacing (it was edited there). When
+    /// the composer shows exactly that, it may be cleared although the daemon did not type
+    /// all of it (part was typed in the terminal): the user saw it and chose to replace it.
+    pub replaces: Option<String>,
     pub timing: Timing,
 }
 
@@ -149,6 +153,7 @@ impl SendOptions {
             agent,
             submit,
             clear_first,
+            replaces: None,
             timing: Timing::default(),
         }
     }
@@ -579,6 +584,78 @@ pub fn clear_composer(pane: &str, agent: AgentKind) -> Result<(), SendError> {
     }
 }
 
+fn already_there_raw(screen: &Screen, text: &str, opts: &SendOptions) -> bool {
+    opts.submit && !text.is_empty() && judge(screen.composer.as_ref(), text) == Verdict::Exact
+}
+
+/// The `[Image #N]` chips in `text`, by number, in order.
+fn image_markers(text: &str) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(i) = text[from..].find(IMAGE_MARKER_OPEN) {
+        let start = from + i;
+        let after = start + IMAGE_MARKER_OPEN.len();
+        let digits: String = text[after..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        let end = after + digits.len();
+        if !digits.is_empty() && text[end..].starts_with(']') {
+            out.push((start, end + 1, digits));
+            from = end + 1;
+        } else {
+            from = after;
+        }
+    }
+    out
+}
+
+/// The image paths the daemon pasted (uploads), in order: absolute paths ending in an image
+/// extension.
+fn pasted_image_paths(own: &str) -> Vec<String> {
+    own.split_whitespace()
+        .filter(|w| w.starts_with('/'))
+        .filter(|w| {
+            let l = w.to_ascii_lowercase();
+            [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".bmp"]
+                .iter()
+                .any(|e| l.ends_with(e))
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// `text` with each `[Image #N]` replaced by the path of the image the chip shows. The
+/// composer (`shown`) has the chips in the order the daemon pasted the paths (`own`, its
+/// log); a chip for an image pasted in the terminal has no path, and the prompt cannot be
+/// typed again without losing it.
+fn expand_image_markers(text: &str, shown: &str, own: &str) -> Result<String, SendError> {
+    let chips = image_markers(shown);
+    let paths = pasted_image_paths(own);
+    let map: HashMap<String, String> = if chips.len() == paths.len() {
+        chips.into_iter().map(|(_, _, n)| n).zip(paths).collect()
+    } else {
+        HashMap::new()
+    };
+    let mut out = String::new();
+    let mut last = 0;
+    for (start, end, n) in image_markers(text) {
+        let Some(path) = map.get(&n) else {
+            return Err(SendError::before_write(
+                "image_unknown",
+                format!(
+                    "[Image #{n}] is an image pasted in the terminal; edit and send this prompt there"
+                ),
+            ));
+        };
+        out.push_str(&text[last..start]);
+        out.push_str(path);
+        last = end;
+    }
+    out.push_str(&text[last..]);
+    Ok(out)
+}
+
 fn foreign() -> SendError {
     SendError::before_write(
         "foreign_draft",
@@ -606,6 +683,19 @@ pub fn send_prompt(pane: &str, text: &str, opts: &SendOptions) -> Result<SendRep
         ));
     }
 
+    // Typed again, an `[Image #N]` chip would be plain text: it becomes the image path it
+    // stands for again (the paste then shows the chip anew).
+    let text = if !already_there_raw(&screen, &text, opts) && text.contains(IMAGE_MARKER_OPEN) {
+        let shown = screen
+            .composer
+            .as_ref()
+            .map(|c| c.text.clone())
+            .unwrap_or_default();
+        expand_image_markers(&text, &shown, &own_draft_log(pane).concat())?
+    } else {
+        text
+    };
+
     // The composer already shows exactly the prompt (typed in part on the phone, in part
     // in the terminal; images as `[Image #N]`): whoever typed it, it is what the user
     // asked to send, so it is sent as it is, with Enter, and nothing is typed.
@@ -631,6 +721,19 @@ pub fn send_prompt(pane: &str, text: &str, opts: &SendOptions) -> Result<SendRep
             } else {
                 baseline = own;
             }
+        }
+        // The client replaces the draft it showed, and the composer shows just that.
+        Draft::Foreign
+            if opts.clear_first
+                && opts.replaces.as_deref().is_some_and(|r| {
+                    !r.trim().is_empty() && judge(screen.composer.as_ref(), r) == Verdict::Exact
+                }) =>
+        {
+            let shown = opts.replaces.clone().unwrap_or_default();
+            clear_own(pane, opts.agent, &shown, timing)?;
+            screen = look(pane).ok_or_else(|| {
+                SendError::before_write("pane_unavailable", "the pane cannot be captured")
+            })?;
         }
         Draft::Foreign => return Err(foreign()),
     }
@@ -841,6 +944,27 @@ mod tests {
         std::fs::write(&path, b"{not json").unwrap();
         assert!(own_load(&path).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn image_chips_become_their_paths_again() {
+        let own = "look /home/u/.cache/tmux-harness/uploads/a1.png and /home/u/.cache/tmux-harness/uploads/b2.jpg";
+        let shown = "look [Image #7] and [Image #8] plus what I typed";
+        let edited = "look again [Image #8], then [Image #7]";
+        assert_eq!(
+            expand_image_markers(edited, shown, own).unwrap(),
+            "look again /home/u/.cache/tmux-harness/uploads/b2.jpg, then /home/u/.cache/tmux-harness/uploads/a1.png"
+        );
+        // Without chips nothing changes
+        assert_eq!(expand_image_markers("plain", shown, own).unwrap(), "plain");
+        // A chip of an image pasted in the terminal has no path
+        let e = expand_image_markers("see [Image #9]", "see [Image #9]", "").unwrap_err();
+        assert_eq!(e.code, "image_unknown");
+        // `[Image #x]` is no chip
+        assert_eq!(
+            expand_image_markers("[Image #x]", shown, own).unwrap(),
+            "[Image #x]"
+        );
     }
 
     #[test]

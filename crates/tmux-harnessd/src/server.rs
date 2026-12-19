@@ -1458,8 +1458,12 @@ async fn handle_ws(
                                         .unwrap_or(false);
                                     sent.draft = (!text.is_empty()).then_some(text.clone());
                                     ignore_draft_until = Some(Instant::now() + Duration::from_millis(450));
+                                    let replaces = val
+                                        .get("replaces")
+                                        .and_then(|v| v.as_str())
+                                        .map(str::to_string);
                                     if let Err(e) = crate::sending::deliver(
-                                        &state, &session, &text, false, clear_first,
+                                        &state, &session, &text, false, clear_first, replaces,
                                     )
                                     .await
                                     {
@@ -1472,6 +1476,10 @@ async fn handle_ws(
                                         .get("clearFirst")
                                         .and_then(|v| v.as_bool())
                                         .unwrap_or(false);
+                                    let replaces = val
+                                        .get("replaces")
+                                        .and_then(|v| v.as_str())
+                                        .map(str::to_string);
                                     let mut parts = Vec::new();
                                     if let Some(arr) = val.get("images").and_then(|v| v.as_array()) {
                                         for img_id in arr.iter().filter_map(|v| v.as_str()) {
@@ -1492,7 +1500,7 @@ async fn handle_ws(
                                         // the prompt, and the connection keeps serving meanwhile.
                                         let (st, sess, tx) = (state.clone(), session.clone(), frames_tx.clone());
                                         tokio::spawn(async move {
-                                            let frame = match crate::sending::deliver(&st, &sess, &combined, true, clear_first).await {
+                                            let frame = match crate::sending::deliver(&st, &sess, &combined, true, clear_first, replaces).await {
                                                 Ok(d) => crate::sending::sent_frame(&d),
                                                 Err(e) => crate::sending::error_frame(&e),
                                             };
@@ -1662,7 +1670,16 @@ async fn send_message(
         return (StatusCode::BAD_REQUEST, Json(e.to_json())).into_response();
     }
     let combined = parts.join("\n");
-    match crate::sending::deliver(&state, &session, &combined, req.submit, req.clear_first).await {
+    match crate::sending::deliver(
+        &state,
+        &session,
+        &combined,
+        req.submit,
+        req.clear_first,
+        req.replaces.clone(),
+    )
+    .await
+    {
         // A draft has nothing to report.
         Ok(_) if !req.submit => StatusCode::NO_CONTENT.into_response(),
         Ok(delivery) => Json(delivery).into_response(),

@@ -170,6 +170,7 @@ pub async fn deliver(
     text: &str,
     submit: bool,
     clear_first: bool,
+    replaces: Option<String>,
 ) -> Result<Delivery, SendError> {
     let text = send::normalize_prompt(text);
     send::validate_prompt(&text)?;
@@ -205,7 +206,10 @@ pub async fn deliver(
         None
     };
 
-    let opts = SendOptions::new(session.agent, submit, clear_first);
+    let opts = SendOptions {
+        replaces,
+        ..SendOptions::new(session.agent, submit, clear_first)
+    };
     let report = {
         let lock = pane_lock(&pane_id);
         let _guard = lock.lock().await;

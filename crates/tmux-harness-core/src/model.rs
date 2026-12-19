@@ -321,6 +321,9 @@ pub struct SendRequest {
     pub submit: bool,
     #[serde(default)]
     pub clear_first: bool,
+    /// The draft the client showed and replaces (see `SendOptions::replaces`).
+    #[serde(default)]
+    pub replaces: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
