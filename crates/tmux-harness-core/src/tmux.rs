@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 
 use serde_json::Value;
 
@@ -1182,18 +1183,67 @@ pub fn detect_pane_error_from_capture(text: &str) -> Option<String> {
 }
 
 /// Spawn a new detached tmux window running the requested coding agent.
-/// `cmd` with the `--model` flag of a model the user picked. Every agent CLI
-/// takes `--model` (Codex also `-m`). Model ids are plain words (`opus`,
-/// `claude-opus-4-7`, `gpt-5.5`, `anthropic/claude-sonnet`, `opus[1m]`), so
-/// anything else is refused rather than quoted into a shell line.
-pub fn launch_with_model(cmd: &str, model: Option<&str>) -> Result<String, String> {
+/// `cmd` with the model flag of a model the user picked: `--model <id>` for
+/// every agent (Codex also `-m`). OpenCode's TUI took `--model` until v2,
+/// whose TUI refuses it (`Unrecognized flag`; only `opencode run` and
+/// `mini` take it), so for it the flag is added only when `cmd --help`
+/// lists it, else the model is left out and the session starts with
+/// OpenCode's default. Model ids are plain words (`opus`, `claude-opus-4-7`,
+/// `gpt-5.5`, `anthropic/claude-sonnet`, `opus[1m]`), so anything else is
+/// refused rather than quoted into a shell line.
+pub fn launch_with_model(
+    kind: AgentKind,
+    cmd: &str,
+    model: Option<&str>,
+) -> Result<String, String> {
+    launch_with_model_probe(kind, cmd, model, opencode_takes_model)
+}
+
+fn launch_with_model_probe(
+    kind: AgentKind,
+    cmd: &str,
+    model: Option<&str>,
+    takes_model: impl FnOnce(&str) -> bool,
+) -> Result<String, String> {
     let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) else {
         return Ok(cmd.to_string());
     };
     if !valid_model(model) {
         return Err(format!("invalid model id: {model}"));
     }
+    if kind == AgentKind::Opencode && !takes_model(cmd) {
+        return Ok(cmd.to_string());
+    }
     Ok(format!("{cmd} --model {model}"))
+}
+
+/// Whether the top-level help of an agent command lists `--model`.
+pub fn help_lists_model_flag(help: &str) -> bool {
+    help.lines().any(|l| {
+        l.split(|c: char| !(c.is_alphanumeric() || c == '-'))
+            .any(|w| w == "--model")
+    })
+}
+
+/// Asks `cmd --help` (it is the user's own agent command), once per command.
+fn opencode_takes_model(cmd: &str) -> bool {
+    static SEEN: std::sync::OnceLock<Mutex<HashMap<String, bool>>> = std::sync::OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some(&known) = seen.lock().unwrap_or_else(|e| e.into_inner()).get(cmd) {
+        return known;
+    }
+    let takes = Command::new("sh")
+        .arg("-c")
+        .arg(format!("{cmd} --help"))
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .map(|o| help_lists_model_flag(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or(false);
+    seen.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(cmd.to_string(), takes);
+    takes
 }
 
 /// Whether `model` is a plain model id.
@@ -1203,7 +1253,7 @@ pub fn valid_model(model: &str) -> bool {
         && !model.starts_with('-')
         && model
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "._:/@+-[]".contains(c))
+            .all(|c| c.is_ascii_alphanumeric() || "._:/@+-[]#".contains(c))
 }
 
 pub fn create_session(
@@ -1257,7 +1307,7 @@ pub fn create_session(
         .filter(|s| !s.is_empty())
         .unwrap_or(default_name);
 
-    let launch = launch_with_model(cmd, model)?;
+    let launch = launch_with_model(agent, cmd, model)?;
     let cmd = launch.as_str();
     let mut args = vec![
         "new-window".to_string(),
@@ -1467,19 +1517,63 @@ fn extract_uuid(text: &str) -> Option<String> {
 mod tests {
     #[test]
     fn the_model_flag_is_added_to_the_launch_command() {
-        assert_eq!(launch_with_model("claude", None).unwrap(), "claude");
-        assert_eq!(launch_with_model("claude", Some(" ")).unwrap(), "claude");
+        let no = |_: &str| -> bool { panic!("no probe") };
+        let yes = |_: &str| true;
+        let k = AgentKind::Claude;
         assert_eq!(
-            launch_with_model("claude-w", Some("opus[1m]")).unwrap(),
+            launch_with_model_probe(k, "claude", None, no).unwrap(),
+            "claude"
+        );
+        assert_eq!(
+            launch_with_model_probe(k, "claude", Some(" "), no).unwrap(),
+            "claude"
+        );
+        assert_eq!(
+            launch_with_model_probe(k, "claude-w", Some("opus[1m]"), no).unwrap(),
             "claude-w --model opus[1m]"
         );
         assert_eq!(
-            launch_with_model("opencode", Some("anthropic/claude-sonnet")).unwrap(),
-            "opencode --model anthropic/claude-sonnet"
+            launch_with_model_probe(AgentKind::Codex, "codex", Some("gpt-6.3-astra"), no).unwrap(),
+            "codex --model gpt-6.3-astra"
+        );
+        assert_eq!(
+            launch_with_model_probe(AgentKind::Agy, "agy", Some("gemini-4-neon-high"), no).unwrap(),
+            "agy --model gemini-4-neon-high"
+        );
+        assert_eq!(
+            launch_with_model_probe(
+                AgentKind::Opencode,
+                "opencode",
+                Some("anthropic/claude-sonnet#high"),
+                yes
+            )
+            .unwrap(),
+            "opencode --model anthropic/claude-sonnet#high"
+        );
+        // OpenCode v2's TUI has no --model: the flag is left out
+        assert_eq!(
+            launch_with_model_probe(AgentKind::Opencode, "opencode", Some("a/b"), |_| false)
+                .unwrap(),
+            "opencode"
         );
         for bad in ["a b", "x;y", "$(id)", "--help", "a'b"] {
-            assert!(launch_with_model("claude", Some(bad)).is_err(), "{bad}");
+            assert!(
+                launch_with_model_probe(k, "claude", Some(bad), no).is_err(),
+                "{bad}"
+            );
         }
+    }
+
+    #[test]
+    fn the_model_flag_is_found_in_help_text() {
+        // opencode v1: a flag line; opencode v2 (TUI): none
+        assert!(help_lists_model_flag(
+            "  -m, --model string   Model to use in the format provider/model\n"
+        ));
+        assert!(!help_lists_model_flag(
+            "FLAGS\n  --standalone  Run with a private server\n  --session, -s string  Session ID\n"
+        ));
+        assert!(!help_lists_model_flag("  --model-foo  other\n"));
     }
 
     use super::*;

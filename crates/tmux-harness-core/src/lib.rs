@@ -8,6 +8,7 @@ pub mod config;
 pub mod dialog;
 pub mod images;
 pub mod model;
+pub mod model_lists;
 pub mod opencode;
 pub mod permission;
 pub mod state;

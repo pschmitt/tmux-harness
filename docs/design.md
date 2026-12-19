@@ -629,7 +629,8 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   ended stays as it ended (a subagent notifies again when it is resumed).
 - **`GET /v1/agents`**, implemented: `{"agents": [...]}`, the configured
   agents a client can start (id, kind, label, optional icon and colour,
-  command, optional `models`); see [Configuration](#configuration).
+  command, optional `models`: the entry's, else Claude's aliases, else the
+  list of the agent's CLI); see [Configuration](#configuration).
 - **`POST /v1/sessions/{id}/model`**, implemented: `{"model": "<id>"}`
   switches the model of a running session; `204` when requested. The session's
   `model` changes when the agent's next assistant record names it (nothing is
@@ -640,8 +641,14 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   carries the model (the protocol applies it to that turn and the following
   ones), so it takes effect with the next prompt sent from a client;
   without the app-server, `501` (the TUI's `/model` is an interactive
-  picker, which the daemon does not drive). OpenCode and Antigravity: `501`
-  (start a new session with `model`). `400` for an invalid id.
+  picker, which the daemon does not drive). OpenCode: through its server,
+  when the pane is attached, `POST /api/session/{id}/model` with
+  `{"model": {"providerID", "id", "variant"?}}` (the id is
+  `provider/model[#variant]`, the provider what precedes the first `/`; the
+  new model applies from the session's next model call), else `501`; a
+  name without a provider is `502` with the reason. Antigravity: `501`, it
+  has no API for it (start a new session with `model`). `400` for an invalid
+  id.
 - **`GET /v1/sessions/{id}/tasks/{transcript}/items`**, implemented: the
   transcript of a subagent (a task's `transcript`), read-only, as
   `{"items": [...], "nextCursor": n, "total": n}` with the items of
@@ -862,11 +869,29 @@ stands in for an empty one, the new session gets the entry's look, and a
 **Models.** An entry's `models` are listed in `GET /v1/agents` as
 `"models": [{"id": "opus", "label": "Opus"}]` (left out when empty). An entry
 that lists none gets the built-in list of its kind: Claude Code's aliases
-`opus`, `sonnet` and `haiku`; the other kinds have none, since their model
-names depend on the provider and the account. `pick` ignores `models`.
+`opus`, `sonnet` and `haiku`; the other kinds are asked their CLI, since
+their model names depend on the provider and the account:
+
+| Kind | Source | Ids (label) |
+|---|---|---|
+| Codex | `codex debug models`: the catalog entries with `visibility` `list`, by `priority` | `slug` (`display_name`) |
+| OpenCode | `opencode models` | `provider/model` |
+| Antigravity | `agy models` | the id before the tab (the label after it) |
+
+The answer is cached for ten minutes (one minute when the CLI is missing,
+fails or lists nothing), so `GET /v1/agents` does not start a process each
+time; the CLI runs without a session, so it costs no tokens. An entry's own
+`models` always win. Entries of one kind share the list (the CLI of the kind
+is run, not the entry's `command`). `pick` ignores `models`.
 `POST /v1/sessions/new` takes an optional `model`, a plain id (letters,
-digits and `._:/@+-[]`, no leading `-`), which is appended to the launch
-command as `--model <id>` (all four CLIs take it).
+digits and `._:/@+#-[]`, no leading `-`), which is appended to the launch
+command as `--model <id>`: Claude Code, Codex (also `-m`) and Antigravity take
+that flag. OpenCode's TUI took it until v2, which refuses it
+(`Unrecognized flag: --model`; only `opencode run` and `mini` take `-m`), so
+for OpenCode the daemon runs `<command> --help` once and appends the flag
+only when it is listed; otherwise the model is left out and the session
+starts with OpenCode's default (switch it afterwards with
+`POST /v1/sessions/{id}/model`).
 
 **Reloading.** The registry stats the file on each poll (every 2 s) and loads
 it when its modification time or size changed, or on SIGHUP. When the agents

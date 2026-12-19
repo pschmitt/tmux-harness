@@ -85,6 +85,31 @@ pub async fn respond(pane_id: &str, action: &str) -> Option<Result<(), String>> 
     BACKEND.get()?.respond(pane_id, action).await
 }
 
+/// Switches the model of the pane's session from its next model call on
+/// (`provider/model`, optionally `#variant`). `None` when the pane is not
+/// attached to the server.
+pub async fn set_model(pane_id: &str, model: &str) -> Option<Result<(), String>> {
+    BACKEND.get()?.set_model(pane_id, model).await
+}
+
+/// `provider/model#variant` as the server's `Model.Ref`: the provider is
+/// what precedes the first `/`, the rest (it may hold slashes) the model id.
+pub fn model_ref(model: &str) -> Option<serde_json::Value> {
+    let (provider, rest) = model.split_once('/')?;
+    let (id, variant) = match rest.rsplit_once('#') {
+        Some((id, variant)) if !variant.is_empty() => (id, Some(variant)),
+        _ => (rest.trim_end_matches('#'), None),
+    };
+    if provider.is_empty() || id.is_empty() {
+        return None;
+    }
+    let mut model = serde_json::json!({"providerID": provider, "id": id});
+    if let Some(variant) = variant {
+        model["variant"] = variant.into();
+    }
+    Some(model)
+}
+
 #[derive(Default)]
 struct Inner {
     /// Set while the event stream is connected.
@@ -353,6 +378,20 @@ impl Backend {
                     .await;
         }
         Some(Ok(()))
+    }
+
+    pub async fn set_model(&self, pane_id: &str, model: &str) -> Option<Result<(), String>> {
+        let (service, session, _) = self.target(pane_id)?;
+        let Some(model) = model_ref(model) else {
+            return Some(Err("OpenCode models are named provider/model".into()));
+        };
+        let body = serde_json::json!({ "model": model }).to_string();
+        let path = format!("/api/session/{session}/model");
+        match http(&service, "POST", &path, Some(&body)).await {
+            Ok((200..=299, _)) => Some(Ok(())),
+            Ok((404, _)) | Err(_) => None,
+            Ok((status, _)) => Some(Err(format!("opencode answered {status}"))),
+        }
     }
 
     pub async fn respond(&self, pane_id: &str, action: &str) -> Option<Result<(), String>> {
@@ -742,6 +781,22 @@ mod tests {
     }
 
     #[test]
+    fn model_refs() {
+        assert_eq!(
+            model_ref("opencode/big-pickle").unwrap(),
+            serde_json::json!({"providerID": "opencode", "id": "big-pickle"})
+        );
+        assert_eq!(
+            model_ref("a/b/c#max").unwrap(),
+            serde_json::json!({"providerID": "a", "id": "b/c", "variant": "max"})
+        );
+        assert_eq!(model_ref("a/b#").unwrap()["id"], "b");
+        for bad in ["gpt-5", "/b", "a/", "a/#v"] {
+            assert!(model_ref(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
     fn percent_encoding() {
         assert_eq!(percent_encode("/home/a b"), "%2Fhome%2Fa%20b");
     }
@@ -822,7 +877,7 @@ mod tests {
                     } else if path.starts_with("/api/permission/request") {
                         let body = open_requests;
                         let _ = writer.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
-                    } else if path.ends_with("/reply") {
+                    } else if path.ends_with("/reply") || path.ends_with("/model") {
                         let _ = writer
                             .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
                             .await;
@@ -923,6 +978,30 @@ mod tests {
             .unwrap();
         assert_eq!(prompt.2, r#"{"text":"and then?"}"#);
         backend.respond("%9", "escape").await.unwrap().unwrap();
+
+        // The model of the next call: provider/model#variant as a Model.Ref.
+        backend
+            .set_model("%9", "openrouter/anthropic/claude-sonnet-4.5#high")
+            .await
+            .unwrap()
+            .unwrap();
+        let switched = fake
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, p, _)| p == "/api/session/ses_1/model")
+            .cloned()
+            .unwrap();
+        assert_eq!(switched.0, "POST");
+        let body: serde_json::Value = serde_json::from_str(&switched.2).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"model": {"providerID": "openrouter", "id": "anthropic/claude-sonnet-4.5", "variant": "high"}})
+        );
+        // A name without a provider is refused, and an unknown pane is not ours.
+        assert!(backend.set_model("%9", "gpt-5").await.unwrap().is_err());
+        assert!(backend.set_model("%404", "a/b").await.is_none());
         assert!(
             fake.seen
                 .lock()

@@ -32,9 +32,9 @@ impl ModelOption {
     }
 }
 
-/// The models offered for a kind of agent whose entry lists none: Claude
-/// Code's aliases. Other agents name their models too freely (providers,
-/// versions) to guess; list them in the config file.
+/// The models offered for a kind of agent whose entry lists none, without
+/// asking a CLI: Claude Code's aliases. The other agents' lists come from
+/// their CLIs (see [`crate::model_lists`]).
 pub fn builtin_models(kind: AgentKind) -> Vec<ModelOption> {
     match kind {
         AgentKind::Claude => vec![
@@ -72,7 +72,8 @@ pub struct AgentEntry {
     pub icon: Option<String>,
     /// `#rrggbb`.
     pub color: Option<String>,
-    /// The models a client offers for this agent (`GET /v1/agents`).
+    /// The models a client offers for this agent (`GET /v1/agents`); when
+    /// empty, the agent's own list (see [`crate::model_lists`]).
     pub models: Vec<ModelOption>,
 }
 
@@ -606,7 +607,8 @@ pub struct AgentInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
     pub command: String,
-    /// The models to offer: the entry's, else the built-in ones of its kind.
+    /// The models to offer: the entry's, else those of its kind (built in or
+    /// listed by its CLI).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<ModelOption>,
 }
@@ -615,12 +617,21 @@ impl AgentConfig {
     /// The agents a client can start: entries with a known `kind` and a
     /// command, in file order (built-ins first).
     pub fn launchable(&self) -> Vec<AgentInfo> {
+        self.launchable_with(&builtin_models)
+    }
+
+    /// [`launchable`](Self::launchable) with `fallback` naming the models of
+    /// an entry that lists none.
+    pub fn launchable_with(
+        &self,
+        fallback: &dyn Fn(AgentKind) -> Vec<ModelOption>,
+    ) -> Vec<AgentInfo> {
         self.entries
             .iter()
             .filter_map(|e| {
                 let kind = e.agent_kind()?;
                 let models = if e.models.is_empty() {
-                    builtin_models(kind)
+                    fallback(kind)
                 } else {
                     e.models
                         .iter()
@@ -814,6 +825,28 @@ processes = ["mimo", "aider"]
         assert_eq!(c.kind_for_process("aider"), None);
         assert!(c.needs_probe());
         assert!(!AgentConfig::default().needs_probe());
+    }
+
+    #[test]
+    fn discovered_models_fill_in_where_the_entry_lists_none() {
+        let c = AgentConfig::from_toml(FILE).unwrap();
+        let fallback = |kind: AgentKind| {
+            if kind == AgentKind::Codex {
+                vec![ModelOption::new("gpt-x", "GPT X")]
+            } else {
+                builtin_models(kind)
+            }
+        };
+        let list = c.launchable_with(&fallback);
+        let codex = list.iter().find(|a| a.id == "codex").unwrap();
+        assert_eq!(codex.models, [ModelOption::new("gpt-x", "GPT X")]);
+        // an entry's own models still win
+        let own =
+            AgentConfig::from_toml("[[agents]]\nid = \"codex\"\nmodels = [{ id = \"mine\" }]\n")
+                .unwrap();
+        let list = own.launchable_with(&fallback);
+        let codex = list.iter().find(|a| a.id == "codex").unwrap();
+        assert_eq!(codex.models, [ModelOption::new("mine", "mine")]);
     }
 
     #[test]

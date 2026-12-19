@@ -133,9 +133,21 @@ async fn list_sessions(
 async fn list_agents() -> Json<AgentsResponse> {
     // One stat; the registry's poll normally keeps the copy current.
     tmux_harness_core::config::refresh(false);
-    Json(AgentsResponse {
-        agents: tmux_harness_core::config::current().launchable(),
+    // The model lists of Codex, OpenCode and Antigravity come from their
+    // CLIs (cached for ten minutes), which blocks.
+    let agents = tokio::task::spawn_blocking(|| {
+        tmux_harness_core::config::current().launchable_with(&|kind| {
+            let builtin = tmux_harness_core::config::builtin_models(kind);
+            if builtin.is_empty() {
+                tmux_harness_core::model_lists::discovered(kind)
+            } else {
+                builtin
+            }
+        })
     })
+    .await
+    .unwrap_or_default();
+    Json(AgentsResponse { agents })
 }
 
 async fn create_session(
@@ -1431,12 +1443,17 @@ async fn set_model(
                 "not supported without the Codex app-server; start Codex with --model".into(),
             )),
         },
-        AgentKind::Opencode | AgentKind::Agy => Err((
+        AgentKind::Opencode => match crate::opencode::set_model(&session.pane_id, &model).await {
+            Some(Ok(())) => Ok(StatusCode::NO_CONTENT),
+            Some(Err(why)) => Err((StatusCode::BAD_GATEWAY, why)),
+            None => Err((
+                StatusCode::NOT_IMPLEMENTED,
+                "not supported without the OpenCode server; start OpenCode with a model".into(),
+            )),
+        },
+        AgentKind::Agy => Err((
             StatusCode::NOT_IMPLEMENTED,
-            format!(
-                "{} cannot switch its model from here; start a new session with a model",
-                session.agent.as_str()
-            ),
+            "agy cannot switch its model from here; start a new session with a model".into(),
         )),
     }
 }
@@ -1909,7 +1926,8 @@ mod agents_tests {
             "unknown colours are left out"
         );
         // models: the entry's own (the id labels itself), else Claude's
-        // aliases, else none
+        // aliases, else what the agent's CLI lists (not asserted: it depends
+        // on the machine)
         assert_eq!(
             team["models"],
             serde_json::json!([
@@ -1924,7 +1942,6 @@ mod agents_tests {
             .map(|m| m["id"].as_str().unwrap())
             .collect();
         assert_eq!(claude_models, ["opus", "sonnet", "haiku"]);
-        assert!(agents[1].get("models").is_none());
 
         // a rewritten file is picked up without a restart
         std::fs::write(&path, "[[agents]]\nid = \"claude\"\nlabel = \"Renamed\"\n").unwrap();
