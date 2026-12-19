@@ -12,6 +12,7 @@ pub mod model_lists;
 pub mod opencode;
 pub mod permission;
 pub mod resume;
+pub mod send;
 pub mod state;
 pub mod tmux;
 pub mod transcript;

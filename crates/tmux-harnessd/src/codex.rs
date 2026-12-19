@@ -197,9 +197,10 @@ impl Backend {
         };
         if clear_composer {
             let pane = pane.to_string();
-            let _ =
-                tokio::task::spawn_blocking(move || tmux::send_text_opts(&pane, "", false, true))
-                    .await;
+            let _ = tokio::task::spawn_blocking(move || {
+                tmux::send_text_opts(&pane, AgentKind::Codex, "", false, true)
+            })
+            .await;
         }
         let sent = self.with_slot(pane, |_, slot| {
             slot.tx

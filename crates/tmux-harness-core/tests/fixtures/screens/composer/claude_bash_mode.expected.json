@@ -1,0 +1,8 @@
+{
+  "draft": "!ls -la",
+  "placeholder": false,
+  "prefix": "!",
+  "queued": false,
+  "text": "ls -la",
+  "typed": "!ls -la"
+}

@@ -432,9 +432,10 @@ impl Backend {
         }
         if clear_first {
             let pane = pane_id.to_string();
-            let _ =
-                tokio::task::spawn_blocking(move || tmux::send_text_opts(&pane, "", false, true))
-                    .await;
+            let _ = tokio::task::spawn_blocking(move || {
+                tmux::send_text_opts(&pane, AgentKind::Opencode, "", false, true)
+            })
+            .await;
         }
         Some(Ok(()))
     }

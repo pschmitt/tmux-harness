@@ -96,7 +96,7 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | `GET /sessions/{id}/messages` | paged history with byte offset, pending draft and attachments |
 | `GET /sessions/{id}/ws` | live items after an offset, drafts and errors; draft and send from the phone |
 | `GET /sessions/{id}/events` | the older SSE variant of `ws` |
-| `POST /sessions/{id}/send` | send a prompt (with uploaded images) |
+| `POST /sessions/{id}/send` | send a prompt (with uploaded images); 200 with the delivery (below), or the error JSON of [Sending a prompt](#sending-a-prompt) |
 | `POST /sessions/{id}/upload` | upload an image from the phone |
 | `POST /sessions/{id}/respond` | approvals and quick options as keys |
 | `POST /sessions/{id}/focus` | switch tmux to the session's window |
@@ -130,15 +130,21 @@ camelCase keys.
   follows the `ready` if any is set). `dialog` is additive: clients that do
   not know it ignore it. With a dialog open the state is `waiting`, also when
   no hook said so.
-- `{"type":"error","code":"modal_open"|"send_failed","message":S}`: answer to
-  a failed `send`.
+- `{"type":"error","code":S,"message":S,"phase":P,"duplicateRisk":B}`: answer
+  to a failed `send` or `draft`; see [Sending a prompt](#sending-a-prompt)
+  for the codes, the phases and what `duplicateRisk` means. The `state`
+  frame also carries `queued` (the agent holds prompts sent while it works).
+- `{"type":"sent","delivered":B,"confirmedBy":S,"queued":B,"steered":B,"verified":B}`:
+  answer to a `send` that went through (additive: older clients ignore it).
 - Ping every 20 s. If the session had no transcript when the connection
   opened, the stream starts as soon as one appears, with all of its items.
 
 Client to server: `{"type":"draft","text","clearFirst"}` types into the pane
 without Enter; `{"type":"send","text","images":[ids],"clearFirst"}` sends
 (uploaded images as file paths, one per line before the text), refused with
-`modal_open` while a menu is open; `{"type":"respond","action","text"}` sends
+`modal_open` while a menu is open (a `send` is answered with `sent` or `error`
+once the agent took the prompt, off the connection's loop, so drafts and
+pane updates keep flowing meanwhile); `{"type":"respond","action","text"}` sends
 the keys of a quick option; `POST /sessions/{id}/respond` takes the same
 `action`. Actions: `approve`, `deny`, `escape`, `interrupt` (stops the running
 turn of a Codex thread attached through the app-server, else Escape), `keys`
@@ -826,7 +832,8 @@ stream.
   prompt that arrives while a permission request or question is pending is
   held and sent once it is resolved. Before pasting into a pane, the daemon
   checks for an open menu and refuses with a clear error instead of typing
-  into it.
+  into it. The details of the tmux path are under
+  [Sending a prompt](#sending-a-prompt).
 - **Claude approvals**: the `PermissionRequest` hook runs `tmux-harness hook
   --wait`, which sends the request to the daemon and blocks for the answer.
   Verified with Claude Code 2.1.346:
@@ -1063,6 +1070,98 @@ Targets for an idle host with a dozen agent panes and several clients:
 - `capture-pane` once per 750 ms per pane that has a client, not per client,
   and not at all for a pane nobody looks at.
 
+## Sending a prompt
+
+Typing into a TUI is blind by nature, so the tmux path (`tmux-harness-core`'s
+`send` module, used for every agent; the extra checks below are written for
+Claude Code) looks at the pane between its steps and says how far it got when
+it fails. Ideas borrowed from the verified-delivery code of
+[happier](https://github.com/happier-dev/happier), reimplemented.
+
+1. **Prompt text.** CRLF becomes LF; then a prompt with a control byte (below
+   0x20 except tab and LF, DEL, the C1 range) is refused with
+   `invalid_prompt`: Escape sequences and Ctrl-C would reach the TUI as keys
+   and a literal paste terminator would end the paste early.
+2. **The paste.** The text goes into a paste buffer of its own (unique per
+   send, so concurrent sends cannot swap each other's text), through the
+   stdin of `load-buffer -b NAME -`, and `paste-buffer -p -r -d -b NAME` pastes
+   it bracketed, without turning LF into CR, and drops the buffer. Enter is a
+   separate `send-keys` about 50 ms later, so the TUI has finished with the
+   paste (Enter inside it would be a newline). Sends to one pane are
+   serialised in the daemon.
+3. **Verified submit.** After the paste the pane is captured until the composer
+   holds exactly the prompt (whitespace aside: the composer wraps lines). Claude's
+   collapsed paste, `[Pasted text #N +M lines]` (number and count may be
+   missing), stands for any part of the text; the text around it must still
+   match the start and end of the prompt. A `!` prompt shows as bash mode:
+   the composer's prefix is `!` and the rest is its text. If the composer shows
+   other text the send stops (`foreign_draft`, nothing sent); if it shows
+   nothing, `paste_unverified`. Only then Enter. After Enter the prompt must
+   leave the composer; an Enter the TUI swallowed is repeated once after half
+   the timeout, and a prompt that stays gives `submit_unconfirmed`. A pane
+   whose composer cannot be found on the screen (an unknown layout) cannot be
+   verified: the prompt is pasted and sent as before and reported with
+   `verified: false`.
+4. **The agent took it.** For Claude the daemon subscribes to the transcript
+   and the hook events before it sends and waits up to 10 s for the user item
+   (or the `UserPromptSubmit` hook with the prompt) that matches the prompt;
+   without a transcript it waits 4 s for the hook only and then reports
+   `delivered: false` instead of failing. A transcript that is followed and
+   does not show the prompt gives `delivery_unconfirmed`.
+5. **Steering.** A prompt may be sent while the agent generates (`esc to
+   interrupt` on screen): Claude queues it. Dialogs and pickers still refuse
+   (`modal_open`). When the screen shows the banner "Press up to edit queued
+   messages" after Enter, the send reports `queued: true` and returns at once:
+   the prompt is counted as `delivered` only when the transcript shows it, and
+   a queued prompt reaches the transcript when the turn ends. The `queued`
+   flag of the `state` frame says the same for a connection that was not the
+   sender.
+6. **Draft ownership.** The composer's text is read from `capture-pane -e`: dim
+   text (SGR 2, bright black, a grey of the 256 colour palette or of true
+   colour) is the placeholder or a suggestion and never a draft, also for the
+   `draft` frames and the `GET .../messages` pending prompt; text typed by a
+   person is not dim. The daemon keeps, per pane, a log of the text it pasted
+   itself (in memory; dropped when the composer is seen empty or the text is
+   submitted). `clearFirst` clears only text that matches this log: Escape and
+   a new capture, twice at most (while the agent generates, Escape would
+   interrupt the turn, so the line editing keys clear the text instead). Any
+   other text in the composer is a human's draft and is never destroyed: the
+   send fails with `foreign_draft` before anything is written, also with
+   `clearFirst`. A daemon that restarted has lost its log, so a draft of the
+   app that was pasted before is foreign to it until someone clears it.
+
+**Failures.** Every failed send (HTTP and WebSocket `send` or `draft`) is
+`{"code":S,"message":S,"phase":P,"duplicateRisk":B}`, over HTTP with the status
+below, over the WebSocket in an `error` frame. `phase` says how far the send
+got, `duplicateRisk` whether sending the same prompt again could deliver it
+twice, so a client may retry when it is false and must ask the user when it is
+true.
+
+| `phase` | Meaning | `duplicateRisk` |
+| --- | --- | --- |
+| `before_write` | nothing was written to the pane | false |
+| `during_write` | the paste was in progress; text may be in the composer | false |
+| `after_write_before_enter` | the text is in the composer, Enter was not sent | false |
+| `after_enter_unknown` | Enter was sent (or the agent's API was called); whether the agent took the prompt is not known | true |
+
+| `code` | Phase | HTTP | Cause |
+| --- | --- | --- | --- |
+| `invalid_prompt` | before_write | 400 | control byte in the text |
+| `empty_message` | before_write | 400 | nothing to send |
+| `session_not_found` | before_write | 404 | |
+| `modal_open` | before_write | 409 | a menu or dialog is open |
+| `foreign_draft` | before_write, or after_write_before_enter when it appeared during the paste | 409 | the composer holds text the daemon did not paste |
+| `clear_failed` | before_write | 409 | the daemon's own leftover would not clear |
+| `pane_unavailable`, `write_failed` | before_write (`during_write` for a failed paste) | 500 | tmux failed |
+| `paste_unverified` | after_write_before_enter | 500 | the paste did not show in the composer |
+| `enter_failed`, `submit_unconfirmed` | after_enter_unknown | 500, 502 | Enter failed, or the prompt stays in the composer |
+| `delivery_unconfirmed` | after_enter_unknown | 502 | left the composer, the transcript does not show it |
+| `send_failed` | after_enter_unknown | 500 | an error of the agent's own API (Codex app-server, OpenCode) |
+
+A successful `POST /sessions/{id}/send` answers 200 with `{"delivered":B,
+"confirmedBy":"transcript"|"hook"|"api","queued":B,"steered":B,"verified":B}`
+(a draft, `submit: false`, answers 204).
+
 ## Testing
 
 - Golden fixtures per agent and version: transcripts, backend event logs and
@@ -1071,6 +1170,12 @@ Targets for an idle host with a dozen agent panes and several clients:
   instead of a chat view.
 - An end-to-end test against a private tmux server (`tmux -L`), like
   tmux-agentbar's smoke test.
+- The send path runs against a private tmux server and
+  `tests/fixtures/stubs/fake_claude.sh`, a shell stand-in for Claude's composer
+  (bracketed paste, collapsed pastes, bash mode, Escape, queueing while
+  "generating", a swallowed Enter, a dropped paste); the pane captures with SGR
+  for placeholder, typed text, markers and the queued banner are goldens under
+  `tests/fixtures/screens/composer/`.
 
 ## Plan
 

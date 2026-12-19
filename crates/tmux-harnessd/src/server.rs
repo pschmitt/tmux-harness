@@ -1233,6 +1233,8 @@ async fn handle_ws(
     let mut hub_events = state.hub.subscribe();
     let mut sent = PaneSent::default();
     let mut ignore_draft_until: Option<Instant> = None;
+    // Answers of sends that run off the loop.
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<serde_json::Value>();
 
     // Immediately push any pending draft or staged attachment already present in the terminal
     // so fresh connects and reconnects never open with an empty composer.
@@ -1290,11 +1292,13 @@ async fn handle_ws(
                                         .unwrap_or(false);
                                     sent.draft = (!text.is_empty()).then_some(text.clone());
                                     ignore_draft_until = Some(Instant::now() + Duration::from_millis(450));
-                                    let p = pane_id.clone();
-                                    let _ = tokio::task::spawn_blocking(move || {
-                                        tmux::send_text_opts(&p, &text, false, clear_first)
-                                    })
-                                    .await;
+                                    if let Err(e) = crate::sending::deliver(
+                                        &state, &session, &text, false, clear_first,
+                                    )
+                                    .await
+                                    {
+                                        let _ = send_frame(&mut socket, crate::sending::error_frame(&e)).await;
+                                    }
                                 }
                                 "send" => {
                                     let text = val.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -1315,66 +1319,19 @@ async fn handle_ws(
                                     }
                                     if !parts.is_empty() {
                                         let combined = parts.join("\n");
-                                        if let Some(result) =
-                                            crate::opencode::send(&pane_id, &combined, clear_first).await
-                                        {
-                                            sent.draft = None;
-                                            sent.attachments.clear();
-                                            ignore_draft_until = Some(Instant::now() + Duration::from_millis(500));
-                                            if let Err(msg) = result {
-                                                let err_frame = serde_json::json!({
-                                                    "type": "error",
-                                                    "code": "send_failed",
-                                                    "message": msg,
-                                                });
-                                                let _ = send_frame(&mut socket, err_frame).await;
-                                            }
-                                            continue;
-                                        }
-                                        let p_check = pane_id.clone();
-                                        let modal = tokio::task::spawn_blocking(move || {
-                                            tmux::detect_open_modal(&p_check)
-                                        })
-                                        .await
-                                        .unwrap_or(None);
-                                        if let Some(label) = modal {
-                                            let err_frame = serde_json::json!({
-                                                "type": "error",
-                                                "code": "modal_open",
-                                                "message": format!("Interactive menu open in terminal ({label}) — close it first or tap Send Esc"),
-                                            });
-                                            let _ = send_frame(&mut socket, err_frame).await;
-                                        } else {
-                                            sent.draft = None;
-                                            sent.attachments.clear();
-                                            ignore_draft_until = Some(Instant::now() + Duration::from_millis(500));
-                                            let p = pane_id.clone();
-                                            let c = combined.clone();
-                                            let send_err = if let Some(done) =
-                                                crate::codex::prompt(&pane_id, &c, clear_first).await
-                                            {
-                                                // Attached to a Codex thread: sent through the app-server
-                                                done.err()
-                                            } else {
-                                                match tokio::task::spawn_blocking(move || {
-                                                    tmux::send_text_opts(&p, &combined, true, clear_first)
-                                                })
-                                                .await
-                                                {
-                                                    Ok(Ok(())) => None,
-                                                    Ok(Err(e)) => Some(e),
-                                                    Err(_) => Some("worker join error".into()),
-                                                }
+                                        sent.draft = None;
+                                        sent.attachments.clear();
+                                        ignore_draft_until = Some(Instant::now() + Duration::from_millis(500));
+                                        // Off the loop: the answer waits for the agent to take
+                                        // the prompt, and the connection keeps serving meanwhile.
+                                        let (st, sess, tx) = (state.clone(), session.clone(), frames_tx.clone());
+                                        tokio::spawn(async move {
+                                            let frame = match crate::sending::deliver(&st, &sess, &combined, true, clear_first).await {
+                                                Ok(d) => crate::sending::sent_frame(&d),
+                                                Err(e) => crate::sending::error_frame(&e),
                                             };
-                                            if let Some(msg) = send_err {
-                                                let err_frame = serde_json::json!({
-                                                    "type": "error",
-                                                    "code": "send_failed",
-                                                    "message": msg,
-                                                });
-                                                let _ = send_frame(&mut socket, err_frame).await;
-                                            }
-                                        }
+                                            let _ = tx.send(frame);
+                                        });
                                     }
                                 }
                                 "respond" => {
@@ -1411,8 +1368,9 @@ async fn handle_ws(
                                                     continue;
                                                 }
                                                 let p = pane_id.clone();
+                                                let agent = session.agent;
                                                 let _ = tokio::task::spawn_blocking(move || {
-                                                    tmux::send_response(&p, &action, text.as_deref())
+                                                    tmux::send_response(&p, agent, &action, text.as_deref())
                                                 })
                                                 .await;
                                             }
@@ -1425,6 +1383,11 @@ async fn handle_ws(
                     }
                     WsMessage::Close(_) => break,
                     _ => {}
+                }
+            }
+            Some(frame) = frames_rx.recv() => {
+                if !send_frame(&mut socket, frame).await {
+                    break;
                 }
             }
             update = feed.recv() => {
@@ -1492,14 +1455,26 @@ async fn handle_ws(
     }
 }
 
+/// A failed send as the HTTP answer: the status and `{"code","message","phase","duplicateRisk"}`.
+fn send_error_response(e: &tmux_harness_core::send::SendError) -> Response {
+    let status = StatusCode::from_u16(e.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, Json(e.to_json())).into_response()
+}
+
 async fn send_message(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<SendRequest>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    let session = find_session(&id)
-        .await
-        .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
+) -> Response {
+    use tmux_harness_core::send::SendError;
+    let Some(session) = find_session(&id).await else {
+        return send_error_response(&SendError {
+            code: "session_not_found".into(),
+            message: "session not found".into(),
+            phase: tmux_harness_core::send::Phase::BeforeWrite,
+            duplicate_risk: false,
+        });
+    };
     let mut parts = Vec::new();
     for img_id in &req.images {
         if let Some(path) = state.images.file_path(img_id) {
@@ -1516,49 +1491,16 @@ async fn send_message(
         parts.push(text.to_string());
     }
     if parts.is_empty() && !(req.clear_first && !req.submit) {
-        return Err((StatusCode::BAD_REQUEST, "empty message".into()));
+        let e = SendError::before_write("empty_message", "empty message");
+        return (StatusCode::BAD_REQUEST, Json(e.to_json())).into_response();
     }
     let combined = parts.join("\n");
-    let pane_id = session.pane_id;
-    let submit = req.submit;
-    let clear_first = req.clear_first;
-    // OpenCode's server takes the prompt without typing it into the pane.
-    if submit && let Some(result) = crate::opencode::send(&pane_id, &combined, clear_first).await {
-        result.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        return Ok(StatusCode::NO_CONTENT);
+    match crate::sending::deliver(&state, &session, &combined, req.submit, req.clear_first).await {
+        // A draft has nothing to report.
+        Ok(_) if !req.submit => StatusCode::NO_CONTENT.into_response(),
+        Ok(delivery) => Json(delivery).into_response(),
+        Err(e) => send_error_response(&e),
     }
-    if submit {
-        let p_check = pane_id.clone();
-        if let Ok(Some(label)) =
-            tokio::task::spawn_blocking(move || tmux::detect_open_modal(&p_check)).await
-        {
-            return Err((
-                StatusCode::CONFLICT,
-                format!("Interactive menu open in terminal ({label})"),
-            ));
-        }
-    }
-    // A Codex thread attached through the app-server takes the prompt there
-    if submit
-        && !combined.is_empty()
-        && let Some(done) = crate::codex::prompt(&pane_id, &combined, clear_first).await
-    {
-        return done
-            .map(|()| StatusCode::NO_CONTENT)
-            .map_err(|e| (StatusCode::CONFLICT, e));
-    }
-    tokio::task::spawn_blocking(move || {
-        tmux::send_text_opts(&pane_id, &combined, submit, clear_first)
-    })
-    .await
-    .map_err(|_| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "worker join error".into(),
-        )
-    })?
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -1611,15 +1553,17 @@ async fn set_model(
                 )));
             }
             let line = format!("/model {model}");
-            tokio::task::spawn_blocking(move || tmux::send_text_opts(&pane_id, &line, true, false))
-                .await
-                .map_err(|_| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "worker join error".into(),
-                    )
-                })?
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            tokio::task::spawn_blocking(move || {
+                tmux::send_text_opts(&pane_id, AgentKind::Claude, &line, true, false)
+            })
+            .await
+            .map_err(|_| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "worker join error".into(),
+                )
+            })?
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
             Ok(StatusCode::NO_CONTENT)
         }
         AgentKind::Codex => match crate::codex::set_model(&session.pane_id, &model).await {
@@ -1747,6 +1691,7 @@ async fn respond_session(
         .await
         .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
     let pane_id = session.pane_id;
+    let agent = session.agent;
     // A pending hook request answers through its hook
     if let Some(hub) = HUB.get() {
         match crate::permissions::respond(hub, &pane_id, &req.action, req.text.as_deref()) {
@@ -1767,7 +1712,7 @@ async fn respond_session(
         return Ok(StatusCode::NO_CONTENT);
     }
     tokio::task::spawn_blocking(move || {
-        tmux::send_response(&pane_id, &req.action, req.text.as_deref())
+        tmux::send_response(&pane_id, agent, &req.action, req.text.as_deref())
     })
     .await
     .map_err(|_| {

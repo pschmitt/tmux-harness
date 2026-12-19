@@ -13,7 +13,8 @@ use std::path::Path;
 use serde_json::{Value, json};
 use tmux_harness_core::images::ImageStore;
 use tmux_harness_core::tmux::{
-    PaneCursor, detect_open_modal_from_capture, snapshot_from_capture, snapshot_from_capture_at,
+    PaneCursor, detect_open_modal_from_capture, read_composer, snapshot_from_capture,
+    snapshot_from_capture_at,
 };
 use tmux_harness_core::transcript::detect_quick_options;
 
@@ -85,6 +86,33 @@ fn agy_screens_match_goldens() {
 #[test]
 fn opencode_screens_match_goldens() {
     run_agent("opencode", 2);
+}
+
+/// The composer of a capture as the send path reads it: dim text (a placeholder, a suggestion)
+/// is never typed text, a collapsed paste stays a marker, bash mode has its own prefix, and the
+/// queued banner is reported. `draft` is what the app is told.
+#[test]
+fn composer_screens_match_goldens() {
+    let files = fixture_files(&fixtures_dir().join("screens").join("composer"), "txt");
+    assert!(files.len() >= 9, "composer fixtures are missing");
+    let mut failures = Vec::new();
+    for path in files {
+        let raw = load_capture(&path);
+        let c = read_composer(&raw, None, 40).expect("a composer");
+        let snap = snapshot_from_capture(&raw, (None, None), true, &store());
+        let actual = json!({
+            "prefix": c.prefix.to_string(),
+            "text": c.text,
+            "placeholder": c.placeholder,
+            "typed": c.typed(),
+            "draft": snap.draft,
+            "queued": snap.queued,
+        });
+        if let Err(e) = check_golden(&golden_path(&path), &actual) {
+            failures.push(e);
+        }
+    }
+    assert_no_failures(failures);
 }
 
 /// Cases for `detect_quick_options`: the numbered, yes/no and approve/deny fallbacks.

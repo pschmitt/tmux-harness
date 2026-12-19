@@ -194,6 +194,7 @@ esac
                 .env("XDG_STATE_HOME", self.dir.join("state"))
                 .env("XDG_DATA_HOME", self.dir.join("data"))
                 .env("XDG_CACHE_HOME", self.dir.join("cache"))
+                .env("TMUX_HARNESS_CONFIRM_TIMEOUT_MS", "1500")
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
@@ -838,4 +839,71 @@ async fn opencode_panes_of_one_directory_resume_their_own_sessions() {
             .lines()
             .any(|l| l == pane)
     );
+}
+
+/// Failed sends say how far they got: `phase` and `duplicateRisk`, in the HTTP answer and the
+/// WebSocket `error` frame. The Claude stub has no composer on its screen, so its prompt is
+/// typed unverified and its transcript never shows it.
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_sends_carry_phase_and_duplicate_risk() {
+    let mut env = Env::new();
+    let work_s = env.dir.join("work").to_string_lossy().into_owned();
+    env.tmux_ok(&[
+        "-f",
+        "/dev/null",
+        "new-session",
+        "-d",
+        "-s",
+        "main",
+        "sleep 600",
+    ]);
+    let sock = env.start_daemon();
+    let pane = env.tmux_ok(&[
+        "new-window",
+        "-d",
+        "-t",
+        "main:7",
+        "-n",
+        "claude-win",
+        "-c",
+        &work_s,
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "claude",
+    ]);
+    let session = session_with_id(&sock, &pane).await;
+    let id = session["id"].as_str().unwrap().to_string();
+    let path = format!("/v1/sessions/{id}/send");
+
+    // A control byte is refused before anything is written.
+    let (status, body) = http(&sock, "POST", &path, r#"{"text":"a\u001b[2Jb"}"#).await;
+    assert_eq!(status, 400, "{body}");
+    let e: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(e["code"], "invalid_prompt");
+    assert_eq!(e["phase"], "before_write");
+    assert_eq!(e["duplicateRisk"], false);
+
+    // The same through the WebSocket.
+    let stream = UnixStream::connect(&sock).await.unwrap();
+    let (mut ws, _) =
+        tokio_tungstenite::client_async(format!("ws://localhost/v1/sessions/{id}/ws"), stream)
+            .await
+            .unwrap();
+    use futures_util::SinkExt;
+    ws.send(Message::Text(r#"{"type":"send","text":"a\u0003b"}"#.into()))
+        .await
+        .unwrap();
+    let frame = next_event(&mut ws, "error frame", |e| e["type"] == "error").await;
+    assert_eq!(frame["code"], "invalid_prompt");
+    assert_eq!(frame["phase"], "before_write");
+    assert_eq!(frame["duplicateRisk"], false);
+
+    // Enter went in, the transcript does not show the prompt.
+    let (status, body) = http(&sock, "POST", &path, r#"{"text":"hello there"}"#).await;
+    assert_eq!(status, 502, "{body}");
+    let e: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(e["code"], "delivery_unconfirmed");
+    assert_eq!(e["phase"], "after_enter_unknown");
+    assert_eq!(e["duplicateRisk"], true);
 }
