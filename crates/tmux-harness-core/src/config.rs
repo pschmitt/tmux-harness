@@ -46,6 +46,74 @@ pub fn builtin_models(kind: AgentKind) -> Vec<ModelOption> {
     }
 }
 
+/// Where a usage number comes from, besides the built-in sources:
+/// `{ homeassistant = "sensor.some_entity" }`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct UsageSource {
+    /// The entity id whose state is the number (see [`HomeAssistantConfig`]).
+    pub homeassistant: Option<String>,
+}
+
+/// The `usage` table of an `[[agents]]` entry: overrides of what the daemon
+/// computes itself for `GET /v1/usage`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct UsageConfig {
+    /// The usage pace, in percentage points.
+    pub pace: Option<UsageSource>,
+    /// The weekly usage, in percent.
+    pub weekly: Option<UsageSource>,
+}
+
+impl UsageConfig {
+    /// The Home Assistant entity of the pace, if configured.
+    pub fn pace_entity(&self) -> Option<&str> {
+        entity(self.pace.as_ref())
+    }
+
+    /// The Home Assistant entity of the weekly percent, if configured.
+    pub fn weekly_entity(&self) -> Option<&str> {
+        entity(self.weekly.as_ref())
+    }
+
+    fn merge(&mut self, other: UsageConfig) {
+        self.pace = other.pace.or(self.pace.take());
+        self.weekly = other.weekly.or(self.weekly.take());
+    }
+}
+
+fn entity(s: Option<&UsageSource>) -> Option<&str> {
+    s?.homeassistant
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+}
+
+/// The `[homeassistant]` table: where entities for `usage` overrides are
+/// read, over its REST API.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct HomeAssistantConfig {
+    /// The base URL, `https://ha.example.com`.
+    pub url: Option<String>,
+    /// A file with a long-lived access token; read when needed, never
+    /// logged.
+    #[serde(alias = "token_file")]
+    pub token_file: Option<PathBuf>,
+}
+
+impl HomeAssistantConfig {
+    /// The URL (no trailing slash) and token file, when both are set.
+    pub fn endpoint(&self) -> Option<(String, &Path)> {
+        let url = self.url.as_deref()?.trim().trim_end_matches('/');
+        (url.starts_with("http://") || url.starts_with("https://"))
+            .then_some(())
+            .and(self.token_file.as_deref())
+            .map(|t| (url.to_string(), t))
+    }
+}
+
 /// One `[[agents]]` entry. Every field but `id` is optional.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "kebab-case")]
@@ -75,6 +143,8 @@ pub struct AgentEntry {
     /// The models a client offers for this agent (`GET /v1/agents`); when
     /// empty, the agent's own list (see [`crate::model_lists`]).
     pub models: Vec<ModelOption>,
+    /// Overrides for the agent's usage numbers (`[agents.usage]`).
+    pub usage: UsageConfig,
 }
 
 impl AgentEntry {
@@ -164,6 +234,7 @@ impl Probe {
 #[serde(default)]
 struct File {
     agents: Vec<AgentEntry>,
+    homeassistant: HomeAssistantConfig,
 }
 
 /// One `[[hosts]]` entry: another machine whose agent sessions `pick` lists
@@ -287,6 +358,7 @@ pub fn load_pick_and_hosts() -> (PickConfig, Vec<HostEntry>, Option<String>) {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentConfig {
     entries: Vec<AgentEntry>,
+    homeassistant: HomeAssistantConfig,
 }
 
 fn entry(id: &str, kind: &str, label: &str, icon: &str, color: Option<&str>) -> AgentEntry {
@@ -357,7 +429,10 @@ pub fn is_color(s: &str) -> bool {
 
 impl Default for AgentConfig {
     fn default() -> Self {
-        Self { entries: builtin() }
+        Self {
+            entries: builtin(),
+            homeassistant: HomeAssistantConfig::default(),
+        }
     }
 }
 
@@ -392,11 +467,15 @@ impl AgentConfig {
                     if !e.env.is_empty() {
                         o.env = e.env;
                     }
+                    o.usage.merge(e.usage);
                 }
                 None => entries.push(e),
             }
         }
-        Ok(Self { entries })
+        Ok(Self {
+            entries,
+            homeassistant: file.homeassistant,
+        })
     }
 
     /// `$TMUX_HARNESS_CONFIG`, else `$XDG_CONFIG_HOME` or `~/.config`, then
@@ -446,6 +525,11 @@ impl AgentConfig {
 
     pub fn entries(&self) -> &[AgentEntry] {
         &self.entries
+    }
+
+    /// The `[homeassistant]` table.
+    pub fn homeassistant(&self) -> &HomeAssistantConfig {
+        &self.homeassistant
     }
 
     /// Whether some entry matches on the command line or the environment, so
@@ -1012,5 +1096,87 @@ name = "nas"
         assert!(hosts_from_toml("[[hosts]]\nname = \"a\"\nssh = \"-x\"").is_err());
         assert!(hosts_from_toml("[[hosts]]\nname = \"a b\"").is_err());
         assert!(hosts_from_toml("hosts = 3").is_err());
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    const FILE: &str = r#"
+[homeassistant]
+url = "https://ha.example.com/"
+token-file = "/run/secrets/ha-token"
+
+[[agents]]
+id = "claude-work"
+[agents.usage]
+pace = { homeassistant = "sensor.example_week_pace" }
+weekly = { homeassistant = "sensor.example_week_usage" }
+
+[[agents]]
+id = "claude"
+usage = { pace = { homeassistant = " " } }
+"#;
+
+    #[test]
+    fn reads_homeassistant_and_usage_overrides() {
+        let config = AgentConfig::from_toml(FILE).unwrap();
+        let (url, token) = config.homeassistant().endpoint().unwrap();
+        assert_eq!(url, "https://ha.example.com");
+        assert_eq!(token, Path::new("/run/secrets/ha-token"));
+        let work = config.entries().iter().find(|e| e.id == "claude-work");
+        let usage = &work.unwrap().usage;
+        assert_eq!(usage.pace_entity(), Some("sensor.example_week_pace"));
+        assert_eq!(usage.weekly_entity(), Some("sensor.example_week_usage"));
+        // The built-in entry keeps its fields; a blank entity is none
+        let plain = config.entries().iter().find(|e| e.id == "claude").unwrap();
+        assert_eq!(plain.label.as_deref(), Some("Claude"));
+        assert_eq!(plain.usage.pace_entity(), None);
+    }
+
+    #[test]
+    fn underscore_spelling_and_absent_table() {
+        let config = AgentConfig::from_toml(
+            "[homeassistant]\nurl = \"http://h:8123\"\ntoken_file = \"/t\"\n",
+        )
+        .unwrap();
+        assert!(config.homeassistant().endpoint().is_some());
+        let none = AgentConfig::from_toml("").unwrap();
+        assert!(none.homeassistant().endpoint().is_none());
+        // A URL without a scheme or a missing token file is no endpoint
+        for text in [
+            "[homeassistant]\nurl = \"ha.example.com\"\ntoken-file = \"/t\"\n",
+            "[homeassistant]\nurl = \"https://ha.example.com\"\n",
+        ] {
+            let c = AgentConfig::from_toml(text).unwrap();
+            assert!(c.homeassistant().endpoint().is_none());
+        }
+    }
+
+    #[test]
+    fn later_entry_overrides_only_what_it_sets() {
+        let config = AgentConfig::from_toml(
+            r#"
+[[agents]]
+id = "claude-work"
+usage = { pace = { homeassistant = "sensor.a" } }
+
+[[agents]]
+id = "claude-work"
+usage = { weekly = { homeassistant = "sensor.b" } }
+"#,
+        )
+        .unwrap();
+        let u = &config
+            .entries()
+            .iter()
+            .find(|e| e.id == "claude-work")
+            .unwrap()
+            .usage;
+        assert_eq!(
+            (u.pace_entity(), u.weekly_entity()),
+            (Some("sensor.a"), Some("sensor.b"))
+        );
     }
 }

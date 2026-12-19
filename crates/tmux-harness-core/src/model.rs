@@ -379,7 +379,7 @@ pub struct DirsResponse {
     pub entries: Vec<DirEntryInfo>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentUsage {
     pub agent_id: String,
@@ -389,6 +389,22 @@ pub struct AgentUsage {
     pub secondary_percent: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reset: Option<String>,
+    /// Weekly usage in percent, when the source says which window is the
+    /// weekly one (`secondaryPercent` is not always the week's).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weekly_percent: Option<f64>,
+    /// When the weekly window resets, ISO 8601 UTC, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weekly_reset_at: Option<String>,
+    /// Weekly usage minus the share of the week that has passed, in
+    /// percentage points; `null` when it cannot be told reliably.
+    pub pace: Option<f64>,
+    /// Where `pace` comes from: `builtin` or `homeassistant`; `null` with no
+    /// pace.
+    pub pace_source: Option<&'static str>,
+    /// The weekly reset as epoch seconds: the input of `pace`, not sent.
+    #[serde(skip)]
+    pub weekly_reset_epoch: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize)]

@@ -45,6 +45,8 @@ fn snapshot(state: &AppState) -> Message {
 /// `session.added` and `session.updated` as upserts.
 async fn stream(mut socket: WebSocket, state: AppState) {
     let mut events = state.hub.subscribe();
+    // While this connection lives, usage changes are watched and sent
+    let _usage = crate::usage_pace::client_connected(&state);
     if socket.send(snapshot(&state)).await.is_err() {
         return;
     }

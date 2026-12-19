@@ -37,6 +37,9 @@ the [design](docs/design.md).
   with another config directory, a wrapper) by process, arguments,
   environment or pane option, with a label, icon and colour that the
   picker and the daemon's clients use, and the agents a client can start.
+- **Usage pace.** `GET /v1/usage` tells per agent how far the weekly usage is
+  ahead of a linear burn, from the daemon's own numbers or a Home Assistant
+  entity, and `usage.updated` pushes changes.
 - **Events, not polling.** One daemon per tmux server follows tmux through
   control mode and hooks, and serves an event stream on a Unix socket.
 

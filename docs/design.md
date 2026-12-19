@@ -93,7 +93,7 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | `POST /sessions/resume` | reopen a closed session from that token |
 | `GET /agents` | the configured agents a client can start (new in the harness) |
 | `GET /dirs` | folder picker for new sessions |
-| `GET`, `POST /usage` | usage meters (built-in agy, codexbar, custom commands) |
+| `GET`, `POST /usage` | usage meters (built-in agy, codexbar, custom commands) and the weekly pace, see [Usage pace](#usage-pace) |
 | `GET /sessions/{id}/messages` | paged history with byte offset, pending draft and attachments |
 | `GET /sessions/{id}/ws` | live items after an offset, drafts and errors; draft and send from the phone |
 | `GET /sessions/{id}/events` | the older SSE variant of `ws` |
@@ -1197,7 +1197,90 @@ section disables the hosts without touching the agent entries. The transport,
 the remote CLI (`sessions`, `send`, `respond`) and what Enter does are in
 [Session picker](pick.md#other-hosts).
 
-Custom usage commands and similar client concerns stay in the clients.
+Custom usage commands and similar client concerns stay in the clients. The
+`[homeassistant]` table and `[agents.usage]` are described in
+[Usage pace](#usage-pace).
+
+## Usage pace
+
+`GET /v1/usage` lists the usage meters per agent id (`claude`,
+`claude-work`, `codex`, `agy`, ...; accounts are separate entries):
+
+```json
+{"usage": [{"agentId": "claude-work", "primaryPercent": 12, "secondaryPercent": 61,
+            "reset": "7:53 PM", "weeklyPercent": 61.0,
+            "weeklyResetAt": "2026-12-23T00:00:00Z",
+            "pace": 10.0, "paceSource": "builtin"}]}
+```
+
+`primaryPercent` and `reset` are the 5 h window (its reset is a time of day),
+`secondaryPercent` the second window. The new fields are the week:
+
+| Field | |
+| --- | --- |
+| `weeklyPercent` | weekly usage in percent; only when the source says that the window is the weekly one (codexbar's `secondary` with `windowMinutes` 10080, or no `windowMinutes` for Claude and Codex; the Antigravity bucket named weekly) |
+| `weeklyResetAt` | ISO 8601 UTC, when the reset is known and still ahead |
+| `pace` | number or `null` |
+| `paceSource` | `"builtin"`, `"homeassistant"` or `null` |
+
+**Pace** is how far the weekly usage is ahead of a linear burn, in percentage
+points: `pace = weeklyPercent - elapsed`, with `elapsed = (now - (reset - 7 d)) / 7 d * 100`
+clamped to 0 to 100, the percent clamped to 0 to 100, rounded to one decimal.
+Positive burns faster than the week allows, negative leaves room. The built-in
+pace needs the weekly percent and a weekly reset that names a day; without
+either, after the reset (the numbers are stale), or when the reset is only a
+time of day, `pace` is `null`. It is computed when a response is built, from
+the last fetched numbers, so it moves with the clock.
+
+Reset texts are read as: ISO 8601 (`2026-12-19T20:00:00Z`, with an offset or,
+without a zone, local time), a day without year (`Dec 19 at 8:00PM`,
+`December 19, 8:00 PM`; the next such date, local time) and a time of day
+(`7:53 PM`, `19:53`). A time of day is the reset of the 5 h window: it never
+makes a weekly reset, so it never gives a pace.
+
+**Home Assistant.** An entity can supply the pace (and the weekly percent)
+instead. The config names the instance once and the entities per agent:
+
+```toml
+[homeassistant]
+url = "https://ha.example.com"                  # base URL (http or https)
+token-file = "/run/secrets/ha-token"            # long-lived access token; `token_file` works too
+
+[[agents]]
+id = "claude-work"
+[agents.usage]
+pace = { homeassistant = "sensor.example_week_pace" }
+weekly = { homeassistant = "sensor.example_week_usage" }   # optional
+```
+
+`[agents.usage]` belongs to the `[[agents]]` entry above it, like its other
+fields; an entry with the `id` of a built-in one adds it to that agent. The
+daemon reads `GET {url}/api/states/{entity_id}` with
+`Authorization: Bearer <token>` and takes `state` as a number; `unavailable`,
+`unknown` and non-numbers count as no value. A Home Assistant pace wins
+(`paceSource: "homeassistant"`); without a value, the built-in pace stands. An
+agent that has such an entry is listed even when no built-in source knows it.
+The token file is read for each request; the token appears in no log, error
+or response. The entity id must be `domain.object_id` (lower case letters,
+digits and `_`).
+
+**When Home Assistant is asked.** Never in the background. Only while a
+client wants usage: on a `GET` or `POST /v1/usage`, and once a minute while a
+client is connected to `/v1/events`. Each entity is requested at most once per
+minute (the answer, also `unavailable`, is cached for 60 s, and one request
+per entity is in flight at a time), with a 5 s timeout, no redirects and no
+proxy. After an error the entity waits 2, 4, 8 and then 16 minutes before the
+next try, and its last good value is served for up to ten minutes. With no
+client, no request is made. The built-in numbers (`codexbar`, `agy`) are
+fetched at most every 3 minutes on a request, and every 10 minutes by the
+event watcher.
+
+**Event.** While at least one client is connected to `/v1/events`, a watcher
+looks every 61 s and sends
+`{"type": "usage.updated", "usage": [...]}` (the list `GET /v1/usage` returns)
+when something changed: a percent, a reset, the pace in whole percentage points
+or its source. No client, no watcher. A client fetches `GET /v1/usage` once
+when it connects; an event is the first sign only after a change.
 
 ## Performance
 

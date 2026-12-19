@@ -3,6 +3,7 @@ mod events_api;
 mod fallback;
 mod followers;
 mod highlight;
+mod homeassistant;
 mod hooks;
 mod hub;
 mod modes;
@@ -14,6 +15,7 @@ mod screens;
 mod sending;
 mod server;
 mod summaries;
+mod usage_pace;
 #[cfg(test)]
 mod ws_tests;
 

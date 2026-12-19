@@ -38,6 +38,12 @@ pub enum HubEvent {
     /// The session of a pane got another id (`pane-N` to the agent's own, or
     /// the agent switched conversation). `session.updated` follows with the
     /// session under its new id.
+    /// The usage numbers changed (see `usage_pace`): the whole list, as
+    /// `GET /v1/usage` answers.
+    #[serde(rename = "usage.updated")]
+    UsageUpdated {
+        usage: Vec<tmux_harness_core::model::AgentUsage>,
+    },
     #[serde(rename = "session.replaced")]
     SessionReplaced {
         old: String,
@@ -579,6 +585,7 @@ mod tests {
                 HubEvent::SessionRemoved { pane_id, .. } => format!("removed {pane_id}"),
                 HubEvent::Hook { pane_id, .. } => format!("hook {pane_id}"),
                 HubEvent::SessionReplaced { old, new, .. } => format!("replaced {old} {new}"),
+                HubEvent::UsageUpdated { .. } => "usage".into(),
             });
         }
         out

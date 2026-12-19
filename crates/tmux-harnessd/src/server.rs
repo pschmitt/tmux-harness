@@ -31,7 +31,8 @@ use crate::model::{
 };
 use crate::tmux;
 use crate::transcript::TranscriptParser;
-use tmux_harness_core::config::AgentInfo;
+use tmux_harness_core::config::{AgentConfig, AgentInfo};
+use tmux_harness_core::pace;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -57,6 +58,13 @@ pub struct UsageCache {
     pub refreshing: bool,
     pub items: Vec<AgentUsage>,
     pub custom: HashMap<String, CustomUsageEntry>,
+    /// What Home Assistant answered (see `usage_pace`).
+    pub ha: crate::homeassistant::HaCache,
+    /// Event-stream connections, and whether a watcher serves them.
+    pub event_clients: usize,
+    pub watcher_running: bool,
+    /// Stands in for the config file's (tests).
+    pub config: Option<Arc<AgentConfig>>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -549,18 +557,25 @@ async fn list_dirs(
     Ok(Json(resp))
 }
 
-async fn get_usage(State(state): State<AppState>) -> Json<UsageResponse> {
+/// The built-in numbers as last fetched; fetches again (in the background)
+/// when they are older than `max_age`.
+pub fn raw_usage(cache: &Arc<Mutex<UsageCache>>, max_age: Duration) -> Vec<AgentUsage> {
     let (items, stale) = {
-        let guard = state.usage_cache.lock().unwrap();
-        let stale = guard
-            .fetched_at
-            .is_none_or(|t| t.elapsed() >= Duration::from_secs(180));
+        let guard = cache.lock().unwrap();
+        let stale = guard.fetched_at.is_none_or(|t| t.elapsed() >= max_age);
         (guard.items.clone(), stale)
     };
     if stale {
-        trigger_usage_refresh(state.usage_cache.clone());
+        trigger_usage_refresh(cache.clone());
     }
-    Json(UsageResponse { usage: items })
+    items
+}
+
+async fn get_usage(State(state): State<AppState>) -> Json<UsageResponse> {
+    let raw = raw_usage(&state.usage_cache, Duration::from_secs(180));
+    Json(UsageResponse {
+        usage: crate::usage_pace::enrich(&state.usage_cache, raw).await,
+    })
 }
 
 #[derive(Deserialize)]
@@ -573,9 +588,11 @@ async fn post_usage(
     State(state): State<AppState>,
     Json(req): Json<UsageRequest>,
 ) -> Json<UsageResponse> {
-    let base = get_usage(State(state.clone())).await.0.usage;
+    let base = raw_usage(&state.usage_cache, Duration::from_secs(180));
     if req.commands.is_empty() {
-        return Json(UsageResponse { usage: base });
+        return Json(UsageResponse {
+            usage: crate::usage_pace::enrich(&state.usage_cache, base).await,
+        });
     }
     let mut by_id: HashMap<String, AgentUsage> =
         base.into_iter().map(|u| (u.agent_id.clone(), u)).collect();
@@ -634,7 +651,7 @@ async fn post_usage(
     }
 
     Json(UsageResponse {
-        usage: by_id.into_values().collect(),
+        usage: crate::usage_pace::enrich(&state.usage_cache, by_id.into_values().collect()).await,
     })
 }
 
@@ -705,6 +722,10 @@ fn parse_agy_usage_json(agent_id: &str, val: &serde_json::Value) -> Option<Agent
     let mut primary: Option<u32> = None;
     let mut secondary: Option<u32> = None;
     let mut reset: Option<String> = None;
+    let mut weekly: Option<f64> = None;
+    let mut weekly_reset: Option<i64> = None;
+    let now = crate::usage_pace::now_epoch();
+    let offset = crate::usage_pace::local_offset(now);
     for b in buckets {
         let Some(rem) = b.get("remaining_fraction").and_then(|v| v.as_f64()) else {
             continue;
@@ -725,6 +746,10 @@ fn parse_agy_usage_json(agent_id: &str, val: &serde_json::Value) -> Option<Agent
             }
         } else if win == "weekly" || win.contains("week") {
             secondary = Some(used);
+            weekly = Some(pace::round1((1.0 - rem).clamp(0.0, 1.0) * 100.0));
+            weekly_reset = b
+                .get("reset_time")
+                .and_then(|v| crate::usage_pace::weekly_reset_from_json(v, now, offset));
             if reset.is_none() {
                 reset = b
                     .get("reset_time")
@@ -745,6 +770,9 @@ fn parse_agy_usage_json(agent_id: &str, val: &serde_json::Value) -> Option<Agent
         primary_percent: primary,
         secondary_percent: secondary,
         reset,
+        weekly_percent: weekly,
+        weekly_reset_epoch: weekly_reset,
+        ..AgentUsage::default()
     })
 }
 
@@ -793,6 +821,7 @@ fn run_custom_usage_command(agent_id: &str, cmd: &str) -> Option<AgentUsage> {
                         primary_percent: primary,
                         secondary_percent: secondary,
                         reset,
+                        ..AgentUsage::default()
                     });
                 }
             }
@@ -825,6 +854,7 @@ fn run_custom_usage_command(agent_id: &str, cmd: &str) -> Option<AgentUsage> {
                     primary_percent: primary,
                     secondary_percent: secondary,
                     reset,
+                    ..AgentUsage::default()
                 });
             }
         }
@@ -853,7 +883,38 @@ fn run_custom_usage_command(agent_id: &str, cmd: &str) -> Option<AgentUsage> {
         primary_percent: nums.first().copied(),
         secondary_percent: nums.get(1).copied(),
         reset: None,
+        ..AgentUsage::default()
     })
+}
+
+/// The weekly percent and reset of a codexbar entry's `secondary` window.
+/// It counts only when it is the weekly window: `windowMinutes` says 10080,
+/// or is absent for Claude and Codex, whose second window it is.
+fn codexbar_weekly(
+    agent_id: &str,
+    secondary: Option<&serde_json::Value>,
+    now: i64,
+    offset: Option<i64>,
+) -> (Option<f64>, Option<i64>) {
+    let Some(sec) = secondary else {
+        return (None, None);
+    };
+    let weekly = match sec.get("windowMinutes").and_then(|v| v.as_i64()) {
+        Some(minutes) => minutes == pace::WEEK_SECS / 60,
+        None => matches!(agent_id, "claude" | "claude-work" | "codex"),
+    };
+    let percent = sec
+        .get("usedPercent")
+        .and_then(|v| v.as_f64())
+        .filter(|v| weekly && v.is_finite())
+        .map(|v| pace::round1(v.clamp(0.0, 100.0)));
+    let reset = percent.and_then(|_| {
+        ["resetsAt", "resetDescription"]
+            .iter()
+            .filter_map(|k| sec.get(k))
+            .find_map(|v| crate::usage_pace::weekly_reset_from_json(v, now, offset))
+    });
+    (percent, reset)
 }
 
 fn fetch_codexbar_usage() -> Vec<AgentUsage> {
@@ -870,6 +931,8 @@ fn fetch_codexbar_usage() -> Vec<AgentUsage> {
         return Vec::new();
     };
     let mut out = Vec::new();
+    let now = crate::usage_pace::now_epoch();
+    let offset = crate::usage_pace::local_offset(now);
     for entry in entries {
         let provider = entry
             .get("provider")
@@ -907,11 +970,20 @@ fn fetch_codexbar_usage() -> Vec<AgentUsage> {
         if primary.is_none() && secondary.is_none() {
             continue;
         }
+        let (weekly_percent, weekly_reset_epoch) = codexbar_weekly(
+            agent_id,
+            usage.and_then(|u| u.get("secondary")),
+            now,
+            offset,
+        );
         out.push(AgentUsage {
             agent_id: agent_id.to_string(),
             primary_percent: primary,
             secondary_percent: secondary,
             reset,
+            weekly_percent,
+            weekly_reset_epoch,
+            ..AgentUsage::default()
         });
     }
     out
