@@ -67,6 +67,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/health", get(health))
         .route("/v1/sessions", get(list_sessions))
         .route("/v1/sessions/new", post(create_session))
+        .route("/v1/sessions/resume", post(resume_session))
+        .route("/v1/sessions/{id}/close", post(close_session))
         .route("/v1/agents", get(list_agents))
         .route("/v1/dirs", get(list_dirs))
         .route("/v1/usage", get(get_usage).post(post_usage))
@@ -174,6 +176,108 @@ async fn create_session(
     })?
     .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     // Show it in the registry (and to event subscribers) right away.
+    state.hub.rescan().await;
+    Ok(Json(state.hub.find(&session.pane_id).unwrap_or(session)))
+}
+
+/// The records of closed sessions (the state dir is read on first use).
+fn closed_store() -> &'static crate::resume::ClosedStore {
+    static STORE: std::sync::OnceLock<crate::resume::ClosedStore> = std::sync::OnceLock::new();
+    STORE.get_or_init(|| {
+        crate::resume::ClosedStore::open(crate::resume::state_dir().join("closed.json"))
+    })
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CloseResponse {
+    /// Token for `POST /v1/sessions/resume`; absent when not resumable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resume: Option<String>,
+    resumable: bool,
+    /// What to call the conversation: its title, else its window's name.
+    label: String,
+}
+
+/// Closes an agent: records what resuming needs, then kills its pane (its
+/// window when it is the only pane). See `docs/design.md`.
+async fn close_session(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<CloseResponse>, (StatusCode, String)> {
+    let session = lookup_session(&state.hub, &id)
+        .await
+        .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
+    let label = session
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or(&session.window_name)
+        .to_string();
+    let record = crate::resume::agent_session_of(session.agent, &session.id).map(|agent_session| {
+        crate::resume::ClosedRecord {
+            token: String::new(),
+            kind: session.agent,
+            agent_id: session.look.agent_id.clone(),
+            command: tmux::agent_command(session.agent, session.look.agent_id.as_deref()),
+            cwd: session.cwd.clone(),
+            agent_session,
+            tmux_session: session.tmux_session.clone(),
+            window_name: session.window_name.clone(),
+            window_index: session.window_index,
+            label: label.clone(),
+            closed_at: 0,
+        }
+    });
+    let pane = session.pane_id.clone();
+    tokio::task::spawn_blocking(move || tmux::kill_pane(&pane))
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "worker join error".into(),
+            )
+        })?
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    // Only a pane that is gone has a record: a failed kill leaves the
+    // session as it was.
+    let token = record.map(|r| closed_store().insert(r));
+    // Drop it from the registry and the event stream now, not at the next poll.
+    state.hub.remove_pane(&session.pane_id);
+    state.hub.rescan().await;
+    Ok(Json(CloseResponse {
+        resumable: token.is_some(),
+        resume: token,
+        label,
+    }))
+}
+
+#[derive(Deserialize)]
+struct ResumeRequest {
+    token: String,
+}
+
+/// Reopens a closed session from the token `close` returned.
+async fn resume_session(
+    State(state): State<AppState>,
+    Json(req): Json<ResumeRequest>,
+) -> Result<Json<SessionInfo>, (StatusCode, String)> {
+    let record = closed_store().take(req.token.trim()).ok_or((
+        StatusCode::NOT_FOUND,
+        "unknown or expired resume token".into(),
+    ))?;
+    let kept = record.clone();
+    let session = tokio::task::spawn_blocking(move || tmux::resume_session(&record))
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "worker join error".into(),
+            )
+        })?
+        .inspect_err(|_| closed_store().restore(kept))
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
     state.hub.rescan().await;
     Ok(Json(state.hub.find(&session.pane_id).unwrap_or(session)))
 }

@@ -88,6 +88,8 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | `GET /sessions[?summary=1]` | session list; with `summary=1` titles, last snippet and quick options for the session sheet and the Live Update notification, from the cache the event stream maintains (no transcript is parsed per request) |
 | `GET /locate?window=` | the session of a tmux window, when the chat opens from the terminal |
 | `POST /sessions/new` | start an agent in a new tmux window (bootstraps a tmux session if none runs) |
+| `POST /sessions/{id}/close` | close an agent: kill its pane (its window when it is the only pane) and return a token to reopen it (see [Closing and resuming](#closing-and-resuming)) |
+| `POST /sessions/resume` | reopen a closed session from that token |
 | `GET /agents` | the configured agents a client can start (new in the harness) |
 | `GET /dirs` | folder picker for new sessions |
 | `GET`, `POST /usage` | usage meters (built-in agy, codexbar, custom commands) |
@@ -276,6 +278,50 @@ fork once per event, which is fine for structural changes.
 4. **`capture-pane` only on demand**: when a client opens a session, when a
    state rule needs the screen, or when a send needs the menu check. The
    activity signal is `#{window_activity}` from the pane listing.
+
+### Closing and resuming
+
+`POST /v1/sessions/{id}/close` closes an agent for a client's "swipe away,
+undo" gesture. The daemon records what resuming needs, then runs
+`tmux kill-pane` (a window's only pane takes the window with it; the
+transcript stays on disk, so the conversation survives). It drops the session
+from the registry at once, so `session.removed` is published without waiting
+for the poll. The answer:
+
+```json
+{"resumable": true, "resume": "<token>", "label": "Fix the login bug"}
+```
+
+`label` is the session's title, else its window name. `resume` is an opaque
+token of a record in memory and in `closed.json` under the state directory
+(`$TMUX_HARNESS_STATE_DIR`, else `$XDG_STATE_HOME/tmux-harness`, else
+`~/.local/state/tmux-harness`; mode 0600), so a daemon restart keeps it;
+records expire after 24 hours. A record holds the agent kind and entry (the
+variant), the entry's command, the directory, the agent's own conversation id,
+the tmux session name and the window's name and index.
+
+A session is **not resumable** (`"resumable": false`, no `resume`) when the
+daemon only knows its pane (`pane-N` in the session id): no transcript or
+conversation was found, so there is nothing to continue. It is closed all the
+same. A failing `kill-pane` answers 502 and leaves the session alone.
+
+`POST /v1/sessions/resume {"token": "..."}` opens a window in the recorded
+tmux session (created when it is gone) with the recorded name, at the
+recorded index when that is free (else the next one), in the recorded
+directory, running the agent's resume command, and answers with the new
+session like `POST /v1/sessions/new`. An unknown or expired token is 404; a
+token works once (a failed launch keeps it).
+
+| Agent | Resume command | Id |
+|-------|----------------|----|
+| Claude Code | `<command> --resume <id>` | the transcript's file stem (the session UUID) |
+| Codex | `<command> resume <id>` | the thread id of the rollout file |
+| OpenCode | `<command> --session <id>` | the session id (`ses_...`) |
+| Antigravity | `<command> --conversation <id>` | the conversation id |
+
+`<command>` is the entry's configured command (`claude-work`, a wrapper), so a
+variant resumes as itself. The commands were taken from each CLI's `--help`;
+a model chosen with `--model` at the start is not recorded.
 
 ### Agent hooks
 

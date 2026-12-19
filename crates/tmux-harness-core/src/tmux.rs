@@ -1265,6 +1265,117 @@ pub fn create_session(
     agent_id: Option<&str>,
     model: Option<&str>,
 ) -> Result<SessionInfo, String> {
+    launch_window(Launch {
+        agent,
+        command,
+        cwd,
+        tmux_session,
+        window_name,
+        agent_id,
+        model,
+        resume: None,
+    })
+}
+
+/// A conversation to resume in a new window: the agent's own id of it and
+/// the window index to take when that is free.
+#[derive(Clone, Copy)]
+pub struct ResumeAt<'a> {
+    pub agent_session: &'a str,
+    pub window_index: u32,
+}
+
+/// Everything that starts an agent in a new window.
+struct Launch<'a> {
+    agent: AgentKind,
+    command: Option<&'a str>,
+    cwd: Option<&'a str>,
+    tmux_session: Option<&'a str>,
+    window_name: Option<&'a str>,
+    agent_id: Option<&'a str>,
+    model: Option<&'a str>,
+    resume: Option<ResumeAt<'a>>,
+}
+
+/// Opens a window of `record` running the agent's resume command (see
+/// [`crate::resume`]): same tmux session and window name, the old window
+/// index when it is free, the old directory.
+pub fn resume_session(record: &crate::resume::ClosedRecord) -> Result<SessionInfo, String> {
+    launch_window(Launch {
+        agent: record.kind,
+        command: Some(&record.command),
+        cwd: Some(&record.cwd),
+        tmux_session: Some(&record.tmux_session),
+        window_name: Some(&record.window_name),
+        agent_id: record.agent_id.as_deref(),
+        model: None,
+        resume: Some(ResumeAt {
+            agent_session: &record.agent_session,
+            window_index: record.window_index,
+        }),
+    })
+}
+
+/// The command that starts agent `agent_id` (a configured entry) or, without
+/// one, the plain agent of `kind`.
+pub fn agent_command(kind: AgentKind, agent_id: Option<&str>) -> String {
+    let from_entry = agent_id.and_then(|id| {
+        config::current()
+            .entries()
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(|e| e.launch_command())
+    });
+    from_entry.unwrap_or_else(|| kind.as_str().to_string())
+}
+
+/// Kills the pane (the window with it when it is the only pane).
+pub fn kill_pane(pane_id: &str) -> Result<(), String> {
+    let out = Command::new("tmux")
+        .args(["kill-pane", "-t", pane_id])
+        .output()
+        .map_err(|e| format!("tmux kill-pane failed: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "tmux kill-pane failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+/// Whether window `index` of the tmux session named `session` is free.
+fn window_index_free(session: &str, index: u32) -> bool {
+    Command::new("tmux")
+        .args([
+            "list-windows",
+            "-t",
+            &format!("={session}"),
+            "-F",
+            "#{window_index}",
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .is_some_and(|o| {
+            !String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .any(|l| l.trim() == index.to_string())
+        })
+}
+
+fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
+    let Launch {
+        agent,
+        command,
+        cwd,
+        tmux_session,
+        window_name,
+        agent_id,
+        model,
+        resume,
+    } = spec;
     let config = config::current();
     let entry = agent_id
         .map(str::trim)
@@ -1308,6 +1419,10 @@ pub fn create_session(
         .unwrap_or(default_name);
 
     let launch = launch_with_model(agent, cmd, model)?;
+    let launch = match resume {
+        Some(r) => crate::resume::resume_command(agent, &launch, r.agent_session),
+        None => launch,
+    };
     let cmd = launch.as_str();
     let mut args = vec![
         "new-window".to_string(),
@@ -1322,7 +1437,12 @@ pub fn create_session(
     ];
     if let Some(ts) = tmux_session.map(str::trim).filter(|s| !s.is_empty()) {
         args.push("-t".to_string());
-        args.push(ts.to_string());
+        match resume {
+            Some(r) if window_index_free(ts, r.window_index) => {
+                args.push(format!("={ts}:{}", r.window_index));
+            }
+            _ => args.push(ts.to_string()),
+        }
     }
     args.push(cmd.to_string());
 
