@@ -158,6 +158,20 @@ replay, then every appended item. `event: state` with
 at most 500), `nextCursor` its start when above 0, plus `total`, `byteOffset`,
 `session`, `pendingPrompt` and `pendingAttachments`.
 
+**Replaced ids.** The id of a pane's session can change (a new OpenCode TUI
+starts as `opencode:pane-N` and gets its session's id when that exists; see
+`session.replaced` under [Daemon API](#daemon-api)). Every `/v1/sessions/{id}/...`
+request (messages, events, ws, send, upload, respond, model, close, focus,
+file) for an id that was replaced in the last 10 minutes and is not a live id
+answers with a redirect hint instead of a bare 404:
+
+```json
+{"error":"replaced","replacedBy":"opencode:ses_..."}
+```
+
+The status stays 404 for clients that know nothing of the hint; a chain of
+replacements leads to the newest id. After 10 minutes the id is unknown again.
+
 **Consumers in the app:** the Chat View (everything above) and the agent Live
 Update notification. The app takes session lists, summaries included, from
 `/v1/events` and polls `/sessions?summary=1` (the notification at most every
@@ -315,16 +329,32 @@ what the daemon follows for that pane:
   file stem, the id in Codex's rollout name). A session known only by its pane
   (`pane-N`) has none.
 - OpenCode: there is no mapping from a TUI to its session, so the id comes
-  from the pane itself. The TUI names the terminal `OC | <session title>`
-  (`#{pane_title}`); the id is the one session of the pane's directory
-  (OpenCode's database, read-only) with that title. A title shared by several
-  sessions is settled by the session the TUI was started with (`--session`,
-  `-s` in its arguments); a pane without such a title (a new TUI, no session
-  saved yet) or with an unknown one is not resumable. The registry uses the
-  same rule for the session id of an OpenCode pane, so two panes of one
-  directory have their own ids; only when the title names nothing does it
-  fall back to the newest session of the directory, which is a guess that
-  close and resume never accept.
+  from the pane itself, in this order (the registry uses the same rule for the
+  session id of an OpenCode pane, so two panes of one directory have their own
+  ids):
+  1. the title the TUI gives the terminal, `OC | <session title>`
+     (`#{pane_title}`), names exactly one session of the pane's directory
+     (OpenCode's database, read-only); a title shared by several sessions is
+     settled by the session the TUI was started with (`--session`, `-s` in its
+     arguments, only matched, never printed);
+  2. else `--session <id>` of the arguments (a title that names another
+     session wins: the user switched session in the TUI);
+  3. else the one session of the directory created at or after the start of
+     the TUI's process (`time_created` against `/proc/<pid>/stat` `starttime`
+     plus the boot time of `/proc/stat`, 1.5 s of slack for the boot time's
+     whole seconds) that no other OpenCode pane claims. This covers a new TUI
+     after its first prompt but before the title shows. It needs every other
+     OpenCode pane of the directory to be settled by 1 or 2, and exactly one
+     such session; else it is not certain whose it is.
+  4. else there is no session: the pane is a new, empty OpenCode conversation
+     (id `opencode:pane-N`, no transcript, state from the screen) and is not
+     resumable. The newest session of the directory is never taken as a
+     guess: it is somebody else's conversation. A pane keeps being resolved
+     again while it has a `pane-N` id, so it picks up its session when it
+     appears.
+
+  Without a resolved session a pane also follows nothing of the server's
+  events (no "busy session of the directory" rule).
 
 `POST /v1/sessions/resume {"token": "..."}` opens a window in the recorded
 tmux session (created when it is gone) with the recorded name, at the
@@ -531,11 +561,10 @@ to it as a second client. Both spikes were verified on 2026-12-18.
   contract), `GET /api/session/active`, `GET /api/permission/request`,
   structured messages, and commands for prompts, permission replies and
   interrupts. TUIs started with `--standalone` or `--server URL` are
-  invisible. There is no pid-to-session mapping: a pane's session is the one
-  its terminal title (`OC | <title>`) names among the sessions of its working
-  directory in OpenCode's database, else the newest of them, unless that
-  directory holds one OpenCode pane only, in which case the session of the
-  directory that is running or waiting wins.
+  invisible. There is no pid-to-session mapping: a pane's session is resolved
+  as described under [close and resume](#closing-and-resuming) (title, `--session`,
+  created after the TUI started); a pane without one is a new, empty
+  conversation and follows no session of the server.
 
   **Implemented** (`tmux-harnessd`'s `opencode` module, parsing and tracking in
   `tmux-harness-core::opencode`): while a pane runs OpenCode the daemon finds the
@@ -667,7 +696,14 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
 - **`GET /v1/events`** (WebSocket), implemented: first the frame
   `{"type":"snapshot","host":...,"sessions":[...]}`, then every hub event as
   JSON with camelCase fields: `session.added`, `session.updated` (session
-  object), `session.removed` (`id`, `paneId`) and `hook` (`paneId`, `event`).
+  object), `session.removed` (`id`, `paneId`), `session.replaced` and `hook`
+  (`paneId`, `event`).
+  `session.replaced` (`old`, `new`, `paneId`) is published when the session of
+  a pane gets another id: a new OpenCode TUI whose `pane-N` id becomes its
+  session's (`opencode:ses_...`) once the session exists, or any agent that
+  switches conversation in its pane. It comes right before the
+  `session.updated` that carries the session under its new id, and apps
+  that hold the old id (an open conversation) follow it.
   Sessions also carry `agentId`, `label`, `icon` and `color` from the
   [configuration](#configuration).
   The server subscribes before it takes the snapshot, so an event may repeat

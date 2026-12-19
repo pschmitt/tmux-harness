@@ -402,7 +402,7 @@ async fn manage(backend: Arc<Backend>) {
             event = events.recv() => match event {
                 Ok(HubEvent::SessionAdded { .. } | HubEvent::SessionUpdated { .. } | HubEvent::SessionRemoved { .. })
                 | Err(broadcast::error::RecvError::Lagged(_)) => dirty = true,
-                Ok(HubEvent::Hook { .. }) => {}
+                Ok(HubEvent::Hook { .. } | HubEvent::SessionReplaced { .. }) => {}
                 Err(broadcast::error::RecvError::Closed) => return,
             },
             _ = tick.tick() => {

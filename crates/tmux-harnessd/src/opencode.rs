@@ -26,10 +26,10 @@
 //!   falls back to the keys.
 //!
 //! There is no pid-to-session mapping in OpenCode. A pane's session is the
-//! id the registry resolved from the database: the session its terminal title
-//! (`OC | <title>`) names, else the newest session of its working directory;
-//! when a directory has a single OpenCode pane, the session of that directory
-//! that is running or waiting wins over it.
+//! id the registry resolved from the database (see
+//! `tmux_harness_core::tmux::pick_opencode_session`). A pane without one is a
+//! new, empty conversation: it follows nothing, however busy the other
+//! sessions of its directory are.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -377,7 +377,7 @@ impl Backend {
             let mut attached = HashSet::new();
             if inner.service.is_some() {
                 for s in &sessions {
-                    if let Some((_, track)) = pick_track(&inner.tracker, s, &sessions) {
+                    if let Some((_, track)) = pick_track(&inner.tracker, s) {
                         attached.insert(s.pane_id.clone());
                         plan.push((s.pane_id.clone(), track.clone()));
                     }
@@ -411,7 +411,7 @@ impl Backend {
         let session = sessions.iter().find(|s| s.pane_id == pane_id)?;
         let inner = self.lock();
         let service = inner.service.clone()?;
-        let (id, track) = pick_track(&inner.tracker, session, &sessions)?;
+        let (id, track) = pick_track(&inner.tracker, session)?;
         Some((service, id, track.clone()))
     }
 
@@ -509,35 +509,10 @@ impl Backend {
 // ---------------------------------------------------------------------------
 // Mapping panes to sessions and sessions to states
 
-/// The tracked session a pane shows: its resolved id, unless its directory
-/// holds a single OpenCode pane and another session of that directory is
-/// waiting or running.
-fn pick_track<'a>(
-    tracker: &'a Tracker,
-    pane: &SessionInfo,
-    all: &[SessionInfo],
-) -> Option<(String, &'a SessionTrack)> {
-    let resolved = raw_session_id(&pane.id);
-    let alone = all.iter().filter(|s| s.cwd == pane.cwd).count() == 1;
-    if alone {
-        let busy = tracker
-            .sessions()
-            .filter(|(_, t)| {
-                t.directory.as_deref() == Some(pane.cwd.as_str())
-                    && (t.running || !t.pending.is_empty())
-            })
-            .max_by_key(|(id, t)| {
-                (
-                    !t.pending.is_empty(),
-                    resolved.as_deref() == Some(id.as_str()),
-                    id.as_str(),
-                )
-            });
-        if let Some((id, track)) = busy {
-            return Some((id.clone(), track));
-        }
-    }
-    let id = resolved?;
+/// The tracked session a pane shows: its resolved id, exactly. A pane without
+/// one (a new TUI) follows nothing.
+fn pick_track<'a>(tracker: &'a Tracker, pane: &SessionInfo) -> Option<(String, &'a SessionTrack)> {
+    let id = raw_session_id(&pane.id)?;
     tracker.get(&id).map(|t| (id, t))
 }
 
@@ -805,7 +780,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lone_pane_follows_the_busy_session_of_its_directory() {
+    fn a_pane_follows_exactly_its_own_session() {
         let mut tracker = Tracker::default();
         let ev = |json: &str| parse_event(json).unwrap();
         for json in [
@@ -815,16 +790,13 @@ mod tests {
         ] {
             tracker.apply(&ev(json));
         }
+        // A lone pane keeps its own session, busy neighbour or not.
         let pane = session("%1", "ses_old", "/w");
-        let picked = pick_track(&tracker, &pane, std::slice::from_ref(&pane)).unwrap();
-        assert_eq!(picked.0, "ses_new");
-        // Two panes in one directory: each keeps its own resolved session.
-        let other = session("%2", "ses_new", "/w");
-        let both = [pane.clone(), other];
-        assert_eq!(pick_track(&tracker, &pane, &both).unwrap().0, "ses_old");
-        // An unresolved pane without a busy session has nothing to follow.
-        let lost = session("%3", "pane-3", "/w2");
-        assert!(pick_track(&tracker, &lost, std::slice::from_ref(&lost)).is_none());
+        assert_eq!(pick_track(&tracker, &pane).unwrap().0, "ses_old");
+        // A pane without a resolved session (a new TUI) follows nothing: the
+        // busy session of its directory is somebody else's.
+        let lost = session("%3", "pane-3", "/w");
+        assert!(pick_track(&tracker, &lost).is_none());
     }
 
     #[test]

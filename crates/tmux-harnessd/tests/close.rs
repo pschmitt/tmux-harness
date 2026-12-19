@@ -123,18 +123,18 @@ sleep 600
                 ),
             ),
             // The daemon asks the database with `sqlite3 -readonly DB SQL`
-            // for the sessions of the directory with their titles, newest
-            // first (the newest, ses_two, is the daemon's guess).
+            // for the sessions of the directory (id, creation time in ms,
+            // title), newest first. Both are a day old, unless the test
+            // created `new_session`: a session made after any TUI started.
             (
                 "sqlite3",
                 fill(
                     r#"#!/bin/sh
 case $3 in
-  *"LIMIT 1"*) printf 'ses_two
-' ;;
-  *session_v2*) printf 'ses_two	Add cache
-ses_one	Fix login
-' ;;
+  *"LIMIT 1"*) printf 'ses_two\n' ;;
+  *session_v2*)
+    [ -f @D@/new_session ] && printf 'ses_new\t99999999999999\t\n'
+    printf 'ses_two\t1000\tAdd cache\nses_one\t1000\tFix login\n' ;;
 esac
 "#,
                 ),
@@ -606,10 +606,11 @@ impl FakeOpencode {
     }
 }
 
-/// Two OpenCode panes in one directory: the daemon's own guess for both is
-/// the newest session of the directory (`ses_two`), but each pane resumes the
+/// Two OpenCode panes in one directory: each pane has and resumes the
 /// session its terminal title names, and the model of that session is
-/// switched through the server (OpenCode's TUI takes no `--model`).
+/// switched through the server (OpenCode's TUI takes no `--model`). A pane
+/// without a title is a new, empty conversation, not the newest session of
+/// the directory, until a session is created after its start.
 #[tokio::test(flavor = "multi_thread")]
 async fn opencode_panes_of_one_directory_resume_their_own_sessions() {
     let mut env = Env::new();
@@ -648,9 +649,7 @@ async fn opencode_panes_of_one_directory_resume_their_own_sessions() {
         panes.push((pane, id, index));
     }
     for (pane, id, index) in panes {
-        // The terminal title names the session, so each pane has its own id;
-        // the newest session of the directory (ses_two) is only the guess
-        // for a pane without a title.
+        // The terminal title names the session, so each pane has its own id.
         let want_id = format!("opencode:{id}");
         let end = Instant::now() + Duration::from_secs(15);
         let session = loop {
@@ -720,8 +719,10 @@ async fn opencode_panes_of_one_directory_resume_their_own_sessions() {
         1
     );
 
-    // A pane whose title names no session of the directory (a new TUI, or
-    // one that shows a session the daemon cannot tell) is closed, not guessed.
+    // A new TUI (no title yet) in the directory of two older sessions is an
+    // empty conversation of its own, not the newest of them.
+    let mut ws = connect_events(&sock).await;
+    next_event(&mut ws, "snapshot", |e| e["type"] == "snapshot").await;
     let pane = env.tmux_ok(&[
         "new-window",
         "-d",
@@ -734,9 +735,94 @@ async fn opencode_panes_of_one_directory_resume_their_own_sessions() {
         "#{pane_id}",
         "opencode",
     ]);
-    let session = session_with_id(&sock, &pane).await;
-    assert_eq!(session["id"], "opencode:ses_two", "the guess, not exact");
-    // By pane: its id is shared with the pane that shows ses_two.
+    let end = Instant::now() + Duration::from_secs(15);
+    let fresh = loop {
+        if let Some(s) = sessions(&sock)
+            .await
+            .into_iter()
+            .find(|s| s["paneId"] == pane.as_str())
+        {
+            break s;
+        }
+        assert!(Instant::now() < end, "no session for {pane}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let pane_id = format!("opencode:pane-{}", pane.trim_start_matches('%'));
+    assert_eq!(fresh["id"], pane_id.as_str());
+    // It stays so through several rescans.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let again = sessions(&sock)
+        .await
+        .into_iter()
+        .find(|s| s["paneId"] == pane.as_str())
+        .unwrap();
+    assert_eq!(again["id"], pane_id.as_str());
+    let (status, body) = http(
+        &sock,
+        "GET",
+        &format!("/v1/sessions/{pane_id}/messages"),
+        "",
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let messages: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(messages["items"].as_array().unwrap().len(), 0, "{body}");
+
+    // A session created after the TUI started is its own once it exists; the
+    // id changes, the event stream says so and the old id points to the new.
+    std::fs::write(env.dir.join("new_session"), "").unwrap();
+    let replaced = next_event(&mut ws, "session.replaced", |e| {
+        e["type"] == "session.replaced" && e["paneId"] == pane.as_str()
+    })
+    .await;
+    assert_eq!(replaced["old"], pane_id.as_str());
+    assert_eq!(replaced["new"], "opencode:ses_new");
+    let (status, body) = http(
+        &sock,
+        "GET",
+        &format!("/v1/sessions/{pane_id}/messages"),
+        "",
+    )
+    .await;
+    assert_eq!(status, 404, "{body}");
+    let hint: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(hint["error"], "replaced");
+    assert_eq!(hint["replacedBy"], "opencode:ses_new");
+    let (status, _) = http(&sock, "GET", "/v1/sessions/opencode:nobody/messages", "").await;
+    assert_eq!(status, 404);
+    let (status, body) = http(&sock, "GET", "/v1/sessions/opencode:ses_new/messages", "").await;
+    assert_eq!(status, 200, "{body}");
+
+    // Closing it records exactly that session.
+    let (status, body) = http(&sock, "POST", "/v1/sessions/opencode:ses_new/close", "").await;
+    assert_eq!(status, 200, "{body}");
+    let closed: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(closed["resumable"], true, "{body}");
+
+    // A pane whose title names no session of the directory and that has no
+    // newer session is closed, not guessed.
+    std::fs::remove_file(env.dir.join("new_session")).unwrap();
+    let pane = env.tmux_ok(&[
+        "new-window",
+        "-d",
+        "-t",
+        "main",
+        "-c",
+        &work_s,
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "opencode",
+    ]);
+    let end = Instant::now() + Duration::from_secs(15);
+    while sessions(&sock)
+        .await
+        .iter()
+        .all(|s| s["paneId"] != pane.as_str())
+    {
+        assert!(Instant::now() < end, "no session for {pane}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let (status, body) = http(
         &sock,
         "POST",

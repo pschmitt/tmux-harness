@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -30,7 +31,19 @@ pub enum HubEvent {
     SessionUpdated { session: SessionInfo },
     #[serde(rename = "session.removed")]
     SessionRemoved { id: String, pane_id: String },
+    /// The session of a pane got another id (`pane-N` to the agent's own, or
+    /// the agent switched conversation). `session.updated` follows with the
+    /// session under its new id.
+    #[serde(rename = "session.replaced")]
+    SessionReplaced {
+        old: String,
+        new: String,
+        pane_id: String,
+    },
 }
+
+/// How long the id of a replaced session still answers with a hint.
+pub const REPLACED_FOR: Duration = Duration::from_secs(600);
 
 /// A request for the registry to rescan tmux now; it answers when done.
 pub type RescanRequest = oneshot::Sender<()>;
@@ -50,6 +63,8 @@ pub struct Hub {
     rescan_rx: Mutex<Option<mpsc::UnboundedReceiver<RescanRequest>>>,
     /// Pending `PermissionRequest` hook requests (Claude).
     pub permissions: Permissions,
+    /// Ids that were replaced, with their successor and the time.
+    replaced: Mutex<HashMap<String, (String, Instant)>>,
 }
 
 impl Default for Hub {
@@ -71,7 +86,41 @@ impl Hub {
             rescan_tx,
             rescan_rx: Mutex::new(Some(rescan_rx)),
             permissions: Permissions::default(),
+            replaced: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Notes that `old` became `new` and builds the event.
+    fn replaced_event(&self, old: &SessionInfo, new: &SessionInfo) -> HubEvent {
+        let now = Instant::now();
+        let mut map = self.replaced.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, (_, at)| now.duration_since(*at) < REPLACED_FOR);
+        map.insert(old.id.clone(), (new.id.clone(), now));
+        HubEvent::SessionReplaced {
+            old: old.id.clone(),
+            new: new.id.clone(),
+            pane_id: new.pane_id.clone(),
+        }
+    }
+
+    /// The id that took the place of `id` in the last [`REPLACED_FOR`], when
+    /// `id` is not a live session itself. Follows a chain to its end.
+    pub fn replaced_by(&self, id: &str) -> Option<String> {
+        if self.find(id).is_some() {
+            return None;
+        }
+        let now = Instant::now();
+        let map = self.replaced.lock().unwrap_or_else(|e| e.into_inner());
+        let mut current = id.to_string();
+        for _ in 0..8 {
+            match map.get(&current) {
+                Some((next, at)) if now.duration_since(*at) < REPLACED_FOR && *next != id => {
+                    current = next.clone();
+                }
+                _ => break,
+            }
+        }
+        (current != id).then_some(current)
     }
 
     /// Asks the registry for an immediate rescan and waits until it is done.
@@ -158,6 +207,9 @@ impl Hub {
                 match old.get(s.pane_id.as_str()) {
                     None => changes.push(HubEvent::SessionAdded { session: s.clone() }),
                     Some(prev) if *prev != s => {
+                        if prev.id != s.id {
+                            changes.push(self.replaced_event(prev, s));
+                        }
                         changes.push(HubEvent::SessionUpdated { session: s.clone() })
                     }
                     Some(_) => {}
@@ -195,22 +247,28 @@ impl Hub {
     /// Adds or replaces the session of one pane and publishes `session.added`
     /// or `session.updated`; nothing when it is unchanged.
     pub fn upsert_session(&self, mut session: SessionInfo) {
-        let event = {
+        let events = {
             let mut current = self.sessions.write().unwrap_or_else(|e| e.into_inner());
             self.decorate(&mut session);
             match current.iter_mut().find(|s| s.pane_id == session.pane_id) {
                 Some(prev) if *prev == session => return,
                 Some(prev) => {
+                    let replaced =
+                        (prev.id != session.id).then(|| self.replaced_event(prev, &session));
                     *prev = session.clone();
-                    HubEvent::SessionUpdated { session }
+                    let mut events: Vec<HubEvent> = replaced.into_iter().collect();
+                    events.push(HubEvent::SessionUpdated { session });
+                    events
                 }
                 None => {
                     current.push(session.clone());
-                    HubEvent::SessionAdded { session }
+                    vec![HubEvent::SessionAdded { session }]
                 }
             }
         };
-        self.publish(event);
+        for event in events {
+            self.publish(event);
+        }
     }
 
     /// Drops the session of one pane and publishes `session.removed`.
@@ -364,6 +422,7 @@ mod tests {
                 HubEvent::SessionUpdated { session } => format!("updated {}", session.pane_id),
                 HubEvent::SessionRemoved { pane_id, .. } => format!("removed {pane_id}"),
                 HubEvent::Hook { pane_id, .. } => format!("hook {pane_id}"),
+                HubEvent::SessionReplaced { old, new, .. } => format!("replaced {old} {new}"),
             });
         }
         out
@@ -379,6 +438,49 @@ mod tests {
         assert_eq!(drain(&mut rx), ["updated %1", "added %3", "removed %2"]);
         hub.replace_sessions(vec![session("%1", Some("working")), session("%3", None)]);
         assert!(drain(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn a_changed_id_is_announced_and_remembered() {
+        let hub = Hub::new();
+        let mut rx = hub.subscribe();
+        let with_id = |id: &str| SessionInfo {
+            id: id.into(),
+            ..session("%1", None)
+        };
+        hub.upsert_session(with_id("opencode:pane-1"));
+        hub.upsert_session(with_id("opencode:ses_a"));
+        assert_eq!(
+            drain(&mut rx),
+            [
+                "added %1",
+                "replaced opencode:pane-1 opencode:ses_a",
+                "updated %1"
+            ]
+        );
+        assert_eq!(
+            hub.replaced_by("opencode:pane-1").as_deref(),
+            Some("opencode:ses_a")
+        );
+        // Through replace_sessions as well, and chains lead to the last id.
+        hub.replace_sessions(vec![with_id("opencode:ses_b")]);
+        assert_eq!(
+            drain(&mut rx),
+            ["replaced opencode:ses_a opencode:ses_b", "updated %1"]
+        );
+        assert_eq!(
+            hub.replaced_by("opencode:pane-1").as_deref(),
+            Some("opencode:ses_b")
+        );
+        // A live id and an unknown id have no successor.
+        assert_eq!(hub.replaced_by("opencode:ses_b"), None);
+        assert_eq!(hub.replaced_by("opencode:other"), None);
+        // An unchanged id announces nothing.
+        hub.upsert_session(SessionInfo {
+            state: Some("idle".into()),
+            ..with_id("opencode:ses_b")
+        });
+        assert_eq!(drain(&mut rx), ["updated %1"]);
     }
 
     #[test]

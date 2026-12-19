@@ -90,7 +90,60 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/images/{id}", get(get_image))
         .merge(crate::hooks::routes())
         .merge(crate::events_api::routes())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            replaced_hint,
+        ))
         .with_state(state)
+}
+
+/// A request for `/v1/sessions/{id}/...` that is a 404 because the session got
+/// another id in the last ten minutes (`session.replaced`) answers with where
+/// it went: 404 `{"error":"replaced","replacedBy":"<new id>"}`. The status
+/// stays 404 for clients that know nothing of the hint.
+async fn replaced_hint(
+    State(state): State<AppState>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let id = session_id_in_path(req.uri().path());
+    let response = next.run(req).await;
+    if response.status() == StatusCode::NOT_FOUND
+        && let Some(new) = id.and_then(|id| state.hub.replaced_by(&id))
+    {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "replaced", "replacedBy": new})),
+        )
+            .into_response();
+    }
+    response
+}
+
+/// The session id of a `/v1/sessions/{id}[/...]` path, percent-decoded.
+fn session_id_in_path(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/v1/sessions/")?;
+    let raw = rest.split('/').next().filter(|r| !r.is_empty())?;
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (bytes[i], hex) {
+            (b'%', Some(b)) => {
+                out.push(b);
+                i += 3;
+            }
+            (b, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
@@ -1987,6 +2040,29 @@ static HUB: std::sync::OnceLock<Arc<crate::hub::Hub>> = std::sync::OnceLock::new
 /// [`lookup_session`] for handlers that do not take the `AppState` (yet).
 async fn find_session(id: &str) -> Option<SessionInfo> {
     lookup_session(HUB.get()?, id).await
+}
+
+#[cfg(test)]
+mod session_path_tests {
+    use super::session_id_in_path;
+
+    #[test]
+    fn the_session_id_of_a_path_is_decoded() {
+        let id = |p| session_id_in_path(p);
+        assert_eq!(
+            id("/v1/sessions/opencode:ses_1/messages").as_deref(),
+            Some("opencode:ses_1")
+        );
+        assert_eq!(
+            id("/v1/sessions/opencode%3Apane-5/ws").as_deref(),
+            Some("opencode:pane-5")
+        );
+        assert_eq!(id("/v1/sessions/%2512/close").as_deref(), Some("%12"));
+        assert_eq!(id("/v1/sessions/x").as_deref(), Some("x"));
+        assert_eq!(id("/v1/sessions/"), None);
+        assert_eq!(id("/v1/sessions"), None);
+        assert_eq!(id("/v1/panes/%1/file"), None);
+    }
 }
 
 #[cfg(test)]
