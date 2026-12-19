@@ -463,6 +463,12 @@ impl ActivityFold {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
+            // The server names no type title; a design canvas keeps its index in
+            // `project/canvas.json`.
+            .or_else(|| {
+                (v.pointer("/content/index").and_then(Value::as_str) == Some("project/canvas.json"))
+                    .then(|| "Design".to_string())
+            })
         } else {
             None
         };
@@ -593,7 +599,11 @@ fn result_json(block: &Value) -> Option<Value> {
             .join(""),
         _ => return None,
     };
-    let v: Value = serde_json::from_str(text.trim()).ok()?;
+    // The JSON comes first; servers may append a note for the model after it.
+    let v: Value = serde_json::Deserializer::from_str(text.trim_start())
+        .into_iter::<Value>()
+        .next()?
+        .ok()?;
     v.is_object().then_some(v)
 }
 
@@ -1015,6 +1025,23 @@ mod tests {
         let wire = serde_json::to_value(a).unwrap();
         assert_eq!(wire["updatedAt"], a.updated_at);
         assert_eq!(wire["url"], "https://claude.ai/artifact/s-1");
+    }
+
+    #[test]
+    fn artifact_results_with_a_trailing_note_and_a_canvas_index() {
+        let mut f = ActivityFold::default();
+        let call = json!({"type": "assistant", "timestamp": "2026-12-19T22:00:00Z", "message": {"content": [
+            {"type": "tool_use", "id": "c1", "name": "mcp__claude-artifacts__create_from_type",
+             "input": {"slug": "type-slug", "title": "Dialog directions"}}]}});
+        let result = json!({"type": "user", "timestamp": "2026-12-19T22:00:01Z", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "c1", "content": [{"type": "text", "text":
+             "{\"slug\":\"s1\",\"url\":\"https://claude.ai/artifact/abc\",\"title\":\"Dialog directions\",\"type\":{\"slug\":\"t\"},\"content\":{\"index\":\"project/canvas.json\"}}When you tell the user, say you created it."}]}]}});
+        f.observe_claude(&call);
+        f.observe_claude(&result);
+        let a = f.activity().artifacts.clone();
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].title, "Dialog directions");
+        assert_eq!(a[0].kind.as_deref(), Some("Design"));
     }
 
     #[test]
