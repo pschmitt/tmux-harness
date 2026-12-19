@@ -217,6 +217,12 @@ fn verified_send_scenarios() {
     assert!(!srv.capture(&h.pane).contains("from the app"));
     assert!(submitted(&h).is_empty());
 
+    // Sending exactly what that draft says (the app shows the pane's draft) submits it as
+    // it is: nothing is typed, Enter goes once.
+    let r = send(&h, "my own draft", true, false).unwrap();
+    assert!(r.verified, "{r:?}");
+    assert_eq!(submitted(&h), ["my own draft"]);
+
     // The daemon's own leftover is cleared by clearFirst, once, and replaced.
     let o = srv.stub(&[], false);
     send(&o, "first version of the draft", false, false).unwrap();

@@ -606,10 +606,21 @@ pub fn send_prompt(pane: &str, text: &str, opts: &SendOptions) -> Result<SendRep
         ));
     }
 
+    // The composer already shows exactly the prompt (typed in part on the phone, in part
+    // in the terminal; images as `[Image #N]`): whoever typed it, it is what the user
+    // asked to send, so it is sent as it is, with Enter, and nothing is typed.
+    let already_there =
+        opts.submit && !text.is_empty() && judge(screen.composer.as_ref(), &text) == Verdict::Exact;
+
     // What is in the composer now, and whose it is.
     let mut screen = screen;
     let mut baseline = String::new();
-    match classify(pane, screen.composer.as_ref()) {
+    match if already_there {
+        Draft::Empty
+    } else {
+        classify(pane, screen.composer.as_ref())
+    } {
+        Draft::Empty if already_there => {}
         Draft::Empty => own_forget(pane),
         Draft::Own(own) => {
             if opts.clear_first {
@@ -634,13 +645,15 @@ pub fn send_prompt(pane: &str, text: &str, opts: &SendOptions) -> Result<SendRep
         });
     }
 
-    paste(pane, &text)?;
-    own_push(pane, &text);
+    if !already_there {
+        paste(pane, &text)?;
+        own_push(pane, &text);
+    }
     let expected = format!("{baseline}{text}");
 
     // The paste has to show in the composer, as exactly the text.
-    let mut verified = false;
-    if opts.submit || had_composer {
+    let mut verified = already_there;
+    if !already_there && (opts.submit || had_composer) {
         std::thread::sleep(timing.settle);
         let deadline = Instant::now() + timing.paste_timeout;
         let mut last = Verdict::Missing;

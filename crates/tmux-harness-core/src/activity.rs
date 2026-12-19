@@ -127,6 +127,21 @@ impl ActivityFold {
         match v.get("type").and_then(Value::as_str) {
             Some("assistant") => self.claude_assistant(v, ts),
             Some("user") => self.claude_user(v, ts),
+            // A notification that arrives while a turn runs is absorbed into it and kept
+            // as an attachment (`queued_command`), not as a `user` record.
+            Some("attachment") => {
+                if let Some(prompt) = v.pointer("/attachment/prompt") {
+                    if let Some(text) = prompt.as_str() {
+                        self.notification(text, ts);
+                    } else if let Some(blocks) = prompt.as_array() {
+                        for b in blocks {
+                            if let Some(t) = b.get("text").and_then(Value::as_str) {
+                                self.notification(t, ts);
+                            }
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -631,6 +646,23 @@ mod tests {
             "completed",
             "2026-01-01T00:02:00Z",
         ));
+        assert_eq!(f.activity().tasks[0].status, TaskStatus::Completed);
+    }
+
+    #[test]
+    fn a_notification_absorbed_mid_turn_ends_the_task() {
+        let mut f = ActivityFold::default();
+        f.observe_claude(&json!({"type": "assistant", "timestamp": "2026-12-19T18:00:00Z",
+            "message": {"content": [{"type": "tool_use", "id": "tu_bg", "name": "Bash",
+                "input": {"command": "sleep 60", "run_in_background": true, "description": "Wait"}}]}}));
+        f.observe_claude(&json!({"type": "user", "timestamp": "2026-12-19T18:00:01Z",
+            "toolUseResult": {"backgroundTaskId": "bg1"},
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "tu_bg",
+                "content": "Command running in background with ID: bg1."}]}}));
+        assert_eq!(f.activity().tasks[0].status, TaskStatus::Running);
+        f.observe_claude(&json!({"type": "attachment", "timestamp": "2026-12-19T18:01:00Z",
+            "attachment": {"type": "queued_command", "prompt":
+                "<task-notification>\n<task-id>bg1</task-id>\n<tool-use-id>tu_bg</tool-use-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>"}}));
         assert_eq!(f.activity().tasks[0].status, TaskStatus::Completed);
     }
 
