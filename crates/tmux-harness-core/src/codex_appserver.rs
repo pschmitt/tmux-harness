@@ -500,6 +500,7 @@ pub fn parse_approval(id: &Value, method: &str, params: &Value) -> Option<Approv
             question: question.to_string(),
             detail,
             options,
+            ..Default::default()
         },
         results,
         approve,

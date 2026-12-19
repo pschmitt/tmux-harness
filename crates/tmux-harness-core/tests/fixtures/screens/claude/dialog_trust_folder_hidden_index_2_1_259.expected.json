@@ -1,0 +1,24 @@
+{
+  "attachments": [],
+  "dialog": {
+    "kind": "trust-folder",
+    "numbered": false,
+    "options": [
+      {
+        "key": "1",
+        "label": "No, exit",
+        "selected": true
+      },
+      {
+        "key": "2",
+        "label": "Yes, I trust this folder",
+        "selected": false
+      }
+    ],
+    "question": "Quick safety check: Is this a project you created or one you trust?",
+    "title": "Accessing workspace: /tmp/probe"
+  },
+  "draft": null,
+  "modal": null,
+  "paneError": null
+}

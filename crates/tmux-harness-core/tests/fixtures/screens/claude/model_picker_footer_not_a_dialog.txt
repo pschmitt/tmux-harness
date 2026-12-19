@@ -1,0 +1,8 @@
+Select model
+Switch between Claude models.
+
+  1. Default (recommended)  Opus 5.5
+❯ 2. Sonnet 5.5           Fast and capable
+  3. Haiku                Fastest
+
+Enter to confirm · Esc to exit

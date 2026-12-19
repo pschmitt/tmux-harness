@@ -1,0 +1,26 @@
+{
+  "attachments": [],
+  "dialog": {
+    "detail": [
+      "This conversation is cached for the current effort level. Switching to high means the full history gets",
+      "re-read before Claude can continue."
+    ],
+    "kind": "effort-change",
+    "options": [
+      {
+        "key": "1",
+        "label": "Yes, switch to high",
+        "selected": true
+      },
+      {
+        "key": "2",
+        "label": "No, go back",
+        "selected": false
+      }
+    ],
+    "question": "Change effort level?"
+  },
+  "draft": null,
+  "modal": "Menu open in terminal",
+  "paneError": null
+}

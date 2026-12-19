@@ -1,0 +1,11 @@
+⏺ Waiting for 2 background agents to finish
+
+────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────
+   WRK  Opus 5.5  project  76% ctx
+  ⏵⏵ bypass permissions on · 5 background tasks · ← 3 agents · ↓ to manage
+
+  ◯ main
+  ◯ general-purpose  waiting on 1 shell · since 8:58 AM
+  ◯ general-purpose  Finding ChatItem struct in core                  1m 2s · ↓ 123.8k tokens

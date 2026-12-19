@@ -3,10 +3,12 @@
 //! (`tmux-harnessd`) builds on this.
 
 pub mod activity;
+pub mod canary;
 pub mod codex_appserver;
 pub mod config;
 pub mod dialog;
 pub mod images;
+pub mod mode;
 pub mod model;
 pub mod model_lists;
 pub mod opencode;

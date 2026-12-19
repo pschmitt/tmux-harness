@@ -1,0 +1,7 @@
+You've hit your session limit · resets 2:40am (Europe/Zurich)
+What do you want to do?
+
+❯ Stop and wait for limit to reset
+  Switch to usage credits
+
+Enter to confirm · Esc to cancel

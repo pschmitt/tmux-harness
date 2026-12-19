@@ -1,0 +1,12 @@
+{
+  "attachments": [],
+  "dialog": {
+    "kind": "usage-limit-wait",
+    "options": [],
+    "question": "Continuing automatically at 4:00pm · Esc to cancel",
+    "title": "You've hit your session limit · resets 4:00pm (Europe/Zurich)"
+  },
+  "draft": null,
+  "modal": null,
+  "paneError": null
+}

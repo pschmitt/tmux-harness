@@ -87,6 +87,7 @@ pub fn question_dialog(q: &Question) -> Dialog {
                 selected: i == 0,
             })
             .collect(),
+        ..Default::default()
     }
 }
 
@@ -148,6 +149,7 @@ pub fn tool_dialog(event: &Value) -> Dialog {
                 selected: false,
             },
         ],
+        ..Default::default()
     }
 }
 

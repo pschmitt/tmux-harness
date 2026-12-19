@@ -119,6 +119,7 @@ mod tests {
             model: None,
             tasks: Vec::new(),
             look: Default::default(),
+            live: Default::default(),
         }
     }
 
@@ -177,6 +178,7 @@ mod tests {
             question: "ok?".into(),
             detail: vec![],
             options: vec![],
+            ..Default::default()
         };
         o.set_dialog("%1", Some(d.clone()));
         assert_eq!(o.dialog("%1"), Some(d));

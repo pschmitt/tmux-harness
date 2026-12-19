@@ -1,0 +1,9 @@
+   Change effort level?
+
+   This conversation is cached for the current effort level. Switching to high means the full history gets
+   re-read before Claude can continue.
+
+   ❯ 1. Yes, switch to high
+     2. No, go back
+
+   Enter to confirm · Esc to cancel

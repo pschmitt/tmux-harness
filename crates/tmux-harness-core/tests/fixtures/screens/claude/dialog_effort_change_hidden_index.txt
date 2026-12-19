@@ -1,0 +1,7 @@
+Change effort level?
+Switching to high means the full history gets re-read before Claude can continue.
+
+❯ No, go back
+  Yes, switch to high
+
+Enter to confirm · Esc to cancel

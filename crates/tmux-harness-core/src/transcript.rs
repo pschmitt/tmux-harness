@@ -1944,6 +1944,7 @@ mod tests {
                 option("2", "Yes, and always allow"),
                 option("3", "No"),
             ],
+            ..Default::default()
         };
         let options = dialog_quick_options(&dialog);
         let got: Vec<(&str, &str, &str)> = options
@@ -2060,6 +2061,7 @@ mod summary_tests {
             model: None,
             tasks: Vec::new(),
             look: Default::default(),
+            live: Default::default(),
         };
         apply_summary(&mut session, Some(&summary));
         assert_eq!(session.last_snippet.as_deref(), Some("All done."));

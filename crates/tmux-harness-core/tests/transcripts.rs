@@ -76,6 +76,7 @@ fn session_for(kind: AgentKind, path: &Path, state: &str, prompt: Option<&str>) 
         model: None,
         tasks: Vec::new(),
         look: Default::default(),
+        live: Default::default(),
     }
 }
 

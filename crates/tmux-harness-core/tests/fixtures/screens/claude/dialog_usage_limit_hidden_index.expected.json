@@ -1,0 +1,24 @@
+{
+  "attachments": [],
+  "dialog": {
+    "kind": "usage-limit",
+    "numbered": false,
+    "options": [
+      {
+        "key": "1",
+        "label": "Stop and wait for limit to reset",
+        "selected": true
+      },
+      {
+        "key": "2",
+        "label": "Switch to usage credits",
+        "selected": false
+      }
+    ],
+    "question": "What do you want to do?",
+    "title": "You've hit your session limit · resets 2:40am (Europe/Zurich)"
+  },
+  "draft": null,
+  "modal": null,
+  "paneError": null
+}

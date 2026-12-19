@@ -4,6 +4,7 @@ mod fallback;
 mod followers;
 mod hooks;
 mod hub;
+mod modes;
 mod opencode;
 mod overlay;
 mod permissions;

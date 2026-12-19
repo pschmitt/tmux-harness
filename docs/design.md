@@ -455,6 +455,49 @@ configured `timeout`) and on SIGTERM or SIGINT. Hanging up is also how the
 daemon learns that the hook is gone. See [Claude hooks](claude-hooks.md) for
 the settings entry.
 
+#### Hook activation
+
+Claude Code reads its hook configuration when it starts. A session that
+started before the hooks were deployed never calls them, and nothing says so:
+whatever state the daemon holds (a stale `idle` recovered from the pane
+options, left by an earlier session in the pane) stays while the agent works.
+The daemon keeps a canary per Claude pane (`canary.rs` in the core crate, run
+by the registry) and reports it as the session's **`hooks`**:
+
+- `active`: a hook event reached the daemon for this session. Evidence is
+  any event with a hook name and a real `session_id` equal to the pane's
+  session (`SessionStart`, `UserPromptSubmit` and `Stop` are the ones that
+  matter, any other proves the same), and no `agent_id`: a subagent's hook
+  is a sidechain and counts for nothing. An event of another session id (an
+  agent run from the pane's shell inherits `$TMUX_PANE`) is no evidence either.
+  A pane whose session id is still a placeholder (`pane-N`) takes any trusted
+  hook.
+- `missing`: the session ran a turn and no hook came. A turn is seen as a
+  user prompt appended to the transcript (a real prompt: type `user`, no
+  sidechain or meta record, text that is not an injected `<...>` block; the
+  daemon reads only what is appended after it first looked, so history proves
+  nothing) or as Claude's working spinner (`esc to interrupt`) on the screen.
+  With a prompt the hook gets 5 s (it runs before the prompt is processed, so
+  this covers a busy machine and the 2 s poll), with the spinner alone 20 s
+  (the daemon may have started in the middle of a hooked turn; the next tool
+  call or the end of the turn then proves the hooks). A hook arriving later
+  turns `missing` back into `active`.
+- `unknown`: no evidence either way yet; the state before the first turn the
+  daemon watched. Only Claude Code sessions without a structured backend carry
+  the field (Codex has the app-server, the other agents have no transcript
+  rule to judge by).
+
+The canary is per session id: `/clear`, a resume or a new `claude` in the same
+pane starts over as `unknown`.
+
+When a session turns `missing` the registry stops trusting hook-derived state
+for it: the state is cleared (and the `@harness_state` pane options with it),
+and from then on only the lower sources of [State](#state) speak: `working`
+while the screen shows the spinner or the transcript was modified within 4 s,
+`idle` after 8 s of quiet, a dialog on the screen as `waiting`. While
+`missing`, hook events of another session id are ignored for the state. The
+change is a `session.updated` like any other, and logged as a warning.
+
 ### Transcripts
 
 One shared follower per followed transcript, keyed by its path (OpenCode
@@ -635,7 +678,10 @@ Sources by precedence, highest first:
 
 1. structured backend events (Codex, OpenCode);
 2. hooks, while fresh; a hook-reported `working` with no event for two
-   minutes is re-checked against the lower sources;
+   minutes is re-checked against the lower sources. Not for a session whose
+   hooks the [canary](#hook-activation) found `missing`: it never had a hook,
+   so its state comes from the sources below, with the screen's working
+   spinner counting like a growing transcript;
 3. screen rules on a pane capture;
 4. the transcript fallback, for a session with no state at all (no hook event
    since the daemon started following it): `working` while its transcript
@@ -682,6 +728,12 @@ Sessions:
   "capabilities": ["prompt", "approve", "question", "interrupt", "history"]
 }
 ```
+
+Claude Code sessions also carry `hooks` (`unknown`, `active` or `missing`, see
+[Hook activation](#hook-activation)) and `permissionMode`, read from the
+status line each poll: `default`, `acceptEdits`, `plan`, `bypassPermissions` or
+`auto`, left out while the footer is not visible (a short pane clips it) and
+kept through a moment in which a dialog hides it.
 
 Conversation items follow ACP's names, extended where the chat view needs
 more: `user_message`, `agent_message`, `agent_thought`, `tool_call` (with
@@ -797,6 +849,26 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   name without a provider is `502` with the reason. Antigravity: `501`, it
   has no API for it (start a new session with `model`). `400` for an invalid
   id.
+- **`POST /v1/sessions/{id}/mode`**, implemented: `{"mode": "<mode>"}` with
+  `default`, `acceptEdits`, `plan`, `bypassPermissions` or `auto` switches the
+  permission mode of a Claude Code session. Claude's status line shows the
+  mode in its first segment: nothing but `? for shortcuts` (default), `⏵⏵
+  accept edits on`, `⏸ plan mode on`, `⏵⏵ bypass permissions on` and `⏵⏵ auto
+  mode on` (the last three with ` (shift+tab to cycle)` or other segments
+  after them). The daemon refuses unless the agent is idle with no dialog,
+  menu or working spinner (`409` with `{"error": reason}`), then presses
+  Shift-Tab (`send-keys BTab`), captures the pane again and reads the marker
+  **after every press**; presses are never counted. It stops at the target
+  (`200 {"mode": "plan"}`; no key at all when already there), when a mode comes
+  round that this run saw before (the target is not in the session's cycle:
+  bypass is only offered when Claude started for it, `auto` only on some
+  accounts and models), when a press changes nothing within a second, when the
+  footer disappears, and after 6 presses at the latest. Those stops are
+  `409 {"error": reason, "mode": <last mode seen>}`. `400` for an unknown mode
+  (`dontAsk` has no stop in the cycle), `404` for an unknown session, `501` for
+  other agents, `409` for a second switch on the same pane. The session's
+  `permissionMode` is updated at once. Switching goes over HTTP only: the
+  WebSocket takes no model switch either.
 - **`GET /v1/sessions/{id}/tasks/{transcript}/items`**, implemented: the
   transcript of a subagent (a task's `transcript`), read-only, as
   `{"items": [...], "nextCursor": n, "total": n}` with the items of
@@ -933,6 +1005,30 @@ A backend that holds the dialog itself (Codex's approval requests) supplies
 it directly, with options built from the request instead of read from the
 screen, and a response to it answers the request instead of pressing a key.
 
+Claude's own start-up and limit dialogs are recognized by their wording and
+carry a `kind`, so an app can tell them from tool approvals, and while one is
+open the daemon refuses prompts (the send check asks the same rule) and mode
+switches:
+
+| `kind` | Heading | Options |
+| --- | --- | --- |
+| `trust-folder` | `Do you trust the files in this folder?` (older) or `Quick safety check: Is this a project you created or one you trust?` under `Accessing workspace: <path>` (the title) | `Yes, proceed` / `Yes, I trust this folder`, `No, exit` |
+| `resume-choice` | `This session is 18h old and 560.4k tokens.` | `Resume from summary (recommended)`, `Resume full session as-is`, `Don't ask me again` |
+| `effort-change` | `Change effort level?` or `Use <model> at <level> effort by default?` | `Yes, switch to <level>` / `No, go back`; `Keep <level>` / `Switch <model> to <level> effort` |
+| `usage-limit` | `What do you want to do?` under `You've hit your session limit · resets ...` (the title) | `Stop and wait for limit to reset`, `Wait here, then continue automatically at ...`, `Switch to usage credits` |
+| `usage-limit-wait` | the footer `Continuing automatically at 4:00pm · Esc to cancel` | none (answer with `escape`) |
+
+Newer Claude versions hide the digits of a chooser (the cursor `❯` on one
+label, the footer `Enter to confirm · Esc to cancel`). Such a dialog has
+`"numbered": false` and its options are keyed by position (`1` is the first
+line): `option:N` moves the cursor with Down or Up from the option it is on and
+presses Enter, `approve` and `deny` pick the first option that starts with
+`Yes` and `No`. A hidden-index chooser is only reported when its heading is one
+of the above; the pickers of `/model` and the like end in the same footer and
+stay with the modal rule. The wordings come from Happier's fixtures and Claude
+2.1.x captures; the digit-less forms and the usage-limit wait have not been
+seen on this host.
+
 Verified with Claude Code 2.1.346 (Bash, edit and "don't ask again" prompts;
 the digit alone answers, no Enter). The Codex approval dialog is covered by a
 synthetic fixture only; that its dialog accepts digits is not verified.
@@ -1068,7 +1164,10 @@ Targets for an idle host with a dozen agent panes and several clients:
 - transcript reads only on inotify events, from the last offset, and one
   parse and one watch per transcript however many clients follow it;
 - `capture-pane` once per 750 ms per pane that has a client, not per client,
-  and not at all for a pane nobody looks at.
+  and not at all for a pane nobody looks at;
+- besides that, one `capture-pane` per Claude pane per 2 s poll (the
+  permission mode, the working spinner and the dialog rules read the same
+  capture) and an append-only read of its transcript for the canary.
 
 ## Sending a prompt
 
@@ -1169,7 +1268,11 @@ A successful `POST /sessions/{id}/send` answers 200 with `{"delivered":B,
   states. A new agent version gets new fixtures, so format changes fail a test
   instead of a chat view.
 - An end-to-end test against a private tmux server (`tmux -L`), like
-  tmux-agentbar's smoke test.
+  tmux-agentbar's smoke test. `tests/mode.rs` of the daemon drives stub agents
+  (shell scripts named `claude`): one cycles a fake status line on Shift-Tab
+  and counts the presses, plays a busy turn and the folder-trust prompt (and
+  checks that the cursor is moved to answer it); another keeps a transcript
+  and never calls a hook, with a stale state left in the pane options.
 - The send path runs against a private tmux server and
   `tests/fixtures/stubs/fake_claude.sh`, a shell stand-in for Claude's composer
   (bracketed paste, collapsed pastes, bash mode, Escape, queueing while

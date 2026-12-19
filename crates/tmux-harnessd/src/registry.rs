@@ -35,6 +35,9 @@ use serde_json::Value;
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::MissedTickBehavior;
 
+use tmux_harness_core::canary::{HookCanary, HooksStatus, PromptWatch, trusted_hook};
+use tmux_harness_core::mode::{parse_permission_mode, screen_shows_working};
+use tmux_harness_core::model::AgentKind;
 use tmux_harness_core::state::{Action, State, action_for};
 
 use crate::fallback;
@@ -128,6 +131,7 @@ fn build(
                 if let Some(k) = known {
                     (s.state, s.since, s.prompt) = (k.state.clone(), k.since, k.prompt.clone());
                     s.dialog = k.dialog.clone();
+                    s.live = k.live.clone();
                 }
                 s
             })
@@ -151,6 +155,25 @@ struct Syncer {
     /// Panes whose `working` or `idle` state comes from their transcript
     /// growing (see `fallback`), not from a hook.
     fallback: HashSet<String>,
+    /// The hook canary of each Claude pane (see `docs/design.md`, "Hook
+    /// activation").
+    canaries: HashMap<String, PaneCanary>,
+    /// What the last pass saw on the screen of each Claude pane.
+    screens: HashMap<String, Screen>,
+}
+
+/// A pane's canary and the transcript it counts prompts in.
+#[derive(Default)]
+struct PaneCanary {
+    canary: HookCanary,
+    prompts: PromptWatch,
+}
+
+/// One capture of a Claude pane, read once per pass for every rule.
+struct Screen {
+    text: String,
+    mode: Option<tmux_harness_core::mode::PermissionMode>,
+    working: bool,
 }
 
 impl Syncer {
@@ -179,8 +202,89 @@ impl Syncer {
         let fresh = build(&rows, &self.seen, &hub.sessions(), mode, inspect);
         self.remember(&rows);
         hub.replace_sessions(fresh);
+        self.observe_screens(hub);
+        self.apply_canary(hub);
         self.apply_fallback(hub);
         self.scan_dialogs(hub);
+    }
+
+    /// Captures the screen of every Claude pane once: the permission mode,
+    /// the working spinner and the dialog rules read the same text.
+    fn observe_screens(&mut self, hub: &Hub) {
+        self.screens = hub
+            .sessions()
+            .into_iter()
+            .filter(|s| watches_hooks(hub, s))
+            .filter_map(|s| {
+                let text = tmux::capture_plain(&s.pane_id, 60)?;
+                let screen = Screen {
+                    mode: parse_permission_mode(&text),
+                    working: screen_shows_working(&text),
+                    text,
+                };
+                Some((s.pane_id, screen))
+            })
+            .collect();
+    }
+
+    /// Judges whether each Claude session's hooks reach the daemon and
+    /// publishes it, with the permission mode, in the session. A session
+    /// found to run without hooks loses the state some earlier hook left
+    /// behind (a stale `idle`, say): `apply_fallback` takes over from the
+    /// screen and the transcript.
+    fn apply_canary(&mut self, hub: &Hub) {
+        self.apply_canary_at(hub, unix_now());
+    }
+
+    fn apply_canary_at(&mut self, hub: &Hub, now: u64) {
+        let sessions = hub.sessions();
+        self.canaries
+            .retain(|pane, _| sessions.iter().any(|s| s.pane_id == *pane));
+        for s in sessions.into_iter().filter(|s| watches_hooks(hub, s)) {
+            let screen = self.screens.get(&s.pane_id);
+            let pane = self.canaries.entry(s.pane_id.clone()).or_default();
+            let (sid, placeholder) = session_key(&s);
+            pane.canary.watch(&sid, placeholder);
+            if !s.transcript_path.is_empty() && pane.prompts.poll(&s.transcript_path) > 0 {
+                pane.canary.prompt_accepted(now);
+            }
+            pane.canary
+                .screen_working(screen.is_some_and(|x| x.working), now);
+            let newly_missing = pane.canary.tick(now);
+            let live = tmux_harness_core::model::Live {
+                hooks: Some(pane.canary.status()),
+                // A footer that is hidden for a moment keeps the last mode
+                permission_mode: screen.and_then(|x| x.mode).or(s.live.permission_mode),
+            };
+            hub.set_pane_live(&s.pane_id, live);
+            if newly_missing {
+                tracing::warn!(
+                    pane = %s.pane_id,
+                    "hooks missing: the session runs turns and no hook reached the daemon"
+                );
+                self.distrust_hooks(hub, &s);
+            }
+        }
+    }
+
+    /// Forgets the state a hook set earlier for a session that turned out to
+    /// run without hooks, and the copy in the pane options.
+    fn distrust_hooks(&mut self, hub: &Hub, s: &SessionInfo) {
+        if s.state.is_some() && !self.fallback.contains(&s.pane_id) {
+            // The unit tests have no tmux server of their own; never touch
+            // the default one
+            if !cfg!(test) {
+                tmux::write_pane_state(&s.pane_id, None, None, None, false);
+            }
+            hub.set_pane_state(&s.pane_id, None, None, s.prompt.clone());
+        }
+        self.from_dialog.remove(&s.pane_id);
+    }
+
+    fn hooks_missing(&self, pane_id: &str) -> bool {
+        self.canaries
+            .get(pane_id)
+            .is_some_and(|p| p.canary.status() == HooksStatus::Missing)
     }
 
     /// Gives sessions no hook reports a state from their transcript: `working`
@@ -192,11 +296,22 @@ impl Syncer {
             let state = s.state.as_deref();
             let tracked = self.fallback.contains(&s.pane_id);
             let mine = tracked && matches!(state, Some("working" | "idle"));
-            if !(mine || matches!(state, None | Some("unknown"))) || s.transcript_path.is_empty() {
+            // Without hooks the spinner on the screen is as good as a
+            // transcript that grows.
+            let screen_working = self.hooks_missing(&s.pane_id)
+                && self.screens.get(&s.pane_id).is_some_and(|x| x.working);
+            if !(mine || matches!(state, None | Some("unknown")))
+                || (s.transcript_path.is_empty() && !screen_working)
+            {
                 self.fallback.remove(&s.pane_id);
                 continue;
             }
-            let Some(age) = fallback::transcript_age(&s.transcript_path, now) else {
+            let age = if screen_working {
+                Some(std::time::Duration::ZERO)
+            } else {
+                fallback::transcript_age(&s.transcript_path, now)
+            };
+            let Some(age) = age else {
                 continue;
             };
             let was_working = mine && state == Some("working");
@@ -234,7 +349,10 @@ impl Syncer {
             let watch = matches!(state, None | Some("unknown" | "waiting"))
                 || self.fallback.contains(&session.pane_id);
             let screen = if watch {
-                tmux::detect_pane_dialog(&session.pane_id)
+                match self.screens.get(&session.pane_id) {
+                    Some(seen) => tmux_harness_core::dialog::detect_dialog(&seen.text),
+                    None => tmux::detect_pane_dialog(&session.pane_id),
+                }
             } else {
                 None
             };
@@ -295,6 +413,25 @@ impl Syncer {
         if hub.is_backend(pane_id) {
             return;
         }
+        if watches_hooks(hub, &session) {
+            let pane = self.canaries.entry(pane_id.to_string()).or_default();
+            let (sid, placeholder) = session_key(&session);
+            pane.canary.watch(&sid, placeholder);
+            let ours = pane.canary.on_hook(event);
+            let live = tmux_harness_core::model::Live {
+                hooks: Some(pane.canary.status()),
+                ..session.live.clone()
+            };
+            hub.set_pane_live(pane_id, live);
+            // A session found to run without hooks takes no state from the
+            // events of another one (an agent run from its shell)
+            if !ours && trusted_hook(event).is_some() && self.hooks_missing(pane_id) {
+                return;
+            }
+        }
+        let Some(session) = hub.find(pane_id) else {
+            return;
+        };
         let current = AgentState {
             state: session.state.clone(),
             since: session.since,
@@ -332,6 +469,7 @@ impl Syncer {
                             (session.state, session.since, session.prompt) =
                                 (k.state, k.since, k.prompt);
                             session.dialog = k.dialog;
+                            session.live = k.live;
                         }
                         hub.upsert_session(session)
                     }
@@ -345,6 +483,19 @@ impl Syncer {
             }
         }
     }
+}
+
+/// Whether the canary watches the hooks of this session: Claude Code without
+/// a structured backend (the only agent whose transcript the canary reads).
+fn watches_hooks(hub: &Hub, s: &SessionInfo) -> bool {
+    s.agent == AgentKind::Claude && !hub.is_backend(&s.pane_id)
+}
+
+/// The agent's own session id (what follows `claude:`) and whether it is
+/// only a placeholder (`pane-3`).
+fn session_key(s: &SessionInfo) -> (String, bool) {
+    let sid = s.id.split_once(':').map_or(s.id.as_str(), |(_, sid)| sid);
+    (sid.to_string(), sid.starts_with("pane-"))
 }
 
 fn unix_now() -> u64 {
@@ -527,6 +678,7 @@ mod tests {
             model: None,
             tasks: Vec::new(),
             look: Default::default(),
+            live: Default::default(),
         }
     }
 
@@ -736,6 +888,132 @@ mod tests {
         hub.set_pane_state("%1", Some("done".into()), Some(2), None);
         syncer.apply_fallback(&hub);
         assert_eq!(state(&hub).as_deref(), Some("done"));
+    }
+
+    /// A Claude session of pane `%1` with a transcript in `dir`, in `state`.
+    fn canary_session(hub: &Hub, dir: &std::path::Path, state: Option<&str>) -> String {
+        let path = dir.join("t.jsonl");
+        std::fs::write(&path, "").unwrap();
+        let mut s = session(&row("%1", 1, "claude"), "uuid");
+        s.transcript_path = path.to_string_lossy().into_owned();
+        s.state = state.map(Into::into);
+        s.since = state.map(|_| 1);
+        hub.upsert_session(s);
+        path.to_string_lossy().into_owned()
+    }
+
+    fn append_line(path: &str, line: &str) {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        writeln!(f, "{line}").unwrap();
+    }
+
+    const PROMPT: &str = r#"{"type":"user","message":{"role":"user","content":"fix it"}}"#;
+
+    fn live(hub: &Hub) -> tmux_harness_core::model::Live {
+        hub.find("%1").unwrap().live
+    }
+
+    #[test]
+    fn a_prompt_without_a_hook_marks_the_hooks_missing_and_drops_the_stale_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new();
+        let path = canary_session(&hub, dir.path(), Some("idle"));
+        let mut syncer = Syncer::default();
+        let mut events = hub.subscribe();
+
+        // The first look only marks the end of the transcript
+        syncer.apply_canary_at(&hub, 100);
+        assert_eq!(live(&hub).hooks, Some(HooksStatus::Unknown));
+        append_line(&path, PROMPT);
+        syncer.apply_canary_at(&hub, 102);
+        syncer.apply_canary_at(&hub, 106);
+        assert_eq!(live(&hub).hooks, Some(HooksStatus::Unknown));
+        assert_eq!(hub.find("%1").unwrap().state.as_deref(), Some("idle"));
+
+        syncer.apply_canary_at(&hub, 107);
+        assert_eq!(live(&hub).hooks, Some(HooksStatus::Missing));
+        // The hook-derived `idle` is gone; the transcript fallback decides
+        assert_eq!(hub.find("%1").unwrap().state, None);
+        syncer.apply_fallback(&hub);
+        assert_eq!(hub.find("%1").unwrap().state.as_deref(), Some("working"));
+
+        // The change reached the event stream
+        let mut saw_missing = false;
+        while let Ok(event) = events.try_recv() {
+            if let HubEvent::SessionUpdated { session } = event {
+                saw_missing |= session.live.hooks == Some(HooksStatus::Missing);
+            }
+        }
+        assert!(saw_missing);
+        let json = serde_json::to_value(hub.find("%1").unwrap()).unwrap();
+        assert_eq!(json["hooks"], "missing");
+    }
+
+    #[test]
+    fn a_hook_for_the_session_keeps_the_hooks_active() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new();
+        let path = canary_session(&hub, dir.path(), Some("idle"));
+        let mut syncer = Syncer::default();
+        syncer.apply_canary_at(&hub, 100);
+        // The hook is a plain call: no tmux in the unit tests, so only the
+        // canary's half of it
+        let pane = syncer.canaries.get_mut("%1").unwrap();
+        let hook = serde_json::json!({"hook_event_name": "UserPromptSubmit", "session_id": "uuid"});
+        assert!(pane.canary.on_hook(&hook));
+        append_line(&path, PROMPT);
+        for now in [102, 110, 200] {
+            syncer.apply_canary_at(&hub, now);
+        }
+        assert_eq!(live(&hub).hooks, Some(HooksStatus::Active));
+        assert_eq!(hub.find("%1").unwrap().state.as_deref(), Some("idle"));
+    }
+
+    #[test]
+    fn the_working_screen_stands_in_for_a_hook_after_a_longer_grace() {
+        let hub = Hub::new();
+        let mut s = session(&row("%1", 1, "claude"), "uuid");
+        s.transcript_path = String::new();
+        s.state = Some("idle".into());
+        hub.upsert_session(s);
+        let mut syncer = Syncer::default();
+        let working = |text: &str| Screen {
+            text: text.into(),
+            mode: parse_permission_mode(text),
+            working: screen_shows_working(text),
+        };
+        let spinner = "✶ Forging… (3s · esc to interrupt)\n────\n❯ \n────\n  ⏵⏵ accept edits on";
+        for now in [100, 110, 119] {
+            syncer.screens.insert("%1".into(), working(spinner));
+            syncer.apply_canary_at(&hub, now);
+        }
+        assert_eq!(live(&hub).hooks, Some(HooksStatus::Unknown));
+        assert_eq!(
+            live(&hub).permission_mode,
+            Some(tmux_harness_core::mode::PermissionMode::AcceptEdits)
+        );
+        syncer.screens.insert("%1".into(), working(spinner));
+        syncer.apply_canary_at(&hub, 120);
+        assert_eq!(live(&hub).hooks, Some(HooksStatus::Missing));
+
+        // No transcript: the spinner alone says working; once it is gone and
+        // the quiet has lasted, idle (the screen of a pane that finished)
+        syncer.screens.insert("%1".into(), working(spinner));
+        syncer.apply_fallback(&hub);
+        assert_eq!(hub.find("%1").unwrap().state.as_deref(), Some("working"));
+    }
+
+    #[test]
+    fn sessions_of_other_agents_get_no_hook_verdict() {
+        let hub = Hub::new();
+        let mut s = session(&row("%1", 1, "codex"), "uuid");
+        s.agent = AgentKind::Codex;
+        hub.upsert_session(s);
+        let mut syncer = Syncer::default();
+        syncer.apply_canary_at(&hub, 100);
+        assert_eq!(live(&hub).hooks, None);
+        assert_eq!(live(&hub).permission_mode, None);
     }
 
     #[test]
