@@ -26,13 +26,14 @@ use crate::hub::HubEvent;
 use crate::images::ImageStore;
 use crate::model::{
     AgentKind, AgentUsage, ChatItem, CreateSessionRequest, Dialog, DirEntryInfo, DirsResponse,
-    HealthResponse, MessagesResponse, PendingAttachment, RespondRequest, SendRequest, SessionInfo,
-    SessionsResponse, UploadResponse, UsageResponse,
+    HealthResponse, ImageChip, MessagesResponse, PendingAttachment, RespondRequest, SendRequest,
+    SessionInfo, SessionsResponse, UploadResponse, UsageResponse,
 };
 use crate::tmux;
 use crate::transcript::TranscriptParser;
 use tmux_harness_core::config::{AgentConfig, AgentInfo};
 use tmux_harness_core::pace;
+use tmux_harness_core::send::draft_chips;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -1055,6 +1056,11 @@ async fn get_messages(
         }
     };
 
+    let pending_chips = pending_prompt
+        .as_deref()
+        .map(|t| draft_chips(&session.pane_id, t, &state.images))
+        .unwrap_or_default();
+
     Ok(Json(MessagesResponse {
         session,
         items,
@@ -1063,6 +1069,7 @@ async fn get_messages(
         byte_offset,
         pending_prompt,
         pending_attachments,
+        pending_chips,
     }))
 }
 
@@ -1176,6 +1183,8 @@ async fn stream_events(
     )
     .await;
     let mut pane = state.panes.watch(&session.pane_id).await;
+    let pane_id = session.pane_id.clone();
+    let images = state.images.clone();
 
     tokio::spawn(async move {
         for item in &backlog {
@@ -1205,8 +1214,10 @@ async fn stream_events(
             }
             if view.draft != last_draft {
                 last_draft = view.draft.clone();
+                let text = view.draft.unwrap_or_default();
                 let payload = serde_json::json!({
-                    "text": view.draft.unwrap_or_default(),
+                    "chips": draft_chips(&pane_id, &text, &images),
+                    "text": text,
                 });
                 if !send_sse(&tx, "draft", &payload).await {
                     return;
@@ -1309,7 +1320,12 @@ impl PaneSent {
     /// The `state` and `draft` frames `view` calls for. While the client's own
     /// draft is still being typed into the pane (`include_draft` false) the
     /// pane's draft is not reported back.
-    fn frames(&mut self, view: &PaneView, include_draft: bool) -> Vec<serde_json::Value> {
+    fn frames(
+        &mut self,
+        view: &PaneView,
+        include_draft: bool,
+        chips: impl FnOnce(&str) -> Vec<ImageChip>,
+    ) -> Vec<serde_json::Value> {
         let mut frames = Vec::new();
         let state = (view.effective_state(), view.prompt.clone());
         if state != self.state
@@ -1340,6 +1356,7 @@ impl PaneSent {
                 "type": "draft",
                 "text": view.draft.clone().unwrap_or_default(),
                 "attachments": view.attachments,
+                "chips": chips(view.draft.as_deref().unwrap_or("")),
             }));
         }
         frames
@@ -1351,8 +1368,10 @@ async fn push_pane_view(
     sent: &mut PaneSent,
     view: &PaneView,
     include_draft: bool,
+    pane_id: &str,
+    images: &ImageStore,
 ) -> bool {
-    for frame in sent.frames(view, include_draft) {
+    for frame in sent.frames(view, include_draft, |t| draft_chips(pane_id, t, images)) {
         if !send_frame(socket, frame).await {
             return false;
         }
@@ -1412,12 +1431,13 @@ async fn handle_ws(
             "type": "draft",
             "text": sent.draft.as_deref().unwrap_or(""),
             "attachments": sent.attachments,
+            "chips": draft_chips(&pane_id, sent.draft.as_deref().unwrap_or(""), &images),
         });
         if !send_frame(&mut socket, draft_frame).await {
             return;
         }
     }
-    if !push_pane_view(&mut socket, &mut sent, &view, true).await {
+    if !push_pane_view(&mut socket, &mut sent, &view, true, &pane_id, &images).await {
         return;
     }
 
@@ -1579,7 +1599,7 @@ async fn handle_ws(
                 if include_draft {
                     ignore_draft_until = None;
                 }
-                if !push_pane_view(&mut socket, &mut sent, &view, include_draft).await {
+                if !push_pane_view(&mut socket, &mut sent, &view, include_draft, &pane_id, &images).await {
                     return;
                 }
             }
@@ -1592,7 +1612,7 @@ async fn handle_ws(
                 // The client's own draft has had time to show up in the pane.
                 ignore_draft_until = None;
                 let view = pane.rx.borrow().clone();
-                if !push_pane_view(&mut socket, &mut sent, &view, true).await {
+                if !push_pane_view(&mut socket, &mut sent, &view, true, &pane_id, &images).await {
                     return;
                 }
             }
@@ -2236,6 +2256,50 @@ mod file_path_tests {
         assert!(!is_pane_id("%"));
         assert!(!is_pane_id("%1;x"));
         assert!(!is_pane_id("main:0.1"));
+    }
+}
+
+#[cfg(test)]
+mod draft_frame_tests {
+    use super::*;
+
+    #[test]
+    fn the_draft_frame_carries_the_chips_of_the_draft() {
+        let chip = |t: &str| {
+            assert_eq!(t, "see [Image #1]");
+            vec![ImageChip {
+                marker: "[Image #1]".into(),
+                image: Some("abc".into()),
+            }]
+        };
+        let view = PaneView {
+            draft: Some("see [Image #1]".into()),
+            ..Default::default()
+        };
+        let mut sent = PaneSent::default();
+        let frames = sent.frames(&view, true, chip);
+        let draft = frames.iter().find(|f| f["type"] == "draft").unwrap();
+        assert_eq!(
+            draft["chips"],
+            serde_json::json!([{ "marker": "[Image #1]", "image": "abc" }])
+        );
+        // Unchanged draft: no frame, and the chips are not worked out again
+        let frames = sent.frames(&view, true, |_| panic!("chips computed without a change"));
+        assert!(frames.iter().all(|f| f["type"] != "draft"));
+        // A draft without chips says so
+        let view = PaneView {
+            draft: Some("plain".into()),
+            ..Default::default()
+        };
+        let frames = sent.frames(&view, true, |t| {
+            draft_chips(
+                "%none",
+                t,
+                &ImageStore::new(std::env::temp_dir().join("th-chips-none")),
+            )
+        });
+        let draft = frames.iter().find(|f| f["type"] == "draft").unwrap();
+        assert_eq!(draft["chips"], serde_json::json!([]));
     }
 }
 

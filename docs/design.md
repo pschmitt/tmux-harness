@@ -120,8 +120,15 @@ camelCase keys.
   offset after the batch it belongs to. Items of one batch keep their order.
   For OpenCode `byteOffset` counts items, not bytes.
 - `{"type":"ready","byteOffset":B}`: once, after the replay.
-- `{"type":"draft","text":S,"attachments":[...]}`: the unsubmitted prompt and
-  staged attachments in the pane. Sent right after `ready` if there is any,
+- `{"type":"draft","text":S,"attachments":[...],"chips":[{"marker":"[Image #7]","image":ID|null}]}`:
+  the unsubmitted prompt and
+  staged attachments in the pane. `chips` has one entry per `[Image #N]` in
+  `text` (empty without any; additive, older daemons omit it). The chips of the
+  composer are aligned in order with the image paths the daemon pasted into the
+  pane (its own-draft log) and each path is mapped back to the id of the upload
+  (`/v1/images/{id}`); `image` is `null` when the chip cannot be resolved, e.g.
+  an image pasted in the terminal, which exists only in the agent's memory
+  until the prompt is sent. Only worked out for a draft that holds a chip. Sent right after `ready` if there is any,
   then whenever either changes (not for 450 ms after the client sent a
   `draft` and 500 ms after a `send`, so the client's own typing is not echoed).
 - `{"type":"state","state":S|null,"prompt":S|null,"modal":S|null,"dialog":D|null,"paneError":S|null}`:
@@ -158,12 +165,20 @@ of typing `y` or `n`.
 (no offset): with `offset=0` first the last 50 items, with `offset>0` no
 replay, then every appended item. `event: state` with
 `{"state","prompt","dialog"}` on change (the first one right away if non-null),
-`event: draft` with `{"text"}` on change. Comment `ping` every 15 s.
+`event: draft` with `{"text","chips"}` on change. Comment `ping` every 15 s.
 
 `GET /sessions/{id}/messages?limit=L&before=C`: `items` is the slice
 `[max(0,min(C,total)-L), min(C,total))` of all parsed items (L defaults to 50,
 at most 500), `nextCursor` its start when above 0, plus `total`, `byteOffset`,
-`session`, `pendingPrompt` and `pendingAttachments`.
+`session`, `pendingPrompt`, `pendingAttachments` and `pendingChips` (the `chips`
+of the pending draft, see the `draft` frame; omitted when empty).
+
+**Image chips.** Claude Code shows an image in its composer as `[Image #N]`.
+Besides `images`, a `user` item whose `text` holds such chips and that carries
+images has `chips: [{"marker":"[Image #N]","image":ID|null}]`: the k-th
+distinct chip, in text order, is the k-th image of the item (when the counts
+differ what aligns in order is mapped, the rest is `null`). `images` stays as
+it is, for older apps.
 
 **Replaced ids.** The id of a pane's session can change (a new OpenCode TUI
 starts as `opencode:pane-N` and gets its session's id when that exists; see

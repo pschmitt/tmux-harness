@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::activity::{Activity, ActivityFold};
 use crate::images::ImageStore;
 use crate::model::{AgentKind, ChatItem, Dialog, ImageRef, QuickOption, SessionInfo, ToolStatus};
+use crate::send::message_chips;
 
 /// Incremental parser state for a single agent JSONL transcript.
 pub struct TranscriptParser {
@@ -273,6 +274,7 @@ impl TranscriptParser {
                             timestamp: ts,
                             text: text.to_string(),
                             images,
+                            chips: Vec::new(),
                         },
                         changed,
                     );
@@ -305,6 +307,7 @@ impl TranscriptParser {
                             timestamp: ts,
                             text: text.to_string(),
                             images,
+                            chips: Vec::new(),
                         },
                         changed,
                     );
@@ -421,10 +424,16 @@ impl TranscriptParser {
 
     fn push_item(&mut self, mut item: ChatItem, changed: &mut Vec<ChatItem>) {
         // The thumbnails stand for the paths of the images a user message shows.
-        if let ChatItem::User { text, images, .. } = &mut item
+        if let ChatItem::User {
+            text,
+            images,
+            chips,
+            ..
+        } = &mut item
             && !images.is_empty()
         {
             *text = strip_image_paths(text);
+            *chips = message_chips(text, images);
         }
         changed.push(item.clone());
         self.items.push(item);
@@ -488,6 +497,7 @@ impl TranscriptParser {
                                 timestamp: ts,
                                 text: text.to_string(),
                                 images: imgs,
+                                chips: Vec::new(),
                             },
                             changed,
                         );
@@ -544,6 +554,7 @@ impl TranscriptParser {
                                 timestamp: ts,
                                 text,
                                 images,
+                                chips: Vec::new(),
                             },
                             changed,
                         );
@@ -796,6 +807,7 @@ impl TranscriptParser {
                             timestamp: ts,
                             text,
                             images,
+                            chips: Vec::new(),
                         },
                         changed,
                     );
@@ -934,6 +946,7 @@ impl TranscriptParser {
                                 timestamp: ts,
                                 text: cleaned,
                                 images: imgs,
+                                chips: Vec::new(),
                             },
                             changed,
                         );
@@ -1662,6 +1675,37 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_sent_message_maps_its_chips_to_its_images() {
+        let dir = std::env::temp_dir().join(format!("tmuxh-chips-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ImageStore::new(dir.join("store"));
+        let mut parser = TranscriptParser::new(AgentKind::Claude, store);
+        let mut changed = Vec::new();
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        parser.ingest_value(
+            &json!({ "type": "user", "message": { "content": [
+                { "type": "text", "text": "see [Image #1] and [Image #2]" },
+                { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": png } },
+            ] } }),
+            &mut changed,
+        );
+        let ChatItem::User { images, chips, .. } = &parser.items[0] else {
+            panic!("{:?}", parser.items[0]);
+        };
+        assert_eq!(images.len(), 1);
+        assert_eq!(chips.len(), 2);
+        assert_eq!(chips[0].marker, "[Image #1]");
+        assert_eq!(chips[0].image.as_deref(), Some(images[0].id.as_str()));
+        assert_eq!(chips[1].image, None);
+        let v = serde_json::to_value(&parser.items[0]).unwrap();
+        assert_eq!(
+            v["chips"][1],
+            json!({ "marker": "[Image #2]", "image": null })
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn uploaded_image_paths_leave_the_user_text() {
         let dir = std::env::temp_dir().join(format!("tmuxh-upl-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1971,6 +2015,7 @@ mod summary_tests {
             timestamp: None,
             text: text.into(),
             images: Vec::new(),
+            chips: Vec::new(),
         }
     }
 

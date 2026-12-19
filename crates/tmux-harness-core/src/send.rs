@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -21,7 +22,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::dialog::detect_dialog;
-use crate::model::AgentKind;
+use crate::images::ImageStore;
+use crate::model::{AgentKind, ImageChip, ImageRef};
 use crate::tmux::{
     Composer, capture_with_cursor_rows, detect_open_modal_from_capture, detect_queued,
     read_composer, split_cursor, strip_ansi,
@@ -610,6 +612,54 @@ fn image_markers(text: &str) -> Vec<(usize, usize, String)> {
     out
 }
 
+/// The `[Image #N]` chips of a composer draft and the uploads they stand for. The chips are
+/// aligned in order with the image paths the daemon pasted into `pane` (its own-draft log);
+/// without the same number of both (an image pasted in the terminal has no path) none is
+/// resolved. Costs nothing for a draft without chips.
+pub fn draft_chips(pane: &str, text: &str, images: &ImageStore) -> Vec<ImageChip> {
+    if !text.contains(IMAGE_MARKER_OPEN) {
+        return Vec::new();
+    }
+    let chips = image_markers(text);
+    if chips.is_empty() {
+        return Vec::new();
+    }
+    let paths = pasted_image_paths(&own_draft_log(pane).concat());
+    let aligned = chips.len() == paths.len();
+    chips
+        .iter()
+        .enumerate()
+        .map(|(i, (start, end, _))| ImageChip {
+            marker: text[*start..*end].to_string(),
+            image: aligned
+                .then(|| images.id_for_path(Path::new(&paths[i])))
+                .flatten(),
+        })
+        .collect()
+}
+
+/// The chips of a sent user message: the k-th distinct chip, in text order, is the k-th
+/// image. Where the counts differ what aligns in order is mapped and the rest is left open.
+pub fn message_chips(text: &str, images: &[ImageRef]) -> Vec<ImageChip> {
+    if images.is_empty() || !text.contains(IMAGE_MARKER_OPEN) {
+        return Vec::new();
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    let mut out = Vec::new();
+    for (start, end, _) in image_markers(text) {
+        let marker = &text[start..end];
+        if seen.contains(&marker) {
+            continue;
+        }
+        out.push(ImageChip {
+            marker: marker.to_string(),
+            image: images.get(seen.len()).map(|i| i.id.clone()),
+        });
+        seen.push(marker);
+    }
+    out
+}
+
 /// The image paths the daemon pasted (uploads), in order: absolute paths ending in an image
 /// extension.
 fn pasted_image_paths(own: &str) -> Vec<String> {
@@ -944,6 +994,69 @@ mod tests {
         std::fs::write(&path, b"{not json").unwrap();
         assert!(own_load(&path).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn draft_chips_resolve_to_the_uploads_in_order() {
+        let dir = std::env::temp_dir().join(format!("th-chips-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ImageStore::new(dir.join("up"));
+        let (a, pa) = store.save_upload("image/png", None, b"first").unwrap();
+        let (b, pb) = store
+            .save_upload("image/png", Some("shot.png"), b"second")
+            .unwrap();
+        let pane = "%chips-aligned";
+        own_push(pane, &format!("{}\n{}\nlook", pa.display(), pb.display()));
+        let chips = draft_chips(pane, "[Image #3][Image #4] look", &store);
+        assert_eq!(
+            chips,
+            vec![
+                ImageChip {
+                    marker: "[Image #3]".into(),
+                    image: Some(a.id)
+                },
+                ImageChip {
+                    marker: "[Image #4]".into(),
+                    image: Some(b.id)
+                },
+            ]
+        );
+        // A chip the daemon never pasted (desktop paste) breaks the alignment: none resolves
+        let chips = draft_chips(pane, "[Image #3][Image #4][Image #5]", &store);
+        assert_eq!(chips.len(), 3);
+        assert!(chips.iter().all(|c| c.image.is_none()));
+        // No chips, no work
+        assert!(draft_chips(pane, "plain", &store).is_empty());
+        assert!(
+            draft_chips("%chips-none", "[Image #1]", &store)[0]
+                .image
+                .is_none()
+        );
+        own_forget(pane);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn message_chips_map_distinct_chips_to_images_in_order() {
+        let img = |id: &str| ImageRef {
+            id: id.into(),
+            url: format!("/v1/images/{id}"),
+            mime_type: "image/png".into(),
+            alt: None,
+        };
+        let text = "a [Image #2] b [Image #5] again [Image #2]";
+        let chips = message_chips(text, &[img("x"), img("y")]);
+        let got: Vec<_> = chips
+            .iter()
+            .map(|c| (c.marker.as_str(), c.image.as_deref()))
+            .collect();
+        assert_eq!(got, [("[Image #2]", Some("x")), ("[Image #5]", Some("y"))]);
+        // More chips than images: the rest stays open
+        let chips = message_chips(text, &[img("x")]);
+        assert_eq!(chips[1].image, None);
+        // No images or no chips: nothing
+        assert!(message_chips(text, &[]).is_empty());
+        assert!(message_chips("plain", &[img("x")]).is_empty());
     }
 
     #[test]

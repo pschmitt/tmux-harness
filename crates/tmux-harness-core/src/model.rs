@@ -188,6 +188,9 @@ pub enum ChatItem {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<ImageRef>,
+        /// The `[Image #N]` chips of `text` and the images they stand for.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        chips: Vec<ImageChip>,
     },
     Assistant {
         id: String,
@@ -281,6 +284,15 @@ pub struct SessionsResponse {
     pub sessions: Vec<SessionInfo>,
 }
 
+/// An `[Image #N]` chip of a prompt and the image it stands for, when the daemon knows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageChip {
+    /// The chip as it reads in the text, for instance `[Image #7]`.
+    pub marker: String,
+    /// The id of the image (`/v1/images/{id}`); `None` for an image only the agent holds.
+    pub image: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingAttachment {
@@ -304,6 +316,9 @@ pub struct MessagesResponse {
     pub pending_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_attachments: Vec<PendingAttachment>,
+    /// The `[Image #N]` chips of `pending_prompt`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_chips: Vec<ImageChip>,
 }
 
 fn default_true() -> bool {

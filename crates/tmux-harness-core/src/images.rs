@@ -20,6 +20,8 @@ enum ImageSource {
 #[derive(Clone)]
 pub struct ImageStore {
     entries: Arc<RwLock<HashMap<String, ImageSource>>>,
+    /// The upload paths by image id's inverse: what the daemon pasted is a path.
+    by_path: Arc<RwLock<HashMap<PathBuf, String>>>,
     upload_dir: PathBuf,
 }
 
@@ -28,6 +30,7 @@ impl ImageStore {
         let _ = fs::create_dir_all(&upload_dir);
         Self {
             entries: Arc::new(RwLock::new(HashMap::new())),
+            by_path: Arc::new(RwLock::new(HashMap::new())),
             upload_dir,
         }
     }
@@ -117,6 +120,9 @@ impl ImageStore {
                 },
             );
         }
+        if let Ok(mut guard) = self.by_path.write() {
+            guard.insert(path.clone(), id.clone());
+        }
         Ok((
             ImageRef {
                 url: format!("/v1/images/{id}"),
@@ -135,6 +141,36 @@ impl ImageStore {
             ImageSource::File { path, .. } => Some(path.clone()),
             ImageSource::Memory { .. } => None,
         }
+    }
+
+    /// The id of the upload stored at `path`. Uploads of an earlier run are found by their
+    /// file name (`<id>_<name>` or `<id>.<ext>` in the upload directory) and registered, so
+    /// they can be served again.
+    pub fn id_for_path(&self, path: &Path) -> Option<String> {
+        if let Some(id) = self.by_path.read().ok()?.get(path) {
+            return Some(id.clone());
+        }
+        if path.parent()? != self.upload_dir || !path.is_file() {
+            return None;
+        }
+        let name = path.file_name()?.to_str()?;
+        let id = name.get(..24)?;
+        if !id.bytes().all(|b| b.is_ascii_hexdigit()) || !name[24..].starts_with(['_', '.']) {
+            return None;
+        }
+        let mime = mime_for_extension(path.extension()?.to_str()?)?;
+        self.entries.write().ok()?.insert(
+            id.to_string(),
+            ImageSource::File {
+                path: path.to_path_buf(),
+                mime: mime.to_string(),
+            },
+        );
+        self.by_path
+            .write()
+            .ok()?
+            .insert(path.to_path_buf(), id.to_string());
+        Some(id.to_string())
     }
 
     /// Read image bytes, optionally downscaling to fit within `max_width` pixels.
@@ -240,4 +276,36 @@ fn sanitize_filename(raw: &str) -> Option<String> {
         .collect();
     let trimmed = cleaned.trim_start_matches('.');
     (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_upload_is_found_again_by_its_path() {
+        let dir = std::env::temp_dir().join(format!("th-img-path-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = ImageStore::new(dir.join("up"));
+        let (r, path) = store
+            .save_upload("image/png", Some("a b.png"), b"png")
+            .unwrap();
+        assert_eq!(store.id_for_path(&path), Some(r.id.clone()));
+
+        // A daemon that restarted knows the file by its name only, and serves it again
+        let fresh = ImageStore::new(dir.join("up"));
+        assert!(fresh.get(&r.id, None).is_none());
+        assert_eq!(fresh.id_for_path(&path), Some(r.id.clone()));
+        assert!(fresh.get(&r.id, None).is_some());
+
+        // Not an upload: other directory, no id in the name, missing file
+        let other = dir.join("x.png");
+        fs::write(&other, b"png").unwrap();
+        assert_eq!(fresh.id_for_path(&other), None);
+        let stray = dir.join("up").join("notes.png");
+        fs::write(&stray, b"png").unwrap();
+        assert_eq!(fresh.id_for_path(&stray), None);
+        assert_eq!(fresh.id_for_path(&dir.join("up").join("gone.png")), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
