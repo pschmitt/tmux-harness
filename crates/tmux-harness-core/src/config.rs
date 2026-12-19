@@ -97,6 +97,10 @@ fn entity(s: Option<&UsageSource>) -> Option<&str> {
 pub struct HomeAssistantConfig {
     /// The base URL, `https://ha.example.com`.
     pub url: Option<String>,
+    /// A file holding the base URL instead (for example a secret); read
+    /// when needed. `url` wins when both are set.
+    #[serde(alias = "url_file")]
+    pub url_file: Option<PathBuf>,
     /// A file with a long-lived access token; read when needed, never
     /// logged.
     #[serde(alias = "token_file")]
@@ -105,8 +109,18 @@ pub struct HomeAssistantConfig {
 
 impl HomeAssistantConfig {
     /// The URL (no trailing slash) and token file, when both are set.
+    /// The URL comes from `url`, else from the first line of `url-file`.
     pub fn endpoint(&self) -> Option<(String, &Path)> {
-        let url = self.url.as_deref()?.trim().trim_end_matches('/');
+        let from_file;
+        let url = match (&self.url, &self.url_file) {
+            (Some(url), _) => url.as_str(),
+            (None, Some(file)) => {
+                from_file = std::fs::read_to_string(file).ok()?;
+                from_file.lines().next().unwrap_or_default()
+            }
+            (None, None) => return None,
+        };
+        let url = url.trim().trim_end_matches('/');
         (url.starts_with("http://") || url.starts_with("https://"))
             .then_some(())
             .and(self.token_file.as_deref())
@@ -1133,6 +1147,26 @@ usage = { pace = { homeassistant = " " } }
         let plain = config.entries().iter().find(|e| e.id == "claude").unwrap();
         assert_eq!(plain.label.as_deref(), Some("Claude"));
         assert_eq!(plain.usage.pace_entity(), None);
+    }
+
+    #[test]
+    fn url_from_a_file() {
+        let dir = std::env::temp_dir().join(format!("th-url-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("server");
+        std::fs::write(&file, "https://ha.example.com/\n").unwrap();
+        let text = format!(
+            "[homeassistant]\nurl-file = \"{}\"\ntoken-file = \"/t\"\n",
+            file.display()
+        );
+        let config = AgentConfig::from_toml(&text).unwrap();
+        let (url, token) = config.homeassistant().endpoint().unwrap();
+        assert_eq!(url, "https://ha.example.com");
+        assert_eq!(token, Path::new("/t"));
+        // A missing file is no endpoint
+        std::fs::remove_file(&file).unwrap();
+        assert!(config.homeassistant().endpoint().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

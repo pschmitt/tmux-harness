@@ -1244,6 +1244,7 @@ instead. The config names the instance once and the entities per agent:
 ```toml
 [homeassistant]
 url = "https://ha.example.com"                  # base URL (http or https)
+# url-file = "/run/secrets/ha-server"           # or: the URL from a file (first line)
 token-file = "/run/secrets/ha-token"            # long-lived access token; `token_file` works too
 
 [[agents]]
