@@ -279,7 +279,8 @@ impl Ssh {
             .program
             .iter()
             .map(|w| sh_quote(w))
-            .chain(["-t".to_string()])
+            // -q: no "Connection to X closed." or banners in the window
+            .chain(["-t".to_string(), "-q".to_string()])
             .chain(self.options(false).iter().map(|o| sh_quote(o)))
             .collect();
         let inner = format!(
@@ -335,7 +336,7 @@ impl Host {
     pub fn capture(&self, ssh: &Ssh, pane_id: &str) -> Result<String, String> {
         ssh.run(
             &self.dest,
-            &format!("tmux capture-pane -e -p -t {}", sh_quote(pane_id)),
+            &format!("tmux capture-pane -e -p -N -t {}", sh_quote(pane_id)),
             None,
             CALL_TIMEOUT,
         )
@@ -511,14 +512,14 @@ pub mod tests {
         assert!(!ssh.options(false).join(" ").contains("BatchMode"));
         let c = ssh.attach_shell_command("me@h", "tmux attach \\; x");
         assert!(c.starts_with("sh -c "), "{c}");
-        assert!(c.contains("ssh -t -o ControlMaster=auto"), "{c}");
+        assert!(c.contains("ssh -t -q -o ControlMaster=auto"), "{c}");
         assert!(c.contains("tmux attach \\; x"), "{c}");
         // the inner command line is one POSIX word: `printf` stands in for ssh
         let echo = Ssh::new("printf [%s]".into(), "/run/u/tmux-harness".into());
         let c = echo.attach_shell_command("me@h", "tmux attach \\; x");
         let out = Command::new("/bin/sh").args(["-c", &c]).output().unwrap();
         let out = String::from_utf8_lossy(&out.stdout).into_owned();
-        assert!(out.starts_with("[-t][-o][ControlMaster=auto]"), "{out}");
+        assert!(out.starts_with("[-t][-q][-o][ControlMaster=auto]"), "{out}");
         assert!(out.ends_with("[--][me@h][tmux attach \\; x]"), "{out}");
     }
 
