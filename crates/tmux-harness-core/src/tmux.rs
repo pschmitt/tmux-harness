@@ -30,6 +30,9 @@ pub struct PaneRow {
     /// The pane's `@agent` option, which agent wrappers set to name the
     /// variant they start (`claude-work`).
     pub agent_option: Option<String>,
+    /// `#{pane_title}`: what the program in the pane set with an escape
+    /// sequence (OpenCode names the session it shows, `OC | <title>`).
+    pub pane_title: String,
 }
 
 /// Discover all live tmux panes running Claude Code, Codex, or Antigravity (`agy`).
@@ -52,8 +55,13 @@ pub fn inspect_pane(pane: &PaneRow) -> Option<SessionInfo> {
 }
 
 fn inspect_with_tree(pane: &PaneRow, tree: &HashMap<u32, Vec<u32>>) -> Option<SessionInfo> {
-    let (kind, sid, transcript, process) =
-        find_pane_agent(pane.pane_pid, &pane.cwd, &pane.pane_id, tree)?;
+    let (kind, sid, transcript, process) = find_pane_agent(
+        pane.pane_pid,
+        &pane.cwd,
+        &pane.pane_id,
+        &pane.pane_title,
+        tree,
+    )?;
     let look = agent_look(kind, &process, pane.agent_option.as_deref());
     Some(SessionInfo {
         id: format!("{}:{sid}", kind.as_str()),
@@ -727,7 +735,7 @@ fn send_keys(pane_id: &str, keys: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-const LIST_FORMAT: &str = "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{pane_current_command}\t#{@harness_state}\t#{@harness_since}\t#{@agent}\t#{@harness_prompt}";
+const LIST_FORMAT: &str = "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{pane_current_command}\t#{@harness_state}\t#{@harness_since}\t#{@agent}\t#{pane_title}\t#{@harness_prompt}";
 
 fn list_panes() -> Vec<PaneRow> {
     list_pane_rows(None).unwrap_or_default()
@@ -736,7 +744,7 @@ fn list_panes() -> Vec<PaneRow> {
 fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
     let mut panes = Vec::new();
     for line in text.lines() {
-        let fields: Vec<&str> = line.splitn(12, '\t').collect();
+        let fields: Vec<&str> = line.splitn(13, '\t').collect();
         if fields.len() < 8 {
             continue;
         }
@@ -753,7 +761,7 @@ fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
             .map(str::to_string);
         let since = fields.get(9).and_then(|s| s.trim().parse().ok());
         let prompt = fields
-            .get(11)
+            .get(12)
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
             .map(str::to_string);
@@ -762,6 +770,10 @@ fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let pane_title = fields
+            .get(11)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
         panes.push(PaneRow {
             tmux_session: fields[0].to_string(),
             window_id: fields[1].to_string(),
@@ -775,6 +787,7 @@ fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
             since,
             prompt,
             agent_option,
+            pane_title,
         });
     }
     panes
@@ -836,6 +849,7 @@ fn find_pane_agent(
     root_pid: u32,
     cwd: &str,
     pane_id: &str,
+    pane_title: &str,
     tree: &HashMap<u32, Vec<u32>>,
 ) -> Option<(AgentKind, String, PathBuf, AgentProcess)> {
     let config = config::current();
@@ -867,7 +881,7 @@ fn find_pane_agent(
                 AgentKind::Claude => resolve_claude(pid, cwd),
                 AgentKind::Codex => resolve_codex(pid),
                 AgentKind::Agy => resolve_agy(pid),
-                AgentKind::Opencode => resolve_opencode(cwd),
+                AgentKind::Opencode => resolve_opencode(cwd, pane_title, pid),
             }
             .unwrap_or_else(|| {
                 let path = if kind == AgentKind::Opencode {
@@ -1283,6 +1297,8 @@ pub fn create_session(
 pub struct ResumeAt<'a> {
     pub agent_session: &'a str,
     pub window_index: u32,
+    /// The model to resume with (see [`crate::resume::resume_command`]).
+    pub model: Option<&'a str>,
 }
 
 /// Everything that starts an agent in a new window.
@@ -1312,6 +1328,7 @@ pub fn resume_session(record: &crate::resume::ClosedRecord) -> Result<SessionInf
         resume: Some(ResumeAt {
             agent_session: &record.agent_session,
             window_index: record.window_index,
+            model: record.model.as_deref(),
         }),
     })
 }
@@ -1418,10 +1435,9 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
         .filter(|s| !s.is_empty())
         .unwrap_or(default_name);
 
-    let launch = launch_with_model(agent, cmd, model)?;
     let launch = match resume {
-        Some(r) => crate::resume::resume_command(agent, &launch, r.agent_session),
-        None => launch,
+        Some(r) => crate::resume::resume_command(agent, cmd, r.agent_session, r.model),
+        None => launch_with_model(agent, cmd, model)?,
     };
     let cmd = launch.as_str();
     let mut args = vec![
@@ -1533,18 +1549,41 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
     })
 }
 
+/// OpenCode's database: `$XDG_DATA_HOME/opencode/opencode.db`, else
+/// `~/.local/share/opencode/opencode.db`.
 fn opencode_db_path() -> Option<PathBuf> {
-    let home = std::env::var("HOME").ok()?;
-    let db = PathBuf::from(home).join(".local/share/opencode/opencode.db");
+    let data = match std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(std::env::var_os("HOME")?).join(".local/share"),
+    };
+    let db = data.join("opencode/opencode.db");
     db.is_file().then_some(db)
 }
 
-fn resolve_opencode(cwd: &str) -> Option<(String, PathBuf)> {
+/// The session of an OpenCode pane: the one its terminal title names (see
+/// [`pick_opencode_session`]), else the newest session of the directory. The
+/// latter is only a guess (OpenCode has no mapping from a TUI to its session);
+/// closing and resuming never accept it, see [`opencode_exact_session`].
+fn resolve_opencode(cwd: &str, pane_title: &str, pid: u32) -> Option<(String, PathBuf)> {
     let db = opencode_db_path()?;
+    let candidates = opencode_sessions_in(cwd);
+    let started = opencode_args_session(pid);
+    let id = pick_opencode_session(pane_title, &candidates, started.as_deref())
+        .or_else(|| candidates.first().map(|(id, _)| id.clone()))?;
+    Some((id, db))
+}
+
+/// The root sessions of OpenCode's database in `cwd`, newest first, as
+/// `(id, title)`. Tables `session_v2` (OpenCode 2) before `session`.
+fn opencode_sessions_in(cwd: &str) -> Vec<(String, String)> {
+    let Some(db) = opencode_db_path() else {
+        return Vec::new();
+    };
     let escaped = cwd.replace('\'', "''");
     for table in ["session_v2", "session"] {
         let sql = format!(
-            "SELECT id FROM {table} WHERE parent_id IS NULL AND directory = '{escaped}' ORDER BY time_updated DESC LIMIT 1;"
+            "SELECT id || char(9) || replace(title, char(10), ' ') FROM {table} \
+             WHERE parent_id IS NULL AND directory = '{escaped}' ORDER BY time_updated DESC;"
         );
         let Ok(out) = Command::new("sqlite3")
             .args(["-readonly", &db.to_string_lossy(), &sql])
@@ -1552,14 +1591,102 @@ fn resolve_opencode(cwd: &str) -> Option<(String, PathBuf)> {
         else {
             continue;
         };
-        if out.status.success() {
-            let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !id.is_empty() {
-                return Some((id, db));
-            }
+        if !out.status.success() {
+            continue;
+        }
+        let rows: Vec<(String, String)> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.split_once('\t'))
+            .map(|(id, title)| (id.to_string(), title.to_string()))
+            .collect();
+        if !rows.is_empty() {
+            return rows;
         }
     }
+    Vec::new()
+}
+
+/// The session id the OpenCode process `pid` was started with (`--session ID`,
+/// `-s ID`, `--session=ID`), from its arguments.
+fn opencode_args_session(pid: u32) -> Option<String> {
+    let raw = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let args: Vec<String> = raw
+        .split(|&b| b == 0)
+        .map(|a| String::from_utf8_lossy(a).into_owned())
+        .collect();
+    args.iter().enumerate().find_map(|(i, arg)| {
+        if let Some(id) = arg.strip_prefix("--session=") {
+            return Some(id.to_string());
+        }
+        if matches!(arg.as_str(), "--session" | "-s") {
+            return args.get(i + 1).cloned();
+        }
+        None
+    })
+}
+
+/// [`opencode_args_session`] of the OpenCode process below `pane_pid`.
+fn opencode_started_with(pane_pid: u32) -> Option<String> {
+    let tree = process_subtree(pane_pid);
+    let mut stack = vec![pane_pid];
+    while let Some(pid) = stack.pop() {
+        let comm = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+        if matches!(comm.trim(), "opencode" | ".opencode-wrapped") {
+            return opencode_args_session(pid);
+        }
+        stack.extend(tree.get(&pid).into_iter().flatten().copied());
+    }
     None
+}
+
+/// The one of `candidates` (`(id, title)` of the sessions of the pane's
+/// directory) that an OpenCode TUI shows, or `None` when that is not certain.
+///
+/// OpenCode has no mapping from a TUI to its session, but the TUI names the
+/// terminal after the session it shows: `OC | <title>`. A TUI without a saved
+/// session (a new one) shows no such title. The title must belong to exactly
+/// one candidate, or, among candidates of the same title, to the one the TUI
+/// was started with (`started_with`).
+pub fn pick_opencode_session(
+    pane_title: &str,
+    candidates: &[(String, String)],
+    started_with: Option<&str>,
+) -> Option<String> {
+    let title = pane_title.strip_prefix("OC | ")?.trim();
+    if title.is_empty() {
+        return None;
+    }
+    let mut same = candidates.iter().filter(|(_, t)| t.trim() == title);
+    let first = same.next()?;
+    if same.next().is_none() {
+        return Some(first.0.clone());
+    }
+    let started = started_with?;
+    let mut same = candidates
+        .iter()
+        .filter(|(id, t)| t.trim() == title && id == started);
+    let only = same.next()?;
+    same.next().is_none().then(|| only.0.clone())
+}
+
+/// The id of the OpenCode session shown in `pane_id` (its working directory
+/// `cwd`), or `None` when it cannot be told exactly (see
+/// [`pick_opencode_session`]). The id comes from the pane, not from the
+/// newest session of the directory, so two OpenCode panes of one directory
+/// each give their own.
+pub fn opencode_exact_session(pane_id: &str, cwd: &str) -> Option<String> {
+    let out = Command::new("tmux")
+        .args(["display-message", "-p", "-t", pane_id, "#{pane_title}"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let title = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let candidates = opencode_sessions_in(cwd);
+    let started = list_pane_rows(Some(pane_id))
+        .and_then(|rows| rows.first().map(|r| r.pane_pid))
+        .and_then(opencode_started_with);
+    pick_opencode_session(&title, &candidates, started.as_deref())
+        .filter(|id| crate::resume::is_plain_id(id))
 }
 
 /// Focus the tmux window and pane of an agent session.
@@ -1636,6 +1763,41 @@ fn extract_uuid(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn opencode_session_of_a_pane_comes_from_its_title() {
+        let rows = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+            v.iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect()
+        };
+        // Two sessions in one directory: each pane names its own.
+        let two = rows(&[("ses_b", "Fix login"), ("ses_a", "Add cache")]);
+        assert_eq!(
+            pick_opencode_session("OC | Add cache", &two, None).as_deref(),
+            Some("ses_a")
+        );
+        assert_eq!(
+            pick_opencode_session("OC | Fix login", &two, None).as_deref(),
+            Some("ses_b")
+        );
+        // A TUI without a saved session, an unknown or no title: not certain.
+        assert_eq!(pick_opencode_session("OpenCode", &two, None), None);
+        assert_eq!(pick_opencode_session("OC | Other", &two, None), None);
+        assert_eq!(pick_opencode_session("OC | ", &two, None), None);
+        assert_eq!(pick_opencode_session("", &two, None), None);
+        // The same title twice: only the session the TUI was started with.
+        let dup = rows(&[("ses_b", "Same"), ("ses_a", "Same"), ("ses_c", "Other")]);
+        assert_eq!(pick_opencode_session("OC | Same", &dup, None), None);
+        assert_eq!(
+            pick_opencode_session("OC | Same", &dup, Some("ses_c")),
+            None
+        );
+        assert_eq!(
+            pick_opencode_session("OC | Same", &dup, Some("ses_a")).as_deref(),
+            Some("ses_a")
+        );
+    }
+
+    #[test]
     fn the_model_flag_is_added_to_the_launch_command() {
         let no = |_: &str| -> bool { panic!("no probe") };
         let yes = |_: &str| true;
@@ -1700,8 +1862,8 @@ mod tests {
 
     #[test]
     fn parses_pane_rows() {
-        let text = "$1\t@2\t3\tname\t%4\t1234\t/home/u\tclaude\tworking\t1766063000\t\tfix it\tand more\n\
-                    $1\t@2\t3\tname\t%5\t1235\t/home/u\tzsh\t\t\t\t\n\
+        let text = "$1\t@2\t3\tname\t%4\t1234\t/home/u\tclaude\tworking\t1766063000\t\tOC | t\tfix it\tand more\n\
+                    $1\t@2\t3\tname\t%5\t1235\t/home/u\tzsh\t\t\t\t\t\n\
                     broken line\n";
         let rows = parse_pane_rows(text);
         assert_eq!(rows.len(), 2);
@@ -1712,12 +1874,14 @@ mod tests {
         assert_eq!(rows[0].since, Some(1766063000));
         assert_eq!(rows[0].prompt.as_deref(), Some("fix it\tand more"));
         assert_eq!(rows[0].agent_option, None);
+        assert_eq!(rows[0].pane_title, "OC | t");
         assert_eq!(rows[1].command, "zsh");
+        assert_eq!(rows[1].pane_title, "");
         assert_eq!(rows[1].state, None);
         assert_eq!(rows[1].prompt, None);
 
         let with_option =
-            parse_pane_rows("$1\t@2\t3\tn\t%6\t1\t/h\tclaude\tidle\t5\tclaude-work\tp\tq\n");
+            parse_pane_rows("$1\t@2\t3\tn\t%6\t1\t/h\tclaude\tidle\t5\tclaude-work\tt\tp\tq\n");
         assert_eq!(with_option[0].agent_option.as_deref(), Some("claude-work"));
         assert_eq!(with_option[0].prompt.as_deref(), Some("p\tq"));
     }

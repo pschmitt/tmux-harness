@@ -6,10 +6,21 @@
 //! script's name as its process name, so detection finds them). They record
 //! their conversation the way the real agents do (Claude: a session file and
 //! a transcript, Codex: an open rollout file, Antigravity: an open
-//! conversation file) and log their arguments.
+//! conversation file) and log their arguments. They name their model in the
+//! transcript the way the real ones do (Claude: an assistant record, Codex: a
+//! `turn_context` record), so the daemon reports it and the resume command
+//! has to carry it. OpenCode has no per-process conversation: its stubs name
+//! the terminal `OC | <title>` as the real TUI does, a `sqlite3` stub answers
+//! the daemon's queries for the sessions of a directory, and a small fake of
+//! the background server answers the model of a session and records the
+//! model switch that follows a resume.
 
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
@@ -30,39 +41,104 @@ struct Env {
 
 impl Env {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("thc-{}", std::process::id()));
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "thc-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         std::fs::create_dir_all(dir.join("work")).unwrap();
-        let d = dir.display();
+        let d = dir.display().to_string();
+        let fill = |script: &str| {
+            script
+                .replace("@D@", &d)
+                .replace("@CLAUDE_ID@", CLAUDE_ID)
+                .replace("@CODEX_ID@", CODEX_ID)
+                .replace("@AGY_ID@", AGY_ID)
+        };
         let stubs = [
             (
                 "claude",
-                format!(
-                    "#!/bin/sh\nid={CLAUDE_ID}\n[ \"$1\" = --resume ] && id=$2\n\
-                     c={d}/.claude\nmkdir -p $c/sessions $c/projects/p\n\
-                     printf '{{\"sessionId\":\"%s\"}}' \"$id\" > $c/sessions/$$.json\n\
-                     touch $c/projects/p/$id.jsonl\necho \"claude $*\" >> {d}/args.log\nsleep 600\n"
+                fill(
+                    r#"#!/bin/sh
+id=@CLAUDE_ID@
+[ "$1" = --resume ] && id=$2
+c=@D@/.claude
+mkdir -p $c/sessions $c/projects/p
+printf '{"sessionId":"%s"}' "$id" > $c/sessions/$$.json
+f=$c/projects/p/$id.jsonl
+[ -s $f ] || printf '%s
+' '{"type":"assistant","message":{"role":"assistant","model":"claude-test-1","content":[{"type":"text","text":"hi"}]}}' > $f
+echo "claude $*" >> @D@/args.log
+sleep 600
+"#,
                 ),
             ),
             (
                 "codex",
-                format!(
-                    "#!/bin/sh\nid={CODEX_ID}\n[ \"$1\" = resume ] && id=$2\n\
-                     mkdir -p {d}/codex\nexec 3>>{d}/codex/rollout-2026-01-01T00-00-00-$id.jsonl\n\
-                     echo \"codex $*\" >> {d}/args.log\nsleep 600\n"
+                fill(
+                    r#"#!/bin/sh
+id=@CODEX_ID@
+[ "$1" = resume ] && id=$2
+mkdir -p @D@/codex
+f=@D@/codex/rollout-2026-01-01T00-00-00-$id.jsonl
+[ -s $f ] || printf '%s
+' '{"type":"turn_context","payload":{"model":"gpt-test"}}' > $f
+exec 3>>$f
+echo "codex $*" >> @D@/args.log
+sleep 600
+"#,
                 ),
             ),
             (
                 "agy",
-                format!(
-                    "#!/bin/sh\nid={AGY_ID}\n[ \"$1\" = --conversation ] && id=$2\n\
-                     mkdir -p {d}/agy/conversations\nexec 3>>{d}/agy/conversations/$id.db\n\
-                     echo \"agy $*\" >> {d}/args.log\nsleep 600\n"
+                fill(
+                    r#"#!/bin/sh
+id=@AGY_ID@
+[ "$1" = --conversation ] && id=$2
+mkdir -p @D@/agy/conversations
+exec 3>>@D@/agy/conversations/$id.db
+echo "agy $*" >> @D@/args.log
+sleep 600
+"#,
                 ),
             ),
-            // No conversation of its own: the daemon only knows the pane.
-            ("opencode", "#!/bin/sh\nsleep 600\n".to_string()),
+            // OpenCode: the session it shows is told by the terminal title
+            // alone; the session to show comes from $STUB_SESSION or --session.
+            (
+                "opencode",
+                fill(
+                    r#"#!/bin/sh
+id=$STUB_SESSION
+[ "$1" = --session ] && id=$2
+case $id in
+  ses_one) printf ']2;OC | Fix login' ;;
+  ses_two) printf ']2;OC | Add cache' ;;
+esac
+echo "opencode $*" >> @D@/args.log
+sleep 600
+"#,
+                ),
+            ),
+            // The daemon asks the database with `sqlite3 -readonly DB SQL`
+            // for the sessions of the directory with their titles, newest
+            // first (the newest, ses_two, is the daemon's guess).
+            (
+                "sqlite3",
+                fill(
+                    r#"#!/bin/sh
+case $3 in
+  *"LIMIT 1"*) printf 'ses_two
+' ;;
+  *session_v2*) printf 'ses_two	Add cache
+ses_one	Fix login
+' ;;
+esac
+"#,
+                ),
+            ),
         ];
         for (name, script) in stubs {
             let path = dir.join("bin").join(name);
@@ -116,6 +192,7 @@ impl Env {
                 .env("HOME", &self.dir)
                 .env("PATH", self.path())
                 .env("XDG_STATE_HOME", self.dir.join("state"))
+                .env("XDG_DATA_HOME", self.dir.join("data"))
                 .env("XDG_CACHE_HOME", self.dir.join("cache"))
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -250,13 +327,24 @@ async fn close_kills_the_window_and_resume_reopens_it() {
     let mut ws = connect_events(&sock).await;
     next_event(&mut ws, "snapshot", |e| e["type"] == "snapshot").await;
 
-    // (agent, window index, the argument line its resume must log)
+    // (agent, window index, the model it reports, the argument line its
+    // resume must log: the model goes with it; Antigravity reports none)
     let cases = [
-        ("claude", 7, format!("claude --resume {CLAUDE_ID}")),
-        ("codex", 8, format!("codex resume {CODEX_ID}")),
-        ("agy", 9, format!("agy --conversation {AGY_ID}")),
+        (
+            "claude",
+            7,
+            Some("claude-test-1"),
+            format!("claude --resume {CLAUDE_ID} --model claude-test-1"),
+        ),
+        (
+            "codex",
+            8,
+            Some("gpt-test"),
+            format!("codex resume {CODEX_ID} --model gpt-test"),
+        ),
+        ("agy", 9, None, format!("agy --conversation {AGY_ID}")),
     ];
-    for (agent, index, resumed) in cases {
+    for (agent, index, model, resumed) in cases {
         let pane = env.tmux_ok(&[
             "new-window",
             "-d",
@@ -274,6 +362,18 @@ async fn close_kills_the_window_and_resume_reopens_it() {
         let session = session_with_id(&sock, &pane).await;
         let id = session["id"].as_str().unwrap().to_string();
         assert_eq!(session["agent"], agent);
+        if let Some(model) = model {
+            // The daemon follows the transcript and reports its model.
+            let end = Instant::now() + Duration::from_secs(15);
+            while !sessions(&sock)
+                .await
+                .iter()
+                .any(|s| s["paneId"] == pane.as_str() && s["model"] == model)
+            {
+                assert!(Instant::now() < end, "no model for {agent}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
 
         // Close: the pane and its window are gone, the event stream says so.
         let (status, body) = http(&sock, "POST", &format!("/v1/sessions/{id}/close"), "").await;
@@ -326,7 +426,7 @@ async fn close_kills_the_window_and_resume_reopens_it() {
             format!("main:{index}:{agent}-win:{work_s}")
         );
         wait_until("the resume command", Duration::from_secs(10), || {
-            env.args_log().contains(&resumed)
+            env.args_log().lines().any(|l| l == resumed)
         });
         let again = session_with_id(&sock, &new_pane).await;
         assert_eq!(again["id"], id.as_str(), "the same conversation");
@@ -414,4 +514,242 @@ async fn close_kills_the_window_and_resume_reopens_it() {
     assert_eq!(status, 404);
     let (status, _) = http(&sock, "POST", "/v1/sessions/resume", r#"{"token":"nope"}"#).await;
     assert_eq!(status, 404);
+}
+
+/// A stand-in for OpenCode's background server: `GET /api/session/{id}`
+/// answers the session's model, `POST /api/session/{id}/model` is recorded
+/// as `(id, body)`, everything else is 404.
+struct FakeOpencode {
+    switches: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl FakeOpencode {
+    fn start(env: &Env) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state = env.dir.join("state/opencode");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            state.join("service.json"),
+            format!(
+                r#"{{"url":"http://127.0.0.1:{port}","pid":{}}}"#,
+                std::process::id()
+            ),
+        )
+        .unwrap();
+        let switches = Arc::new(Mutex::new(Vec::new()));
+        let recorded = switches.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let (head, mut body) = loop {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break (String::new(), Vec::new());
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&raw[..end]).into_owned();
+                        break (head, raw[end + 4..].to_vec());
+                    }
+                };
+                let length = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(str::to_string)
+                    })
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                while body.len() < length {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    body.extend_from_slice(&chunk[..n]);
+                }
+                let mut words = head.split_whitespace();
+                let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+                let (status, answer) = match (method, path.strip_prefix("/api/session/")) {
+                    ("GET", Some(id)) => {
+                        let model = match id {
+                            "ses_one" => {
+                                r#"{"providerID":"fake","id":"model-one","variant":"high"}"#
+                            }
+                            _ => r#"{"providerID":"fake","id":"model-two","variant":"default"}"#,
+                        };
+                        (
+                            "200 OK",
+                            format!(r#"{{"data":{{"id":"{id}","model":{model}}}}}"#),
+                        )
+                    }
+                    ("POST", Some(rest)) if rest.ends_with("/model") => {
+                        recorded.lock().unwrap().push((
+                            rest.trim_end_matches("/model").to_string(),
+                            String::from_utf8_lossy(&body).into_owned(),
+                        ));
+                        ("204 No Content", String::new())
+                    }
+                    _ => ("404 Not Found", String::new()),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+            }
+        });
+        Self { switches }
+    }
+}
+
+/// Two OpenCode panes in one directory: the daemon's own guess for both is
+/// the newest session of the directory (`ses_two`), but each pane resumes the
+/// session its terminal title names, and the model of that session is
+/// switched through the server (OpenCode's TUI takes no `--model`).
+#[tokio::test(flavor = "multi_thread")]
+async fn opencode_panes_of_one_directory_resume_their_own_sessions() {
+    let mut env = Env::new();
+    let work = env.dir.join("work");
+    let work_s = work.to_string_lossy().into_owned();
+    std::fs::create_dir_all(env.dir.join("data/opencode")).unwrap();
+    std::fs::write(env.dir.join("data/opencode/opencode.db"), "").unwrap();
+    let server = FakeOpencode::start(&env);
+    env.tmux_ok(&[
+        "-f",
+        "/dev/null",
+        "new-session",
+        "-d",
+        "-s",
+        "main",
+        "sleep 600",
+    ]);
+    let sock = env.start_daemon();
+
+    let mut panes = Vec::new();
+    for (index, id) in [(5, "ses_one"), (6, "ses_two")] {
+        let pane = env.tmux_ok(&[
+            "new-window",
+            "-d",
+            "-t",
+            &format!("main:{index}"),
+            "-n",
+            &format!("oc-{id}"),
+            "-c",
+            &work_s,
+            "-P",
+            "-F",
+            "#{pane_id}",
+            &format!("STUB_SESSION={id} opencode"),
+        ]);
+        panes.push((pane, id, index));
+    }
+    for (pane, id, index) in panes {
+        // The terminal title names the session, so each pane has its own id;
+        // the newest session of the directory (ses_two) is only the guess
+        // for a pane without a title.
+        let want_id = format!("opencode:{id}");
+        let end = Instant::now() + Duration::from_secs(15);
+        let session = loop {
+            let found = sessions(&sock)
+                .await
+                .into_iter()
+                .find(|s| s["paneId"] == pane.as_str() && s["id"] == want_id.as_str());
+            if let Some(found) = found {
+                break found;
+            }
+            assert!(Instant::now() < end, "no session {want_id} for {pane}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+
+        let (status, body) = http(
+            &sock,
+            "POST",
+            &format!("/v1/sessions/{}/close", session["id"].as_str().unwrap()),
+            "",
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let closed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(closed["resumable"], true, "{id}: {body}");
+        let (status, body) = http(
+            &sock,
+            "POST",
+            "/v1/sessions/resume",
+            &serde_json::json!({ "token": closed["resume"] }).to_string(),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let back: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            window_of(&env, back["paneId"].as_str().unwrap()),
+            format!("main:{index}:oc-{id}:{work_s}")
+        );
+        // Its own session, and no --model: the TUI refuses it.
+        let resumed = format!("opencode --session {id}");
+        wait_until("the resume command", Duration::from_secs(10), || {
+            env.args_log().lines().any(|l| l == resumed)
+        });
+        // The model of the session is set through the server afterwards.
+        let want = match id {
+            "ses_one" => r#"{"model":{"id":"model-one","providerID":"fake","variant":"high"}}"#,
+            _ => r#"{"model":{"id":"model-two","providerID":"fake"}}"#,
+        };
+        let want: Value = serde_json::from_str(want).unwrap();
+        wait_until("the model switch", Duration::from_secs(20), || {
+            server
+                .switches
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(session, body)| {
+                    session == id
+                        && serde_json::from_str::<Value>(body).ok().as_ref() == Some(&want)
+                })
+        });
+    }
+    // Nothing was resumed as the guess for the other pane.
+    assert_eq!(
+        env.args_log()
+            .lines()
+            .filter(|l| *l == "opencode --session ses_two")
+            .count(),
+        1
+    );
+
+    // A pane whose title names no session of the directory (a new TUI, or
+    // one that shows a session the daemon cannot tell) is closed, not guessed.
+    let pane = env.tmux_ok(&[
+        "new-window",
+        "-d",
+        "-t",
+        "main",
+        "-c",
+        &work_s,
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "opencode",
+    ]);
+    let session = session_with_id(&sock, &pane).await;
+    assert_eq!(session["id"], "opencode:ses_two", "the guess, not exact");
+    // By pane: its id is shared with the pane that shows ses_two.
+    let (status, body) = http(
+        &sock,
+        "POST",
+        &format!("/v1/sessions/%25{}/close", pane.trim_start_matches('%')),
+        "",
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let closed: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(closed["resumable"], false, "{body}");
+    assert!(
+        !env.tmux_ok(&["list-panes", "-a", "-F", "#{pane_id}"])
+            .lines()
+            .any(|l| l == pane)
+    );
 }

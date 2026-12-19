@@ -298,12 +298,33 @@ token of a record in memory and in `closed.json` under the state directory
 `~/.local/state/tmux-harness`; mode 0600), so a daemon restart keeps it;
 records expire after 24 hours. A record holds the agent kind and entry (the
 variant), the entry's command, the directory, the agent's own conversation id,
-the tmux session name and the window's name and index.
+the model the session answered with, the tmux session name and the window's
+name and index.
 
-A session is **not resumable** (`"resumable": false`, no `resume`) when the
-daemon only knows its pane (`pane-N` in the session id): no transcript or
-conversation was found, so there is nothing to continue. It is closed all the
-same. A failing `kill-pane` answers 502 and leaves the session alone.
+A session is **not resumable** (`"resumable": false`, no `resume`) when its
+conversation id is not known **exactly**: the daemon never resumes "the latest
+conversation of the directory". It is closed all the same. A failing
+`kill-pane` answers 502 and leaves the session alone. The id is taken from
+what the daemon follows for that pane:
+
+- Claude Code, Codex, Antigravity: the id of the registry's session, which the
+  daemon resolved from the agent's own process (Claude: its per-process
+  session file; Codex: the rollout the app-server attach or the process has
+  open; Antigravity: the conversation file the process has open), and which
+  must match the transcript the follower tails (`transcriptPath`: Claude's
+  file stem, the id in Codex's rollout name). A session known only by its pane
+  (`pane-N`) has none.
+- OpenCode: there is no mapping from a TUI to its session, so the id comes
+  from the pane itself. The TUI names the terminal `OC | <session title>`
+  (`#{pane_title}`); the id is the one session of the pane's directory
+  (OpenCode's database, read-only) with that title. A title shared by several
+  sessions is settled by the session the TUI was started with (`--session`,
+  `-s` in its arguments); a pane without such a title (a new TUI, no session
+  saved yet) or with an unknown one is not resumable. The registry uses the
+  same rule for the session id of an OpenCode pane, so two panes of one
+  directory have their own ids; only when the title names nothing does it
+  fall back to the newest session of the directory, which is a guess that
+  close and resume never accept.
 
 `POST /v1/sessions/resume {"token": "..."}` opens a window in the recorded
 tmux session (created when it is gone) with the recorded name, at the
@@ -314,14 +335,52 @@ token works once (a failed launch keeps it).
 
 | Agent | Resume command | Id |
 |-------|----------------|----|
-| Claude Code | `<command> --resume <id>` | the transcript's file stem (the session UUID) |
-| Codex | `<command> resume <id>` | the thread id of the rollout file |
-| OpenCode | `<command> --session <id>` | the session id (`ses_...`) |
-| Antigravity | `<command> --conversation <id>` | the conversation id |
+| Claude Code | `<command> --resume <id> --model <m>` | the transcript's file stem (the session UUID) |
+| Codex | `<command> resume <id> --model <m>` | the thread id of the rollout file |
+| OpenCode | `<command> --session <id>` | the session id (`ses_...`), see above |
+| Antigravity | `<command> --conversation <id> --model <m>` | the conversation id |
 
 `<command>` is the entry's configured command (`claude-work`, a wrapper), so a
-variant resumes as itself. The commands were taken from each CLI's `--help`;
-a model chosen with `--model` at the start is not recorded.
+variant resumes as itself.
+
+**Model.** The record keeps the model the daemon reports for the session (see
+the table of `model` sources under Tasks) and resume passes it as
+`--model '<m>'`, left out when unknown (Antigravity reports none) or not a plain
+model id. OpenCode's TUI refuses `--model`, and its reported model has no
+provider, so at close the daemon asks the server for the session
+(`GET /api/session/{id}`, `provider/model[#variant]`; the variant `default` is
+none) and records that; after the resume it sets it with
+`POST /api/session/{id}/model`, as the model switch does (in the background,
+retried for about 20 s while the server comes up; a failure only logs, the
+session keeps the model it has). OpenCode stores a model with the session as
+well, so the switch is a safeguard.
+
+**Verified against the real CLIs** (Claude Code 2.1.346, Codex 0.177.3,
+OpenCode 2.5.1, Antigravity 1.5.30) on a private tmux server, without typing a
+prompt or pressing Enter, and `capture-pane` read back:
+
+- Claude Code: `claude-work --resume <uuid> --model sonnet` on a copy of an
+  old finished transcript under a new UUID, in the project directory of the
+  cwd: the conversation is shown and the header names the requested model
+  (Sonnet), not the one of the transcript. The copy was deleted.
+- Codex: `codex resume <uuid> --model gpt-5.5` on a copy of an old rollout under
+  a new id: the conversation is shown and the footer names `gpt-5.5`. (Two
+  one-time startup menus, the hooks review and a MCP warning, were dismissed
+  with Escape. On the host used the standalone app-server daemon is not
+  installed, so Codex needed `--no-daemon` there; that is the host, not the
+  resume command.) The copy was removed with `codex delete --force`.
+- OpenCode: `opencode --session <ses_id>` on an old, idle session: the
+  conversation is shown and the terminal title is `OC | <that session's
+  title>`, which the exact-id rule above relies on. `--model` is refused by
+  this TUI, as documented. `GET /api/session/{id}` returns the model with
+  `providerID` and `variant` (read-only). The model switch itself is the
+  existing `POST /api/session/{id}/model`, whose request shape is unit-tested.
+- Antigravity: `agy --conversation <id>` on an old idle conversation: the
+  conversation is shown, and the TUI restores the conversation's recorded
+  model (with a notice when that model no longer exists). `--model` is in
+  `agy --help`; it was not combined with resume here. A copy of a conversation
+  database alone is not resumable (the `brain` directory is missing), so the
+  original, not running, conversation was only opened.
 
 ### Agent hooks
 
@@ -472,10 +531,11 @@ to it as a second client. Both spikes were verified on 2026-12-18.
   contract), `GET /api/session/active`, `GET /api/permission/request`,
   structured messages, and commands for prompts, permission replies and
   interrupts. TUIs started with `--standalone` or `--server URL` are
-  invisible. There is no pid-to-session mapping: a pane's session is the id
-  resolved from OpenCode's database (the newest session of its working
-  directory), unless that directory holds one OpenCode pane only, in which
-  case the session of the directory that is running or waiting wins.
+  invisible. There is no pid-to-session mapping: a pane's session is the one
+  its terminal title (`OC | <title>`) names among the sessions of its working
+  directory in OpenCode's database, else the newest of them, unless that
+  directory holds one OpenCode pane only, in which case the session of the
+  directory that is running or waiting wins.
 
   **Implemented** (`tmux-harnessd`'s `opencode` module, parsing and tracking in
   `tmux-harness-core::opencode`): while a pane runs OpenCode the daemon finds the

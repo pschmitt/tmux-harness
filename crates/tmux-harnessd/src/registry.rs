@@ -66,13 +66,20 @@ enum Mode {
 }
 
 /// What makes a pane worth inspecting again besides its pid: the foreground
-/// command and the `@agent` option (a wrapper may set it after the agent
-/// started, which changes the variant).
+/// command, the `@agent` option (a wrapper may set it after the agent
+/// started, which changes the variant) and an OpenCode terminal title.
 fn fingerprint(row: &PaneRow) -> String {
-    match &row.agent_option {
+    let mut print = match &row.agent_option {
         Some(option) => format!("{}\u{1f}{option}", row.command),
         None => row.command.clone(),
+    };
+    // OpenCode names the session it shows in the terminal title, which
+    // changes when the user switches session.
+    if row.pane_title.starts_with("OC | ") {
+        print.push('\u{1f}');
+        print.push_str(&row.pane_title);
     }
+    print
 }
 
 /// The id of a session that has no real agent session id yet.
@@ -495,6 +502,7 @@ mod tests {
             since: None,
             prompt: None,
             agent_option: None,
+            pane_title: String::new(),
         }
     }
 

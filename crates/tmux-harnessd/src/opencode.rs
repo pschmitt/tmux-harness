@@ -26,9 +26,10 @@
 //!   falls back to the keys.
 //!
 //! There is no pid-to-session mapping in OpenCode. A pane's session is the
-//! id the registry resolved from the database (the newest session of its
-//! working directory); when a directory has a single OpenCode pane, the
-//! session of that directory that is running or waiting wins over it.
+//! id the registry resolved from the database: the session its terminal title
+//! (`OC | <title>`) names, else the newest session of its working directory;
+//! when a directory has a single OpenCode pane, the session of that directory
+//! that is running or waiting wins over it.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -90,6 +91,64 @@ pub async fn respond(pane_id: &str, action: &str) -> Option<Result<(), String>> 
 /// attached to the server.
 pub async fn set_model(pane_id: &str, model: &str) -> Option<Result<(), String>> {
     BACKEND.get()?.set_model(pane_id, model).await
+}
+
+/// The model of OpenCode session `session` as `provider/model[#variant]`
+/// (the form [`set_model`] takes), from the server's `GET /api/session/{id}`.
+/// `None` when no server runs or it does not know the session. Works for any
+/// session, attached or not.
+pub async fn session_model(session: &str) -> Option<String> {
+    let service = tmux_harness_core::opencode::Service::discover()?;
+    let (status, body) = http(&service, "GET", &format!("/api/session/{session}"), None)
+        .await
+        .ok()?;
+    if status != 200 {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(&body).ok()?;
+    model_string(v.get("data")?.get("model")?)
+}
+
+/// `provider/model[#variant]` of a server `Model.Ref` (the inverse of
+/// [`model_ref`]); the variant `default` is no variant.
+pub fn model_string(model: &serde_json::Value) -> Option<String> {
+    let provider = model.get("providerID")?.as_str()?;
+    let id = model.get("id")?.as_str()?;
+    if provider.is_empty() || id.is_empty() {
+        return None;
+    }
+    match model.get("variant").and_then(|v| v.as_str()) {
+        Some(variant) if !variant.is_empty() && variant != "default" => {
+            Some(format!("{provider}/{id}#{variant}"))
+        }
+        _ => Some(format!("{provider}/{id}")),
+    }
+}
+
+/// Sets the model of a resumed session through the server, once the TUI is
+/// up: OpenCode's TUI takes no `--model`. Tries for about 20 s (the server
+/// may be starting), in the background; failures are only logged, the
+/// session keeps the model it has.
+pub fn restore_model(session: String, model: String) {
+    tokio::spawn(async move {
+        let Some(body) = model_ref(&model).map(|m| serde_json::json!({ "model": m }).to_string())
+        else {
+            tracing::warn!(%model, "opencode: not a provider/model, left as it is");
+            return;
+        };
+        let path = format!("/api/session/{session}/model");
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let Some(service) = tmux_harness_core::opencode::Service::discover() else {
+                continue;
+            };
+            if let Ok((200..=299, _)) = http(&service, "POST", &path, Some(&body)).await {
+                tracing::debug!(%session, %model, "opencode: model restored");
+                return;
+            }
+        }
+        tracing::warn!(%session, %model, "opencode: could not restore the model");
+    });
 }
 
 /// `provider/model#variant` as the server's `Model.Ref`: the provider is
@@ -794,6 +853,25 @@ mod tests {
         for bad in ["gpt-5", "/b", "a/", "a/#v"] {
             assert!(model_ref(bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn model_strings_round_trip_through_refs() {
+        for (text, model) in [
+            ("opencode/big-pickle", "opencode/big-pickle"),
+            ("a/b/c#max", "a/b/c#max"),
+        ] {
+            let m = model_ref(text).unwrap();
+            assert_eq!(model_string(&m).as_deref(), Some(model));
+        }
+        // The default variant is no variant; incomplete refs are none.
+        let m = serde_json::json!({"providerID": "p", "id": "m", "variant": "default"});
+        assert_eq!(model_string(&m).as_deref(), Some("p/m"));
+        assert_eq!(model_string(&serde_json::json!({"id": "m"})), None);
+        assert_eq!(
+            model_string(&serde_json::json!({"providerID": "", "id": "m"})),
+            None
+        );
     }
 
     #[test]

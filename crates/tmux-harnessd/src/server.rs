@@ -215,20 +215,38 @@ async fn close_session(
         .filter(|t| !t.is_empty())
         .unwrap_or(&session.window_name)
         .to_string();
-    let record = crate::resume::agent_session_of(session.agent, &session.id).map(|agent_session| {
-        crate::resume::ClosedRecord {
-            token: String::new(),
-            kind: session.agent,
-            agent_id: session.look.agent_id.clone(),
-            command: tmux::agent_command(session.agent, session.look.agent_id.as_deref()),
-            cwd: session.cwd.clone(),
-            agent_session,
-            tmux_session: session.tmux_session.clone(),
-            window_name: session.window_name.clone(),
-            window_index: session.window_index,
-            label: label.clone(),
-            closed_at: 0,
-        }
+    // The conversation the pane shows, exactly (see `resume::agent_session_of`
+    // and `tmux::opencode_exact_session`); none when that is not known.
+    let agent_session = if session.agent == AgentKind::Opencode {
+        let (pane, cwd) = (session.pane_id.clone(), session.cwd.clone());
+        tokio::task::spawn_blocking(move || tmux::opencode_exact_session(&pane, &cwd))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        crate::resume::agent_session_of(session.agent, &session.id, &session.transcript_path)
+    };
+    // The model it answers with, to resume with it. OpenCode's reported
+    // model has no provider, so the server is asked for the full reference.
+    let model = match (&agent_session, session.agent) {
+        (Some(id), AgentKind::Opencode) => crate::opencode::session_model(id)
+            .await
+            .or_else(|| session.model.clone().filter(|m| m.contains('/'))),
+        _ => session.model.clone(),
+    };
+    let record = agent_session.map(|agent_session| crate::resume::ClosedRecord {
+        token: String::new(),
+        kind: session.agent,
+        agent_id: session.look.agent_id.clone(),
+        command: tmux::agent_command(session.agent, session.look.agent_id.as_deref()),
+        cwd: session.cwd.clone(),
+        agent_session,
+        model,
+        tmux_session: session.tmux_session.clone(),
+        window_name: session.window_name.clone(),
+        window_index: session.window_index,
+        label: label.clone(),
+        closed_at: 0,
     });
     let pane = session.pane_id.clone();
     tokio::task::spawn_blocking(move || tmux::kill_pane(&pane))
@@ -268,6 +286,11 @@ async fn resume_session(
         "unknown or expired resume token".into(),
     ))?;
     let kept = record.clone();
+    let (kind, agent_session, model) = (
+        record.kind,
+        record.agent_session.clone(),
+        record.model.clone(),
+    );
     let session = tokio::task::spawn_blocking(move || tmux::resume_session(&record))
         .await
         .map_err(|_| {
@@ -278,6 +301,12 @@ async fn resume_session(
         })?
         .inspect_err(|_| closed_store().restore(kept))
         .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    // OpenCode's TUI takes no --model: switch it through the server.
+    if kind == AgentKind::Opencode
+        && let Some(model) = model
+    {
+        crate::opencode::restore_model(agent_session, model);
+    }
     state.hub.rescan().await;
     Ok(Json(state.hub.find(&session.pane_id).unwrap_or(session)))
 }
