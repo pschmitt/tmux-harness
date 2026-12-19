@@ -21,6 +21,7 @@ use crate::followers::{
     BACKLOG, FollowKey, Followers, PaneView, PaneWatchers, Replay, Subscription, Update,
     raw_session_id,
 };
+use crate::highlight;
 use crate::hub::HubEvent;
 use crate::images::ImageStore;
 use crate::model::{
@@ -1846,6 +1847,8 @@ struct FileQuery {
     path: String,
     #[serde(default)]
     raw: bool,
+    /// `dark` or `light`: ask for syntax highlighting of text files.
+    highlight: Option<String>,
 }
 
 async fn get_session_file(
@@ -1994,7 +1997,7 @@ fn serve_file(
     };
     let looks_binary = slice.contains(&0);
     if !looks_binary && let Ok(text) = std::str::from_utf8(slice) {
-        return Ok(Json(serde_json::json!({
+        let mut body = serde_json::json!({
             "path": resolved.to_string_lossy(),
             "name": name,
             "size": size,
@@ -2002,8 +2005,13 @@ fn serve_file(
             "isText": true,
             "truncated": truncated,
             "content": text,
-        }))
-        .into_response());
+        });
+        if let Some(theme) = query.highlight.as_deref().and_then(highlight::Theme::parse)
+            && let Some(hl) = highlight::highlight(text, &name, theme)
+        {
+            body["highlight"] = hl;
+        }
+        return Ok(Json(body).into_response());
     }
 
     Ok(Json(serde_json::json!({

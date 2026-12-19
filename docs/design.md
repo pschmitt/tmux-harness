@@ -902,6 +902,19 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   first). Claude Code only; it is read from
   `<session>/subagents/agent-<id>.jsonl` next to the session's transcript,
   parsed per request (the file is not followed). `404` for anything else.
+- **File preview highlighting**, implemented: `GET .../file?path=...&highlight=dark|light`
+  adds `highlight` to the JSON of a text preview, from `syntect` (pure-Rust
+  `fancy-regex`) with the syntaxes of `two-face` (Nix, TOML, Kotlin,
+  Dockerfile, TypeScript, ...), loaded once on first use. It is
+  `{"language": "Java", "theme": "base16-ocean.dark", "background": "#rrggbb",
+  "foreground": "#rrggbb", "lines": [[run, ...], ...]}` with one entry per
+  `content.split("\n")` line and a run being `[text]`, `[text, "#rrggbb"]` or
+  `[text, "#rrggbb" or null, flags]`: the default foreground is omitted,
+  adjacent runs of one style are merged, flags are 1 bold, 2 italic, 4
+  underline. Themes: `base16-ocean.dark` (dark), `InspiredGitHub` (light).
+  The language comes from the file name or extension, then the first line
+  (shebang); no match means no `highlight`. Limits: 512 KiB of text, 10 000
+  lines, 2 000 characters per line and 300 ms, past which the preview is plain.
 - **`GET /events`** (target form, see below): the only source of state. On connect a
   snapshot of the sessions, then events: `session.added`, `session.updated`,
   `session.removed`, `item.added`, `item.updated`, `item.delta`,

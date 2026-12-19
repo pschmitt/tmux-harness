@@ -2,6 +2,7 @@ mod codex;
 mod events_api;
 mod fallback;
 mod followers;
+mod highlight;
 mod hooks;
 mod hub;
 mod modes;
