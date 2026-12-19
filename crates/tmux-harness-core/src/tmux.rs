@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::config::{self, Probe};
 use crate::dialog::detect_dialog;
+pub use crate::gate::PaneStamp;
 use crate::images::ImageStore;
 use crate::model::{AgentKind, AgentLook, Dialog, PendingAttachment, SessionInfo};
 
@@ -33,6 +34,8 @@ pub struct PaneRow {
     /// `#{pane_title}`: what the program in the pane set with an escape
     /// sequence (OpenCode names the session it shows, `OC | <title>`).
     pub pane_title: String,
+    /// What changes when the pane's screen does (see [`crate::gate`]).
+    pub stamp: PaneStamp,
 }
 
 /// Discover all live tmux panes running Claude Code, Codex, or Antigravity (`agy`).
@@ -861,7 +864,8 @@ fn send_keys(pane_id: &str, keys: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-const LIST_FORMAT: &str = "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{pane_current_command}\t#{@harness_state}\t#{@harness_since}\t#{@agent}\t#{pane_title}\t#{@harness_prompt}";
+/// The last four fields are [`PaneStamp::parse`]'s; the prompt comes last because it may hold tabs.
+const LIST_FORMAT: &str = "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{pane_current_command}\t#{@harness_state}\t#{@harness_since}\t#{@agent}\t#{pane_title}\t#{window_activity}\t#{history_size}\t#{cursor_x}\t#{cursor_y}\t#{@harness_prompt}";
 
 fn list_panes() -> Vec<PaneRow> {
     list_pane_rows(None).unwrap_or_default()
@@ -870,7 +874,7 @@ fn list_panes() -> Vec<PaneRow> {
 fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
     let mut panes = Vec::new();
     for line in text.lines() {
-        let fields: Vec<&str> = line.splitn(13, '\t').collect();
+        let fields: Vec<&str> = line.splitn(17, '\t').collect();
         if fields.len() < 8 {
             continue;
         }
@@ -887,7 +891,7 @@ fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
             .map(str::to_string);
         let since = fields.get(9).and_then(|s| s.trim().parse().ok());
         let prompt = fields
-            .get(12)
+            .get(16)
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
             .map(str::to_string);
@@ -914,6 +918,7 @@ fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
             prompt,
             agent_option,
             pane_title,
+            stamp: fields.get(12..16).map(PaneStamp::parse).unwrap_or_default(),
         });
     }
     panes
@@ -1189,6 +1194,86 @@ pub fn capture_plain(pane_id: &str, lines: u32) -> Option<String> {
         .status
         .success()
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+const BATCH_MARK: &str = "@@th-capture@@ ";
+
+/// Plain captures of several panes (`(pane id, last lines)`) from a single
+/// `tmux` process: one `display-message` marker and one `capture-pane` per
+/// pane, joined with `;`. tmux stops a command sequence at the first error
+/// (a pane that closed meanwhile), so the panes that did not come back are
+/// captured one by one. Panes that cannot be captured are left out.
+pub fn capture_plain_many(requests: &[(String, u32)]) -> HashMap<String, String> {
+    match requests {
+        [] => return HashMap::new(),
+        [(pane, lines)] => {
+            return capture_plain(pane, *lines)
+                .map(|text| HashMap::from([(pane.clone(), text)]))
+                .unwrap_or_default();
+        }
+        _ => {}
+    }
+    let mut cmd = Command::new("tmux");
+    for (i, (pane, lines)) in requests.iter().enumerate() {
+        if i > 0 {
+            cmd.arg(";");
+        }
+        cmd.args(["display-message", "-p", "-t", pane])
+            // (The pane id comes back through the format: a literal `%1` in a
+            // format would be expanded by strftime.)
+            .arg(format!("{BATCH_MARK}#{{pane_id}}"))
+            .args([";", "capture-pane", "-p", "-t", pane, "-S"])
+            .arg(format!("-{lines}"));
+    }
+    let panes: Vec<&str> = requests.iter().map(|(p, _)| p.as_str()).collect();
+    let mut found = match cmd.output() {
+        Ok(out) => parse_marked_captures(
+            &String::from_utf8_lossy(&out.stdout),
+            &panes,
+            out.status.success(),
+        ),
+        Err(_) => HashMap::new(),
+    };
+    for (pane, lines) in requests {
+        if !found.contains_key(pane)
+            && let Some(text) = capture_plain(pane, *lines)
+        {
+            found.insert(pane.clone(), text);
+        }
+    }
+    found
+}
+
+/// Splits the output of [`capture_plain_many`]'s command into one capture per
+/// pane. `panes` is the order of the request; a section starts at its marker
+/// line. After a failed run (`complete` is false) the last section is dropped:
+/// the command that failed may have been its own `capture-pane`, which would
+/// read as an empty screen.
+pub(crate) fn parse_marked_captures(
+    output: &str,
+    panes: &[&str],
+    complete: bool,
+) -> HashMap<String, String> {
+    let mut sections: Vec<(&str, String)> = Vec::new();
+    let mut next = 0;
+    for line in output.split_inclusive('\n') {
+        let bare = line.trim_end_matches('\n');
+        if let Some(pane) = panes.get(next)
+            && bare.strip_prefix(BATCH_MARK) == Some(*pane)
+        {
+            sections.push((pane, String::new()));
+            next += 1;
+        } else if let Some((_, text)) = sections.last_mut() {
+            text.push_str(line);
+        }
+    }
+    if !complete {
+        sections.pop();
+    }
+    sections
+        .into_iter()
+        .map(|(pane, text)| (pane.to_string(), text))
+        .collect()
 }
 
 /// One Shift-Tab into `pane_id`.
@@ -2343,9 +2428,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn splits_batched_captures_at_the_markers() {
+        let out =
+            "@@th-capture@@ %1\nline a\n\nline b\n@@th-capture@@ %2\n@@th-capture@@ %3\n❯ hi\n";
+        let got = parse_marked_captures(out, &["%1", "%2", "%3"], true);
+        assert_eq!(got["%1"], "line a\n\nline b\n");
+        assert_eq!(got["%2"], "", "an empty screen is a capture too");
+        assert_eq!(got["%3"], "❯ hi\n");
+
+        // A marker of a pane out of turn, or of one nobody asked for, is
+        // screen content.
+        let out = "@@th-capture@@ %1\n@@th-capture@@ %9\n@@th-capture@@ %1\n";
+        let got = parse_marked_captures(out, &["%1", "%2"], true);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got["%1"], "@@th-capture@@ %9\n@@th-capture@@ %1\n");
+    }
+
+    #[test]
+    fn a_failed_batch_keeps_only_the_finished_sections() {
+        // %3 was gone: its marker never came, and %2's capture may be the
+        // command that failed.
+        let out = "@@th-capture@@ %1\nA\n@@th-capture@@ %2\n";
+        let got = parse_marked_captures(out, &["%1", "%2", "%3"], false);
+        assert_eq!(got.keys().collect::<Vec<_>>(), ["%1"]);
+        assert!(parse_marked_captures("", &["%1"], false).is_empty());
+    }
+
+    #[test]
     fn parses_pane_rows() {
-        let text = "$1\t@2\t3\tname\t%4\t1234\t/home/u\tclaude\tworking\t1766063000\t\tOC | t\tfix it\tand more\n\
-                    $1\t@2\t3\tname\t%5\t1235\t/home/u\tzsh\t\t\t\t\t\n\
+        let text = "$1\t@2\t3\tname\t%4\t1234\t/home/u\tclaude\tworking\t1766063000\t\tOC | t\t1766063100\t7\t4\t2\tfix it\tand more\n\
+                    $1\t@2\t3\tname\t%5\t1235\t/home/u\tzsh\t\t\t\t\t\t\t\t\t\n\
                     broken line\n";
         let rows = parse_pane_rows(text);
         assert_eq!(rows.len(), 2);
@@ -2357,13 +2469,24 @@ mod tests {
         assert_eq!(rows[0].prompt.as_deref(), Some("fix it\tand more"));
         assert_eq!(rows[0].agent_option, None);
         assert_eq!(rows[0].pane_title, "OC | t");
+        assert_eq!(
+            rows[0].stamp,
+            PaneStamp {
+                activity: 1766063100,
+                history: 7,
+                cursor_x: 4,
+                cursor_y: 2
+            }
+        );
+        assert_eq!(rows[1].stamp, PaneStamp::default());
         assert_eq!(rows[1].command, "zsh");
         assert_eq!(rows[1].pane_title, "");
         assert_eq!(rows[1].state, None);
         assert_eq!(rows[1].prompt, None);
 
-        let with_option =
-            parse_pane_rows("$1\t@2\t3\tn\t%6\t1\t/h\tclaude\tidle\t5\tclaude-work\tt\tp\tq\n");
+        let with_option = parse_pane_rows(
+            "$1\t@2\t3\tn\t%6\t1\t/h\tclaude\tidle\t5\tclaude-work\tt\t1\t2\t3\t4\tp\tq\n",
+        );
         assert_eq!(with_option[0].agent_option.as_deref(), Some("claude-work"));
         assert_eq!(with_option[0].prompt.as_deref(), Some("p\tq"));
     }

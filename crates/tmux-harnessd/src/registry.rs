@@ -3,7 +3,7 @@
 //!
 //! Sources:
 //!
-//! 1. **A poll every 2 s**: one `list-panes -a`. A pane's pid or current
+//! 1. **A poll, 2 s by default**: one `list-panes -a`. A pane's pid or current
 //!    command changing (someone types `claude` in a shell), a new or a gone
 //!    pane, window renames and the like all show up in it; structural changes
 //!    are at most 2 s late. Only new panes, panes whose pid or command changed
@@ -12,6 +12,14 @@
 //!    When tmux does not answer (no server) the registry is emptied and the
 //!    next tick tries again. The daemon only ever asks, so it never starts a
 //!    tmux server and never keeps one alive.
+//!
+//!    The same listing carries each pane's [`PaneStamp`] (what changes when the
+//!    screen does), which gates every screen capture: a pane whose stamp is
+//!    unchanged is not captured again (a safety refresh aside), and what must
+//!    be captured goes out in one `tmux` process. The listing is published for
+//!    the pane pollers of the chat view. The poll slows down to 5 s when
+//!    nothing happened anywhere for 30 s and nobody follows a pane; see
+//!    [`poll_delay`].
 //! 2. **Agent hooks** (`HubEvent::Hook`): the daemon owns the agent state. The
 //!    event is mapped with `state::action_for` and applied with tmux-agentbar's
 //!    semantics; a change is published as `session.updated` and mirrored into
@@ -29,13 +37,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc};
-use tokio::time::MissedTickBehavior;
 
 use tmux_harness_core::canary::{HookCanary, HooksStatus, PromptWatch, trusted_hook};
+use tmux_harness_core::gate::{CaptureGate, PaneStamp};
 use tmux_harness_core::mode::{parse_permission_mode, screen_shows_working};
 use tmux_harness_core::model::AgentKind;
 use tmux_harness_core::state::{Action, State, action_for};
@@ -47,6 +55,25 @@ use crate::tmux::{self, PaneRow};
 
 /// The poll interval.
 const POLL: Duration = Duration::from_secs(2);
+/// The poll interval after [`QUIET_AFTER`] without any change in any pane.
+const POLL_QUIET: Duration = Duration::from_secs(5);
+const QUIET_AFTER: Duration = Duration::from_secs(30);
+/// A pane is captured again after this long even if its stamp says nothing
+/// changed.
+pub(crate) const SAFETY_REFRESH: Duration = Duration::from_secs(60);
+/// The registry captures no pane more often than this, however fast the poll.
+const CAPTURE_GAP: Duration = Duration::from_millis(1900);
+
+/// How long to wait before the next poll: slow when everything has been quiet
+/// for a while and nobody follows a pane (a follower wants to see the first
+/// output of an idle pane soon), the normal interval otherwise.
+pub(crate) fn poll_delay(any_followed: bool, quiet_for: Duration) -> Duration {
+    if !any_followed && quiet_for >= QUIET_AFTER {
+        POLL_QUIET
+    } else {
+        POLL
+    }
+}
 
 /// Starts the registry. Call once, from within the runtime.
 pub fn spawn(hub: Arc<Hub>) {
@@ -158,9 +185,30 @@ struct Syncer {
     /// The hook canary of each Claude pane (see `docs/design.md`, "Hook
     /// activation").
     canaries: HashMap<String, PaneCanary>,
-    /// What the last pass saw on the screen of each Claude pane.
+    /// What the last captures saw on the screens of the panes whose screen a
+    /// rule reads (Claude panes, panes that may wait for an answer). A pane
+    /// that was not captured again keeps its entry.
     screens: HashMap<String, Screen>,
+    /// Which panes need a capture (see `tmux_harness_core::gate`).
+    gate: ScreenGate,
+    /// The stamps of the last pass, to see whether anything changed.
+    stamps: HashMap<String, PaneStamp>,
+    /// When a stamp or the set of panes last changed.
+    last_change: Option<Instant>,
 }
+
+/// The registry's capture gate: at most one capture of a pane per
+/// [`CAPTURE_GAP`], and the safety refresh.
+struct ScreenGate(CaptureGate);
+
+impl Default for ScreenGate {
+    fn default() -> Self {
+        Self(CaptureGate::new(SAFETY_REFRESH).with_min_gap(CAPTURE_GAP))
+    }
+}
+
+/// How many lines of a pane the rules read.
+const SCREEN_LINES: u32 = 60;
 
 /// A pane's canary and the transcript it counts prompts in.
 #[derive(Default)]
@@ -174,6 +222,16 @@ struct Screen {
     text: String,
     mode: Option<tmux_harness_core::mode::PermissionMode>,
     working: bool,
+}
+
+impl Screen {
+    fn of(text: String) -> Self {
+        Self {
+            mode: parse_permission_mode(&text),
+            working: screen_shows_working(&text),
+            text,
+        }
+    }
 }
 
 impl Syncer {
@@ -202,29 +260,88 @@ impl Syncer {
         let fresh = build(&rows, &self.seen, &hub.sessions(), mode, inspect);
         self.remember(&rows);
         hub.replace_sessions(fresh);
+        self.note_stamps(hub, &rows);
         self.observe_screens(hub);
         self.apply_canary(hub);
         self.apply_fallback(hub);
         self.scan_dialogs(hub);
     }
 
-    /// Captures the screen of every Claude pane once: the permission mode,
-    /// the working spinner and the dialog rules read the same text.
+    /// Publishes the panes' stamps and notes whether anything changed since
+    /// the last pass (the poll slows down when nothing does).
+    fn note_stamps(&mut self, hub: &Hub, rows: &[PaneRow]) {
+        let stamps: HashMap<String, PaneStamp> =
+            rows.iter().map(|r| (r.pane_id.clone(), r.stamp)).collect();
+        if stamps != self.stamps || self.last_change.is_none() {
+            self.last_change = Some(Instant::now());
+        }
+        hub.publish_stamps(stamps.clone());
+        self.stamps = stamps;
+    }
+
+    /// How long to wait before the next poll.
+    fn next_delay(&self, hub: &Hub) -> Duration {
+        let quiet = self.last_change.map_or(Duration::ZERO, |t| t.elapsed());
+        poll_delay(!hub.followed_panes().is_empty(), quiet)
+    }
+
+    /// Whether a rule reads the screen of this session: the Claude panes
+    /// (permission mode, working spinner, canary) and every pane that may
+    /// wait for an answer without a hook telling so (see `scan_dialogs`).
+    fn wants_screen(&self, hub: &Hub, s: &SessionInfo) -> bool {
+        !hub.is_backend(&s.pane_id)
+            && (s.agent == AgentKind::Claude
+                || matches!(s.state.as_deref(), None | Some("unknown" | "waiting"))
+                || self.fallback.contains(&s.pane_id))
+    }
+
+    /// Captures the screens that need it, in one `tmux` process: the
+    /// permission mode, the working spinner and the dialog rules read the
+    /// same text. Only panes whose stamp changed are captured (idle panes
+    /// cost nothing, see [`CaptureGate`]); the others keep their last screen.
     fn observe_screens(&mut self, hub: &Hub) {
-        self.screens = hub
+        self.observe_screens_with(hub, tmux::capture_plain_many);
+    }
+
+    fn observe_screens_with(
+        &mut self,
+        hub: &Hub,
+        capture: impl FnOnce(&[(String, u32)]) -> HashMap<String, String>,
+    ) {
+        let sessions: Vec<SessionInfo> = hub
             .sessions()
             .into_iter()
-            .filter(|s| watches_hooks(hub, s))
-            .filter_map(|s| {
-                let text = tmux::capture_plain(&s.pane_id, 60)?;
-                let screen = Screen {
-                    mode: parse_permission_mode(&text),
-                    working: screen_shows_working(&text),
-                    text,
-                };
-                Some((s.pane_id, screen))
-            })
+            .filter(|s| self.wants_screen(hub, s))
             .collect();
+        let live = |pane: &str| sessions.iter().any(|s| s.pane_id == pane);
+        self.screens.retain(|pane, _| live(pane));
+        self.gate.0.retain(live);
+        let (now, unix) = (Instant::now(), unix_now());
+        let due: Vec<(String, u32)> = sessions
+            .iter()
+            .filter(|s| {
+                !self.screens.contains_key(&s.pane_id)
+                    || self
+                        .gate
+                        .0
+                        .due(&s.pane_id, self.stamps.get(&s.pane_id), now)
+            })
+            .map(|s| (s.pane_id.clone(), SCREEN_LINES))
+            .collect();
+        let mut captured = capture(&due);
+        for (pane, _) in due {
+            self.gate
+                .0
+                .captured(&pane, self.stamps.get(&pane), unix, now);
+            match captured.remove(&pane) {
+                Some(text) => {
+                    self.screens.insert(pane, Screen::of(text));
+                }
+                None => {
+                    self.screens.remove(&pane);
+                }
+            }
+        }
     }
 
     /// Judges whether each Claude session's hooks reach the daemon and
@@ -349,10 +466,10 @@ impl Syncer {
             let watch = matches!(state, None | Some("unknown" | "waiting"))
                 || self.fallback.contains(&session.pane_id);
             let screen = if watch {
-                match self.screens.get(&session.pane_id) {
-                    Some(seen) => tmux_harness_core::dialog::detect_dialog(&seen.text),
-                    None => tmux::detect_pane_dialog(&session.pane_id),
-                }
+                // (A pane that could not be captured shows no dialog.)
+                self.screens
+                    .get(&session.pane_id)
+                    .and_then(|seen| tmux_harness_core::dialog::detect_dialog(&seen.text))
             } else {
                 None
             };
@@ -584,9 +701,11 @@ async fn run(hub: Arc<Hub>, mut rescans: mpsc::UnboundedReceiver<RescanRequest>)
     work(Box::new(|syncer, hub| syncer.initial(hub))).await;
 
     let mut hook_events = hub.subscribe();
-    let mut poll = tokio::time::interval(POLL);
-    poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    poll.tick().await;
+    let delay = || {
+        let syncer = syncer.lock().unwrap_or_else(|e| e.into_inner());
+        syncer.next_delay(&hub)
+    };
+    let mut next = tokio::time::Instant::now() + POLL;
     let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
     loop {
         tokio::select! {
@@ -602,7 +721,15 @@ async fn run(hub: Arc<Hub>, mut rescans: mpsc::UnboundedReceiver<RescanRequest>)
                 Err(broadcast::error::RecvError::Lagged(_)) => sync(Mode::Full).await,
                 Err(broadcast::error::RecvError::Closed) => return,
             },
-            _ = poll.tick() => sync(reload_config(false)).await,
+            _ = tokio::time::sleep_until(next) => {
+                sync(reload_config(false)).await;
+                next = tokio::time::Instant::now() + delay();
+            }
+            // A follower attached or a prompt went out: look now
+            _ = hub.nudged_notify() => {
+                sync(Mode::Poll).await;
+                next = tokio::time::Instant::now() + delay();
+            }
             _ = sighup(&mut hangup) => sync(reload_config(true)).await,
         }
     }
@@ -654,6 +781,7 @@ mod tests {
             prompt: None,
             agent_option: None,
             pane_title: String::new(),
+            stamp: PaneStamp::default(),
         }
     }
 
@@ -1025,5 +1153,109 @@ mod tests {
         );
         assert_eq!(event_name(&v(r#"{"event":"Stop"}"#)), Some("Stop"));
         assert_eq!(event_name(&v(r#"{}"#)), None);
+    }
+
+    /// What `observe_screens_with` asked a fake `tmux` for, pane by pane.
+    fn observe(syncer: &mut Syncer, hub: &Hub, screen: &str) -> Vec<String> {
+        let asked = std::cell::RefCell::new(Vec::new());
+        syncer.observe_screens_with(hub, |due| {
+            asked
+                .borrow_mut()
+                .extend(due.iter().map(|(p, _)| p.clone()));
+            due.iter()
+                .map(|(p, _)| (p.clone(), screen.to_string()))
+                .collect()
+        });
+        asked.into_inner()
+    }
+
+    #[test]
+    fn an_idle_pane_is_not_captured_again_and_a_changed_one_is() {
+        let hub = Hub::new();
+        hub.upsert_session(session(&row("%1", 1, "claude"), "uuid"));
+        hub.upsert_session(session(&row("%2", 2, "claude"), "uuid2"));
+        let mut syncer = Syncer::default();
+        let quiet = PaneStamp {
+            activity: 1, // long before the first look
+            history: 0,
+            cursor_x: 4,
+            cursor_y: 9,
+        };
+        syncer.stamps = HashMap::from([("%1".into(), quiet), ("%2".into(), quiet)]);
+
+        // The first look captures every pane, in one batch
+        assert_eq!(observe(&mut syncer, &hub, "one"), ["%1", "%2"]);
+        assert_eq!(syncer.screens["%1"].text, "one");
+
+        // Nothing changed: no capture at all, the screens stay
+        for _ in 0..3 {
+            assert!(observe(&mut syncer, &hub, "two").is_empty());
+        }
+        assert_eq!(syncer.screens["%1"].text, "one");
+
+        // %2's cursor moved (typing): only %2 is due, once the gap is over
+        syncer.stamps.insert(
+            "%2".into(),
+            PaneStamp {
+                cursor_x: 5,
+                ..quiet
+            },
+        );
+        std::thread::sleep(CAPTURE_GAP + Duration::from_millis(50));
+        assert_eq!(observe(&mut syncer, &hub, "three"), ["%2"]);
+        assert_eq!(syncer.screens["%1"].text, "one");
+        assert_eq!(syncer.screens["%2"].text, "three");
+        assert!(observe(&mut syncer, &hub, "x").is_empty());
+    }
+
+    #[test]
+    fn a_pane_that_stopped_being_watched_loses_its_screen() {
+        let hub = Hub::new();
+        let mut codex = session(&row("%1", 1, "codex"), "uuid");
+        codex.agent = AgentKind::Codex;
+        codex.state = Some("working".into());
+        codex.since = Some(1);
+        hub.upsert_session(codex.clone());
+        let mut syncer = Syncer::default();
+        // Not Claude, and its state came from a hook: nothing reads its screen
+        assert!(observe(&mut syncer, &hub, "x").is_empty());
+        // No state: a dialog could be open
+        codex.state = None;
+        codex.since = None;
+        hub.upsert_session(codex);
+        assert_eq!(observe(&mut syncer, &hub, "y"), ["%1"]);
+        hub.remove_pane("%1");
+        assert!(observe(&mut syncer, &hub, "z").is_empty());
+        assert!(syncer.screens.is_empty());
+    }
+
+    #[test]
+    fn the_poll_slows_down_when_quiet_and_nobody_follows() {
+        let sec = Duration::from_secs;
+        assert_eq!(poll_delay(false, sec(0)), POLL);
+        assert_eq!(poll_delay(false, sec(29)), POLL);
+        assert_eq!(poll_delay(false, sec(30)), POLL_QUIET);
+        // A followed pane keeps the normal poll, however quiet
+        assert_eq!(poll_delay(true, sec(300)), POLL);
+    }
+
+    #[test]
+    fn publishing_stamps_tells_what_changed_and_next_delay_follows() {
+        let hub = Hub::new();
+        let mut syncer = Syncer::default();
+        let a = row("%1", 1, "zsh");
+        syncer.note_stamps(&hub, std::slice::from_ref(&a));
+        assert!(hub.stamps_live());
+        assert_eq!(hub.stamp("%1"), Some(PaneStamp::default()));
+        assert_eq!(syncer.next_delay(&hub), POLL);
+        // Quiet for long: slow, unless somebody follows a pane
+        syncer.last_change = Some(Instant::now() - QUIET_AFTER);
+        syncer.note_stamps(&hub, std::slice::from_ref(&a));
+        assert_eq!(syncer.next_delay(&hub), POLL_QUIET);
+        hub.set_followed("%1", true);
+        assert_eq!(syncer.next_delay(&hub), POLL);
+        assert!(!hub.nudged());
+        hub.nudge();
+        assert!(hub.nudged());
     }
 }

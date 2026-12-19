@@ -1461,6 +1461,7 @@ async fn handle_ws(
                                                 {
                                                     continue;
                                                 }
+                                                state.hub.nudge();
                                                 let p = pane_id.clone();
                                                 let agent = session.agent;
                                                 let _ = tokio::task::spawn_blocking(move || {
@@ -1647,6 +1648,7 @@ async fn set_model(
                 )));
             }
             let line = format!("/model {model}");
+            state.hub.nudge();
             tokio::task::spawn_blocking(move || {
                 tmux::send_text_opts(&pane_id, AgentKind::Claude, &line, true, false)
             })
@@ -1804,6 +1806,9 @@ async fn respond_session(
     if let Some(result) = crate::opencode::respond(&pane_id, &req.action).await {
         result.map_err(|e| (StatusCode::BAD_REQUEST, e))?;
         return Ok(StatusCode::NO_CONTENT);
+    }
+    if let Some(hub) = HUB.get() {
+        hub.nudge();
     }
     tokio::task::spawn_blocking(move || {
         tmux::send_response(&pane_id, agent, &req.action, req.text.as_deref())

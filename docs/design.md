@@ -273,7 +273,7 @@ is not worth the latency it saves.
 
 So the daemon combines:
 
-1. **A poll every 2 s**: one `tmux list-panes -a` with the pane, window and
+1. **A poll, every 2 s by default**: one `tmux list-panes -a` with the pane, window and
    session ids, the pid, the current command and path, and the `@harness_*`
    options. Structural changes (windows and panes added, closed or renamed,
    sessions changed) and agents started in an existing shell (the pane's
@@ -283,7 +283,11 @@ So the daemon combines:
    subtree (`/proc/PID/task/TID/children`), never by walking all of `/proc`;
    that walk happens once, at startup. When tmux does not answer (no server)
    the registry is emptied and the next tick asks again. The daemon only asks:
-   it never starts a tmux server and never keeps one alive.
+   it never starts a tmux server and never keeps one alive. The same listing
+   carries each pane's activity stamp (see [Performance](#performance)); the
+   poll slows to 5 s after 30 s without any change in any pane while nobody
+   follows a pane, so the worst latency of a structural change after a long
+   quiet is 5 s.
 2. **Hook events**: the daemon applies the agent's state and re-inspects the
    pane on `SessionStart`, `SessionEnd` or an unknown pane; see
    [State](#state).
@@ -296,9 +300,11 @@ replaces them, each running `run-shell -b` to poke the daemon) could cut the
 latency of structural changes to milliseconds without a hidden session. They
 fork once per event, which is fine for structural changes.
 
-4. **`capture-pane` only on demand**: when a client opens a session, when a
-   state rule needs the screen, or when a send needs the menu check. The
-   activity signal is `#{window_activity}` from the pane listing.
+4. **`capture-pane` only when the screen changed**: when a client opens a
+   session, when a state rule needs the screen and the pane's activity stamp
+   changed, or when a send needs the menu check. The activity signal is
+   `#{window_activity}` (with the history size and the cursor) from the pane
+   listing; see [Performance](#performance).
 
 ### Moving a window
 
@@ -551,7 +557,8 @@ connection follows a different transcript when the registry reports a new
 transcript open and parses once otherwise.
 
 Screen scraping is shared the same way: one poller per pane with subscribers
-(a single `tmux display-message` plus `capture-pane` every 750 ms) extracts
+(a single `tmux display-message` plus `capture-pane`, every 750 ms while the
+pane is active and otherwise only when its activity stamp changes) extracts
 the draft, attachments, open menu and pane error, and publishes a new view
 only when it differs; it stops with its last subscriber. Each connection only
 filters the view (for instance, hiding its own client's draft echo). The agent
@@ -1032,7 +1039,7 @@ is below them. It reports:
 `title` and `detail` are optional (the heading, and the command or diff the
 question is about, one entry per line). `key` is the digit that selects the
 option. The registry looks at the screen of sessions with no state, an unknown
-state or `waiting` on its 2 s poll, and a session that shows a dialog is
+state or `waiting` on its poll (only when the pane's activity stamp changed), and a session that shows a dialog is
 `waiting` unless a hook said otherwise, so sessions that started before the
 hooks were installed work too (a pending `PermissionRequest` hook request
 replaces the dialog read from the screen, see Claude approvals above); the state returns to none when the dialog
@@ -1194,19 +1201,76 @@ Custom usage commands and similar client concerns stay in the clients.
 
 ## Performance
 
-Targets for an idle host with a dozen agent panes and several clients:
+The daemon must cost next to nothing while the agents are idle, and little
+while they work. The budget for a host with a dozen agent panes and a client:
 
-- no process forks per second while nothing happens, apart from the safety
-  poll every 2 s (one `tmux list-panes`; measured: 0.5 tmux calls and no
-  `/proc` walk per second, whatever the number of clients);
-- cost per event independent of the number of clients (one broadcast);
-- transcript reads only on inotify events, from the last offset, and one
-  parse and one watch per transcript however many clients follow it;
-- `capture-pane` once per 750 ms per pane that has a client, not per client,
-  and not at all for a pane nobody looks at;
-- besides that, one `capture-pane` per Claude pane per 2 s poll (the
-  permission mode, the working spinner and the dialog rules read the same
-  capture) and an append-only read of its transcript for the canary.
+- **Idle, nobody following: zero captures.** One `tmux list-panes` every 5 s
+  (2 s during the first 30 s after something happened), and one batched
+  capture of the watched panes every 60 s as a safety net: about 13 `tmux`
+  processes a minute, no `/proc` walk, no timer faster than 2 s.
+- **Idle, a client following a pane: the same plus one `list-panes` per 2 s**
+  (so that the first output of the pane is seen at once), and still zero
+  captures.
+- **Working**: every changed pane is captured at most once per 2 s by the
+  registry, in one `tmux` process for all of them; a followed pane that is
+  active (output in the last 10 s, or a prompt just sent) is captured every
+  750 ms by its poller, one process each.
+
+How it is done:
+
+- **Activity gating** (`tmux_harness_core::gate`). The `list-panes` of the poll
+  carries a stamp per pane: `#{window_activity}` (tmux sets it on any output;
+  it has a resolution of one second), `#{history_size}` and the cursor
+  position. A pane is captured only when its stamp differs from the one at its
+  last capture, when output may have landed in the second of that capture, or
+  when the safety refresh (60 s) is due. The registry captures a pane at most
+  once per 1.9 s however fast it is polled. Panes nobody reads (a hook owns
+  the state, a backend owns the dialog) are never captured.
+- **One process per tick.** What must be captured goes out as one `tmux`
+  invocation: `display-message -p -t PANE MARKER ; capture-pane -p ... ; ...`,
+  split at the marker lines (`capture_plain_many`). tmux stops a command list
+  at the first error (a pane that closed), so panes that did not come back are
+  captured one by one. The marker takes the pane id through `#{pane_id}`: a
+  literal `%1` in a format is eaten by strftime.
+- **Pane pollers share the listing.** The registry publishes the stamps into
+  the hub after every poll; a pane poller (one per followed pane) wakes on
+  that, captures if its stamp changed and goes back to sleep. While the pane
+  is active it ticks every 750 ms by itself. Without a registry (unit tests)
+  it ticks every 750 ms.
+- **Control mode stays out.** `tmux -C` with no session creates one, and with
+  an attached session it is the hidden-session problem described under
+  [tmux](#tmux); batching gets the same saving (no fork per pane) without it.
+- **No timers when nothing is due.** The Codex manager sleeps until its next
+  pass (an event for a Codex session, or 5 s) instead of ticking every 500 ms;
+  the transcript followers' safety stat runs every 30 s while inotify watches
+  are in place; the runtime has two worker threads (the blocking pool grows
+  only when something runs).
+- Transcripts are read on inotify events only, from the last offset, one parse
+  and one watch per transcript however many clients follow it; events are
+  published only for real changes (`replace_sessions` and the `set_pane_*`
+  setters compare first).
+
+Measured with `scripts/bench-idle.sh` (an isolated tmux server, 7 idle agent
+stubs, 3 more that redraw a spinner every second in the last phase, the daemon
+against it and a fake follower on the SSE stream; 60 s per phase, tmux 3.8, 16
+cores). CPU is in clock ticks (1/100 s) summed over all threads:
+
+| phase | `tmux` processes | `capture-pane` commands | `list-panes` | daemon CPU | tmux server CPU | threads |
+|---|---|---|---|---|---|---|
+| idle, before | 240 | 210 | 30 | 4 | 6 | 19 |
+| idle, after | 19 | 7 | 18 | 1 | 1 | 5 |
+| following an idle pane, before | 321 | 291 | 30 | 11 | 9 | 19 |
+| following an idle pane, after | 32 | 8 | 30 | 3 | 1 | 5 |
+| active (3 spinners, 1 followed), before | 411 | 380 | 30 | 13 | 17 | 19 |
+| active, after | 119 | 156 | 30 | 7 | 10 | 5 |
+
+The idle "after" row is 18 listings (2 s for the first 30 s, then 5 s), one
+safety batch (the 7 captures) and nothing else; at steady state that is 13
+processes a minute.
+
+`scripts/bench-idle.sh` is how to check a change: `BIN=target/release/tmux-harnessd
+scripts/bench-idle.sh` (`DURATION`, `IDLE_AGENTS`, `BUSY_AGENTS` and `WARMUP`
+tune it). A regression shows as captures in the idle phase.
 
 ## Sending a prompt
 

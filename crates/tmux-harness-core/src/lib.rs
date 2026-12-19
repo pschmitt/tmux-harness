@@ -7,6 +7,7 @@ pub mod canary;
 pub mod codex_appserver;
 pub mod config;
 pub mod dialog;
+pub mod gate;
 pub mod images;
 pub mod mode;
 pub mod model;

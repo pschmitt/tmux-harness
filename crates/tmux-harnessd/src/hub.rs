@@ -7,9 +7,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use tmux_harness_core::gate::PaneStamp;
+
 use serde::Serialize;
 use serde_json::Value;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 
 use crate::model::{Dialog, Live, SessionInfo};
 use crate::overlay::Overlay;
@@ -65,6 +67,41 @@ pub struct Hub {
     pub permissions: Permissions,
     /// Ids that were replaced, with their successor and the time.
     replaced: Mutex<HashMap<String, (String, Instant)>>,
+    pulse: Pulse,
+}
+
+/// How long after the last publication the stamps still count as live.
+const STAMPS_LIVE_FOR: Duration = Duration::from_secs(15);
+/// How long a prompt or a new follower keeps the registry's poll fast.
+const NUDGE_FOR: Duration = Duration::from_secs(10);
+
+/// What the registry's poll tells the pane pollers, and what they tell it.
+///
+/// The registry lists all panes with their [`PaneStamp`]s every poll and
+/// publishes them here; a pane poller captures its pane only when its stamp
+/// says the screen changed, so one `list-panes` serves every follower.
+struct Pulse {
+    stamps: RwLock<HashMap<String, PaneStamp>>,
+    stamps_at: Mutex<Option<Instant>>,
+    /// Counts publications.
+    seq: watch::Sender<u64>,
+    /// Panes a client follows.
+    followed: Mutex<HashSet<String>>,
+    nudge: Notify,
+    nudged_until: Mutex<Option<Instant>>,
+}
+
+impl Default for Pulse {
+    fn default() -> Self {
+        Self {
+            stamps: RwLock::new(HashMap::new()),
+            stamps_at: Mutex::new(None),
+            seq: watch::channel(0).0,
+            followed: Mutex::new(HashSet::new()),
+            nudge: Notify::new(),
+            nudged_until: Mutex::new(None),
+        }
+    }
 }
 
 impl Default for Hub {
@@ -87,7 +124,101 @@ impl Hub {
             rescan_rx: Mutex::new(Some(rescan_rx)),
             permissions: Permissions::default(),
             replaced: Mutex::new(HashMap::new()),
+            pulse: Pulse::default(),
         }
+    }
+
+    /// Publishes the stamps of all panes as the registry's poll listed them.
+    pub fn publish_stamps(&self, stamps: HashMap<String, PaneStamp>) {
+        *self.pulse.stamps.write().unwrap_or_else(|e| e.into_inner()) = stamps;
+        *self
+            .pulse
+            .stamps_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        self.pulse.seq.send_modify(|n| *n += 1);
+    }
+
+    /// The stamp of a pane in the last listing.
+    pub fn stamp(&self, pane_id: &str) -> Option<PaneStamp> {
+        self.pulse
+            .stamps
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(pane_id)
+            .copied()
+    }
+
+    /// Whether a registry publishes stamps (it does not in unit tests, where
+    /// the pane pollers then run on a timer of their own).
+    pub fn stamps_live(&self) -> bool {
+        self.pulse
+            .stamps_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|t| t.elapsed() < STAMPS_LIVE_FOR)
+    }
+
+    /// Wakes on every publication of stamps.
+    pub fn subscribe_stamps(&self) -> watch::Receiver<u64> {
+        self.pulse.seq.subscribe()
+    }
+
+    /// Marks `pane_id` as followed (a client looks at it) or not.
+    pub fn set_followed(&self, pane_id: &str, on: bool) {
+        {
+            let mut followed = self
+                .pulse
+                .followed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if on {
+                followed.insert(pane_id.to_string());
+            } else {
+                followed.remove(pane_id);
+            }
+        }
+        if on {
+            // The registry lists now, so the new follower has stamps
+            self.pulse.nudge.notify_one();
+        }
+    }
+
+    pub fn followed_panes(&self) -> Vec<String> {
+        self.pulse
+            .followed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    /// Something was just sent to a pane, or a client began following one:
+    /// the registry polls now and fast for a while.
+    pub fn nudge(&self) {
+        *self
+            .pulse
+            .nudged_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + NUDGE_FOR);
+        self.pulse.nudge.notify_one();
+        // The pane pollers wake too
+        self.pulse.seq.send_modify(|n| *n += 1);
+    }
+
+    /// Whether the last [`Hub::nudge`] is recent.
+    pub fn nudged(&self) -> bool {
+        self.pulse
+            .nudged_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|t| Instant::now() < t)
+    }
+
+    /// Resolves when somebody nudges.
+    pub async fn nudged_notify(&self) {
+        self.pulse.nudge.notified().await;
     }
 
     /// Notes that `old` became `new` and builds the event.

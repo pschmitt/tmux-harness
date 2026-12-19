@@ -194,11 +194,9 @@ impl PromptWatch {
             self.path = path.to_string();
             self.offset = None;
         }
-        let Ok(mut file) = std::fs::File::open(path) else {
+        // A stat settles the common case (nothing appended) without opening the file.
+        let Ok(len) = std::fs::metadata(path).map(|m| m.len()) else {
             self.offset = None;
-            return 0;
-        };
-        let Ok(len) = file.metadata().map(|m| m.len()) else {
             return 0;
         };
         let Some(mut offset) = self.offset else {
@@ -213,6 +211,10 @@ impl PromptWatch {
         if len == offset {
             return 0;
         }
+        let Ok(mut file) = std::fs::File::open(path) else {
+            self.offset = None;
+            return 0;
+        };
         let skipped = len - offset > MAX_READ;
         if skipped {
             offset = len - MAX_READ;

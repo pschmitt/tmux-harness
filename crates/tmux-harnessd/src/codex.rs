@@ -391,28 +391,37 @@ fn socket_exists(path: &Path) -> bool {
     std::fs::metadata(path).is_ok()
 }
 
-/// Runs a pass when the registry's sessions change, and every 5 s.
+/// Runs a pass shortly after a Codex session changes, and every 5 s. Nothing
+/// wakes it in between: one timer, set to the next thing due.
 async fn manage(backend: Arc<Backend>) {
+    use tokio::time::Instant as At;
+    const DEBOUNCE: Duration = Duration::from_millis(500);
+    const EVERY: Duration = Duration::from_secs(5);
     let mut events = backend.hub.subscribe();
-    let mut tick = tokio::time::interval(Duration::from_millis(500));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut dirty = true;
-    let mut last = Instant::now() - Duration::from_secs(60);
+    let mut dirty_at = Some(At::now());
+    let mut periodic = At::now() + EVERY;
     loop {
+        let deadline = dirty_at.map_or(periodic, |d| d.min(periodic));
         tokio::select! {
             event = events.recv() => match event {
-                Ok(HubEvent::SessionAdded { .. } | HubEvent::SessionUpdated { .. } | HubEvent::SessionRemoved { .. })
-                | Err(broadcast::error::RecvError::Lagged(_)) => dirty = true,
-                Ok(HubEvent::Hook { .. } | HubEvent::SessionReplaced { .. }) => {}
-                Err(broadcast::error::RecvError::Closed) => return,
-            },
-            _ = tick.tick() => {
-                if dirty || last.elapsed() >= Duration::from_secs(5) {
-                    dirty = false;
-                    last = Instant::now();
-                    let backend = backend.clone();
-                    let _ = tokio::task::spawn_blocking(move || backend.pass()).await;
+                Ok(HubEvent::SessionAdded { session } | HubEvent::SessionUpdated { session })
+                    if session.agent == AgentKind::Codex => {
+                    dirty_at.get_or_insert(At::now() + DEBOUNCE);
                 }
+                Ok(HubEvent::SessionRemoved { id, .. }) if id.starts_with("codex:") => {
+                    dirty_at.get_or_insert(At::now() + DEBOUNCE);
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    dirty_at.get_or_insert(At::now() + DEBOUNCE);
+                }
+                Err(broadcast::error::RecvError::Closed) => return,
+                Ok(_) => {}
+            },
+            _ = tokio::time::sleep_until(deadline) => {
+                dirty_at = None;
+                periodic = At::now() + EVERY;
+                let backend = backend.clone();
+                let _ = tokio::task::spawn_blocking(move || backend.pass()).await;
             }
         }
     }

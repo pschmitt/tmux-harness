@@ -44,7 +44,9 @@ struct Args {
     upload_dir: Option<PathBuf>,
 }
 
-#[tokio::main]
+// Two workers are plenty: the daemon is I/O bound, and blocking work (tmux, /proc) goes
+// to the blocking pool, which only grows when something runs.
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(

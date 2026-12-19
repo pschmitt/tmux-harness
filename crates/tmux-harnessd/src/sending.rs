@@ -174,6 +174,8 @@ pub async fn deliver(
     let text = send::normalize_prompt(text);
     send::validate_prompt(&text)?;
     let pane_id = session.pane_id.clone();
+    // The screen is about to change: the registry looks fast for a while.
+    state.hub.nudge();
 
     if submit {
         // OpenCode's server takes the prompt without typing it into the pane.
