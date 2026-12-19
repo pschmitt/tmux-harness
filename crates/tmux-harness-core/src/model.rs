@@ -94,6 +94,10 @@ pub struct SessionInfo {
     /// the latest finished ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<crate::activity::Task>,
+    /// Claude artifacts the conversation created or updated, newest last;
+    /// left out when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<crate::activity::Artifact>,
     /// The agent's variant, label, icon and colour from the config file.
     #[serde(flatten)]
     pub look: AgentLook,
@@ -455,6 +459,7 @@ mod tests {
             dialog: None,
             model: None,
             tasks: Vec::new(),
+            artifacts: Vec::new(),
             look,
             live: Default::default(),
         }

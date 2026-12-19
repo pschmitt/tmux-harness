@@ -21,6 +21,13 @@
 //!   events are notifications without a `status`; they do not end it;
 //! - `TaskStop` tool calls, whose successful result kills a task.
 //!
+//! Claude artifacts (the `claude-artifacts` MCP tools) are folded the same
+//! way: a `tool_use` of a tool whose name ends in `create_from_type`,
+//! `publish_version`, `publish_files`, `edit_version`, `copy_file` or
+//! `delete_artifact` is remembered until its `tool_result`, whose text is JSON
+//! with `slug`, `url`, `title`, `version`, `updated_at`. The list is deduped by
+//! slug, keeps the latest title and timestamp, and drops deleted artifacts.
+//!
 //! Codex names its model in the `turn_context` records and OpenCode in the
 //! message data; neither has tasks here.
 
@@ -77,11 +84,49 @@ pub struct Task {
     pub transcript: Option<String>,
 }
 
-/// The model and the tasks of a session.
+/// How many artifacts a session keeps (the most recently updated).
+pub const KEEP_ARTIFACTS: usize = 50;
+
+/// A Claude artifact the conversation created or updated, as the wire shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Artifact {
+    /// `https://claude.ai/artifact/<id>`.
+    pub url: String,
+    pub title: String,
+    pub slug: String,
+    /// The artifact type's title (`Design`), when the create call told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Unix milliseconds of the latest create or update.
+    pub updated_at: u64,
+    /// Whether the conversation created it (else it only updated it).
+    pub created: bool,
+}
+
+/// The model, the tasks and the artifacts of a session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Activity {
     pub model: Option<String>,
     pub tasks: Vec<Task>,
+    pub artifacts: Vec<Artifact>,
+}
+
+const ARTIFACT_OPS: [&str; 6] = [
+    "create_from_type",
+    "publish_version",
+    "publish_files",
+    "edit_version",
+    "copy_file",
+    "delete_artifact",
+];
+
+/// An artifact tool call whose result has not arrived yet.
+#[derive(Clone)]
+struct ArtifactCall {
+    op: &'static str,
+    title: Option<String>,
+    slug: Option<String>,
 }
 
 /// A tool call whose result has not arrived yet.
@@ -103,6 +148,8 @@ pub struct ActivityFold {
     aliases: HashMap<String, String>,
     /// `TaskStop` calls in flight, to the id of the task they stop.
     stops: HashMap<String, String>,
+    /// Artifact tool calls in flight.
+    artifact_calls: HashMap<String, ArtifactCall>,
 }
 
 impl ActivityFold {
@@ -248,7 +295,18 @@ impl ActivityFold {
                     self.stops.insert(id.to_string(), target.to_string());
                 }
             }
-            _ => {}
+            _ => {
+                if let Some(op) = ARTIFACT_OPS.iter().find(|op| name.ends_with(**op)) {
+                    self.artifact_calls.insert(
+                        id.to_string(),
+                        ArtifactCall {
+                            op,
+                            title: text("title").map(str::to_string),
+                            slug: text("slug").map(str::to_string),
+                        },
+                    );
+                }
+            }
         }
     }
 
@@ -295,6 +353,12 @@ impl ActivityFold {
             return;
         };
         let is_error = block.get("is_error").and_then(Value::as_bool) == Some(true);
+        if let Some(call) = self.artifact_calls.remove(tool_id) {
+            if !is_error {
+                self.artifact_result(&call, block, ts);
+            }
+            return;
+        }
         let tur_str = |k: &str| tur.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
         let task_id = tur_str("backgroundTaskId")
             .or_else(|| tur_str("taskId"))
@@ -358,6 +422,86 @@ impl ActivityFold {
         };
         let id = tool_id.to_string();
         self.end(&id, status, ts);
+    }
+
+    /// The result of an artifact tool call: the JSON the tool answered with.
+    fn artifact_result(&mut self, call: &ArtifactCall, block: &Value, ts: u64) {
+        let Some(v) = result_json(block) else {
+            return;
+        };
+        let get = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        };
+        if call.op == "delete_artifact" {
+            let slug = get("slug").or(call.slug.as_deref());
+            if let Some(slug) = slug {
+                self.activity.artifacts.retain(|a| a.slug != slug);
+            }
+            return;
+        }
+        let Some(url) = get("url").filter(|u| u.starts_with("http")) else {
+            return;
+        };
+        let slug = get("slug")
+            .or(call.slug.as_deref())
+            .or_else(|| url.rsplit('/').next())
+            .unwrap_or(url)
+            .to_string();
+        let title = get("title").or(call.title.as_deref());
+        let kind = if call.op == "create_from_type" {
+            let t = v.get("type").or_else(|| v.get("type_title"));
+            t.and_then(|t| {
+                t.as_str().or_else(|| {
+                    t.get("title")
+                        .or_else(|| t.get("name"))
+                        .and_then(Value::as_str)
+                })
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        } else {
+            None
+        };
+        let created = matches!(call.op, "create_from_type" | "copy_file")
+            || (matches!(call.op, "publish_version" | "publish_files") && call.slug.is_none());
+        match self.activity.artifacts.iter_mut().find(|a| a.slug == slug) {
+            Some(a) => {
+                a.url = url.to_string();
+                if let Some(t) = title {
+                    a.title = t.to_string();
+                }
+                if kind.is_some() {
+                    a.kind = kind;
+                }
+                a.updated_at = ts.max(a.updated_at);
+                a.created |= created;
+            }
+            None => {
+                self.activity.artifacts.push(Artifact {
+                    url: url.to_string(),
+                    title: title.unwrap_or("Artifact").to_string(),
+                    slug,
+                    kind,
+                    updated_at: ts,
+                    created,
+                });
+                if self.activity.artifacts.len() > KEEP_ARTIFACTS
+                    && let Some(oldest) = self
+                        .activity
+                        .artifacts
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, a)| a.updated_at)
+                        .map(|(i, _)| i)
+                {
+                    self.activity.artifacts.remove(oldest);
+                }
+            }
+        }
     }
 
     fn resolve(&self, id: &str) -> String {
@@ -435,6 +579,22 @@ impl ActivityFold {
             self.end(&id, status, ts);
         }
     }
+}
+
+/// The JSON object in the text of a `tool_result` (a string, or text blocks).
+fn result_json(block: &Value) -> Option<Value> {
+    let content = block.get("content")?;
+    let text = match content {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => return None,
+    };
+    let v: Value = serde_json::from_str(text.trim()).ok()?;
+    v.is_object().then_some(v)
 }
 
 fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
@@ -762,5 +922,114 @@ mod tests {
         let mut g = ActivityFold::default();
         g.observe_opencode(&json!({"role": "assistant", "modelID": "m1", "providerID": "p"}));
         assert_eq!(g.activity().model.as_deref(), Some("m1"));
+    }
+
+    fn art_call(id: &str, name: &str, input: Value, ts: &str) -> Value {
+        assistant(
+            "m",
+            json!([{"type": "tool_use", "id": id, "name": name, "input": input}]),
+            ts,
+        )
+    }
+
+    fn art_result(id: &str, body: Value, ts: &str) -> Value {
+        json!({"type": "user", "timestamp": ts,
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": id,
+                 "content": [{"type": "text", "text": body.to_string()}]}]}})
+    }
+
+    #[test]
+    fn artifacts_are_deduped_titled_and_dropped_when_deleted() {
+        let mut f = ActivityFold::default();
+        let p = "mcp__claude-artifacts__";
+        f.observe_claude(&art_call(
+            "a1",
+            &format!("{p}create_from_type"),
+            json!({"type": "design", "title": "Directions"}),
+            "2026-01-01T00:00:00Z",
+        ));
+        f.observe_claude(&art_result(
+            "a1",
+            json!({"slug": "s-1", "url": "https://claude.ai/artifact/s-1",
+                "title": "Directions", "type": "Design", "version": "v1"}),
+            "2026-01-01T00:00:01Z",
+        ));
+        f.observe_claude(&art_call(
+            "a2",
+            &format!("{p}publish_version"),
+            json!({"slug": "s-1", "base_version": "v1", "content": "<html>"}),
+            "2026-01-01T00:01:00Z",
+        ));
+        f.observe_claude(&art_result(
+            "a2",
+            json!({"slug": "s-1", "url": "https://claude.ai/artifact/s-1", "version": "v2"}),
+            "2026-01-01T00:01:01Z",
+        ));
+        f.observe_claude(&art_call(
+            "a3",
+            &format!("{p}edit_version"),
+            json!({"slug": "s-1", "base_version": "v2", "title": "Directions 2"}),
+            "2026-01-01T00:02:00Z",
+        ));
+        f.observe_claude(&art_result(
+            "a3",
+            json!({"slug": "s-1", "url": "https://claude.ai/artifact/s-1"}),
+            "2026-01-01T00:02:01Z",
+        ));
+        // Another artifact, published (not created from a type), then deleted.
+        f.observe_claude(&art_call(
+            "b1",
+            &format!("{p}publish_version"),
+            json!({"title": "Scratch", "content": "<html>"}),
+            "2026-01-01T00:03:00Z",
+        ));
+        f.observe_claude(&art_result(
+            "b1",
+            json!({"slug": "s-2", "url": "https://claude.ai/artifact/s-2", "title": "Scratch"}),
+            "2026-01-01T00:03:01Z",
+        ));
+        assert_eq!(f.activity().artifacts.len(), 2);
+        f.observe_claude(&art_call(
+            "b2",
+            &format!("{p}delete_artifact"),
+            json!({"slug": "s-2"}),
+            "2026-01-01T00:04:00Z",
+        ));
+        f.observe_claude(&art_result(
+            "b2",
+            json!({"deleted": true}),
+            "2026-01-01T00:04:01Z",
+        ));
+        let arts = &f.activity().artifacts;
+        assert_eq!(arts.len(), 1);
+        let a = &arts[0];
+        assert_eq!(a.slug, "s-1");
+        assert_eq!(a.title, "Directions 2");
+        assert_eq!(a.kind.as_deref(), Some("Design"));
+        assert!(a.created);
+        assert_eq!(
+            a.updated_at,
+            parse_rfc3339_ms("2026-01-01T00:02:01Z").unwrap()
+        );
+        let wire = serde_json::to_value(a).unwrap();
+        assert_eq!(wire["updatedAt"], a.updated_at);
+        assert_eq!(wire["url"], "https://claude.ai/artifact/s-1");
+    }
+
+    #[test]
+    fn artifact_errors_and_foreign_tools_are_ignored() {
+        let mut f = ActivityFold::default();
+        f.observe_claude(&art_call(
+            "e1",
+            "mcp__x__publish_version",
+            json!({"title": "T"}),
+            "2026-01-01T00:00:00Z",
+        ));
+        f.observe_claude(&json!({"type": "user", "timestamp": "2026-01-01T00:00:01Z",
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "e1", "is_error": true,
+                 "content": "{\"slug\":\"x\",\"url\":\"https://claude.ai/artifact/x\"}"}]}}));
+        assert!(f.activity().artifacts.is_empty());
     }
 }

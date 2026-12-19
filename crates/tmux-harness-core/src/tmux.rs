@@ -85,6 +85,7 @@ fn inspect_with_tree(pane: &PaneRow, tree: &HashMap<u32, Vec<u32>>) -> Option<Se
         dialog: None,
         model: None,
         tasks: Vec::new(),
+        artifacts: Vec::new(),
         look,
         live: Default::default(),
     })
@@ -2070,6 +2071,7 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
         dialog: None,
         model: None,
         tasks: Vec::new(),
+        artifacts: Vec::new(),
         look,
         live: Default::default(),
     })

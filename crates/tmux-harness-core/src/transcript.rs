@@ -1464,6 +1464,9 @@ pub fn apply_summary(session: &mut SessionInfo, summary: Option<&TranscriptSumma
     session.tasks = summary
         .map(|s| s.activity.tasks.clone())
         .unwrap_or_default();
+    session.artifacts = summary
+        .map(|s| s.activity.artifacts.clone())
+        .unwrap_or_default();
     session.last_snippet = snippet;
     session.options = match &session.dialog {
         Some(dialog) => dialog_quick_options(dialog),
@@ -2105,6 +2108,7 @@ mod summary_tests {
             dialog: None,
             model: None,
             tasks: Vec::new(),
+            artifacts: Vec::new(),
             look: Default::default(),
             live: Default::default(),
         };

@@ -862,6 +862,23 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   | OpenCode | `modelID` of the latest message | no |
   | Antigravity | unknown | no |
 
+  *Artifacts.* Claude Code sessions also carry `artifacts`
+  (`[{url, title, slug, kind?, updatedAt, created}]`, left out when empty):
+  the Claude artifacts the conversation created or updated. The same
+  `ActivityFold` watches `tool_use` blocks of the `claude-artifacts` MCP tools
+  (any tool whose name ends in `create_from_type`, `publish_version`,
+  `publish_files`, `edit_version`, `copy_file` or `delete_artifact`, whatever
+  the server prefix) and, on the matching non-error `tool_result` (text JSON
+  with `slug`, `url`, optional `title`, `type`), upserts by `slug`: the latest
+  title (result, else call input, else the one kept; later publishes do not
+  erase it), `updatedAt` the transcript timestamp of the latest result (Unix
+  ms), `kind` the type title from `create_from_type` (`Design`), `created`
+  true for creating calls (`create_from_type`, `copy_file`, a publish without
+  `slug`). `delete_artifact` drops the slug. At most 50 are kept (the oldest
+  update goes first), in order of first sight; clients sort by `updatedAt`.
+  No extra file reads: it is folded incrementally like tasks and travels with
+  the same debounced summary. Codex, OpenCode and Antigravity have none.
+
   How Claude Code tasks start and end, in the main transcript: a `Bash`
   tool call with `run_in_background`, a `Monitor` call, or an `Agent`/`Task`
   call starts a task at its `tool_use` (a foreground `Bash` call becomes one

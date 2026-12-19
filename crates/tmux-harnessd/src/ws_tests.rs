@@ -132,6 +132,7 @@ async fn two_clients_get_each_appended_item_once() {
         dialog: None,
         model: None,
         tasks: Vec::new(),
+        artifacts: Vec::new(),
         look: Default::default(),
         live: Default::default(),
     };

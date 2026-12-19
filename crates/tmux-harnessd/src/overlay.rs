@@ -118,6 +118,7 @@ mod tests {
             dialog: None,
             model: None,
             tasks: Vec::new(),
+            artifacts: Vec::new(),
             look: Default::default(),
             live: Default::default(),
         }
