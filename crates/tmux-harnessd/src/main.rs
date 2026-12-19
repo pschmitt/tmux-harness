@@ -8,6 +8,7 @@ mod opencode;
 mod overlay;
 mod permissions;
 mod registry;
+mod sending;
 mod server;
 mod summaries;
 #[cfg(test)]

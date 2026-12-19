@@ -1,0 +1,8 @@
+✻ Cogitating… (31s · ↓ 3.4k tokens · esc to interrupt)
+
+  ❯ now also add a --quiet flag
+
+────────────────────────────────────────────────────────────
+❯ \e[2m\e[7mP\e[27mress up to edit queued messages\e[0m
+────────────────────────────────────────────────────────────
+  ? for shortcuts

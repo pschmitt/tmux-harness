@@ -282,8 +282,12 @@ pub fn snapshot_from_capture_at(
 const INPUT_HINTS: &[&str] = &["Press up to edit queued messages"];
 
 /// Whether the agent shows queued prompts: its input line's hint says so.
-fn detect_queued(plain_pane: &str) -> bool {
-    let lines: Vec<&str> = plain_pane.lines().collect();
+pub(crate) fn detect_queued(plain_pane: &str) -> bool {
+    // The pane's last lines that show something: below a short screen are empty rows.
+    let lines: Vec<&str> = plain_pane
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .collect();
     lines[lines.len().saturating_sub(15)..]
         .iter()
         .any(|l| l.contains("Press up to edit queued messages"))
@@ -323,9 +327,15 @@ const CURSOR_MARK: &str = "@@th-cursor@@ ";
 /// An ANSI capture of the pane's last lines, followed by a line with its cursor, from a single
 /// `tmux` process. Split it with [`split_cursor`].
 fn capture_with_cursor(pane_id: &str) -> Option<String> {
+    capture_with_cursor_rows(pane_id, 30)
+}
+
+/// [`capture_with_cursor`] with the last `rows` lines (and the visible pane).
+pub(crate) fn capture_with_cursor_rows(pane_id: &str, rows: usize) -> Option<String> {
     let format = format!("{CURSOR_MARK}#{{cursor_x}} #{{cursor_y}} #{{pane_height}}");
     let output = Command::new("tmux")
-        .args(["capture-pane", "-e", "-p", "-t", pane_id, "-S", "-30"])
+        .args(["capture-pane", "-e", "-p", "-t", pane_id, "-S"])
+        .arg(format!("-{rows}"))
         .arg(";")
         .args(["display-message", "-p", "-t", pane_id, &format])
         .output()
@@ -337,7 +347,7 @@ fn capture_with_cursor(pane_id: &str) -> Option<String> {
 }
 
 /// The capture and the cursor of [`capture_with_cursor`]'s output.
-fn split_cursor(output: &str) -> (&str, Option<PaneCursor>) {
+pub(crate) fn split_cursor(output: &str) -> (&str, Option<PaneCursor>) {
     let body = output.trim_end_matches('\n');
     let Some(start) = body.rfind(CURSOR_MARK) else {
         return (output, None);
@@ -485,9 +495,150 @@ fn extract_pending_attachments(
     out
 }
 
+/// What the composer (the agent's input box) shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Composer {
+    /// The character before the input: `❯`, `>`, `›` or Claude's bash-mode `!`.
+    pub prefix: char,
+    /// The text of the input, without the prefix and without dim text (the
+    /// placeholder or a suggestion). Spaces at the end are kept when the
+    /// cursor shows them.
+    pub text: String,
+    /// The input shows nothing but dim text: the agent's placeholder or
+    /// suggestion, which is not a draft.
+    pub placeholder: bool,
+}
+
+impl Composer {
+    /// The prompt as the user typed it: the text of the input, with the `!` of
+    /// bash mode put back.
+    pub fn typed(&self) -> String {
+        if self.prefix == '!' && !self.text.is_empty() {
+            format!("!{}", self.text)
+        } else {
+            self.text.clone()
+        }
+    }
+
+    /// Whether the input holds something the user (or we) typed.
+    pub fn has_text(&self) -> bool {
+        !self.text.trim().is_empty()
+    }
+}
+
+/// Rows of the pane the draft extraction accepts between the two rules of the composer.
+const DRAFT_MAX_ROWS: usize = 12;
+
 fn extract_pending_prompt(raw: &str, cursor: Option<PaneCursor>) -> Option<String> {
+    let c = read_composer(raw, cursor, DRAFT_MAX_ROWS)?;
+    (c.has_text() && !c.placeholder).then(|| c.typed())
+}
+
+/// The line `raw` (with SGR codes) without its dim text, and whether it had any.
+fn split_dim(raw: &str) -> (String, bool) {
+    let mut out = String::with_capacity(raw.len());
+    let mut sgr = SgrState::default();
+    let mut had_dim = false;
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                let mut params = String::new();
+                let mut fin = '\0';
+                for ch in chars.by_ref() {
+                    if ('@'..='~').contains(&ch) {
+                        fin = ch;
+                        break;
+                    }
+                    params.push(ch);
+                }
+                if fin == 'm' {
+                    sgr.apply(&params);
+                }
+            }
+            continue;
+        }
+        if sgr.dim() {
+            had_dim |= !c.is_whitespace();
+        } else {
+            out.push(c);
+        }
+    }
+    (out, had_dim)
+}
+
+/// The text style of an SGR stream, as far as telling dim text from typed text needs.
+#[derive(Default)]
+struct SgrState {
+    faint: bool,
+    /// A grey foreground: the 16-colour bright black or a dark grey of the palette.
+    grey: bool,
+}
+
+impl SgrState {
+    fn dim(&self) -> bool {
+        self.faint || self.grey
+    }
+
+    fn apply(&mut self, params: &str) {
+        let nums: Vec<Option<u32>> = if params.is_empty() {
+            vec![Some(0)]
+        } else {
+            params
+                .split([';', ':'])
+                .map(|p| {
+                    if p.is_empty() {
+                        Some(0)
+                    } else {
+                        p.parse().ok()
+                    }
+                })
+                .collect()
+        };
+        let mut i = 0;
+        while i < nums.len() {
+            match nums[i] {
+                Some(0) => *self = Self::default(),
+                Some(2) => self.faint = true,
+                Some(22) => self.faint = false,
+                Some(90) => self.grey = true,
+                Some(30..=37 | 39 | 91..=97) => self.grey = false,
+                Some(38) => {
+                    // 38;5;N and 38;2;R;G;B: a grey is dim, a colour is not.
+                    match nums.get(i + 1).copied().flatten() {
+                        Some(5) => {
+                            let n = nums.get(i + 2).copied().flatten();
+                            self.grey = matches!(n, Some(8 | 59 | 102 | 145 | 237..=250));
+                            i += 2;
+                        }
+                        Some(2) => {
+                            let rgb: Vec<u32> = (2..=4)
+                                .filter_map(|k| nums.get(i + k).copied().flatten())
+                                .collect();
+                            self.grey = rgb.len() == 3
+                                && rgb[0].abs_diff(rgb[1]) < 12
+                                && rgb[1].abs_diff(rgb[2]) < 12
+                                && rgb[0] < 170;
+                            i += 4;
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+}
+
+/// The composer in an ANSI pane capture: the block between the last two rules whose first line
+/// starts with a prompt character, at most `max_rows` rows high. Dim text (a placeholder, a
+/// suggestion) is told from typed text by its SGR style and never part of `text`.
+pub fn read_composer(raw: &str, cursor: Option<PaneCursor>, max_rows: usize) -> Option<Composer> {
     let lines: Vec<&str> = raw.lines().collect();
     let plain: Vec<String> = lines.iter().map(|l| strip_ansi(l)).collect();
+    let styled: Vec<(String, bool)> = lines.iter().map(|l| split_dim(l)).collect();
 
     // Find horizontal rule lines (16+ box-drawing dashes) near the bottom of the pane.
     let mut rules: Vec<usize> = Vec::new();
@@ -499,36 +650,36 @@ fn extract_pending_prompt(raw: &str, cursor: Option<PaneCursor>) -> Option<Strin
         }
     }
 
-    // Walk rule pairs from bottom to top looking for the prompt box starting with ❯, >, or ›.
+    // Walk rule pairs from bottom to top looking for the prompt box starting with ❯, >, ›, or !.
     for pair in rules.windows(2).rev() {
         let (top, bot) = (pair[0], pair[1]);
-        if bot <= top + 1 || bot - top > 12 {
+        if bot <= top + 1 || bot - top > max_rows {
             continue;
         }
-        let block_raw = &lines[top + 1..bot];
         let block_plain = &plain[top + 1..bot];
+        let block_vis = &styled[top + 1..bot];
         let Some(first_idx) = block_plain.iter().position(|l| !l.trim().is_empty()) else {
             continue;
         };
         let first_plain = block_plain[first_idx].trim_start();
-        let prompt_prefix = if first_plain.starts_with('❯') {
-            '❯'
-        } else if first_plain.starts_with('>') {
-            '>'
-        } else if first_plain.starts_with('›') {
-            '›'
-        } else {
+        let Some(prefix) = ['❯', '>', '›', '!']
+            .into_iter()
+            .find(|p| first_plain.starts_with(*p))
+        else {
             continue;
         };
 
-        // Ignore dim/gray ghost placeholder text (e.g. Claude's dim suggestion).
-        let raw_first = block_raw[first_idx];
-        if let Some(pos) = raw_first.find(prompt_prefix) {
-            let after_raw = &raw_first[pos + prompt_prefix.len_utf8()..];
-            if starts_with_dim_ansi(after_raw) {
-                return None;
-            }
-        }
+        // What is not dim: the first line without its prefix, then the other lines.
+        let strip_prefix = |s: &str| -> String {
+            let t = s.trim_start();
+            t.strip_prefix(prefix)
+                .unwrap_or(t)
+                .trim_start_matches([' ', '\u{a0}'])
+                .trim_end()
+                .to_string()
+        };
+        let mut any_dim = block_vis.iter().any(|(_, d)| *d);
+        let mut hint = false;
 
         // The row of the pane the cursor is on, as an index into `lines`.
         let cursor_row = cursor
@@ -537,16 +688,16 @@ fn extract_pending_prompt(raw: &str, cursor: Option<PaneCursor>) -> Option<Strin
         let mut collected = Vec::new();
         // The cursor row of the last collected line, when the cursor is on it.
         let mut cursor_on_last = None;
-        let first_rest = first_plain[prompt_prefix.len_utf8()..]
-            .trim_start_matches([' ', '\u{a0}'])
-            .trim_end();
-        if !first_rest.is_empty() {
-            collected.push(first_rest.to_string());
+        let first_rest = strip_prefix(&block_vis[first_idx].0);
+        if INPUT_HINTS.iter().any(|h| first_rest.starts_with(h)) {
+            hint = true;
+        } else if !first_rest.is_empty() {
+            collected.push(first_rest);
             cursor_on_last =
                 (cursor_row == Some(top + 1 + first_idx)).then_some(top + 1 + first_idx);
         }
-        for (k, extra) in block_plain[first_idx + 1..].iter().enumerate() {
-            let t = extra.trim();
+        for (k, extra) in block_vis[first_idx + 1..].iter().enumerate() {
+            let t = extra.0.trim();
             if !t.is_empty() {
                 collected.push(t.to_string());
                 let abs = top + 2 + first_idx + k;
@@ -558,49 +709,22 @@ fn extract_pending_prompt(raw: &str, cursor: Option<PaneCursor>) -> Option<Strin
         if let (Some(row), Some(c)) = (cursor_on_last, cursor)
             && !joined.is_empty()
         {
-            joined.push_str(&" ".repeat(trailing_spaces(&plain[row], c.x)));
+            joined.push_str(&" ".repeat(trailing_spaces(&styled[row].0, c.x)));
         }
-        if INPUT_HINTS.iter().any(|h| joined.starts_with(h)) {
-            return None;
+        if hint {
+            any_dim = true;
         }
-        return (!joined.trim().is_empty()).then_some(joined);
+        let placeholder = joined.trim().is_empty() && any_dim;
+        return Some(Composer {
+            prefix,
+            text: joined,
+            placeholder,
+        });
     }
     None
 }
 
-fn starts_with_dim_ansi(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    let mut dim = false;
-    while i < bytes.len() {
-        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
-            let start = i + 2;
-            let mut end = start;
-            while end < bytes.len() && !(bytes[end] >= 0x40 && bytes[end] <= 0x7e) {
-                end += 1;
-            }
-            if end < bytes.len() && bytes[end] == b'm' {
-                let code = &s[start..end];
-                if code == "2" || code == "90" || code.starts_with("2;") || code.ends_with(";2") {
-                    dim = true;
-                } else if code == "0" || code == "22" || code == "39" {
-                    dim = false;
-                }
-            }
-            i = (end + 1).min(bytes.len());
-            continue;
-        }
-        let ch = s[i..].chars().next().unwrap_or(' ');
-        if ch == ' ' || ch == '\u{a0}' {
-            i += ch.len_utf8();
-            continue;
-        }
-        return dim;
-    }
-    false
-}
-
-fn strip_ansi(s: &str) -> String {
+pub(crate) fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
@@ -620,63 +744,36 @@ fn strip_ansi(s: &str) -> String {
     out
 }
 
-/// Send a user prompt (possibly multiline) into a live tmux pane via load-buffer + paste-buffer (+ optional Enter).
-pub fn send_text(pane_id: &str, text: &str) -> Result<(), String> {
-    send_text_opts(pane_id, text, true, false)
+/// Send a user prompt (possibly multiline) into a live tmux pane: pasted, verified, then Enter
+/// (see [`crate::send`]).
+pub fn send_text(pane_id: &str, agent: AgentKind, text: &str) -> Result<(), String> {
+    send_text_opts(pane_id, agent, text, true, false)
 }
 
+/// [`crate::send::send_prompt`] for callers that only want to know whether it worked.
 pub fn send_text_opts(
     pane_id: &str,
+    agent: AgentKind,
     text: &str,
     submit: bool,
     clear_first: bool,
 ) -> Result<(), String> {
-    if clear_first {
-        let _ = send_keys(pane_id, &["C-e", "C-u"]);
-        std::thread::sleep(std::time::Duration::from_millis(40));
-    }
-    if !text.is_empty() {
-        let mut child = Command::new("tmux")
-            .args(["load-buffer", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("failed to spawn tmux load-buffer: {e}"))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            use std::io::Write;
-            stdin
-                .write_all(text.as_bytes())
-                .map_err(|e| format!("failed to write tmux buffer: {e}"))?;
-        }
-        let status = child
-            .wait()
-            .map_err(|e| format!("tmux load-buffer failed: {e}"))?;
-        if !status.success() {
-            return Err("tmux load-buffer returned non-zero".into());
-        }
-        let paste = Command::new("tmux")
-            .args(["paste-buffer", "-d", "-p", "-t", pane_id])
-            .status()
-            .map_err(|e| format!("tmux paste-buffer failed: {e}"))?;
-        if !paste.success() {
-            return Err("tmux paste-buffer returned non-zero".into());
-        }
-    }
-    if submit {
-        let enter = Command::new("tmux")
-            .args(["send-keys", "-t", pane_id, "Enter"])
-            .status()
-            .map_err(|e| format!("tmux send-keys Enter failed: {e}"))?;
-        if !enter.success() {
-            return Err("tmux send-keys Enter returned non-zero".into());
-        }
-    }
-    Ok(())
+    crate::send::send_prompt(
+        pane_id,
+        text,
+        &crate::send::SendOptions::new(agent, submit, clear_first),
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 /// Send an approval or response key sequence into a live tmux pane.
-pub fn send_response(pane_id: &str, action: &str, text: Option<&str>) -> Result<(), String> {
+pub fn send_response(
+    pane_id: &str,
+    agent: AgentKind,
+    action: &str,
+    text: Option<&str>,
+) -> Result<(), String> {
     match action {
         "approve" => match detect_pane_dialog(pane_id) {
             Some(d) => send_keys(pane_id, &[approve_key(&d)]),
@@ -698,7 +795,7 @@ pub fn send_response(pane_id: &str, action: &str, text: Option<&str>) -> Result<
         }
         "keys" => {
             if let Some(t) = text {
-                send_text(pane_id, t)
+                send_text(pane_id, agent, t)
             } else {
                 Ok(())
             }

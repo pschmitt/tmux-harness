@@ -1,0 +1,322 @@
+//! The send path against an isolated tmux server (`tmux -S`, never the user's own) and a
+//! stand-in for Claude's composer, `fixtures/stubs/fake_claude.sh` (run with `sh`, so the
+//! Nix sandbox needs nothing else).
+//!
+//! `send_prompt` reaches tmux through `$TMUX`, so this file sets it once, to the private
+//! server, before it starts any tmux command; the scenarios run in one test for that reason.
+
+mod common;
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use tmux_harness_core::model::AgentKind;
+use tmux_harness_core::send::{Phase, SendError, SendOptions, SendReport, Timing, send_prompt};
+
+struct Server {
+    dir: PathBuf,
+    sock: PathBuf,
+    count: u32,
+}
+
+struct Stub {
+    pane: String,
+    log: PathBuf,
+}
+
+impl Server {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("thc-send-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("tmux.sock");
+        // Safe here: nothing else runs yet in this test binary.
+        unsafe {
+            std::env::set_var("TMUX", format!("{},0,0", sock.display()));
+        }
+        std::fs::write(
+            dir.join("fake_claude.sh"),
+            include_str!("fixtures/stubs/fake_claude.sh"),
+        )
+        .unwrap();
+        Self {
+            dir,
+            sock,
+            count: 0,
+        }
+    }
+
+    fn tmux(&self, args: &[&str]) -> String {
+        let out = Command::new("tmux")
+            .arg("-S")
+            .arg(&self.sock)
+            .args(["-f", "/dev/null"])
+            .args(args)
+            .env_remove("TMUX")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "tmux {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn capture(&self, pane: &str) -> String {
+        self.tmux(&["capture-pane", "-p", "-t", pane])
+    }
+
+    /// A pane running the stub, with `env` set, waiting until it drew its screen.
+    fn stub(&mut self, env: &[&str], working: bool) -> Stub {
+        self.count += 1;
+        let log = self.dir.join(format!("log{}", self.count));
+        if working {
+            std::fs::write(format!("{}.working", log.display()), "").unwrap();
+        }
+        let cmd = format!(
+            "env {} sh {} {}",
+            env.join(" "),
+            self.dir.join("fake_claude.sh").display(),
+            log.display()
+        );
+        let pane = self
+            .tmux(&[
+                "new-session",
+                "-d",
+                "-x",
+                "100",
+                "-y",
+                "30",
+                "-s",
+                &format!("s{}", self.count),
+                "-P",
+                "-F",
+                "#{pane_id}",
+                &cmd,
+            ])
+            .trim()
+            .to_string();
+        let stub = Stub { pane, log };
+        self.wait_for(&stub, "? for shortcuts");
+        stub
+    }
+
+    fn wait_for(&self, stub: &Stub, needle: &str) {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            if self.capture(&stub.pane).contains(needle) {
+                return;
+            }
+            assert!(
+                Instant::now() < end,
+                "no {needle:?} in the pane:\n{}",
+                self.capture(&stub.pane)
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Types `text` as a person would (not as a paste).
+    fn type_text(&self, stub: &Stub, text: &str) {
+        self.tmux(&["send-keys", "-t", &stub.pane, "-l", text]);
+        self.wait_for(stub, text);
+    }
+}
+
+fn submitted(stub: &Stub) -> Vec<String> {
+    std::fs::read_to_string(&stub.log)
+        .unwrap_or_default()
+        .split("\n---\n")
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn fast() -> Timing {
+    Timing {
+        settle: Duration::from_millis(30),
+        paste_timeout: Duration::from_secs(12),
+        submit_timeout: Duration::from_millis(1500),
+        poll: Duration::from_millis(60),
+    }
+}
+
+fn opts(submit: bool, clear_first: bool) -> SendOptions {
+    SendOptions {
+        timing: fast(),
+        ..SendOptions::new(AgentKind::Claude, submit, clear_first)
+    }
+}
+
+fn send(stub: &Stub, text: &str, submit: bool, clear_first: bool) -> Result<SendReport, SendError> {
+    send_prompt(&stub.pane, text, &opts(submit, clear_first))
+}
+
+fn expect_err(r: Result<SendReport, SendError>, code: &str, phase: Phase, dup: bool) {
+    let e = r.expect_err("the send should fail");
+    assert_eq!(
+        (e.code.as_str(), e.phase, e.duplicate_risk),
+        (code, phase, dup),
+        "{e}"
+    );
+}
+
+#[test]
+fn verified_send_scenarios() {
+    let mut srv = Server::new();
+
+    // A prompt, several lines with a tab: pasted as typed, submitted once.
+    let s = srv.stub(&[], false);
+    let r = send(&s, "fix the\n\tfailing test", true, false).unwrap();
+    assert!(r.verified && !r.queued && !r.steered, "{r:?}");
+    assert_eq!(submitted(&s), ["fix the\n\tfailing test"]);
+
+    // A long paste collapses into a marker; it is still verified and sent whole.
+    let long = (1..=40)
+        .map(|n| format!("log line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let r = send(&s, &format!("summarise:\n{long}"), true, false).unwrap();
+    assert!(r.verified, "{r:?}");
+    assert_eq!(submitted(&s)[1], format!("summarise:\n{long}"));
+
+    // Bash mode: the leading `!` switches the composer.
+    let r = send(&s, "!ls -la", true, false).unwrap();
+    assert!(r.verified, "{r:?}");
+    assert_eq!(submitted(&s)[2], "!ls -la");
+
+    // Control bytes never reach the pane.
+    expect_err(
+        send(&s, "rm -rf\x1b[2J", true, false),
+        "invalid_prompt",
+        Phase::BeforeWrite,
+        false,
+    );
+    assert_eq!(submitted(&s).len(), 3);
+
+    // A draft a person typed is left alone, also with clearFirst.
+    let h = srv.stub(&[], false);
+    srv.type_text(&h, "my own draft");
+    expect_err(
+        send(&h, "from the app", true, false),
+        "foreign_draft",
+        Phase::BeforeWrite,
+        false,
+    );
+    expect_err(
+        send(&h, "from the app", true, true),
+        "foreign_draft",
+        Phase::BeforeWrite,
+        false,
+    );
+    expect_err(
+        send(&h, "from the app", false, true),
+        "foreign_draft",
+        Phase::BeforeWrite,
+        false,
+    );
+    assert!(srv.capture(&h.pane).contains("my own draft"));
+    assert!(!srv.capture(&h.pane).contains("from the app"));
+    assert!(submitted(&h).is_empty());
+
+    // The daemon's own leftover is cleared by clearFirst, once, and replaced.
+    let o = srv.stub(&[], false);
+    send(&o, "first version of the draft", false, false).unwrap();
+    assert!(srv.capture(&o.pane).contains("first version"));
+    send(&o, "second version", false, true).unwrap();
+    let screen = srv.capture(&o.pane);
+    assert!(
+        screen.contains("second version") && !screen.contains("first version"),
+        "{screen}"
+    );
+    let r = send(&o, "final prompt", true, true).unwrap();
+    assert!(r.verified);
+    assert_eq!(submitted(&o), ["final prompt"]);
+
+    // Without clearFirst an own draft stays and the prompt follows it.
+    send(&o, "part one, ", false, false).unwrap();
+    send(&o, "part two", true, false).unwrap();
+    assert_eq!(submitted(&o)[1], "part one, part two");
+
+    // An Enter the agent swallowed is sent once more; the prompt arrives once.
+    let w = srv.stub(&["SWALLOW_ENTER=once"], false);
+    let r = send(&w, "only once please", true, false).unwrap();
+    assert!(r.verified);
+    assert_eq!(submitted(&w), ["only once please"]);
+
+    // Enter that never takes: the prompt stays in the composer; a retry could duplicate.
+    let n = srv.stub(&["SWALLOW_ENTER=always"], false);
+    expect_err(
+        send(&n, "stuck", true, false),
+        "submit_unconfirmed",
+        Phase::AfterEnterUnknown,
+        true,
+    );
+
+    // A paste that does not show up: no Enter.
+    let d = srv.stub(&["NOECHO=1"], false);
+    expect_err(
+        send(&d, "lost", true, false),
+        "paste_unverified",
+        Phase::AfterWriteBeforeEnter,
+        false,
+    );
+    assert!(submitted(&d).is_empty());
+
+    // Steering a running turn: the prompt goes in and is reported queued.
+    let q = srv.stub(&[], true);
+    let r = send(&q, "also add a --quiet flag", true, false).unwrap();
+    assert!(r.verified && r.steered && r.queued, "{r:?}");
+    assert_eq!(submitted(&q), ["also add a --quiet flag"]);
+    // The queued banner is not a draft: the next send is not refused.
+    let r = send(&q, "and update the docs", true, false).unwrap();
+    assert!(r.queued, "{r:?}");
+    assert_eq!(submitted(&q).len(), 2);
+
+    // An open picker refuses the send.
+    let fixture = common::fixtures_dir().join("screens/regressions/claude_model_picker_cursor.txt");
+    let screen = srv.dir.join("picker.txt");
+    std::fs::write(
+        &screen,
+        std::fs::read_to_string(&fixture)
+            .unwrap()
+            .replace("\\e", "\x1b"),
+    )
+    .unwrap();
+    let pk = srv.dir.join("picker.sh");
+    std::fs::write(&pk, format!("cat {}; sleep 60\n", screen.display())).unwrap();
+    let pane = srv
+        .tmux(&[
+            "new-session",
+            "-d",
+            "-x",
+            "100",
+            "-y",
+            "30",
+            "-s",
+            "picker",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            &format!("sh {}", pk.display()),
+        ])
+        .trim()
+        .to_string();
+    let p = Stub {
+        pane,
+        log: srv.dir.join("none"),
+    };
+    srv.wait_for(&p, "Select model");
+    expect_err(
+        send(&p, "hello", true, false),
+        "modal_open",
+        Phase::BeforeWrite,
+        false,
+    );
+
+    let _ = Command::new("tmux")
+        .arg("-S")
+        .arg(&srv.sock)
+        .arg("kill-server")
+        .env_remove("TMUX")
+        .status();
+    let _ = std::fs::remove_dir_all(&srv.dir);
+}

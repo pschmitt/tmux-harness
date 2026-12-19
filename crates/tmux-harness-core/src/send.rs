@@ -1,0 +1,775 @@
+//! Typing a prompt into an agent's composer, verified: see "Sending a prompt" in
+//! `docs/design.md`.
+//!
+//! The text goes in through a private paste buffer (bracketed, so the agent takes it as one
+//! paste), the pane is captured to see that the composer holds exactly what was pasted, and
+//! only then Enter is sent. Afterwards the capture has to show the prompt leaving the
+//! composer. Every failure says how far the send got ([`Phase`]) and whether a retry could
+//! deliver the prompt twice (`duplicate_risk`).
+//!
+//! A draft someone else typed is never destroyed: the daemon keeps a log of the text it
+//! pasted itself per pane, and only that text counts as its own leftover that `clear_first`
+//! may clear.
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+
+use crate::dialog::detect_dialog;
+use crate::model::AgentKind;
+use crate::tmux::{
+    Composer, capture_with_cursor_rows, detect_open_modal_from_capture, detect_queued,
+    read_composer, split_cursor, strip_ansi,
+};
+
+/// How far a send got when it failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    /// Nothing was written to the pane.
+    BeforeWrite,
+    /// The paste was in progress: some of the text may be in the composer.
+    DuringWrite,
+    /// The text is in the composer (or was meant to be), Enter was not sent.
+    AfterWriteBeforeEnter,
+    /// Enter was sent; whether the agent took the prompt is not known.
+    AfterEnterUnknown,
+}
+
+/// A failed send, as clients get it: `{"code","message","phase","duplicateRisk"}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendError {
+    pub code: String,
+    pub message: String,
+    pub phase: Phase,
+    /// Whether sending the same prompt again could deliver it twice.
+    pub duplicate_risk: bool,
+}
+
+impl SendError {
+    pub fn new(code: &str, phase: Phase, duplicate_risk: bool, message: impl Into<String>) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+            phase,
+            duplicate_risk,
+        }
+    }
+
+    /// An error before anything was written: a retry cannot duplicate.
+    pub fn before_write(code: &str, message: impl Into<String>) -> Self {
+        Self::new(code, Phase::BeforeWrite, false, message)
+    }
+
+    /// An error after Enter, or of a channel that gives no answer on whether it took
+    /// the prompt: a retry may duplicate.
+    pub fn after_enter(code: &str, message: impl Into<String>) -> Self {
+        Self::new(code, Phase::AfterEnterUnknown, true, message)
+    }
+
+    /// The HTTP status the daemon answers with.
+    pub fn http_status(&self) -> u16 {
+        match self.code.as_str() {
+            "invalid_prompt" | "empty_message" => 400,
+            "session_not_found" => 404,
+            "modal_open" | "foreign_draft" | "clear_failed" => 409,
+            "delivery_unconfirmed" | "submit_unconfirmed" => 502,
+            _ => 500,
+        }
+    }
+
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Display for SendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({:?}): {}", self.code, self.phase, self.message)
+    }
+}
+
+impl std::error::Error for SendError {}
+
+/// What a send did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendReport {
+    /// The capture showed the composer holding the prompt before Enter, and, after it,
+    /// the prompt gone. False when the composer could not be found on the screen.
+    pub verified: bool,
+    /// The agent shows the prompt as queued (Claude's "Press up to edit queued messages").
+    pub queued: bool,
+    /// The agent was generating when the prompt went in.
+    pub steered: bool,
+}
+
+/// Timing of the send; the defaults suit real agents, tests shorten them.
+#[derive(Clone, Copy, Debug)]
+pub struct Timing {
+    /// Between the paste and the Enter.
+    pub settle: Duration,
+    /// How long the paste may take to show in the composer.
+    pub paste_timeout: Duration,
+    /// How long the prompt may take to leave the composer after Enter.
+    pub submit_timeout: Duration,
+    pub poll: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            settle: Duration::from_millis(50),
+            paste_timeout: Duration::from_millis(2500),
+            submit_timeout: Duration::from_millis(3000),
+            poll: Duration::from_millis(70),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SendOptions {
+    pub agent: AgentKind,
+    /// Press Enter after the paste (a prompt) or leave the text as a draft.
+    pub submit: bool,
+    /// Clear the daemon's own leftover in the composer first (never a draft someone else typed).
+    pub clear_first: bool,
+    pub timing: Timing,
+}
+
+impl SendOptions {
+    pub fn new(agent: AgentKind, submit: bool, clear_first: bool) -> Self {
+        Self {
+            agent,
+            submit,
+            clear_first,
+            timing: Timing::default(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Prompt text
+
+/// The text `text` as it is pasted: CRLF becomes LF.
+pub fn normalize_prompt(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+/// Rejects a prompt with control bytes: below 0x20 except tab and LF, DEL, and the C1 range.
+/// They would reach the TUI as keystrokes (Escape sequences, Ctrl-C) or let a paste end early.
+pub fn validate_prompt(text: &str) -> Result<(), SendError> {
+    for (i, c) in text.char_indices() {
+        let bad = (c < ' ' && c != '\t' && c != '\n')
+            || c == '\x7f'
+            || ('\u{80}'..='\u{9f}').contains(&c);
+        if bad {
+            return Err(SendError::before_write(
+                "invalid_prompt",
+                format!(
+                    "the prompt holds a control character (U+{:04X} at byte {i}); only tab and newline are allowed",
+                    c as u32
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Own-draft log
+
+static OWN: LazyLock<Mutex<HashMap<String, Vec<String>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn own_lock() -> std::sync::MutexGuard<'static, HashMap<String, Vec<String>>> {
+    OWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The text the daemon pasted into `pane` and that may still be in its composer.
+pub fn own_draft_log(pane: &str) -> Vec<String> {
+    own_lock().get(pane).cloned().unwrap_or_default()
+}
+
+fn own_push(pane: &str, text: &str) {
+    let mut map = own_lock();
+    let entries = map.entry(pane.to_string()).or_default();
+    entries.push(text.to_string());
+    if entries.len() > 16 {
+        entries.remove(0);
+    }
+}
+
+fn own_forget(pane: &str) {
+    own_lock().remove(pane);
+}
+
+// ---------------------------------------------------------------------------
+// Matching the composer against text
+
+const MARKER_OPEN: &str = "[Pasted text";
+const MARKER_SENTINEL: char = '\u{1}';
+
+/// `text` with the collapsed-paste markers (`[Pasted text #1 +25 lines]`) replaced by a
+/// sentinel and all whitespace removed (the composer wraps lines anywhere).
+fn squash_with_markers(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(MARKER_OPEN) {
+        let after = &rest[start + MARKER_OPEN.len()..];
+        let Some(end) = after.find(']') else { break };
+        let inner = &after[..end];
+        // `[Pasted text #1 +25 lines]`; the number and the count may be missing.
+        let looks_right = inner.chars().all(|c| {
+            c.is_ascii_digit()
+                || c.is_whitespace()
+                || matches!(c, '+' | '#' | ',' | '.' | '_' | 'l' | 'i' | 'n' | 'e' | 's')
+        });
+        out.extend(rest[..start].chars().filter(|c| !c.is_whitespace()));
+        if looks_right {
+            out.push(MARKER_SENTINEL);
+        } else {
+            out.extend(
+                rest[start..start + MARKER_OPEN.len() + end + 1]
+                    .chars()
+                    .filter(|c| !c.is_whitespace()),
+            );
+        }
+        rest = &after[end + 1..];
+    }
+    out.extend(rest.chars().filter(|c| !c.is_whitespace()));
+    out
+}
+
+fn squash(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// Whether the composer text `shown` is `expected`, allowing for Claude's collapsed
+/// `[Pasted text #N +M lines]` marker standing for a part of it.
+fn consistent(shown: &str, expected: &str) -> bool {
+    let c = squash_with_markers(shown);
+    let e = squash(expected);
+    if !c.contains(MARKER_SENTINEL) {
+        return c == e;
+    }
+    let first_anchored = !c.starts_with(MARKER_SENTINEL);
+    let last_anchored = !c.ends_with(MARKER_SENTINEL);
+    let pieces: Vec<&str> = c.split(MARKER_SENTINEL).filter(|p| !p.is_empty()).collect();
+    let mut pos = 0;
+    for (i, piece) in pieces.iter().enumerate() {
+        if i == 0 && first_anchored {
+            if !e.starts_with(piece) {
+                return false;
+            }
+            pos = piece.len();
+        } else if let Some(at) = e[pos..].find(piece) {
+            pos += at + piece.len();
+        } else {
+            return false;
+        }
+        if i + 1 == pieces.len() && last_anchored && !e.ends_with(piece) {
+            return false;
+        }
+    }
+    // The marker stands for something.
+    e.len() > pieces.iter().map(|p| p.len()).sum::<usize>()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The composer shows exactly the expected text.
+    Exact,
+    /// The composer shows no text, or none can be found on the screen.
+    Missing,
+    /// The composer shows text that is not the expected one.
+    Foreign,
+}
+
+/// Whether `composer` holds `expected`. In Claude's bash mode the `!` is the prefix of the
+/// composer, not part of its text.
+pub fn judge(composer: Option<&Composer>, expected: &str) -> Verdict {
+    let Some(c) = composer else {
+        return Verdict::Missing;
+    };
+    if !c.has_text() || c.placeholder {
+        return Verdict::Missing;
+    }
+    let expected = if c.prefix == '!' {
+        expected.strip_prefix('!').unwrap_or(expected)
+    } else {
+        expected
+    };
+    if consistent(&c.text, expected) {
+        Verdict::Exact
+    } else {
+        Verdict::Foreign
+    }
+}
+
+/// Who typed the text in the composer.
+#[derive(Debug, PartialEq, Eq)]
+enum Draft {
+    Empty,
+    /// What the daemon pasted itself.
+    Own(String),
+    Foreign,
+}
+
+fn classify(pane: &str, composer: Option<&Composer>) -> Draft {
+    let Some(c) = composer else {
+        return Draft::Empty;
+    };
+    if !c.has_text() || c.placeholder {
+        return Draft::Empty;
+    }
+    let log = own_draft_log(pane);
+    // The last text pasted, or all of it (appended drafts).
+    let all = log.concat();
+    for candidate in [log.last().cloned().unwrap_or_default(), all] {
+        if !candidate.is_empty() && judge(Some(c), &candidate) == Verdict::Exact {
+            return Draft::Own(candidate);
+        }
+    }
+    Draft::Foreign
+}
+
+// ---------------------------------------------------------------------------
+// The pane
+
+/// What the pane shows, from one capture.
+struct Screen {
+    composer: Option<Composer>,
+    modal: Option<String>,
+    queued: bool,
+    working: bool,
+}
+
+fn look(pane: &str) -> Option<Screen> {
+    let output = capture_with_cursor_rows(pane, 80)?;
+    let (raw, cursor) = split_cursor(&output);
+    let plain: String = raw.lines().map(strip_ansi).collect::<Vec<_>>().join("\n");
+    let tail: Vec<&str> = plain.lines().filter(|l| !l.trim().is_empty()).collect();
+    let tail = &tail[tail.len().saturating_sub(15)..];
+    Some(Screen {
+        composer: read_composer(raw, cursor, 40),
+        modal: detect_open_modal_from_capture(&plain)
+            .or_else(|| detect_dialog(&plain).map(|_| "Approval dialog".to_string())),
+        queued: detect_queued(&plain),
+        working: tail.iter().any(|l| l.contains("esc to interrupt")),
+    })
+}
+
+fn tmux_ok(args: &[&str]) -> bool {
+    Command::new("tmux")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn send_keys(pane: &str, keys: &[&str]) -> bool {
+    let mut args = vec!["send-keys", "-t", pane];
+    args.extend_from_slice(keys);
+    tmux_ok(&args)
+}
+
+static BUFFER_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// A paste buffer name no other send uses.
+fn buffer_name() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    format!(
+        "th-send-{}-{}-{nanos}",
+        std::process::id(),
+        BUFFER_SEQ.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Pastes `text` into the pane as one bracketed paste, through a buffer of its own.
+fn paste(pane: &str, text: &str) -> Result<(), SendError> {
+    let name = buffer_name();
+    let mut child = Command::new("tmux")
+        .args(["load-buffer", "-b", &name, "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            SendError::before_write(
+                "write_failed",
+                format!("failed to spawn tmux load-buffer: {e}"),
+            )
+        })?;
+    if let Some(mut stdin) = child.stdin.take()
+        && let Err(e) = stdin.write_all(text.as_bytes())
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(SendError::before_write(
+            "write_failed",
+            format!("failed to write the tmux buffer: {e}"),
+        ));
+    }
+    let out = child.wait_with_output().map_err(|e| {
+        SendError::before_write("write_failed", format!("tmux load-buffer failed: {e}"))
+    })?;
+    if !out.status.success() {
+        return Err(SendError::before_write(
+            "write_failed",
+            format!(
+                "tmux load-buffer failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        ));
+    }
+    // -p: bracketed paste, -r: keep the newlines as they are, -d: drop the buffer.
+    if !tmux_ok(&["paste-buffer", "-p", "-r", "-d", "-b", &name, "-t", pane]) {
+        let _ = tmux_ok(&["delete-buffer", "-b", &name]);
+        return Err(SendError::new(
+            "write_failed",
+            Phase::DuringWrite,
+            false,
+            "tmux paste-buffer failed",
+        ));
+    }
+    Ok(())
+}
+
+/// Empties the composer of the text the daemon put there itself: Escape and a look at the
+/// screen, at most twice. While Claude generates, Escape would interrupt the turn, so the
+/// line editing keys do it.
+fn clear_own(pane: &str, agent: AgentKind, own: &str, timing: &Timing) -> Result<(), SendError> {
+    for _ in 0..2 {
+        let working = look(pane).is_some_and(|s| s.working);
+        let ok = match (agent, working) {
+            (AgentKind::Claude, false) => send_keys(pane, &["Escape"]),
+            _ => {
+                // End of the text, then each line: delete to its start, join with the one before.
+                let lines = own.matches('\n').count() + 1;
+                let mut keys = vec!["C-e", "C-u"];
+                for _ in 1..lines {
+                    keys.extend(["BSpace", "C-u"]);
+                }
+                send_keys(pane, &keys)
+            }
+        };
+        if !ok {
+            return Err(SendError::before_write(
+                "write_failed",
+                "tmux send-keys failed while clearing the composer",
+            ));
+        }
+        let deadline = Instant::now() + timing.poll * 5;
+        loop {
+            std::thread::sleep(timing.poll);
+            match look(pane) {
+                Some(s)
+                    if !s
+                        .composer
+                        .as_ref()
+                        .is_some_and(|c| c.has_text() && !c.placeholder) =>
+                {
+                    own_forget(pane);
+                    return Ok(());
+                }
+                None => break,
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+        }
+    }
+    Err(SendError::before_write(
+        "clear_failed",
+        "the composer still holds text after clearing it twice",
+    ))
+}
+
+/// Empties the composer of the daemon's own leftover. A draft someone else typed is left
+/// alone and the call fails with `foreign_draft`.
+pub fn clear_composer(pane: &str, agent: AgentKind) -> Result<(), SendError> {
+    let screen = look(pane).ok_or_else(|| {
+        SendError::before_write("pane_unavailable", "the pane cannot be captured")
+    })?;
+    match classify(pane, screen.composer.as_ref()) {
+        Draft::Empty => {
+            own_forget(pane);
+            Ok(())
+        }
+        Draft::Own(text) => clear_own(pane, agent, &text, &Timing::default()),
+        Draft::Foreign => Err(foreign()),
+    }
+}
+
+fn foreign() -> SendError {
+    SendError::before_write(
+        "foreign_draft",
+        "the composer holds a draft that was not typed by the harness; it is left alone",
+    )
+}
+
+/// Types `text` into the composer of `pane` and, with `submit`, sends it.
+///
+/// Blocking. See the module docs for the steps and [`SendError`] for how it fails.
+pub fn send_prompt(pane: &str, text: &str, opts: &SendOptions) -> Result<SendReport, SendError> {
+    let text = normalize_prompt(text);
+    validate_prompt(&text)?;
+    let timing = &opts.timing;
+
+    let screen = look(pane).ok_or_else(|| {
+        SendError::before_write("pane_unavailable", "the pane cannot be captured")
+    })?;
+    if opts.submit
+        && let Some(label) = &screen.modal
+    {
+        return Err(SendError::before_write(
+            "modal_open",
+            format!("Interactive menu open in terminal ({label})"),
+        ));
+    }
+
+    // What is in the composer now, and whose it is.
+    let mut screen = screen;
+    let mut baseline = String::new();
+    match classify(pane, screen.composer.as_ref()) {
+        Draft::Empty => own_forget(pane),
+        Draft::Own(own) => {
+            if opts.clear_first {
+                clear_own(pane, opts.agent, &own, timing)?;
+                screen = look(pane).ok_or_else(|| {
+                    SendError::before_write("pane_unavailable", "the pane cannot be captured")
+                })?;
+            } else {
+                baseline = own;
+            }
+        }
+        Draft::Foreign => return Err(foreign()),
+    }
+    let steered = screen.working;
+    let had_composer = screen.composer.is_some();
+
+    if text.is_empty() {
+        return Ok(SendReport {
+            verified: had_composer,
+            queued: screen.queued,
+            steered,
+        });
+    }
+
+    paste(pane, &text)?;
+    own_push(pane, &text);
+    let expected = format!("{baseline}{text}");
+
+    // The paste has to show in the composer, as exactly the text.
+    let mut verified = false;
+    if opts.submit || had_composer {
+        std::thread::sleep(timing.settle);
+        let deadline = Instant::now() + timing.paste_timeout;
+        let mut last = Verdict::Missing;
+        loop {
+            if let Some(s) = look(pane) {
+                last = judge(s.composer.as_ref(), &expected);
+                if last == Verdict::Exact {
+                    verified = true;
+                    break;
+                }
+                if last == Verdict::Foreign && s.composer.as_ref().is_some_and(|c| c.has_text()) {
+                    // Might be a repaint in progress: look once more before giving up.
+                    std::thread::sleep(timing.poll);
+                    if let Some(s2) = look(pane) {
+                        last = judge(s2.composer.as_ref(), &expected);
+                        if last == Verdict::Exact {
+                            verified = true;
+                            break;
+                        }
+                    }
+                    if last == Verdict::Foreign {
+                        return Err(SendError::new(
+                            "foreign_draft",
+                            Phase::AfterWriteBeforeEnter,
+                            false,
+                            "the composer shows other text than the prompt that was pasted; nothing was sent",
+                        ));
+                    }
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(timing.poll);
+        }
+        if !verified && had_composer {
+            return Err(SendError::new(
+                "paste_unverified",
+                Phase::AfterWriteBeforeEnter,
+                false,
+                format!(
+                    "the prompt did not show in the composer ({}); Enter was not sent",
+                    if last == Verdict::Missing {
+                        "empty"
+                    } else {
+                        "other text"
+                    }
+                ),
+            ));
+        }
+    }
+
+    if !opts.submit {
+        return Ok(SendReport {
+            verified,
+            queued: false,
+            steered,
+        });
+    }
+
+    if !send_keys(pane, &["Enter"]) {
+        return Err(SendError::after_enter(
+            "enter_failed",
+            "tmux send-keys Enter failed",
+        ));
+    }
+    if !verified {
+        // The composer could not be found: nothing to watch.
+        own_forget(pane);
+        return Ok(SendReport {
+            verified: false,
+            queued: false,
+            steered,
+        });
+    }
+
+    // The prompt has to leave the composer. Enter once more if it was swallowed.
+    let start = Instant::now();
+    let mut retried = false;
+    loop {
+        std::thread::sleep(timing.poll);
+        let s = look(pane);
+        let holds = s
+            .as_ref()
+            .is_some_and(|s| judge(s.composer.as_ref(), &expected) == Verdict::Exact);
+        if s.is_some() && !holds {
+            own_forget(pane);
+            // The banner needs a repaint.
+            std::thread::sleep(timing.poll * 2);
+            let queued = look(pane).map_or(s.is_some_and(|s| s.queued), |s| s.queued);
+            return Ok(SendReport {
+                verified: true,
+                queued,
+                steered,
+            });
+        }
+        let elapsed = start.elapsed();
+        if !retried && elapsed >= timing.submit_timeout / 2 {
+            retried = true;
+            if !send_keys(pane, &["Enter"]) {
+                return Err(SendError::after_enter(
+                    "enter_failed",
+                    "tmux send-keys Enter failed",
+                ));
+            }
+        }
+        if elapsed >= timing.submit_timeout {
+            return Err(SendError::after_enter(
+                "submit_unconfirmed",
+                "the prompt is still in the composer after Enter",
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_bytes_are_rejected() {
+        assert!(validate_prompt("fix it\n\tand test").is_ok());
+        for bad in ["a\x1b[2Jb", "a\x03", "a\rb", "a\x7f", "a\u{85}b", "\0"] {
+            let e = validate_prompt(bad).unwrap_err();
+            assert_eq!(e.code, "invalid_prompt");
+            assert_eq!(e.phase, Phase::BeforeWrite);
+            assert!(!e.duplicate_risk);
+        }
+        assert_eq!(normalize_prompt("a\r\nb"), "a\nb");
+    }
+
+    fn composer(text: &str) -> Composer {
+        Composer {
+            prefix: '❯',
+            text: text.to_string(),
+            placeholder: false,
+        }
+    }
+
+    #[test]
+    fn the_composer_is_judged_against_the_prompt() {
+        let c = composer("fix the\nfailing test");
+        assert_eq!(judge(Some(&c), "fix the failing test"), Verdict::Exact);
+        assert_eq!(judge(Some(&c), "fix the other test"), Verdict::Foreign);
+        assert_eq!(judge(Some(&composer("")), "x"), Verdict::Missing);
+        assert_eq!(judge(None, "x"), Verdict::Missing);
+        let bash = Composer {
+            prefix: '!',
+            text: "ls -la".into(),
+            placeholder: false,
+        };
+        assert_eq!(judge(Some(&bash), "!ls -la"), Verdict::Exact);
+    }
+
+    #[test]
+    fn a_collapsed_paste_marker_stands_for_the_text() {
+        let prompt = format!("summarise this:\n{}", "line of log\n".repeat(30));
+        let marker = composer("summarise this:\n[Pasted text #1 +30 lines]");
+        assert_eq!(judge(Some(&marker), &prompt), Verdict::Exact);
+        let only = composer("[Pasted text #2 +40 lines]");
+        assert_eq!(judge(Some(&only), &prompt), Verdict::Exact);
+        // Text before the marker that is not the start of the prompt is someone else's.
+        let other = composer("hello [Pasted text #1 +30 lines]");
+        assert_eq!(
+            judge(Some(&composer("[Pasted text +30 lines]")), &prompt),
+            Verdict::Exact
+        );
+        assert_eq!(judge(Some(&other), &prompt), Verdict::Foreign);
+    }
+
+    #[test]
+    fn own_text_is_told_from_a_foreign_draft() {
+        let pane = "%own-test-1";
+        own_forget(pane);
+        own_push(pane, "first draft");
+        assert_eq!(
+            classify(pane, Some(&composer("first draft"))),
+            Draft::Own("first draft".into())
+        );
+        assert_eq!(
+            classify(pane, Some(&composer("typed by a human"))),
+            Draft::Foreign
+        );
+        own_push(pane, " and more");
+        assert_eq!(
+            classify(pane, Some(&composer("first draft and more"))),
+            Draft::Own("first draft and more".into())
+        );
+        let mut ph = composer("");
+        ph.placeholder = true;
+        assert_eq!(classify(pane, Some(&ph)), Draft::Empty);
+        own_forget(pane);
+        assert_eq!(
+            classify(pane, Some(&composer("first draft"))),
+            Draft::Foreign
+        );
+    }
+}
