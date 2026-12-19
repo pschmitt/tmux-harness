@@ -143,6 +143,11 @@ pub struct Dialog {
     /// cursor to the option (`option:N` counts from 1) and presses Enter.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub numbered: bool,
+    /// The questions of an `AskUserQuestion` request, all of them, so a client
+    /// can show them at once and answer with `{"action":"answers"}`. The flat
+    /// fields above describe the first question (older clients).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<DialogQuestion>,
 }
 
 fn is_true(b: &bool) -> bool {
@@ -158,8 +163,41 @@ impl Default for Dialog {
             options: Vec::new(),
             kind: None,
             numbered: true,
+            questions: Vec::new(),
         }
     }
+}
+
+/// One question of an `AskUserQuestion` request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogQuestion {
+    /// The short chip heading ("Color").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    pub question: String,
+    /// Several options may be chosen.
+    pub multi_select: bool,
+    pub options: Vec<QuestionOption>,
+}
+
+/// An option of a [`DialogQuestion`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionOption {
+    /// What an answer names the option by: its number from 1, as text.
+    pub key: String,
+    /// The label without Claude's "(Recommended)" suffix.
+    pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Claude marked the option with "(Recommended)".
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub recommended: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -349,6 +387,23 @@ pub struct SendRequest {
 #[serde(rename_all = "camelCase")]
 pub struct RespondRequest {
     pub action: String,
+    #[serde(default)]
+    pub text: Option<String>,
+    /// For `action: "answers"`: the answer to each question.
+    #[serde(default)]
+    pub answers: Option<Vec<QuestionAnswer>>,
+}
+
+/// The answer to one question of an `AskUserQuestion` request: the chosen
+/// option keys (several for a multi-select question) or free text ("Other",
+/// which may carry image paths).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionAnswer {
+    /// The question's index in the dialog's `questions`.
+    pub question: usize,
+    #[serde(default)]
+    pub options: Vec<String>,
     #[serde(default)]
     pub text: Option<String>,
 }

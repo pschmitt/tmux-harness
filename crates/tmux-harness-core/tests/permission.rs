@@ -3,8 +3,9 @@
 use std::fs;
 
 use serde_json::{Map, Value, json};
+use tmux_harness_core::model::{Dialog, QuestionAnswer};
 use tmux_harness_core::permission::{
-    answered_input, hook_output, question_dialog, questions, request_dialog,
+    answer_text, answered_input, hook_output, question_dialog, questions, request_dialog,
 };
 
 fn payload(name: &str) -> Value {
@@ -63,12 +64,105 @@ fn question_options_are_the_answers() {
     assert_eq!(labels(&d), [("1", "Red"), ("2", "Blue")]);
     assert_eq!(d.detail, ["Red: Choose red", "Blue: Choose blue"]);
     let qs = questions(&event).unwrap();
-    assert_eq!(question_dialog(&qs[0]), d);
+    // The flat fields are the first question's; the structured list rides along
+    assert_eq!(
+        Dialog {
+            questions: Vec::new(),
+            ..d.clone()
+        },
+        question_dialog(&qs[0])
+    );
+    assert_eq!(d.questions.len(), 1);
+    let q = &d.questions[0];
+    assert_eq!(q.header.as_deref(), Some("Color"));
+    assert!(!q.multi_select);
+    assert_eq!(
+        (q.options[1].key.as_str(), q.options[1].label.as_str()),
+        ("2", "Blue")
+    );
+    assert_eq!(q.options[1].description, "Choose blue");
 }
 
 #[test]
-fn multiselect_is_left_to_the_tui() {
-    assert!(request_dialog(&payload("permission_ask_multiselect")).is_none());
+fn multiselect_is_structured_too() {
+    let event = payload("permission_ask_multiselect");
+    let d = request_dialog(&event).unwrap();
+    assert!(d.questions[0].multi_select);
+    assert!(questions(&event).unwrap()[0].multi_select);
+    let json = serde_json::to_value(&d).unwrap();
+    assert_eq!(json["questions"][0]["multiSelect"], true);
+    assert_eq!(json["questions"][0]["options"][0]["key"], "1");
+    assert!(
+        json["questions"][0]["options"][0]
+            .get("recommended")
+            .is_none()
+    );
+}
+
+fn ask(questions: Value) -> Value {
+    json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": questions}})
+}
+
+#[test]
+fn recommended_suffix_is_a_flag() {
+    let event = ask(
+        json!([{"question": "Q?", "header": "H", "multiSelect": false,
+        "options": [
+            {"label": "Apply (Recommended)", "description": "now"},
+            {"label": "Wait", "description": ""},
+            {"label": "(Recommended)", "description": ""}]}]),
+    );
+    let d = request_dialog(&event).unwrap();
+    let o = &d.questions[0].options;
+    assert_eq!((o[0].label.as_str(), o[0].recommended), ("Apply", true));
+    assert_eq!((o[1].label.as_str(), o[1].recommended), ("Wait", false));
+    // Nothing left of the label: not a suffix
+    assert_eq!(
+        (o[2].label.as_str(), o[2].recommended),
+        ("(Recommended)", false)
+    );
+    // The answer names Claude's own label, suffix included
+    let qs = questions(&event).unwrap();
+    let a = QuestionAnswer {
+        question: 0,
+        options: vec!["1".into()],
+        text: None,
+    };
+    assert_eq!(answer_text(&qs[0], &a).unwrap(), "Apply (Recommended)");
+}
+
+#[test]
+fn answer_text_encodings() {
+    let event = ask(json!([
+        {"question": "One?", "multiSelect": false, "options": [{"label": "A"}, {"label": "B"}]},
+        {"question": "Many?", "multiSelect": true,
+         "options": [{"label": "X"}, {"label": "Y"}, {"label": "Z"}]}]));
+    let qs = questions(&event).unwrap();
+    let pick = |q: usize, keys: &[&str], text: Option<&str>| QuestionAnswer {
+        question: q,
+        options: keys.iter().map(|k| k.to_string()).collect(),
+        text: text.map(str::to_string),
+    };
+    // A multi-select answer: the labels in option order, joined with ", "
+    assert_eq!(
+        answer_text(&qs[1], &pick(1, &["3", "1"], None)).unwrap(),
+        "X, Z"
+    );
+    assert_eq!(answer_text(&qs[1], &pick(1, &["2"], None)).unwrap(), "Y");
+    assert_eq!(
+        answer_text(&qs[0], &pick(0, &[], Some(" /tmp/a.png why "))).unwrap(),
+        "/tmp/a.png why"
+    );
+    for bad in [
+        pick(0, &["1", "2"], None),
+        pick(0, &["3"], None),
+        pick(0, &["x"], None),
+        pick(0, &[], None),
+        pick(0, &[], Some("  ")),
+        pick(0, &["1"], Some("both")),
+    ] {
+        assert!(answer_text(&qs[0], &bad).is_err(), "{bad:?}");
+    }
 }
 
 #[test]

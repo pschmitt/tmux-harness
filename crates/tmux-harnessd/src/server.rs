@@ -1538,7 +1538,38 @@ async fn handle_ws(
                                         .get("text")
                                         .and_then(|v| v.as_str())
                                         .map(str::to_string);
-                                    if !action.is_empty() {
+                                    let answers = val
+                                        .get("answers")
+                                        .cloned()
+                                        .map(serde_json::from_value::<Vec<crate::model::QuestionAnswer>>);
+                                    if action == "answers" {
+                                        let outcome = match answers {
+                                            Some(Ok(a)) => {
+                                                crate::permissions::respond_answers(&state.hub, &pane_id, &a)
+                                            }
+                                            Some(Err(e)) => crate::permissions::Respond::Refused(
+                                                format!("bad answers: {e}"),
+                                            ),
+                                            None => crate::permissions::Respond::Refused(
+                                                "answers needs an answers list".into(),
+                                            ),
+                                        };
+                                        let message = match outcome {
+                                            crate::permissions::Respond::Done => None,
+                                            crate::permissions::Respond::Refused(m) => Some(m),
+                                            crate::permissions::Respond::NoRequest => {
+                                                Some("no question is pending".to_string())
+                                            }
+                                        };
+                                        if let Some(message) = message {
+                                            let err_frame = serde_json::json!({
+                                                "type": "error",
+                                                "code": "respond_refused",
+                                                "message": message,
+                                            });
+                                            let _ = send_frame(&mut socket, err_frame).await;
+                                        }
+                                    } else if !action.is_empty() {
                                         // A pending hook request answers through its hook
                                         match crate::permissions::respond(
                                             &state.hub,
@@ -1897,6 +1928,22 @@ async fn respond_session(
         .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
     let pane_id = session.pane_id;
     let agent = session.agent;
+    if req.action == "answers" {
+        let answers = req.answers.as_deref().ok_or((
+            StatusCode::BAD_REQUEST,
+            "answers needs an answers list".into(),
+        ))?;
+        let hub = HUB
+            .get()
+            .ok_or((StatusCode::SERVICE_UNAVAILABLE, "daemon not ready".into()))?;
+        return match crate::permissions::respond_answers(hub, &pane_id, answers) {
+            crate::permissions::Respond::Done => Ok(StatusCode::NO_CONTENT),
+            crate::permissions::Respond::Refused(e) => Err((StatusCode::BAD_REQUEST, e)),
+            crate::permissions::Respond::NoRequest => {
+                Err((StatusCode::CONFLICT, "no question is pending".into()))
+            }
+        };
+    }
     // A pending hook request answers through its hook
     if let Some(hub) = HUB.get() {
         match crate::permissions::respond(hub, &pane_id, &req.action, req.text.as_deref()) {

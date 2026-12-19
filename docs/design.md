@@ -154,7 +154,8 @@ without Enter; `{"type":"send","text","images":[ids],"clearFirst","replaces"}` s
 once the agent took the prompt, off the connection's loop, so drafts and
 pane updates keep flowing meanwhile); `{"type":"respond","action","text"}` sends
 the keys of a quick option; `POST /sessions/{id}/respond` takes the same
-`action`. Actions: `approve`, `deny`, `escape`, `interrupt` (stops the running
+`action`. Actions: `approve`, `deny`, `escape`, `answers` (all questions of an
+`AskUserQuestion` at once, with `answers`; see Claude approvals), `interrupt` (stops the running
 turn of a Codex thread attached through the app-server, else Escape), `keys`
 (with `text`) and `option:N` (N a digit 1 to 9), which presses that digit in the pane: a numbered
 dialog selects the option at once. With a numbered dialog open, `approve`
@@ -1007,14 +1008,34 @@ stream.
   the tool, `detail` the command (Bash), the URL (WebFetch) or the file and a
   summary of the change (Edit, Write), question "Do you want to proceed?",
   options `1` Allow and `2` Deny. An `AskUserQuestion` shows the question's
-  options as its options (one dialog per question, in turn; multi-select
-  stays with the TUI). When a request and a dialog read from the pane exist,
+  options as its options (flat fields for the first question; one at a time
+  through `option:N`, then the next). Multi-select questions are held too.
+  The dialog also carries `questions`, all of them, structured:
+  `[{"header","question","multiSelect","options":[{"key","label","description","recommended"}]}]`.
+  `key` is the option's number from 1 as text; `recommended` (omitted when
+  false) is set when Claude's label ended in "(Recommended)", and `label` is
+  then shown without the suffix. When a request and a dialog read from the pane exist,
   the request's dialog is the one clients get; they describe the same prompt.
 
   A response for a session with a pending request answers through the hook:
   `approve` and `option:1` allow, `deny` and `option:2` deny (the model sees
   "The user denied this request."), `option:N` or `keys` with text answers a
   question (`updatedInput.answers`, the question's text mapped to the label).
+  The structured form answers all questions at once: `{"action":"answers",
+  "answers":[{"question":0,"options":["1"]},{"question":1,"options":["1","3"]},
+  {"question":2,"text":"free text, may name /uploaded/image.png"}]}` (ws
+  `respond` frame and `POST /sessions/{id}/respond`). Every question needs
+  exactly one answer, either `options` (keys; several only for a multi-select
+  question) or `text` ("Other"; passed through as typed, image paths
+  included); anything else is refused (`respond_refused` on the ws, 400 on
+  HTTP) and the request stays. The hook answers with
+  `updatedInput.answers`, the question's text mapped to the answer: the
+  option's own label (with Claude's "(Recommended)" suffix, which Claude
+  recognizes), for a multi-select question the chosen labels in option order
+  joined with ", ", for free text the text. The ", " join is an assumption
+  about Claude Code's own encoding of multi-select answers, not verified
+  against a release; it is pinned by the tests in `permissions.rs`. With no
+  request pending, `answers` is a 409 on HTTP and an error frame on the ws.
   No keys are sent, and the first answer wins: a second one finds no request
   and falls through to the keys, as does an answer whose hook is gone.
   `escape` cancels the request and is then sent to the pane.

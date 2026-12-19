@@ -146,6 +146,7 @@ fn detect_numbered(lines: &[String]) -> Option<Dialog> {
             options,
             kind: kind.map(str::to_string),
             numbered: true,
+            questions: Vec::new(),
         });
     }
 
@@ -168,6 +169,7 @@ fn detect_numbered(lines: &[String]) -> Option<Dialog> {
         options,
         kind: None,
         numbered: true,
+        questions: Vec::new(),
     })
 }
 
@@ -270,6 +272,7 @@ fn known_dialog(
         options,
         kind: Some(kind.to_string()),
         numbered,
+        questions: Vec::new(),
     }
 }
 
@@ -364,6 +367,7 @@ fn detect_usage_wait(lines: &[String]) -> Option<Dialog> {
         options: Vec::new(),
         kind: Some("usage-limit-wait".into()),
         numbered: true,
+        questions: Vec::new(),
     })
 }
 

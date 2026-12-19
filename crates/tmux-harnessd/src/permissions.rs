@@ -26,8 +26,9 @@ use serde_json::{Map, Value};
 use tokio::sync::oneshot;
 
 use tmux_harness_core::model::Dialog;
+use tmux_harness_core::model::QuestionAnswer;
 use tmux_harness_core::permission::{
-    Question, answered_input, hook_output, question_dialog, questions, request_dialog,
+    Question, answer_text, answered_input, hook_output, questions, questions_dialog, request_dialog,
 };
 
 use crate::hub::{Hub, HubEvent};
@@ -254,6 +255,44 @@ impl Permissions {
         }
     }
 
+    /// Answers all questions of the oldest pending `AskUserQuestion` request
+    /// of a pane at once (`{"action":"answers"}`). Every question needs
+    /// exactly one answer; any problem refuses it and keeps the request.
+    pub fn respond_answers(&self, pane: &str, given: &[QuestionAnswer]) -> Respond {
+        let verdict = {
+            let mut panes = self.lock();
+            let Some(first) = panes.get_mut(pane).and_then(|l| l.first_mut()) else {
+                return Respond::NoRequest;
+            };
+            let Kind::Questions { list, .. } = &first.kind else {
+                return Respond::Refused("answers need a question".into());
+            };
+            let mut answers = Map::new();
+            let mut seen = vec![false; list.len()];
+            for a in given {
+                let Some(q) = list.get(a.question) else {
+                    return Respond::Refused(format!("no question {}", a.question));
+                };
+                if std::mem::replace(&mut seen[a.question], true) {
+                    return Respond::Refused(format!("question {} answered twice", a.question));
+                }
+                match answer_text(q, a) {
+                    Ok(text) => answers.insert(q.text.clone(), Value::String(text)),
+                    Err(e) => return Respond::Refused(e),
+                };
+            }
+            if let Some(missing) = seen.iter().position(|s| !s) {
+                return Respond::Refused(format!("question {missing} has no answer"));
+            }
+            hook_output(
+                true,
+                None,
+                Some(answered_input(&first.tool_input, &answers)),
+            )
+        };
+        self.finish(pane, Some(verdict))
+    }
+
     /// Removes the oldest request and hands its hook `verdict`. When the hook
     /// is gone the answer cannot be delivered and the keys are the way.
     fn finish(&self, pane: &str, verdict: Verdict) -> Respond {
@@ -289,7 +328,7 @@ fn answer(p: &mut Pending, label: String) -> Step {
     answers.insert(list[*next].text.clone(), Value::String(label));
     *next += 1;
     if *next < list.len() {
-        p.dialog = question_dialog(&list[*next]);
+        p.dialog = questions_dialog(list, *next);
         Step::Next
     } else {
         let input = answered_input(&p.tool_input, answers);
@@ -318,6 +357,14 @@ fn refresh_dialog(hub: &Hub, pane: &str) {
 /// Answers a pending hook request of the pane; see [`Permissions::respond`].
 pub fn respond(hub: &Hub, pane: &str, action: &str, text: Option<&str>) -> Respond {
     let result = hub.permissions.respond(pane, action, text);
+    refresh_dialog(hub, pane);
+    result
+}
+
+/// Answers all questions of a pending `AskUserQuestion` request of the pane;
+/// see [`Permissions::respond_answers`].
+pub fn respond_answers(hub: &Hub, pane: &str, answers: &[QuestionAnswer]) -> Respond {
+    let result = hub.permissions.respond_answers(pane, answers);
     refresh_dialog(hub, pane);
     result
 }
@@ -480,11 +527,131 @@ mod tests {
     }
 
     #[test]
-    fn a_question_the_phone_cannot_answer_is_not_held() {
+    fn a_question_without_options_is_not_held() {
         let p = Permissions::default();
-        let mut e = ask(&[("Which?", &["A"])]);
+        assert!(p.register("%1", &ask(&[("Which?", &[])])).is_none());
+    }
+
+    fn pick(question: usize, keys: &[&str], text: Option<&str>) -> QuestionAnswer {
+        QuestionAnswer {
+            question,
+            options: keys.iter().map(|k| k.to_string()).collect(),
+            text: text.map(str::to_string),
+        }
+    }
+
+    fn mixed() -> Value {
+        json!({"hook_event_name": "PermissionRequest", "tool_name": "AskUserQuestion",
+            "tool_input": {"questions": [
+                {"question": "Apply?", "header": "Apply", "multiSelect": false,
+                 "options": [{"label": "Now (Recommended)", "description": "at once"},
+                             {"label": "Later", "description": "after a reboot"}]},
+                {"question": "Which hosts?", "header": "Hosts", "multiSelect": true,
+                 "options": [{"label": "a", "description": ""}, {"label": "b", "description": ""},
+                             {"label": "c", "description": ""}]},
+                {"question": "Anything else?", "header": "Else", "multiSelect": false,
+                 "options": [{"label": "No", "description": ""}]}]}})
+    }
+
+    #[test]
+    fn the_pending_dialog_is_structured() {
+        let p = Permissions::default();
+        let _rx = p.register("%1", &mixed()).unwrap();
+        let d = p.dialog("%1").unwrap();
+        assert_eq!(d.question, "Apply?");
+        assert_eq!(d.questions.len(), 3);
+        assert!(d.questions[0].options[0].recommended);
+        assert_eq!(d.questions[0].options[0].label, "Now");
+        assert_eq!(d.questions[0].options[0].description, "at once");
+        assert!(d.questions[1].multi_select);
+        // Answering one by one moves the flat fields on, not the list
+        assert_eq!(p.respond("%1", "option:2", None), Respond::Done);
+        let d = p.dialog("%1").unwrap();
+        assert_eq!(d.question, "Which hosts?");
+        assert_eq!(d.questions.len(), 3);
+    }
+
+    #[test]
+    fn all_answers_at_once() {
+        let p = Permissions::default();
+        let (_, rx) = p.register("%1", &mixed()).unwrap();
+        let given = [
+            pick(0, &["1"], None),
+            pick(1, &["3", "1"], None),
+            pick(2, &[], Some("see /tmp/shot.png")),
+        ];
+        assert_eq!(p.respond_answers("%1", &given), Respond::Done);
+        let d = decision(rx.blocking_recv().unwrap());
+        assert_eq!(d["behavior"], "allow");
+        assert_eq!(
+            d["updatedInput"]["answers"],
+            json!({"Apply?": "Now (Recommended)", "Which hosts?": "a, c",
+                   "Anything else?": "see /tmp/shot.png"})
+        );
+        assert_eq!(d["updatedInput"]["questions"].as_array().unwrap().len(), 3);
+        assert!(p.dialog("%1").is_none());
+    }
+
+    #[test]
+    fn a_multi_select_question_does_not_decline_the_hook() {
+        let p = Permissions::default();
+        let mut e = ask(&[("Which?", &["A", "B"])]);
         e["tool_input"]["questions"][0]["multiSelect"] = json!(true);
-        assert!(p.register("%1", &e).is_none());
+        let (_, rx) = p.register("%1", &e).unwrap();
+        assert_eq!(
+            p.respond_answers("%1", &[pick(0, &["1", "2"], None)]),
+            Respond::Done
+        );
+        assert_eq!(
+            decision(rx.blocking_recv().unwrap())["updatedInput"]["answers"],
+            json!({"Which?": "A, B"})
+        );
+    }
+
+    #[test]
+    fn bad_answer_sets_keep_the_request() {
+        let p = Permissions::default();
+        let _rx = p.register("%1", &mixed()).unwrap();
+        let ok = [
+            pick(0, &["1"], None),
+            pick(1, &["2"], None),
+            pick(2, &["1"], None),
+        ];
+        for bad in [
+            vec![pick(0, &["1"], None)],
+            vec![ok[0].clone(), ok[1].clone(), pick(3, &["1"], None)],
+            vec![ok[0].clone(), ok[0].clone(), ok[1].clone(), ok[2].clone()],
+            vec![pick(0, &["1", "2"], None), ok[1].clone(), ok[2].clone()],
+            vec![ok[0].clone(), ok[1].clone(), pick(2, &["5"], None)],
+        ] {
+            assert!(
+                matches!(p.respond_answers("%1", &bad), Respond::Refused(_)),
+                "{bad:?}"
+            );
+        }
+        assert!(p.dialog("%1").is_some());
+        // A tool permission takes no answers
+        let _rx2 = p.register("%2", &bash("ls")).unwrap();
+        assert!(matches!(p.respond_answers("%2", &ok), Respond::Refused(_)));
+        assert_eq!(p.respond_answers("%9", &ok), Respond::NoRequest);
+        assert_eq!(p.respond_answers("%1", &ok), Respond::Done);
+    }
+
+    #[test]
+    fn the_one_at_a_time_path_still_works_after_a_refusal() {
+        let p = Permissions::default();
+        let (_, rx) = p.register("%1", &mixed()).unwrap();
+        assert!(matches!(
+            p.respond_answers("%1", &[pick(0, &["9"], None)]),
+            Respond::Refused(_)
+        ));
+        assert_eq!(p.respond("%1", "option:1", None), Respond::Done);
+        assert_eq!(p.respond("%1", "option:2", None), Respond::Done);
+        assert_eq!(p.respond("%1", "keys", Some("x")), Respond::Done);
+        assert_eq!(
+            decision(rx.blocking_recv().unwrap())["updatedInput"]["answers"],
+            json!({"Apply?": "Now (Recommended)", "Which hosts?": "b", "Anything else?": "x"})
+        );
     }
 
     #[test]

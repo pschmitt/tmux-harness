@@ -5,11 +5,14 @@
 //! request shows the command, a WebFetch request the URL, an edit the file
 //! and a summary of the change. `AskUserQuestion` arrives the same way, with
 //! `tool_input.questions`; it is answered with `updatedInput.answers`, a map
-//! from the question's text to the chosen option's label.
+//! from the question's text to the chosen option's label. A multi-select
+//! question's answer is its chosen labels joined with ", " (how Claude Code
+//! itself records one; an assumption, pinned by a test); free text is the
+//! answer as typed.
 
 use serde_json::{Map, Value, json};
 
-use crate::model::{Dialog, DialogOption};
+use crate::model::{Dialog, DialogOption, DialogQuestion, QuestionAnswer, QuestionOption};
 
 /// The question every tool permission dialog asks.
 pub const PROCEED: &str = "Do you want to proceed?";
@@ -23,13 +26,14 @@ const MAX_LINES: usize = 40;
 pub struct Question {
     pub text: String,
     pub header: Option<String>,
+    pub multi_select: bool,
     /// The options as `(label, description)`.
     pub options: Vec<(String, String)>,
 }
 
 /// The questions of an `AskUserQuestion` request. `None` for any other tool
-/// and for questions that cannot be answered from here (multi-select, or no
-/// options at all): those stay with the TUI dialog.
+/// and for questions that cannot be answered from here (no options at all):
+/// those stay with the TUI dialog.
 pub fn questions(event: &Value) -> Option<Vec<Question>> {
     if event.get("tool_name")?.as_str()? != "AskUserQuestion" {
         return None;
@@ -37,9 +41,6 @@ pub fn questions(event: &Value) -> Option<Vec<Question>> {
     let list = event.get("tool_input")?.get("questions")?.as_array()?;
     let mut out = Vec::new();
     for q in list {
-        if q.get("multiSelect").and_then(Value::as_bool) == Some(true) {
-            return None;
-        }
         let options: Vec<(String, String)> = q
             .get("options")?
             .as_array()?
@@ -60,10 +61,94 @@ pub fn questions(event: &Value) -> Option<Vec<Question>> {
         out.push(Question {
             text: q.get("question")?.as_str()?.to_string(),
             header: q.get("header").and_then(Value::as_str).map(str::to_string),
+            multi_select: q.get("multiSelect").and_then(Value::as_bool) == Some(true),
             options,
         });
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// The label without Claude's "(Recommended)" suffix, and whether it had one.
+fn split_recommended(label: &str) -> (String, bool) {
+    let trimmed = label.trim_end();
+    const TAG: &str = "(recommended)";
+    if trimmed.len() >= TAG.len() && trimmed.is_char_boundary(trimmed.len() - TAG.len()) {
+        let (head, tail) = trimmed.split_at(trimmed.len() - TAG.len());
+        if tail.eq_ignore_ascii_case(TAG) && !head.trim().is_empty() {
+            return (head.trim_end().to_string(), true);
+        }
+    }
+    (label.to_string(), false)
+}
+
+/// The structured form of a question, for clients that show all at once.
+pub fn dialog_question(q: &Question) -> DialogQuestion {
+    DialogQuestion {
+        header: q.header.clone(),
+        question: q.text.clone(),
+        multi_select: q.multi_select,
+        options: q
+            .options
+            .iter()
+            .enumerate()
+            .map(|(i, (label, description))| {
+                let (label, recommended) = split_recommended(label);
+                QuestionOption {
+                    key: (i + 1).to_string(),
+                    label,
+                    description: description.clone(),
+                    recommended,
+                }
+            })
+            .collect(),
+    }
+}
+
+/// The dialog while question `at` is the current one: its flat fields
+/// describe that question, `questions` carries all of them.
+pub fn questions_dialog(list: &[Question], at: usize) -> Dialog {
+    Dialog {
+        questions: list.iter().map(dialog_question).collect(),
+        ..question_dialog(&list[at])
+    }
+}
+
+/// What the hook's `answers` map holds for one answer to `q`, or why it is not
+/// one. Options are named by key; a multi-select answer joins the chosen
+/// labels (in the options' order) with ", ". The labels are Claude's own,
+/// "(Recommended)" included, so Claude recognizes them.
+pub fn answer_text(q: &Question, a: &QuestionAnswer) -> Result<String, String> {
+    let text = a.text.as_deref().map(str::trim).unwrap_or_default();
+    if !a.options.is_empty() && !text.is_empty() {
+        return Err(format!(
+            "question {}: options or text, not both",
+            a.question
+        ));
+    }
+    if !text.is_empty() {
+        return Ok(text.to_string());
+    }
+    if a.options.is_empty() {
+        return Err(format!("question {} has no answer", a.question));
+    }
+    if !q.multi_select && a.options.len() > 1 {
+        return Err(format!("question {} takes one option", a.question));
+    }
+    let mut picked = vec![false; q.options.len()];
+    for key in &a.options {
+        match key.parse::<usize>() {
+            Ok(n) if (1..=q.options.len()).contains(&n) => picked[n - 1] = true,
+            _ => return Err(format!("question {}: no option {key}", a.question)),
+        }
+    }
+    let labels: Vec<&str> = q
+        .options
+        .iter()
+        .zip(&picked)
+        .filter(|(_, p)| **p)
+        .map(|((l, _), _)| l.as_str())
+        .collect();
+    Ok(labels.join(", "))
 }
 
 /// The dialog of one question: its options are numbered from 1.
@@ -158,7 +243,7 @@ pub fn tool_dialog(event: &Value) -> Dialog {
 /// answer.
 pub fn request_dialog(event: &Value) -> Option<Dialog> {
     if event.get("tool_name").and_then(Value::as_str) == Some("AskUserQuestion") {
-        return questions(event).map(|qs| question_dialog(&qs[0]));
+        return questions(event).map(|qs| questions_dialog(&qs, 0));
     }
     Some(tool_dialog(event))
 }
