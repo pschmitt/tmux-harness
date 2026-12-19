@@ -881,7 +881,7 @@ fn find_pane_agent(
                 AgentKind::Claude => resolve_claude(pid, cwd),
                 AgentKind::Codex => resolve_codex(pid),
                 AgentKind::Agy => resolve_agy(pid),
-                AgentKind::Opencode => resolve_opencode(cwd, pane_title, pid),
+                AgentKind::Opencode => resolve_opencode(cwd, pane_title, pid, pane_id),
             }
             .unwrap_or_else(|| {
                 let path = if kind == AgentKind::Opencode {
@@ -1560,29 +1560,53 @@ fn opencode_db_path() -> Option<PathBuf> {
     db.is_file().then_some(db)
 }
 
-/// The session of an OpenCode pane: the one its terminal title names (see
-/// [`pick_opencode_session`]), else the newest session of the directory. The
-/// latter is only a guess (OpenCode has no mapping from a TUI to its session);
-/// closing and resuming never accept it, see [`opencode_exact_session`].
-fn resolve_opencode(cwd: &str, pane_title: &str, pid: u32) -> Option<(String, PathBuf)> {
+/// The session of an OpenCode pane, or `None` when it has none yet (a new TUI
+/// shows an empty conversation, and the pane keeps its `pane-N` id). See
+/// [`pick_opencode_session`] for the order; there is no guess.
+fn resolve_opencode(
+    cwd: &str,
+    pane_title: &str,
+    pid: u32,
+    pane_id: &str,
+) -> Option<(String, PathBuf)> {
     let db = opencode_db_path()?;
     let candidates = opencode_sessions_in(cwd);
-    let started = opencode_args_session(pid);
-    let id = pick_opencode_session(pane_title, &candidates, started.as_deref())
-        .or_else(|| candidates.first().map(|(id, _)| id.clone()))?;
+    let me = opencode_tui(pid, pane_title);
+    let id = pick_opencode_session(&me, &candidates, || opencode_peers(cwd, pane_id))?;
     Some((id, db))
 }
 
-/// The root sessions of OpenCode's database in `cwd`, newest first, as
-/// `(id, title)`. Tables `session_v2` (OpenCode 2) before `session`.
-fn opencode_sessions_in(cwd: &str) -> Vec<(String, String)> {
+/// A session of OpenCode's database: `created_ms` is its `time_created`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpencodeSession {
+    pub id: String,
+    pub title: String,
+    pub created_ms: u64,
+}
+
+/// What tells which session an OpenCode TUI shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpencodeTui {
+    /// The terminal title (`OC | <session title>`).
+    pub title: String,
+    /// `--session ID` of its arguments.
+    pub argv_session: Option<String>,
+    /// When its process started, in unix milliseconds.
+    pub started_ms: Option<u64>,
+}
+
+/// The root sessions of OpenCode's database in `cwd`, newest first. Tables
+/// `session_v2` (OpenCode 2) before `session`.
+fn opencode_sessions_in(cwd: &str) -> Vec<OpencodeSession> {
     let Some(db) = opencode_db_path() else {
         return Vec::new();
     };
     let escaped = cwd.replace('\'', "''");
     for table in ["session_v2", "session"] {
+        // The title comes last: it may hold anything but a newline.
         let sql = format!(
-            "SELECT id || char(9) || replace(title, char(10), ' ') FROM {table} \
+            "SELECT id || char(9) || coalesce(time_created, 0) || char(9) || \
+             replace(coalesce(title, ''), char(10), ' ') FROM {table} \
              WHERE parent_id IS NULL AND directory = '{escaped}' ORDER BY time_updated DESC;"
         );
         let Ok(out) = Command::new("sqlite3")
@@ -1594,10 +1618,16 @@ fn opencode_sessions_in(cwd: &str) -> Vec<(String, String)> {
         if !out.status.success() {
             continue;
         }
-        let rows: Vec<(String, String)> = String::from_utf8_lossy(&out.stdout)
+        let rows: Vec<OpencodeSession> = String::from_utf8_lossy(&out.stdout)
             .lines()
-            .filter_map(|l| l.split_once('\t'))
-            .map(|(id, title)| (id.to_string(), title.to_string()))
+            .filter_map(|l| {
+                let mut f = l.splitn(3, '\t');
+                Some(OpencodeSession {
+                    id: f.next()?.to_string(),
+                    created_ms: f.next()?.parse().ok()?,
+                    title: f.next()?.to_string(),
+                })
+            })
             .collect();
         if !rows.is_empty() {
             return rows;
@@ -1607,86 +1637,169 @@ fn opencode_sessions_in(cwd: &str) -> Vec<(String, String)> {
 }
 
 /// The session id the OpenCode process `pid` was started with (`--session ID`,
-/// `-s ID`, `--session=ID`), from its arguments.
+/// `-s ID`, `--session=ID`), from its arguments. The arguments are only
+/// matched, never kept or printed.
 fn opencode_args_session(pid: u32) -> Option<String> {
     let raw = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
     let args: Vec<String> = raw
         .split(|&b| b == 0)
         .map(|a| String::from_utf8_lossy(a).into_owned())
         .collect();
-    args.iter().enumerate().find_map(|(i, arg)| {
-        if let Some(id) = arg.strip_prefix("--session=") {
-            return Some(id.to_string());
-        }
-        if matches!(arg.as_str(), "--session" | "-s") {
-            return args.get(i + 1).cloned();
-        }
-        None
-    })
+    args.iter()
+        .enumerate()
+        .find_map(|(i, arg)| {
+            if let Some(id) = arg.strip_prefix("--session=") {
+                return Some(id.to_string());
+            }
+            if matches!(arg.as_str(), "--session" | "-s") {
+                return args.get(i + 1).cloned();
+            }
+            None
+        })
+        .filter(|id| crate::resume::is_plain_id(id))
 }
 
-/// [`opencode_args_session`] of the OpenCode process below `pane_pid`.
-fn opencode_started_with(pane_pid: u32) -> Option<String> {
+/// When the process `pid` started, in unix milliseconds: its `starttime`
+/// (clock ticks since boot, `/proc/PID/stat`) plus the boot time
+/// (`/proc/stat`).
+fn process_start_ms(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let system = fs::read_to_string("/proc/stat").ok()?;
+    start_ms_from(&stat, &system)
+}
+
+/// [`process_start_ms`] from the files' contents. The clock tick is 100 Hz on
+/// every Linux kernel that matters (`USER_HZ`).
+fn start_ms_from(pid_stat: &str, system_stat: &str) -> Option<u64> {
+    let after_comm = pid_stat.rsplit_once(')')?.1;
+    // Field 22 is `starttime`; the fields after the name begin at the 3rd.
+    let ticks: u64 = after_comm.split_whitespace().nth(19)?.parse().ok()?;
+    let boot: u64 = system_stat
+        .lines()
+        .find_map(|l| l.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(boot * 1000 + ticks * 10)
+}
+
+fn opencode_tui(pid: u32, pane_title: &str) -> OpencodeTui {
+    OpencodeTui {
+        title: pane_title.to_string(),
+        argv_session: opencode_args_session(pid),
+        started_ms: process_start_ms(pid),
+    }
+}
+
+/// The OpenCode process below `pane_pid`.
+fn opencode_pid_under(pane_pid: u32) -> Option<u32> {
     let tree = process_subtree(pane_pid);
     let mut stack = vec![pane_pid];
     while let Some(pid) = stack.pop() {
         let comm = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
         if matches!(comm.trim(), "opencode" | ".opencode-wrapped") {
-            return opencode_args_session(pid);
+            return Some(pid);
         }
         stack.extend(tree.get(&pid).into_iter().flatten().copied());
     }
     None
 }
 
-/// The one of `candidates` (`(id, title)` of the sessions of the pane's
-/// directory) that an OpenCode TUI shows, or `None` when that is not certain.
-///
-/// OpenCode has no mapping from a TUI to its session, but the TUI names the
-/// terminal after the session it shows: `OC | <title>`. A TUI without a saved
-/// session (a new one) shows no such title. The title must belong to exactly
-/// one candidate, or, among candidates of the same title, to the one the TUI
-/// was started with (`started_with`).
-pub fn pick_opencode_session(
-    pane_title: &str,
-    candidates: &[(String, String)],
-    started_with: Option<&str>,
-) -> Option<String> {
-    let title = pane_title.strip_prefix("OC | ")?.trim();
-    if title.is_empty() {
-        return None;
-    }
-    let mut same = candidates.iter().filter(|(_, t)| t.trim() == title);
-    let first = same.next()?;
-    if same.next().is_none() {
-        return Some(first.0.clone());
-    }
-    let started = started_with?;
-    let mut same = candidates
-        .iter()
-        .filter(|(id, t)| t.trim() == title && id == started);
-    let only = same.next()?;
-    same.next().is_none().then(|| only.0.clone())
+/// The other OpenCode TUIs in panes of the directory `cwd`.
+fn opencode_peers(cwd: &str, own_pane: &str) -> Vec<OpencodeTui> {
+    list_pane_rows(None)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| r.pane_id != own_pane && r.cwd == cwd)
+        .filter_map(|r| Some(opencode_tui(opencode_pid_under(r.pane_pid)?, &r.pane_title)))
+        .collect()
 }
 
-/// The id of the OpenCode session shown in `pane_id` (its working directory
-/// `cwd`), or `None` when it cannot be told exactly (see
-/// [`pick_opencode_session`]). The id comes from the pane, not from the
-/// newest session of the directory, so two OpenCode panes of one directory
-/// each give their own.
+/// What a TUI's title and arguments say about its session.
+#[derive(Debug, PartialEq, Eq)]
+enum Shown {
+    Session(String),
+    /// A title that several sessions share, and the arguments settle nothing.
+    Ambiguous,
+    /// Neither says anything: a new TUI.
+    Unknown,
+}
+
+fn shown_session(tui: &OpencodeTui, candidates: &[OpencodeSession]) -> Shown {
+    let title = tui.title.strip_prefix("OC | ").map_or("", str::trim);
+    let argv = tui.argv_session.as_deref();
+    if !title.is_empty() {
+        let same: Vec<&OpencodeSession> = candidates
+            .iter()
+            .filter(|c| c.title.trim() == title)
+            .collect();
+        match same.as_slice() {
+            [] => {}
+            [one] => return Shown::Session(one.id.clone()),
+            many => {
+                return match many.iter().find(|c| Some(c.id.as_str()) == argv) {
+                    Some(c) => Shown::Session(c.id.clone()),
+                    None => Shown::Ambiguous,
+                };
+            }
+        }
+    }
+    argv.map_or(Shown::Unknown, |id| Shown::Session(id.to_string()))
+}
+
+/// Slack for the boot time's whole seconds when comparing a session's creation
+/// with the start of the TUI.
+const START_SLACK_MS: u64 = 1500;
+
+/// The one of `candidates` (the sessions of the pane's directory) that an
+/// OpenCode TUI shows, or `None`: the pane is then a new, empty conversation.
+/// OpenCode has no mapping from a TUI to its session, so, in order:
+///
+/// 1. the title `OC | <title>` names exactly one session of the directory (a
+///    title shared by several is settled by `--session` of the TUI's
+///    arguments);
+/// 2. else `--session <id>` of the arguments;
+/// 3. else the one session of the directory created at or after the start of
+///    the TUI's process that no other OpenCode pane claims (a new TUI after
+///    its first prompt, before the title shows); this needs every other
+///    OpenCode pane of the directory to be settled by 1 or 2, else it is not
+///    certain whose the session is.
+///
+/// The newest session of the directory is never a guess.
+pub fn pick_opencode_session(
+    me: &OpencodeTui,
+    candidates: &[OpencodeSession],
+    peers: impl FnOnce() -> Vec<OpencodeTui>,
+) -> Option<String> {
+    match shown_session(me, candidates) {
+        Shown::Session(id) => return Some(id),
+        Shown::Ambiguous => return None,
+        Shown::Unknown => {}
+    }
+    let started = me.started_ms?;
+    let mut claimed = Vec::new();
+    for peer in peers() {
+        match shown_session(&peer, candidates) {
+            Shown::Session(id) => claimed.push(id),
+            _ => return None,
+        }
+    }
+    let mut fresh = candidates
+        .iter()
+        .filter(|c| c.created_ms + START_SLACK_MS >= started && !claimed.contains(&c.id));
+    let only = fresh.next()?;
+    fresh.next().is_none().then(|| only.id.clone())
+}
+
+/// The id of the OpenCode session shown in `pane_id`, resolved from the live
+/// pane (see [`pick_opencode_session`]); `None` when the pane has none.
 pub fn opencode_exact_session(pane_id: &str, cwd: &str) -> Option<String> {
-    let out = Command::new("tmux")
-        .args(["display-message", "-p", "-t", pane_id, "#{pane_title}"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    let title = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let row = list_pane_rows(Some(pane_id))?.into_iter().next()?;
+    let pid = opencode_pid_under(row.pane_pid)?;
     let candidates = opencode_sessions_in(cwd);
-    let started = list_pane_rows(Some(pane_id))
-        .and_then(|rows| rows.first().map(|r| r.pane_pid))
-        .and_then(opencode_started_with);
-    pick_opencode_session(&title, &candidates, started.as_deref())
-        .filter(|id| crate::resume::is_plain_id(id))
+    let me = opencode_tui(pid, &row.pane_title);
+    pick_opencode_session(&me, &candidates, || opencode_peers(cwd, pane_id))
+        .filter(|id| crate::resume::is_plain_id(id) && !id.starts_with("pane-"))
 }
 
 /// Focus the tmux window and pane of an agent session.
@@ -1762,39 +1875,117 @@ fn extract_uuid(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    fn oc(id: &str, title: &str, created_ms: u64) -> OpencodeSession {
+        OpencodeSession {
+            id: id.into(),
+            title: title.into(),
+            created_ms,
+        }
+    }
+
+    fn tui(title: &str, argv: Option<&str>, started_ms: Option<u64>) -> OpencodeTui {
+        OpencodeTui {
+            title: title.into(),
+            argv_session: argv.map(str::to_string),
+            started_ms,
+        }
+    }
+
+    fn pick(
+        me: &OpencodeTui,
+        candidates: &[OpencodeSession],
+        peers: Vec<OpencodeTui>,
+    ) -> Option<String> {
+        pick_opencode_session(me, candidates, || peers)
+    }
+
     #[test]
     fn opencode_session_of_a_pane_comes_from_its_title() {
-        let rows = |v: &[(&str, &str)]| -> Vec<(String, String)> {
-            v.iter()
-                .map(|(a, b)| (a.to_string(), b.to_string()))
-                .collect()
-        };
         // Two sessions in one directory: each pane names its own.
-        let two = rows(&[("ses_b", "Fix login"), ("ses_a", "Add cache")]);
-        assert_eq!(
-            pick_opencode_session("OC | Add cache", &two, None).as_deref(),
-            Some("ses_a")
-        );
-        assert_eq!(
-            pick_opencode_session("OC | Fix login", &two, None).as_deref(),
-            Some("ses_b")
-        );
-        // A TUI without a saved session, an unknown or no title: not certain.
-        assert_eq!(pick_opencode_session("OpenCode", &two, None), None);
-        assert_eq!(pick_opencode_session("OC | Other", &two, None), None);
-        assert_eq!(pick_opencode_session("OC | ", &two, None), None);
-        assert_eq!(pick_opencode_session("", &two, None), None);
+        let two = [oc("ses_b", "Fix login", 10), oc("ses_a", "Add cache", 20)];
+        let by_title = |t: &str, argv| pick(&tui(t, argv, None), &two, vec![]);
+        assert_eq!(by_title("OC | Add cache", None).as_deref(), Some("ses_a"));
+        assert_eq!(by_title("OC | Fix login", None).as_deref(), Some("ses_b"));
+        // No title, an unknown title or none: no session, never the newest.
+        assert_eq!(by_title("OpenCode", None), None);
+        assert_eq!(by_title("OC | Other", None), None);
+        assert_eq!(by_title("OC | ", None), None);
+        assert_eq!(by_title("", None), None);
         // The same title twice: only the session the TUI was started with.
-        let dup = rows(&[("ses_b", "Same"), ("ses_a", "Same"), ("ses_c", "Other")]);
-        assert_eq!(pick_opencode_session("OC | Same", &dup, None), None);
+        let dup = [
+            oc("ses_b", "Same", 1),
+            oc("ses_a", "Same", 2),
+            oc("ses_c", "Other", 3),
+        ];
+        let same = |argv| pick(&tui("OC | Same", argv, None), &dup, vec![]);
+        assert_eq!(same(None), None);
+        assert_eq!(same(Some("ses_c")), None);
+        assert_eq!(same(Some("ses_a")).as_deref(), Some("ses_a"));
+    }
+
+    #[test]
+    fn opencode_argv_names_the_session_of_a_titleless_tui() {
+        let two = [oc("ses_b", "Fix login", 10)];
+        let me = tui("OpenCode", Some("ses_z"), Some(5));
+        assert_eq!(pick(&me, &two, vec![]).as_deref(), Some("ses_z"));
+        // A title that names another session wins: the TUI switched.
+        let me = tui("OC | Fix login", Some("ses_z"), Some(5));
+        assert_eq!(pick(&me, &two, vec![]).as_deref(), Some("ses_b"));
+    }
+
+    #[test]
+    fn a_fresh_opencode_pane_is_not_an_older_session() {
+        // The TUI started a day and a bit after the only session.
+        let old = [oc("ses_old", "Old work", 1_000_000)];
+        let fresh = tui("OpenCode", None, Some(1_000_000 + 86_400_000));
+        assert_eq!(pick(&fresh, &old, vec![]), None);
+        // Neither is a session whose creation date is not known.
+        assert_eq!(pick(&fresh, &[oc("ses_x", "x", 0)], vec![]), None);
+        // Nor without a start time.
+        assert_eq!(pick(&tui("", None, None), &old, vec![]), None);
+    }
+
+    #[test]
+    fn opencode_session_created_after_the_start_belongs_to_the_pane() {
+        let sessions = [oc("ses_new", "", 1_000_500), oc("ses_old", "Old", 1_000)];
+        let me = tui("OpenCode", None, Some(1_000_000));
+        assert_eq!(pick(&me, &sessions, vec![]).as_deref(), Some("ses_new"));
+        // Slightly before the start still counts (the boot time is in seconds).
+        let sessions = [oc("ses_new", "", 999_000)];
+        assert_eq!(pick(&me, &sessions, vec![]).as_deref(), Some("ses_new"));
+        // Two new sessions: not certain whose.
+        let two = [oc("ses_1", "", 1_000_500), oc("ses_2", "", 1_000_600)];
+        assert_eq!(pick(&me, &two, vec![]), None);
+    }
+
+    #[test]
+    fn opencode_session_another_pane_claims_is_not_taken() {
+        let sessions = [
+            oc("ses_mine", "", 1_000_500),
+            oc("ses_peer", "Peer work", 1_000_100),
+        ];
+        let me = tui("OpenCode", None, Some(1_000_000));
+        // The peer shows ses_peer by its title: ses_mine is left for this pane.
+        let peer = tui("OC | Peer work", None, Some(900_000));
         assert_eq!(
-            pick_opencode_session("OC | Same", &dup, Some("ses_c")),
-            None
+            pick(&me, &sessions, vec![peer]).as_deref(),
+            Some("ses_mine")
         );
-        assert_eq!(
-            pick_opencode_session("OC | Same", &dup, Some("ses_a")).as_deref(),
-            Some("ses_a")
-        );
+        // The peer's session was created after this TUI started: still its own.
+        let only = [oc("ses_peer", "Peer work", 1_000_100)];
+        let peer = tui("OC | Peer work", None, Some(900_000));
+        assert_eq!(pick(&me, &only, vec![peer]), None);
+        // A peer that is itself unsettled: not certain which of them it is.
+        let other_new = tui("OpenCode", None, Some(1_000_050));
+        assert_eq!(pick(&me, &sessions, vec![other_new]), None);
+    }
+
+    #[test]
+    fn process_start_is_boot_time_plus_ticks() {
+        let stat = "123 (open code) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 4200 0";
+        let sys = "cpu 1 2 3\nbtime 1700000000\nprocesses 5\n";
+        assert_eq!(start_ms_from(stat, sys), Some(1_700_000_042_000));
+        assert_eq!(start_ms_from("garbage", sys), None);
     }
 
     #[test]

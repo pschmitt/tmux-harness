@@ -63,9 +63,9 @@ pub fn now_secs() -> u64 {
 /// transcript file, when the file the follower tails (`transcript_path`)
 /// does not belong to that id.
 ///
-/// OpenCode is the exception: the registry's id is only the newest session of
-/// the directory (OpenCode has no mapping from a TUI to its session), so its
-/// exact id comes from [`crate::tmux::opencode_exact_session`] instead.
+/// OpenCode is the exception: it has no mapping from a TUI to its session, so
+/// the exact id is resolved from the live pane by
+/// [`crate::tmux::opencode_exact_session`] instead.
 pub fn agent_session_of(kind: AgentKind, session_id: &str, transcript: &str) -> Option<String> {
     let id = session_id
         .strip_prefix(kind.as_str())
@@ -308,7 +308,7 @@ mod tests {
             agent_session_of(c, "codex:t-1", "/s/rollout-t-2.jsonl"),
             None
         );
-        // OpenCode's registry id is a guess (newest of the directory).
+        // OpenCode's id is resolved from the live pane, not taken from here.
         assert_eq!(
             agent_session_of(AgentKind::Opencode, "opencode:ses_1a", ""),
             None
