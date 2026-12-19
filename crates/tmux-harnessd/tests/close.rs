@@ -772,6 +772,9 @@ async fn opencode_panes_of_one_directory_resume_their_own_sessions() {
     // A session created after the TUI started is its own once it exists; the
     // id changes, the event stream says so and the old id points to the new.
     std::fs::write(env.dir.join("new_session"), "").unwrap();
+    // OpenCode writes its database (here: the WAL) when it creates a session;
+    // the daemon only asks again when the files changed.
+    std::fs::write(env.dir.join("data/opencode/opencode.db-wal"), "ses_new").unwrap();
     let replaced = next_event(&mut ws, "session.replaced", |e| {
         e["type"] == "session.replaced" && e["paneId"] == pane.as_str()
     })
@@ -803,6 +806,7 @@ async fn opencode_panes_of_one_directory_resume_their_own_sessions() {
     // A pane whose title names no session of the directory and that has no
     // newer session is closed, not guessed.
     std::fs::remove_file(env.dir.join("new_session")).unwrap();
+    std::fs::write(env.dir.join("data/opencode/opencode.db-wal"), "").unwrap();
     let pane = env.tmux_ok(&[
         "new-window",
         "-d",

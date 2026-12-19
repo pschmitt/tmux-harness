@@ -2121,12 +2121,74 @@ pub struct OpencodeTui {
     pub started_ms: Option<u64>,
 }
 
+/// Size and modification time of OpenCode's database and its write-ahead
+/// log: OpenCode writes through the WAL, so a change shows in either file.
+pub fn opencode_db_signature(db: &Path) -> (u64, u64, u64, u64) {
+    let sig = |p: &Path| -> (u64, u64) {
+        fs::metadata(p)
+            .map(|m| {
+                let mt = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0);
+                (m.len(), mt)
+            })
+            .unwrap_or((0, 0))
+    };
+    let (db_len, db_mt) = sig(db);
+    let (wal_len, wal_mt) = sig(Path::new(&format!("{}-wal", db.display())));
+    (db_len, db_mt, wal_len, wal_mt)
+}
+
+/// Per directory: the signature the rows were read under, whether that read
+/// may be reused, and the rows.
+type OpencodeSessionCache = HashMap<String, ((u64, u64, u64, u64), bool, Vec<OpencodeSession>)>;
+
+/// A read is only reused when it happened this long after the newest change
+/// of the files: file times are coarse, so two writes within one tick can
+/// leave size and time alike (git's "racy" check).
+const OPENCODE_SETTLE_NS: u64 = 1_000_000_000;
+
+/// The last answer per directory with the database signature it was read
+/// under: discovery asks every few seconds, and a `sqlite3` process per pane
+/// and pass costs more than everything else it does while nothing changes.
+static OPENCODE_SESSIONS: Mutex<Option<OpencodeSessionCache>> = Mutex::new(None);
+
 /// The root sessions of OpenCode's database in `cwd`, newest first. Tables
-/// `session_v2` (OpenCode 2) before `session`.
+/// `session_v2` (OpenCode 2) before `session`. Read again only when the
+/// database or its WAL changed.
 fn opencode_sessions_in(cwd: &str) -> Vec<OpencodeSession> {
     let Some(db) = opencode_db_path() else {
         return Vec::new();
     };
+    let sig = opencode_db_signature(&db);
+    if let Some((cached_sig, settled, rows)) = OPENCODE_SESSIONS
+        .lock()
+        .ok()
+        .and_then(|c| c.as_ref().and_then(|m| m.get(cwd).cloned()))
+        && settled
+        && cached_sig == sig
+    {
+        return rows;
+    }
+    let now_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let rows = query_opencode_sessions(&db, cwd);
+    let settled = now_ns.saturating_sub(sig.1.max(sig.3)) >= OPENCODE_SETTLE_NS;
+    if let Ok(mut cache) = OPENCODE_SESSIONS.lock() {
+        let map = cache.get_or_insert_with(HashMap::new);
+        // Forget directories of other signatures: they are stale anyway.
+        map.retain(|_, (s, _, _)| *s == sig);
+        map.insert(cwd.to_string(), (sig, settled, rows.clone()));
+    }
+    rows
+}
+
+fn query_opencode_sessions(db: &Path, cwd: &str) -> Vec<OpencodeSession> {
     let escaped = cwd.replace('\'', "''");
     for table in ["session_v2", "session"] {
         // The title comes last: it may hold anything but a newline.
@@ -2401,6 +2463,24 @@ fn extract_uuid(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn opencode_db_signature_changes_with_the_wal() {
+        let dir = std::env::temp_dir().join(format!("th-ocsig-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("opencode.db");
+        std::fs::write(&db, b"db").unwrap();
+        let a = super::opencode_db_signature(&db);
+        assert_eq!(
+            a,
+            super::opencode_db_signature(&db),
+            "unchanged files, same signature"
+        );
+        std::fs::write(dir.join("opencode.db-wal"), b"wal").unwrap();
+        let b = super::opencode_db_signature(&db);
+        assert_ne!(a, b, "a write to the WAL changes the signature");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn oc(id: &str, title: &str, created_ms: u64) -> OpencodeSession {
         OpencodeSession {
             id: id.into(),
