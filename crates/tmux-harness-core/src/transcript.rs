@@ -419,7 +419,13 @@ impl TranscriptParser {
         id
     }
 
-    fn push_item(&mut self, item: ChatItem, changed: &mut Vec<ChatItem>) {
+    fn push_item(&mut self, mut item: ChatItem, changed: &mut Vec<ChatItem>) {
+        // The thumbnails stand for the paths of the images a user message shows.
+        if let ChatItem::User { text, images, .. } = &mut item
+            && !images.is_empty()
+        {
+            *text = strip_image_paths(text);
+        }
         changed.push(item.clone());
         self.items.push(item);
     }
@@ -1157,26 +1163,29 @@ fn parse_data_url_image(url: &str, images: &ImageStore) -> Option<ImageRef> {
     images.register_base64(mime, data, None)
 }
 
+/// The tokens of `text` that name a local image by an absolute path (`/x.png`
+/// or `file:///x.png`): the token as written and the path.
+fn local_image_tokens(text: &str) -> Vec<(&str, &str)> {
+    text.split(|c: char| {
+        c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '"' | '\'' | '<' | '>' | '`')
+    })
+    .filter_map(|token| {
+        let candidate = token.strip_prefix("file://").unwrap_or(token);
+        let lower = candidate.to_ascii_lowercase();
+        (candidate.starts_with('/')
+            && [".png", ".jpg", ".jpeg", ".webp", ".gif"]
+                .iter()
+                .any(|e| lower.ends_with(e)))
+        .then_some((token, candidate))
+    })
+    .collect()
+}
+
 /// Find local image file paths mentioned in markdown or text (e.g. `file:///.../foo.png` or `/.../foo.png`).
 fn extract_local_images(text: &str, images: &ImageStore) -> Vec<ImageRef> {
     let mut found = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for token in text.split(|c: char| {
-        c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '"' | '\'' | '<' | '>' | '`')
-    }) {
-        let candidate = token.strip_prefix("file://").unwrap_or(token);
-        if !candidate.starts_with('/') {
-            continue;
-        }
-        let lower = candidate.to_ascii_lowercase();
-        if !(lower.ends_with(".png")
-            || lower.ends_with(".jpg")
-            || lower.ends_with(".jpeg")
-            || lower.ends_with(".webp")
-            || lower.ends_with(".gif"))
-        {
-            continue;
-        }
+    for (_, candidate) in local_image_tokens(text) {
         if !seen.insert(candidate.to_string()) {
             continue;
         }
@@ -1185,6 +1194,36 @@ fn extract_local_images(text: &str, images: &ImageStore) -> Vec<ImageRef> {
         }
     }
     found
+}
+
+/// A user message without the paths of the local images it shows as
+/// thumbnails (a phone upload reaches the agent as its path, on a line of its
+/// own): only lines that held such a path are tidied, and lines left empty go.
+fn strip_image_paths(text: &str) -> String {
+    let tokens: Vec<&str> = local_image_tokens(text)
+        .into_iter()
+        .filter(|(_, path)| Path::new(path).is_file())
+        .map(|(token, _)| token)
+        .collect();
+    if tokens.is_empty() {
+        return text.to_string();
+    }
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        if !tokens.iter().any(|t| line.contains(t)) {
+            lines.push(line.to_string());
+            continue;
+        }
+        let mut l = line.to_string();
+        for t in &tokens {
+            l = l.replace(t, "");
+        }
+        let l = l.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !l.is_empty() {
+            lines.push(l);
+        }
+    }
+    lines.join("\n").trim().to_string()
 }
 
 /// Remove injected hook/system XML blocks (`<system-reminder>`, `<task-notification>`, etc.)
@@ -1621,6 +1660,42 @@ fn parse_option_prefix(line: &str) -> Option<(u32, &str)> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn uploaded_image_paths_leave_the_user_text() {
+        let dir = std::env::temp_dir().join(format!("tmuxh-upl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = dir.join("4f11.png");
+        std::fs::write(&img, b"\x89PNG\r\n\x1a\n").unwrap();
+        let img = img.to_str().unwrap().to_string();
+        let store = ImageStore::new(dir.join("store"));
+        let mut parser = TranscriptParser::new(AgentKind::Claude, store);
+        let mut changed = Vec::new();
+        let text = format!("{img}\nwhat is on this screenshot?\n    keep   this indent");
+        parser.ingest_value(
+            &json!({ "type": "user", "message": { "content": text } }),
+            &mut changed,
+        );
+        let ChatItem::User { text, images, .. } = &parser.items[0] else {
+            panic!("{:?}", parser.items[0]);
+        };
+        assert_eq!(images.len(), 1);
+        assert_eq!(text, "what is on this screenshot?\n    keep   this indent");
+
+        // Only the path, and a path in a sentence
+        assert_eq!(strip_image_paths(&img), "");
+        assert_eq!(
+            strip_image_paths(&format!("see file://{img} here")),
+            "see here"
+        );
+        // A path that is not a file stays
+        assert_eq!(
+            strip_image_paths("look at /nonexistent/x.png"),
+            "look at /nonexistent/x.png"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn parses_claude_turns_tools_and_diffs() {
