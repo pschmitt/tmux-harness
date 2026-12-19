@@ -18,12 +18,15 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::Args as ClapArgs;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+    MouseButton, MouseEvent, MouseEventKind,
+};
 
 use client::{Client, Msg};
 use remote::{Host, Ssh};
 pub(crate) use state::Session;
-use state::{App, DaemonEvent, Key, Outcome, row_cells, sort_sessions};
+use state::{App, DaemonEvent, Key, Mouse, Outcome, row_cells, sort_sessions};
 use tmux_harness_core::config::Enter;
 
 #[derive(ClapArgs)]
@@ -274,18 +277,61 @@ fn spawn_capture(tx: &Sender<Msg>, ssh: &Ssh) -> Sender<CaptureRequest> {
 }
 
 fn to_key(code: KeyCode, mods: KeyModifiers) -> Option<Key> {
+    let ctrl = mods.contains(KeyModifiers::CONTROL);
+    let alt = mods.contains(KeyModifiers::ALT);
+    let scroll = alt || mods.contains(KeyModifiers::SHIFT);
     Some(match code {
-        KeyCode::Char(c) if mods.contains(KeyModifiers::CONTROL) => Key::Ctrl(c),
+        KeyCode::Char(c) if ctrl => Key::Ctrl(c.to_ascii_lowercase()),
+        // Alt-letter has no meaning here and must not type the letter
+        KeyCode::Char(_) if alt => return None,
         KeyCode::Char(c) => Key::Char(c),
+        KeyCode::Enter if alt => Key::AltEnter,
         KeyCode::Enter => Key::Enter,
+        KeyCode::Tab => Key::Tab,
         KeyCode::Esc => Key::Esc,
         KeyCode::Backspace => Key::Backspace,
+        KeyCode::Up if scroll => Key::PreviewUp,
+        KeyCode::Down if scroll => Key::PreviewDown,
         KeyCode::Up => Key::Up,
         KeyCode::Down => Key::Down,
+        KeyCode::PageUp => Key::PageUp,
+        KeyCode::PageDown => Key::PageDown,
         KeyCode::Home => Key::Home,
         KeyCode::End => Key::End,
         _ => return None,
     })
+}
+
+fn to_mouse(m: MouseEvent) -> Option<Mouse> {
+    let (col, row) = (m.column, m.row);
+    match m.kind {
+        MouseEventKind::Down(MouseButton::Left) => Some(Mouse::Click { col, row }),
+        MouseEventKind::ScrollUp => Some(Mouse::WheelUp { col, row }),
+        MouseEventKind::ScrollDown => Some(Mouse::WheelDown { col, row }),
+        _ => None,
+    }
+}
+
+/// Turns mouse reporting on and puts the terminal back on drop and on panic
+/// (ratatui's own panic hook restores raw mode and the screen, not the mouse).
+struct MouseCapture;
+
+impl MouseCapture {
+    fn enable() -> std::io::Result<Self> {
+        ratatui::crossterm::execute!(std::io::stdout(), EnableMouseCapture)?;
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let _ = ratatui::crossterm::execute!(std::io::stdout(), DisableMouseCapture);
+            previous(info);
+        }));
+        Ok(Self)
+    }
+}
+
+impl Drop for MouseCapture {
+    fn drop(&mut self) {
+        let _ = ratatui::crossterm::execute!(std::io::stdout(), DisableMouseCapture);
+    }
 }
 
 /// What the event loop needs besides the app and the channels.
@@ -320,6 +366,7 @@ fn interactive(
     let mut app = App::with_hosts(&names);
     app.local_name = ctx.local_name.clone();
     let mut terminal = ratatui::init();
+    let mouse = MouseCapture::enable();
     let result = event_loop(
         &mut terminal,
         &mut app,
@@ -328,6 +375,7 @@ fn interactive(
         &rx,
         &(preview_tx, capture_tx),
     );
+    drop(mouse);
     ratatui::restore();
     result
 }
@@ -389,16 +437,27 @@ fn event_loop(
         if !event::poll(Duration::from_millis(200))? {
             continue;
         }
-        let Event::Key(k) = event::read()? else {
-            continue;
-        };
-        if k.kind == KeyEventKind::Release {
-            continue;
+        // Handle everything that is pending before drawing again: a wheel
+        // notch sends several events
+        let mut outcome = Outcome::Continue;
+        loop {
+            let key = match event::read()? {
+                Event::Key(k) if k.kind != KeyEventKind::Release => to_key(k.code, k.modifiers),
+                Event::Mouse(m) => {
+                    if let Some(m) = to_mouse(m) {
+                        outcome = app.on_mouse(m, std::time::Instant::now());
+                    }
+                    None
+                }
+                _ => None,
+            };
+            if let Some(key) = key {
+                outcome = app.on_key(key);
+            }
+            if outcome != Outcome::Continue || !event::poll(Duration::ZERO)? {
+                break;
+            }
         }
-        let Some(key) = to_key(k.code, k.modifiers) else {
-            continue;
-        };
-        let outcome = app.on_key(key);
         let force_window = matches!(outcome, Outcome::SwitchWindow(_));
         match outcome {
             Outcome::Continue => {}
@@ -451,6 +510,48 @@ fn event_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_keys_map_to_picker_keys() {
+        let (none, ctrl, alt, shift) = (
+            KeyModifiers::NONE,
+            KeyModifiers::CONTROL,
+            KeyModifiers::ALT,
+            KeyModifiers::SHIFT,
+        );
+        assert_eq!(to_key(KeyCode::Char('q'), none), Some(Key::Char('q')));
+        assert_eq!(to_key(KeyCode::Char('Q'), shift), Some(Key::Char('Q')));
+        assert_eq!(to_key(KeyCode::Char('w'), ctrl), Some(Key::Ctrl('w')));
+        assert_eq!(to_key(KeyCode::Char('x'), alt), None);
+        assert_eq!(to_key(KeyCode::Enter, none), Some(Key::Enter));
+        assert_eq!(to_key(KeyCode::Enter, alt), Some(Key::AltEnter));
+        assert_eq!(to_key(KeyCode::Tab, none), Some(Key::Tab));
+        assert_eq!(to_key(KeyCode::Up, none), Some(Key::Up));
+        assert_eq!(to_key(KeyCode::Up, shift), Some(Key::PreviewUp));
+        assert_eq!(to_key(KeyCode::Down, alt), Some(Key::PreviewDown));
+        assert_eq!(to_key(KeyCode::PageDown, none), Some(Key::PageDown));
+        assert_eq!(to_key(KeyCode::F(1), none), None);
+    }
+
+    #[test]
+    fn mouse_events_map() {
+        let ev = |kind| MouseEvent {
+            kind,
+            column: 4,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert_eq!(
+            to_mouse(ev(MouseEventKind::Down(MouseButton::Left))),
+            Some(Mouse::Click { col: 4, row: 2 })
+        );
+        assert_eq!(to_mouse(ev(MouseEventKind::Down(MouseButton::Right))), None);
+        assert_eq!(to_mouse(ev(MouseEventKind::Moved)), None);
+        assert_eq!(
+            to_mouse(ev(MouseEventKind::ScrollUp)),
+            Some(Mouse::WheelUp { col: 4, row: 2 })
+        );
+    }
 
     #[test]
     fn socket_resolution() {

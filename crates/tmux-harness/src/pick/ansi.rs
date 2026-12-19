@@ -170,12 +170,16 @@ fn apply_sgr(mut style: Style, params: &str) -> Style {
     style
 }
 
+/// Nothing to see: only spaces, and no background that paints them.
 fn is_blank(line: &Line) -> bool {
-    line.spans.iter().all(|s| s.content.trim().is_empty())
+    line.spans
+        .iter()
+        .all(|s| s.content.trim().is_empty() && s.style.bg.is_none())
 }
 
 /// The bottom `height` lines of `lines` once trailing empty lines are
 /// dropped: what the pane shows last, cropped to the preview area.
+#[cfg(test)]
 pub fn bottom(mut lines: Vec<Line<'static>>, height: usize) -> Vec<Line<'static>> {
     while lines.last().is_some_and(is_blank) {
         lines.pop();
@@ -185,9 +189,114 @@ pub fn bottom(mut lines: Vec<Line<'static>>, height: usize) -> Vec<Line<'static>
     lines
 }
 
+/// `height` lines of `lines` once trailing empty lines are dropped, ending
+/// `up` lines above the bottom (clamped); also how far one can scroll back.
+pub fn window(
+    mut lines: Vec<Line<'static>>,
+    height: usize,
+    up: usize,
+) -> (Vec<Line<'static>>, usize) {
+    while lines.last().is_some_and(is_blank) {
+        lines.pop();
+    }
+    let max = lines.len().saturating_sub(height);
+    let end = lines.len() - up.min(max);
+    let start = end.saturating_sub(height);
+    (lines[start..end].to_vec(), max)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A made-up capture shaped like a truecolor TUI: a full-width panel on a
+    /// 24-bit background whose padding is spaces, a highlighted row, a blank
+    /// panel row at the bottom.
+    fn truecolor_capture() -> String {
+        let pad = |n: usize| " ".repeat(n);
+        let mut s = String::new();
+        s.push_str(&format!(
+            "\x1b[38;2;200;200;200m\x1b[48;2;8;8;8m  Title{}\x1b[0m\n",
+            pad(13)
+        ));
+        s.push_str(&format!(
+            "\x1b[48;2;70;70;70m\x1b[1m> selected{}\x1b[0m\n",
+            pad(10)
+        ));
+        s.push_str(&format!("\x1b[48;2;8;8;8m{}\x1b[0m\n", pad(20)));
+        s
+    }
+
+    fn render(lines: Vec<Line<'static>>, w: u16, h: u16) -> ratatui::buffer::Buffer {
+        use ratatui::widgets::Paragraph;
+        let mut buf = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, w, h));
+        ratatui::widgets::Widget::render(Paragraph::new(lines), buf.area, &mut buf);
+        buf
+    }
+
+    #[test]
+    fn truecolor_panels_keep_their_width_and_colours() {
+        let lines = parse(&truecolor_capture());
+        // the all-background row at the bottom is not "blank": it is painted
+        let (shown, _) = window(lines.clone(), 5, 0);
+        assert_eq!(shown.len(), 3);
+        let buf = render(shown, 20, 3);
+        let bg = |x, y| buf[(x, y)].style().bg;
+        let fg = |x, y| buf[(x, y)].style().fg;
+        // every cell of the panel rows carries the background, to the last one
+        for x in 0..20 {
+            assert_eq!(bg(x, 0), Some(Color::Rgb(8, 8, 8)), "x={x}");
+            assert_eq!(bg(x, 1), Some(Color::Rgb(70, 70, 70)), "x={x}");
+            assert_eq!(bg(x, 2), Some(Color::Rgb(8, 8, 8)), "x={x}");
+        }
+        assert_eq!(fg(2, 0), Some(Color::Rgb(200, 200, 200)));
+        assert_eq!(buf[(2, 0)].symbol(), "T");
+        assert!(buf[(0, 1)].style().add_modifier.contains(Modifier::BOLD));
+        // the reset ends the attributes at the line end: the next line starts clean
+        assert_eq!(fg(0, 1), Some(Color::Reset));
+    }
+
+    #[test]
+    fn extended_colours_in_every_form() {
+        let style = |p: &str| apply_sgr(Style::default(), p);
+        assert_eq!(style("38;2;1;2;3").fg, Some(Color::Rgb(1, 2, 3)));
+        assert_eq!(style("48;2;1;2;3").bg, Some(Color::Rgb(1, 2, 3)));
+        assert_eq!(style("38:2::1:2:3").fg, Some(Color::Rgb(1, 2, 3)));
+        assert_eq!(style("48:2:1:2:3").bg, Some(Color::Rgb(1, 2, 3)));
+        assert_eq!(style("48;5;236").bg, Some(Color::Indexed(236)));
+        assert_eq!(style("38;5;9;1").fg, Some(Color::Indexed(9)));
+        assert!(style("38;5;9;1").add_modifier.contains(Modifier::BOLD));
+        // colours after a truecolor group are not eaten by it
+        let s = style("38;2;1;2;3;48;2;4;5;6;3;4;7");
+        assert_eq!(
+            (s.fg, s.bg),
+            (Some(Color::Rgb(1, 2, 3)), Some(Color::Rgb(4, 5, 6)))
+        );
+        assert!(
+            s.add_modifier
+                .contains(Modifier::ITALIC | Modifier::UNDERLINED | Modifier::REVERSED)
+        );
+        // resets
+        let s = apply_sgr(s, "49;39;23;24;27");
+        assert_eq!((s.fg, s.bg), (None, None));
+        assert!(s.add_modifier.is_empty());
+        assert_eq!(apply_sgr(s.bg(Color::Red), "").bg, None, "ESC[m resets");
+        assert_eq!(style("2").add_modifier, Modifier::DIM);
+    }
+
+    #[test]
+    fn window_scrolls_back_and_clamps() {
+        let lines: Vec<Line<'static>> = (1..=10).map(|n| Line::from(format!("r{n}"))).collect();
+        let (w, max) = window(lines.clone(), 4, 0);
+        assert_eq!(
+            (text(&w[0]), text(&w[3]), max),
+            ("r7".into(), "r10".into(), 6)
+        );
+        let (w, _) = window(lines.clone(), 4, 2);
+        assert_eq!((text(&w[0]), text(&w[3])), ("r5".into(), "r8".into()));
+        let (w, _) = window(lines, 4, 99);
+        assert_eq!((text(&w[0]), text(&w[3])), ("r1".into(), "r4".into()));
+    }
 
     fn text(line: &Line) -> String {
         line.spans.iter().map(|s| s.content.as_ref()).collect()

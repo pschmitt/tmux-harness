@@ -1,6 +1,7 @@
 //! The picker's data: sessions, sorting, filtering, row formatting, event
 //! application and key handling. No I/O, so it is all unit-tested.
 
+use ratatui::layout::Rect;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -228,12 +229,21 @@ pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
     out
 }
 
+/// Deletes the last word and the spaces before it, like Ctrl-w in a shell.
+fn delete_word(text: &mut String) {
+    let trimmed = text.trim_end().len();
+    text.truncate(trimmed);
+    let keep = text.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+    text.truncate(keep);
+}
+
 // --- the application state --------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    Normal,
+    /// Typing edits the filter (the default, like fzf).
     Filter,
+    /// Typing edits the line to send to the selected session.
     Send,
 }
 
@@ -258,12 +268,57 @@ pub enum Key {
     Char(char),
     Ctrl(char),
     Enter,
+    /// Alt-Enter: like Enter, but a remote session opens its local window.
+    AltEnter,
+    Tab,
     Esc,
     Backspace,
     Up,
     Down,
+    PageUp,
+    PageDown,
     Home,
     End,
+    /// Shift-Up or Alt-Up: scroll the preview back.
+    PreviewUp,
+    /// Shift-Down or Alt-Down: scroll the preview forward.
+    PreviewDown,
+}
+
+/// A mouse event, reduced to what the picker uses; positions are screen cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mouse {
+    Click { col: u16, row: u16 },
+    WheelUp { col: u16, row: u16 },
+    WheelDown { col: u16, row: u16 },
+}
+
+/// Two clicks on the same row within this time are a double-click.
+pub const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(500);
+/// Rows a PgUp/PgDn moves.
+const PAGE: isize = 10;
+/// Preview lines per wheel notch or Shift-arrow.
+const SCROLL_STEP: usize = 3;
+
+/// Where the last frame put things, for hit-testing mouse events. `draw`
+/// fills it in; it is the only place that knows the layout.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Hits {
+    /// The inner area of the session list.
+    pub list: Rect,
+    /// Index of the first row shown (the list's scroll offset).
+    pub list_offset: usize,
+    /// The inner area of the preview.
+    pub preview: Rect,
+    /// How far the preview can scroll back at most.
+    pub max_scroll: usize,
+    /// Row of the key hints and the column range `[from, to)` of each hint.
+    pub footer_row: u16,
+    pub footer_keys: Vec<(u16, u16, Key)>,
+}
+
+fn inside(r: Rect, col: u16, row: u16) -> bool {
+    col >= r.x && col < r.x + r.width && row >= r.y && row < r.y + r.height
 }
 
 /// What the picker knows about one remote host.
@@ -305,6 +360,12 @@ pub struct App {
     /// The `@agent` option of the panes (agent variants), by pane id.
     pub variants: std::collections::HashMap<String, String>,
     requested: Option<(String, Option<String>, Option<u64>)>,
+    /// Lines the preview is scrolled back from the bottom of the screen.
+    pub preview_scroll: usize,
+    /// The layout of the last frame.
+    pub hits: std::cell::RefCell<Hits>,
+    /// The last click: when, and on which row.
+    last_click: Option<(std::time::Instant, usize)>,
 }
 
 impl Default for App {
@@ -338,7 +399,7 @@ impl App {
             sessions: Vec::new(),
             hosts: Vec::new(),
             filter: String::new(),
-            mode: Mode::Normal,
+            mode: Mode::Filter,
             input: String::new(),
             connected: true,
             status: String::new(),
@@ -349,6 +410,9 @@ impl App {
             screen: None,
             variants: std::collections::HashMap::new(),
             requested: None,
+            preview_scroll: 0,
+            hits: std::cell::RefCell::new(Hits::default()),
+            last_click: None,
         }
     }
 
@@ -397,6 +461,9 @@ impl App {
 
     fn select_index(&mut self, i: usize) {
         let pane = self.visible().get(i).map(|s| s.key());
+        if pane != self.selected_pane {
+            self.preview_scroll = 0;
+        }
         self.cursor = i;
         self.selected_pane = pane;
     }
@@ -528,87 +595,132 @@ impl App {
 
     pub fn on_key(&mut self, key: Key) -> Outcome {
         match self.mode {
-            Mode::Normal => self.key_normal(key),
             Mode::Filter => self.key_filter(key),
             Mode::Send => self.key_send(key),
         }
     }
 
-    fn key_normal(&mut self, key: Key) -> Outcome {
+    /// Edits the filter and puts the selection on the first match, as fzf does.
+    fn edit_filter(&mut self, edit: impl FnOnce(&mut String)) {
+        let before = self.filter.clone();
+        edit(&mut self.filter);
+        if self.filter != before {
+            self.select_index(0);
+        }
+    }
+
+    fn scroll_preview(&mut self, up: bool) {
+        let max = self.hits.borrow().max_scroll;
+        self.preview_scroll = if up {
+            (self.preview_scroll + SCROLL_STEP).min(max)
+        } else {
+            self.preview_scroll.saturating_sub(SCROLL_STEP)
+        };
+    }
+
+    /// Typing goes to the filter; everything else is a control key.
+    fn key_filter(&mut self, key: Key) -> Outcome {
         self.status.clear();
         match key {
-            Key::Char('q') | Key::Ctrl('c') => Outcome::Quit,
+            Key::Ctrl('c') => return Outcome::Quit,
             Key::Esc => {
                 if self.filter.is_empty() {
-                    Outcome::Quit
-                } else {
-                    self.filter.clear();
-                    Outcome::Continue
+                    return Outcome::Quit;
+                }
+                self.edit_filter(String::clear);
+            }
+            Key::Enter => {
+                if let Some(s) = self.selected() {
+                    return Outcome::Switch(Box::new(s));
                 }
             }
-            Key::Char('j') | Key::Down | Key::Ctrl('n') => {
-                self.move_by(1);
-                Outcome::Continue
+            Key::AltEnter | Key::Ctrl('o') => {
+                if let Some(s) = self.selected() {
+                    return Outcome::SwitchWindow(Box::new(s));
+                }
             }
-            Key::Char('k') | Key::Up | Key::Ctrl('p') => {
-                self.move_by(-1);
-                Outcome::Continue
-            }
-            Key::Char('g') | Key::Home => {
-                self.select_index(0);
-                Outcome::Continue
-            }
-            Key::Char('G') | Key::End => {
-                let n = self.visible().len();
-                self.select_index(n.saturating_sub(1));
-                Outcome::Continue
-            }
-            Key::Char('/') => {
-                self.mode = Mode::Filter;
-                Outcome::Continue
-            }
-            Key::Char('s') => {
+            Key::Tab => {
                 if self.selected().is_some() {
                     self.mode = Mode::Send;
                     self.input.clear();
                 }
-                Outcome::Continue
             }
-            Key::Enter => match self.selected() {
-                Some(s) => Outcome::Switch(Box::new(s)),
-                None => Outcome::Continue,
-            },
-            Key::Char('w') => match self.selected() {
-                Some(s) => Outcome::SwitchWindow(Box::new(s)),
-                None => Outcome::Continue,
-            },
-            _ => Outcome::Continue,
-        }
-    }
-
-    fn key_filter(&mut self, key: Key) -> Outcome {
-        match key {
-            Key::Enter => self.mode = Mode::Normal,
-            Key::Esc | Key::Ctrl('c') => {
-                self.filter.clear();
-                self.mode = Mode::Normal;
-            }
-            Key::Backspace => {
-                self.filter.pop();
-            }
-            Key::Ctrl('u') => self.filter.clear(),
+            Key::Backspace => self.edit_filter(|f| {
+                f.pop();
+            }),
+            Key::Ctrl('u') => self.edit_filter(String::clear),
+            Key::Ctrl('w') => self.edit_filter(delete_word),
+            Key::Char(c) => self.edit_filter(|f| f.push(c)),
             Key::Down | Key::Ctrl('n') => self.move_by(1),
-            Key::Up | Key::Ctrl('p') => self.move_by(-1),
-            Key::Char(c) => self.filter.push(c),
-            _ => {}
+            Key::Up | Key::Ctrl('p') | Key::Ctrl('k') => self.move_by(-1),
+            Key::PageDown => self.move_by(PAGE),
+            Key::PageUp => self.move_by(-PAGE),
+            Key::Home => self.select_index(0),
+            Key::End => {
+                let n = self.visible().len();
+                self.select_index(n.saturating_sub(1));
+            }
+            Key::PreviewUp => self.scroll_preview(true),
+            Key::PreviewDown => self.scroll_preview(false),
+            Key::Ctrl(_) => {}
         }
         Outcome::Continue
+    }
+
+    /// Handles a mouse event against the layout of the last frame. `now` is
+    /// passed in so that double-clicks can be tested.
+    pub fn on_mouse(&mut self, m: Mouse, now: std::time::Instant) -> Outcome {
+        let hits = self.hits.borrow().clone();
+        match m {
+            Mouse::WheelUp { col, row } | Mouse::WheelDown { col, row } => {
+                let up = matches!(m, Mouse::WheelUp { .. });
+                if inside(hits.preview, col, row) {
+                    self.scroll_preview(up);
+                } else if inside(hits.list, col, row) {
+                    self.move_by(if up { -1 } else { 1 });
+                }
+                Outcome::Continue
+            }
+            Mouse::Click { col, row } => {
+                if row == hits.footer_row {
+                    let hint = hits
+                        .footer_keys
+                        .iter()
+                        .find(|(from, to, _)| col >= *from && col < *to);
+                    return match hint {
+                        Some((_, _, key)) => self.on_key(*key),
+                        None => Outcome::Continue,
+                    };
+                }
+                if !inside(hits.list, col, row) {
+                    return Outcome::Continue;
+                }
+                let index = hits.list_offset + usize::from(row - hits.list.y);
+                if index >= self.visible().len() {
+                    // below the sessions: the greyed-out host lines
+                    return Outcome::Continue;
+                }
+                self.status.clear();
+                let double = self
+                    .last_click
+                    .is_some_and(|(t, i)| i == index && now.duration_since(t) <= DOUBLE_CLICK);
+                self.select_index(index);
+                if double && self.mode == Mode::Filter {
+                    self.last_click = None;
+                    return self
+                        .selected()
+                        .map_or(Outcome::Continue, |s| Outcome::Switch(Box::new(s)));
+                }
+                self.last_click = Some((now, index));
+                Outcome::Continue
+            }
+        }
     }
 
     fn key_send(&mut self, key: Key) -> Outcome {
         match key {
             Key::Enter => {
-                self.mode = Mode::Normal;
+                self.mode = Mode::Filter;
                 let text = std::mem::take(&mut self.input);
                 match self.selected() {
                     Some(s) if !text.trim().is_empty() => Outcome::Send {
@@ -620,7 +732,7 @@ impl App {
                 }
             }
             Key::Esc | Key::Ctrl('c') => {
-                self.mode = Mode::Normal;
+                self.mode = Mode::Filter;
                 self.input.clear();
                 Outcome::Continue
             }
@@ -630,6 +742,10 @@ impl App {
             }
             Key::Ctrl('u') => {
                 self.input.clear();
+                Outcome::Continue
+            }
+            Key::Ctrl('w') => {
+                delete_word(&mut self.input);
                 Outcome::Continue
             }
             Key::Char(c) => {
@@ -822,53 +938,270 @@ mod tests {
         assert!(app.take_preview_request().is_none());
         app.apply(DaemonEvent::Upsert(Box::new(s("%1", "done", 8))));
         assert_eq!(app.take_preview_request().unwrap().pane_id, "%1");
-        app.on_key(Key::Char('j'));
+        app.on_key(Key::Down);
         assert_eq!(app.take_preview_request().unwrap().pane_id, "%2");
     }
 
-    #[test]
-    fn keys() {
+    fn typed(app: &mut App, text: &str) {
+        for c in text.chars() {
+            app.on_key(Key::Char(c));
+        }
+    }
+
+    fn two() -> App {
         let mut app = App::new();
-        assert_eq!(app.on_key(Key::Enter), Outcome::Continue);
-        assert_eq!(app.on_key(Key::Char('q')), Outcome::Quit);
         app.apply(DaemonEvent::Snapshot(vec![
             s("%1", "waiting", 5),
             s("%2", "idle", 1),
         ]));
-        // filter
-        app.on_key(Key::Char('/'));
+        app
+    }
+
+    #[test]
+    fn typing_filters_and_letters_are_no_commands() {
+        let mut app = App::new();
+        assert_eq!(app.on_key(Key::Enter), Outcome::Continue);
+        app = two();
+        // q, s, w, j, k, g and / are plain text
+        typed(&mut app, "qswjkg/");
+        assert_eq!(app.filter, "qswjkg/");
         assert_eq!(app.mode, Mode::Filter);
-        for c in "idle".chars() {
-            app.on_key(Key::Char(c));
-        }
+        assert!(panes(&app).is_empty());
+        assert_eq!(
+            app.on_key(Key::Enter),
+            Outcome::Continue,
+            "nothing selected"
+        );
+        app.on_key(Key::Ctrl('u'));
+        typed(&mut app, "idle");
         assert_eq!(panes(&app), ["%2"]);
-        app.on_key(Key::Enter);
-        assert_eq!(app.mode, Mode::Normal);
         assert!(matches!(app.on_key(Key::Enter), Outcome::Switch(s) if s.pane_id == "%2"));
-        // Esc clears the filter first, then quits
+    }
+
+    #[test]
+    fn editing_the_filter() {
+        let mut app = two();
+        typed(&mut app, "wor king");
+        app.on_key(Key::Backspace);
+        assert_eq!(app.filter, "wor kin");
+        app.on_key(Key::Ctrl('w'));
+        assert_eq!(app.filter, "wor ");
+        app.on_key(Key::Ctrl('w'));
+        assert_eq!(app.filter, "");
+        typed(&mut app, "abc");
+        app.on_key(Key::Ctrl('u'));
+        assert_eq!(app.filter, "");
+        app.on_key(Key::Backspace);
+        assert_eq!(app.filter, "", "backspace on an empty filter is harmless");
+    }
+
+    #[test]
+    fn esc_clears_the_filter_then_quits_and_ctrl_c_quits() {
+        let mut app = two();
+        typed(&mut app, "idle");
         assert_eq!(app.on_key(Key::Esc), Outcome::Continue);
-        assert_eq!(panes(&app).len(), 2);
+        assert_eq!((app.filter.as_str(), panes(&app).len()), ("", 2));
         assert_eq!(app.on_key(Key::Esc), Outcome::Quit);
-        // send
-        app.on_key(Key::Char('s'));
+        typed(&mut app, "x");
+        assert_eq!(app.on_key(Key::Ctrl('c')), Outcome::Quit);
+    }
+
+    #[test]
+    fn navigation_keys_and_selection_reset_on_typing() {
+        let mut app = App::new();
+        app.apply(DaemonEvent::Snapshot(
+            (1..=25).map(|n| s(&format!("%{n}"), "idle", n)).collect(),
+        ));
+        let sel = |app: &App| app.selected_index().unwrap();
+        app.on_key(Key::Ctrl('n'));
+        assert_eq!(sel(&app), 1);
+        app.on_key(Key::Down);
+        app.on_key(Key::Ctrl('p'));
+        app.on_key(Key::Ctrl('k'));
+        assert_eq!(sel(&app), 0);
+        app.on_key(Key::Up);
+        assert_eq!(sel(&app), 0, "clamped at the top");
+        app.on_key(Key::PageDown);
+        assert_eq!(sel(&app), 10);
+        app.on_key(Key::PageUp);
+        assert_eq!(sel(&app), 0);
+        app.on_key(Key::End);
+        assert_eq!(sel(&app), 24);
+        app.on_key(Key::PageDown);
+        assert_eq!(sel(&app), 24);
+        app.on_key(Key::Home);
+        assert_eq!(sel(&app), 0);
+        // typing puts the selection back on the first match
+        app.on_key(Key::End);
+        app.on_key(Key::Char('i'));
+        assert_eq!(sel(&app), 0);
+    }
+
+    #[test]
+    fn tab_sends_a_line() {
+        let mut app = two();
+        app.on_key(Key::Tab);
         assert_eq!(app.mode, Mode::Send);
-        for c in "hi there".chars() {
-            app.on_key(Key::Char(c));
-        }
+        typed(&mut app, "hi there");
+        app.on_key(Key::Ctrl('w'));
+        typed(&mut app, "you");
         assert_eq!(
             app.on_key(Key::Enter),
             Outcome::Send {
                 host: String::new(),
                 id: "id-%1".into(),
-                text: "hi there".into()
+                text: "hi you".into()
             }
         );
-        app.on_key(Key::Char('s'));
+        assert_eq!(app.mode, Mode::Filter);
+        app.on_key(Key::Tab);
         assert_eq!(app.on_key(Key::Enter), Outcome::Continue, "empty text");
-        app.on_key(Key::Char('s'));
+        app.on_key(Key::Tab);
         app.on_key(Key::Char('x'));
         app.on_key(Key::Esc);
-        assert_eq!((app.mode, app.input.as_str()), (Mode::Normal, ""));
+        assert_eq!((app.mode, app.input.as_str()), (Mode::Filter, ""));
+        // Tab with nothing selected does not enter send mode
+        typed(&mut app, "nomatch");
+        app.on_key(Key::Tab);
+        assert_eq!(app.mode, Mode::Filter);
+    }
+
+    #[test]
+    fn local_window_keys() {
+        let mut app = two();
+        assert!(matches!(app.on_key(Key::AltEnter), Outcome::SwitchWindow(s) if s.pane_id == "%1"));
+        assert!(matches!(
+            app.on_key(Key::Ctrl('o')),
+            Outcome::SwitchWindow(_)
+        ));
+    }
+
+    #[test]
+    fn preview_scrolls_within_its_limit() {
+        let mut app = two();
+        app.hits.borrow_mut().max_scroll = 4;
+        app.on_key(Key::PreviewUp);
+        assert_eq!(app.preview_scroll, 3);
+        app.on_key(Key::PreviewUp);
+        assert_eq!(app.preview_scroll, 4);
+        app.on_key(Key::PreviewDown);
+        assert_eq!(app.preview_scroll, 1);
+        app.on_key(Key::PreviewDown);
+        assert_eq!(app.preview_scroll, 0);
+        // moving to another session shows its bottom again
+        app.on_key(Key::PreviewUp);
+        app.on_key(Key::Down);
+        assert_eq!(app.preview_scroll, 0);
+    }
+
+    fn with_layout(app: &App) {
+        *app.hits.borrow_mut() = Hits {
+            list: Rect::new(1, 2, 30, 5),
+            list_offset: 0,
+            preview: Rect::new(33, 2, 40, 5),
+            max_scroll: 10,
+            footer_row: 9,
+            footer_keys: vec![(0, 10, Key::Enter), (10, 20, Key::Tab)],
+        };
+    }
+
+    #[test]
+    fn mouse_click_selects_and_double_click_enters() {
+        use std::time::{Duration, Instant};
+        let mut app = two();
+        with_layout(&app);
+        let t0 = Instant::now();
+        // row 3 is the second session (list starts at row 2)
+        assert_eq!(
+            app.on_mouse(Mouse::Click { col: 5, row: 3 }, t0),
+            Outcome::Continue
+        );
+        assert_eq!(app.selected().unwrap().pane_id, "%2");
+        // too late: only selects
+        let late = t0 + DOUBLE_CLICK + Duration::from_millis(1);
+        assert_eq!(
+            app.on_mouse(Mouse::Click { col: 5, row: 3 }, late),
+            Outcome::Continue
+        );
+        // quick second click on the same row enters
+        let quick = late + Duration::from_millis(100);
+        assert!(matches!(
+            app.on_mouse(Mouse::Click { col: 5, row: 3 }, quick),
+            Outcome::Switch(s) if s.pane_id == "%2"
+        ));
+        // two quick clicks on different rows do not
+        let mut app = two();
+        with_layout(&app);
+        app.on_mouse(Mouse::Click { col: 5, row: 2 }, t0);
+        let o = app.on_mouse(
+            Mouse::Click { col: 5, row: 3 },
+            t0 + Duration::from_millis(50),
+        );
+        assert_eq!(o, Outcome::Continue);
+        assert_eq!(app.selected().unwrap().pane_id, "%2");
+    }
+
+    #[test]
+    fn mouse_clicks_outside_rows_do_nothing() {
+        let mut app = two();
+        with_layout(&app);
+        let now = std::time::Instant::now();
+        for (col, row) in [(5, 6), (0, 3), (40, 3), (5, 0)] {
+            // below the last session, left of / right of the list, above it
+            assert_eq!(
+                app.on_mouse(Mouse::Click { col, row }, now),
+                Outcome::Continue
+            );
+            assert_eq!(app.selected().unwrap().pane_id, "%1");
+        }
+    }
+
+    #[test]
+    fn mouse_list_offset_shifts_the_row() {
+        let mut app = App::new();
+        app.apply(DaemonEvent::Snapshot(
+            (1..=20).map(|n| s(&format!("%{n}"), "idle", n)).collect(),
+        ));
+        with_layout(&app);
+        app.hits.borrow_mut().list_offset = 10;
+        app.on_mouse(Mouse::Click { col: 5, row: 4 }, std::time::Instant::now());
+        assert_eq!(app.selected_index(), Some(12));
+    }
+
+    #[test]
+    fn mouse_wheel_moves_the_list_or_scrolls_the_preview() {
+        let mut app = two();
+        with_layout(&app);
+        let now = std::time::Instant::now();
+        app.on_mouse(Mouse::WheelDown { col: 5, row: 3 }, now);
+        assert_eq!(app.selected().unwrap().pane_id, "%2");
+        app.on_mouse(Mouse::WheelUp { col: 5, row: 3 }, now);
+        assert_eq!(app.selected().unwrap().pane_id, "%1");
+        // over the preview
+        app.on_mouse(Mouse::WheelUp { col: 40, row: 3 }, now);
+        assert_eq!((app.preview_scroll, app.selected_index()), (3, Some(0)));
+        app.on_mouse(Mouse::WheelDown { col: 40, row: 3 }, now);
+        assert_eq!(app.preview_scroll, 0);
+        // elsewhere: nothing
+        app.on_mouse(Mouse::WheelDown { col: 5, row: 0 }, now);
+        assert_eq!(app.selected_index(), Some(0));
+    }
+
+    #[test]
+    fn mouse_click_on_a_footer_hint_presses_its_key() {
+        let mut app = two();
+        with_layout(&app);
+        let now = std::time::Instant::now();
+        assert!(matches!(
+            app.on_mouse(Mouse::Click { col: 3, row: 9 }, now),
+            Outcome::Switch(_)
+        ));
+        app.on_mouse(Mouse::Click { col: 12, row: 9 }, now);
+        assert_eq!(app.mode, Mode::Send);
+        assert_eq!(
+            app.on_mouse(Mouse::Click { col: 30, row: 9 }, now),
+            Outcome::Continue
+        );
     }
 
     fn remote(host: &str, pane: &str, state: &str, since: u64) -> Session {
@@ -928,8 +1261,8 @@ mod tests {
         app.apply(DaemonEvent::Upsert(Box::new(s("%1", "waiting", 9))));
         assert_eq!(app.selected().unwrap().host, "h");
         assert!(matches!(app.on_key(Key::Enter), Outcome::Switch(x) if x.host == "h"));
-        assert!(matches!(app.on_key(Key::Char('w')), Outcome::SwitchWindow(x) if x.host == "h"));
-        app.on_key(Key::Char('s'));
+        assert!(matches!(app.on_key(Key::AltEnter), Outcome::SwitchWindow(x) if x.host == "h"));
+        app.on_key(Key::Tab);
         app.on_key(Key::Char('x'));
         assert!(matches!(app.on_key(Key::Enter), Outcome::Send { host, .. } if host == "h"));
     }

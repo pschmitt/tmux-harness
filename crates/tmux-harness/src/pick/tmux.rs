@@ -34,9 +34,11 @@ impl Tmux {
         }
     }
 
-    /// The pane's visible screen with its colours (`capture-pane -p -e`).
+    /// The pane's visible screen with its colours (`capture-pane -p -e -N`:
+    /// `-N` keeps trailing spaces, so panels painted with a background stay
+    /// full width).
     pub fn capture(&self, pane_id: &str) -> Result<String, String> {
-        self.run(&["capture-pane", "-p", "-e", "-t", pane_id])
+        self.run(&["capture-pane", "-p", "-e", "-N", "-t", pane_id])
     }
 
     /// The `@agent` option of every pane that sets it (the variant of an

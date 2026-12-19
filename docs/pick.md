@@ -18,8 +18,8 @@ client itself, which is right when a single client is attached. The environment 
 ## Layout
 
 A compact header (count, sessions that need you), the session list on the left
-and the live pane on the right (below the list in a narrow terminal), and a
-key bar. Both panels have rounded borders; the selected row has a coloured bar.
+and the live pane on the right (below the list in a narrow terminal), the
+filter line (always there, with a cursor) and a key bar. Both panels have rounded borders; the selected row has a coloured bar.
 
 Each row shows a state glyph in colour (bell `needs you`, cross `error`,
 check `done`, spinner `working`, circle `idle`), the agent's icon in its
@@ -30,7 +30,8 @@ changed first within a state. The list follows the daemon's event stream, and
 the selection stays on its session when the order changes.
 
 The right panel is the selected pane's actual screen, with its colours:
-`tmux capture-pane -p -e`, refreshed every 500 ms and at once when the
+`tmux capture-pane -p -e -N` (`-N` keeps trailing spaces, which matter when a
+TUI paints panels with a background colour), refreshed every 500 ms and at once when the
 selection moves, cropped to the bottom of the panel. Its border takes the
 agent's colour; the title shows the agent and `session:window`, the bottom
 edge the state, age and directory. When tmux cannot capture the pane, the
@@ -89,7 +90,7 @@ The machine `pick` runs on is always listed and is skipped when a host entry
 names it (the host name or the ssh destination, ignoring case, `user@` and the
 domain). The list shows local sessions first, then each host's in config
 order; every row has the host in a column, and the filter matches it too
-(`/ build waiting`).
+(type `build waiting`).
 
 **Transport.** Plain `ssh`, nothing terminal-specific. Every host gets one
 `ControlMaster` under `$XDG_RUNTIME_DIR/tmux-harness/ssh-%C`
@@ -105,11 +106,11 @@ side needs `tmux-harness` and a running `tmux-harnessd`; the listing is
 sessions with the reason; its rows disappear after two failed polls in a row.
 
 **Preview.** The live screen of a remote pane is `ssh HOST tmux capture-pane -e
--p -t PANE` through the same connection, every 500 ms while it is selected. The
+-p -N -t PANE` through the same connection, every 500 ms while it is selected. The
 agent's icon, colour and label are the ones the remote daemon reports.
 
 **Enter** opens the local tmux window `@HOST` in the session of `--client`,
-running `ssh -t HOST tmux attach -t =SESSION \; select-window -t =SESSION:N
+running `ssh -t -q HOST tmux attach -t =SESSION \; select-window -t =SESSION:N
 \; select-pane -t PANE`, and selects it. The window carries the window
 options `@harness_remote` (the host) and `@harness_remote_session`. The next
 time, any session of that host reuses the window: when it already shows the
@@ -118,7 +119,7 @@ moves the remote selection and nothing else happens; for another remote
 session the window's command is replaced. If ssh fails, the window waits for
 Enter so the message stays readable.
 
-**`w`** does the same as Enter with the local window above, whatever `enter`
+**`Alt-Enter`** (or `Ctrl-o`) does the same as Enter with the local window above, whatever `enter`
 says: the way out when a kitty window to focus does not exist.
 
 ### Focusing a kitty window
@@ -178,9 +179,9 @@ the `client-focus-in` hook, until its window gets the focus).
 **Limitation.** The picker cannot see the answer, so when no kitty window
 matches (no window attached to that host's tmux) the focus does nothing and
 the pick appears to have no effect, though the host's tmux has already
-selected the pane. Press `w` to open the local `@HOST` window instead.
+selected the pane. Press `Alt-Enter` to open the local `@HOST` window instead.
 
-**`s` (send)** goes to the remote daemon: `tmux-harness send` runs on the host
+**`Tab` (send)** goes to the remote daemon: `tmux-harness send` runs on the host
 through ssh (the text travels on stdin), and the window is not switched.
 `tmux-harness respond ID ACTION` answers an approval or dialog the same way
 (`approve`, `option:N`, ...); the picker has no key for it yet.
@@ -199,15 +200,42 @@ when that is unset, as in an ssh command).
 
 ## Keys
 
+Typing filters, as in fzf: every printable character goes to the filter line,
+so no letter is a command. Every word of the filter must match a field (host,
+agent, state, session, window, directory, title, prompt, last reply). The
+selection goes back to the first match when the filter changes.
+
 | Key | Action |
 | --- | --- |
+| any character | Add it to the filter |
+| `Backspace`, `Ctrl-u`, `Ctrl-w` | Delete a character, clear the filter, delete the last word |
 | `Enter` | Switch the tmux client to the pane and exit; for a session of another host, open its window or focus its kitty window (see [Other hosts](#other-hosts)) |
-| `w` | Like Enter, but a session of another host always opens the local `@HOST` window |
-| `j` `k`, arrows, `Ctrl-n` `Ctrl-p` | Move |
-| `g` `G` | First and last session |
-| `/` | Filter; every word must match a field (host, agent, state, session, window, directory, title, prompt, last reply). `Enter` keeps the filter, `Esc` clears it |
-| `s` | Send a line of text to the selected session, on any host; `Enter` sends, `Esc` cancels |
-| `q`, `Esc`, `Ctrl-c` | Quit (`Esc` clears an active filter first) |
+| `Alt-Enter`, `Ctrl-o` | Like Enter, but a session of another host always opens the local `@HOST` window |
+| `Tab` | Send a line of text to the selected session, on any host; `Enter` sends, `Esc` cancels (`Ctrl-u` and `Ctrl-w` edit as in the filter) |
+| `Up` `Down`, `Ctrl-p` `Ctrl-n`, `Ctrl-k` | Move |
+| `PgUp` `PgDn` | Move by ten sessions |
+| `Home` `End` | First and last session |
+| `Shift-Up` `Shift-Down` (or `Alt-`) | Scroll the preview back and forward, three lines at a time; moving to another session shows the bottom again |
+| `Esc` | Clear the filter; quit when it is empty |
+| `Ctrl-c` | Quit |
+
+### Mouse
+
+The picker turns on mouse reporting and turns it off again when it exits, also
+after a crash. `tmux display-popup` passes the mouse to a program that asks for
+it.
+
+| Mouse | Action |
+| --- | --- |
+| Click a session | Select it |
+| Double-click a session (two clicks on the same row within half a second) | Enter it, like Enter |
+| Wheel over the list | Move the selection |
+| Wheel over the preview | Scroll the preview, three lines per notch |
+| Click a key hint in the bottom line | Press that key |
+
+With mouse reporting on, a terminal passes drags to the program; hold Shift to
+select text instead (inside tmux, tmux takes the drag unless the popup is
+used: hold Shift as well).
 
 ## Options
 

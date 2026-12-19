@@ -11,7 +11,9 @@ use ratatui::widgets::{Block, BorderType, List, ListItem, ListState, Paragraph};
 
 use super::ansi;
 use super::config::AgentStyles;
-use super::state::{App, Mode, Session, age, one_line, short_path, state_label, wrap_text};
+use super::state::{
+    App, Hits, Key, Mode, Session, age, one_line, short_path, state_label, wrap_text,
+};
 
 const BASE: Color = Color::Rgb(19, 22, 31);
 const PANEL: Color = Color::Rgb(26, 30, 43);
@@ -74,9 +76,10 @@ pub fn draw(f: &mut Frame, app: &App, now: u64, styles: &AgentStyles) {
         Block::default().style(Style::default().bg(BASE).fg(TEXT)),
         area,
     );
-    let [header, content, footer] = Layout::vertical([
+    let [header, content, prompt, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(3),
+        Constraint::Length(1),
         Constraint::Length(1),
     ])
     .areas(area);
@@ -93,11 +96,17 @@ pub fn draw(f: &mut Frame, app: &App, now: u64, styles: &AgentStyles) {
     } else {
         (content, Rect::default())
     };
-    draw_list(f, app, now, styles, left);
+    let mut hits = Hits {
+        footer_row: footer.y,
+        ..Hits::default()
+    };
+    draw_list(f, app, now, styles, left, &mut hits);
     if right.height > 2 && right.width > 2 {
-        draw_preview(f, app, now, styles, right);
+        draw_preview(f, app, now, styles, right, &mut hits);
     }
-    draw_footer(f, app, footer);
+    draw_prompt(f, app, prompt);
+    draw_footer(f, app, footer, &mut hits);
+    *app.hits.borrow_mut() = hits;
 }
 
 fn draw_header(f: &mut Frame, app: &App, area: Rect) {
@@ -116,10 +125,6 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
     if needs > 0 {
         spans.push(dim("  ·  "));
         spans.push(accent(format!("\u{f0f3} {needs} need you"), GOLD));
-    }
-    if !app.filter.is_empty() && app.mode != Mode::Filter {
-        spans.push(dim("  ·  filter "));
-        spans.push(accent(app.filter.clone(), MINT));
     }
     if !app.connected {
         spans.push(dim("  ·  "));
@@ -197,9 +202,17 @@ fn host_rows<'a>(app: &App) -> Vec<ListItem<'a>> {
         .collect()
 }
 
-fn draw_list(f: &mut Frame, app: &App, now: u64, styles: &AgentStyles, area: Rect) {
+fn draw_list(
+    f: &mut Frame,
+    app: &App,
+    now: u64,
+    styles: &AgentStyles,
+    area: Rect,
+    hits: &mut Hits,
+) {
     let block = panel(accent(" Sessions ", VIOLET).into(), VIOLET);
     let inner = block.inner(area);
+    hits.list = inner;
     f.render_widget(block, area);
     let visible = app.visible();
     let down = host_rows(app);
@@ -243,9 +256,17 @@ fn draw_list(f: &mut Frame, app: &App, now: u64, styles: &AgentStyles, area: Rec
         inner,
         &mut state,
     );
+    hits.list_offset = state.offset();
 }
 
-fn draw_preview(f: &mut Frame, app: &App, now: u64, styles: &AgentStyles, area: Rect) {
+fn draw_preview(
+    f: &mut Frame,
+    app: &App,
+    now: u64,
+    styles: &AgentStyles,
+    area: Rect,
+    hits: &mut Hits,
+) {
     let Some(s) = app.selected() else {
         f.render_widget(panel(dim(" Preview ").into(), BORDER), area);
         return;
@@ -281,17 +302,22 @@ fn draw_preview(f: &mut Frame, app: &App, now: u64, styles: &AgentStyles, area: 
     ]);
     let block = panel(title, badge.color).title_bottom(bottom);
     let inner = block.inner(area);
+    hits.preview = inner;
     f.render_widget(block, area);
-    let lines = preview_lines(app, &s, inner);
+    let (lines, max_scroll) = preview_lines(app, &s, inner);
+    hits.max_scroll = max_scroll;
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-/// The live screen of the pane, cropped to the bottom of `inner`; the tail of
-/// the last reply when the pane cannot be captured.
-fn preview_lines(app: &App, s: &Session, inner: Rect) -> Vec<Line<'static>> {
+/// The live screen of the pane, cropped to the bottom of `inner` (or scrolled
+/// back), and how far it can scroll back; the tail of the last reply when the
+/// pane cannot be captured.
+fn preview_lines(app: &App, s: &Session, inner: Rect) -> (Vec<Line<'static>>, usize) {
     let height = usize::from(inner.height);
     match &app.screen {
-        Some((pane, Ok(text))) if *pane == s.key() => ansi::bottom(ansi::parse(text), height),
+        Some((pane, Ok(text))) if *pane == s.key() => {
+            ansi::window(ansi::parse(text), height, app.preview_scroll)
+        }
         screen => {
             let mut out = Vec::new();
             if let Some((pane, Err(e))) = screen
@@ -317,7 +343,7 @@ fn preview_lines(app: &App, s: &Session, inner: Rect) -> Vec<Line<'static>> {
             );
             let skip = out.len().saturating_sub(height);
             out.drain(..skip);
-            out
+            (out, 0)
         }
     }
 }
@@ -326,36 +352,55 @@ fn key<'a>(k: &'a str, label: &'a str) -> [Span<'a>; 2] {
     [accent(format!("  {k}"), VIOLET), dim(format!(" {label}"))]
 }
 
-fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
+/// The filter line, or the line to send, with a cursor.
+fn draw_prompt(f: &mut Frame, app: &App, area: Rect) {
     let line = match app.mode {
-        Mode::Filter => Line::from(vec![
-            accent("  \u{f002} /", GOLD),
-            Span::styled(app.filter.clone(), Style::default().fg(TEXT)),
-            dim("█"),
-            dim("   Enter keep  Esc clear"),
-        ]),
+        Mode::Filter => {
+            let mut spans = vec![accent("  \u{f002} ", GOLD)];
+            if app.filter.is_empty() {
+                spans.push(dim("█"));
+                spans.push(dim(" type to filter"));
+            } else {
+                spans.push(Span::styled(app.filter.clone(), Style::default().fg(TEXT)));
+                spans.push(dim("█"));
+            }
+            Line::from(spans)
+        }
         Mode::Send => Line::from(vec![
             accent("  \u{f1d8} send ", GOLD),
             Span::styled(app.input.clone(), Style::default().fg(TEXT)),
             dim("█"),
-            dim("   Enter send  Esc cancel"),
         ]),
-        Mode::Normal if !app.status.is_empty() => {
+    };
+    f.render_widget(Paragraph::new(line), area);
+}
+
+/// The key hints, which can be clicked; the status line takes their place
+/// after an action.
+fn draw_footer(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
+    let line = match app.mode {
+        Mode::Send => Line::from(dim("  Enter send  Esc cancel")),
+        Mode::Filter if !app.status.is_empty() => {
             Line::from(accent(format!("  {}", app.status), GOLD))
         }
-        Mode::Normal => Line::from(
-            [
-                key("Enter", "switch"),
-                key("w", "window"),
-                key("/", "filter"),
-                key("s", "send"),
-                key("j/k", "move"),
-                key("q", "quit"),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>(),
-        ),
+        Mode::Filter => {
+            let hints = [
+                ("Enter", "switch", Key::Enter),
+                ("Alt-Enter", "window", Key::AltEnter),
+                ("Tab", "send", Key::Tab),
+                ("\u{2191}\u{2193}", "move", Key::Down),
+                ("Esc", "clear/quit", Key::Esc),
+            ];
+            let mut spans = Vec::new();
+            let mut col = area.x;
+            for (k, label, key) in hints {
+                let width = (2 + k.chars().count() + 1 + label.chars().count()) as u16;
+                hits.footer_keys.push((col, col + width, key));
+                col += width;
+                spans.extend(self::key(k, label));
+            }
+            Line::from(spans)
+        }
     };
     f.render_widget(Paragraph::new(line), area);
 }
@@ -430,6 +475,39 @@ mod tests {
     }
 
     #[test]
+    fn the_filter_line_is_always_there_and_layout_is_recorded_for_the_mouse() {
+        let mut app = demo();
+        let out = frame(&app, 110, 14);
+        assert!(out.contains("type to filter"), "{out}");
+        assert!(out.contains("Tab send"), "{out}");
+        assert!(out.contains("Alt-Enter window"), "{out}");
+        for c in "codex".chars() {
+            app.on_key(super::super::state::Key::Char(c));
+        }
+        let out = frame(&app, 110, 14);
+        assert!(out.contains("codex█"), "{out}");
+        assert!(!out.contains("work:picker"), "{out}");
+        let hits = app.hits.borrow().clone();
+        // header row 0, panel border row 1: the first session is on row 2
+        assert_eq!((hits.list.y, hits.footer_row), (2, 13));
+        assert_eq!(hits.footer_row, 13);
+        assert!(hits.preview.x > hits.list.x + hits.list.width);
+        assert_eq!(hits.footer_keys[0].2, super::super::state::Key::Enter);
+        // clicking where "Tab send" is drawn presses Tab
+        let (from, _, _) = hits.footer_keys[2];
+        drop(hits);
+        app.on_mouse(
+            super::super::state::Mouse::Click {
+                col: from + 3,
+                row: 13,
+            },
+            std::time::Instant::now(),
+        );
+        assert_eq!(app.mode, Mode::Send);
+        assert!(frame(&app, 110, 14).contains("send "));
+    }
+
+    #[test]
     fn preview_shows_the_bottom_of_the_screen() {
         let mut app = App::new();
         app.apply(DaemonEvent::Snapshot(vec![session(
@@ -437,9 +515,17 @@ mod tests {
         )]));
         let text: String = (1..=30).map(|n| format!("row {n}\n")).collect();
         app.set_screen("%1".into(), Ok(text));
-        let out = frame(&app, 70, 16);
+        let out = frame(&app, 70, 18);
         assert!(out.contains("row 30"), "{out}");
         assert!(!out.contains("row 1 "), "{out}");
+        // scrolling back shows earlier rows
+        app.hits.borrow_mut().max_scroll = 100;
+        frame(&app, 70, 18);
+        let max = app.hits.borrow().max_scroll;
+        assert!(max > 0 && max < 100, "{max}");
+        app.preview_scroll = max;
+        let out = frame(&app, 70, 18);
+        assert!(out.contains("row 1") && !out.contains("row 30"), "{out}");
     }
 
     #[test]
