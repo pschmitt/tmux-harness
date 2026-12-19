@@ -185,10 +185,49 @@ pub fn validate_prompt(text: &str) -> Result<(), SendError> {
 // ---------------------------------------------------------------------------
 // Own-draft log
 
-static OWN: LazyLock<Mutex<HashMap<String, Vec<String>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+// The log survives a restart of the daemon (a deploy): a draft it pasted before is still
+// its own afterwards. It lives in `own-drafts.json` in the state directory and is written
+// when it changes (on a paste or when a composer is emptied), never on a timer.
 
-fn own_lock() -> std::sync::MutexGuard<'static, HashMap<String, Vec<String>>> {
+type OwnLog = HashMap<String, Vec<String>>;
+
+static OWN: LazyLock<Mutex<OwnLog>> = LazyLock::new(|| Mutex::new(own_load(&own_path())));
+
+#[cfg(not(test))]
+fn own_path() -> std::path::PathBuf {
+    crate::resume::state_dir().join("own-drafts.json")
+}
+
+/// Unit tests keep the log out of the user's state directory.
+#[cfg(test)]
+fn own_path() -> std::path::PathBuf {
+    std::env::temp_dir()
+        .join(format!("th-own-test-{}", std::process::id()))
+        .join("own-drafts.json")
+}
+
+fn own_load(path: &std::path::Path) -> OwnLog {
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn own_save(path: &std::path::Path, log: &OwnLog) {
+    let Ok(bytes) = serde_json::to_vec(log) else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    // Written beside it and renamed, so a crash leaves the old or the new file.
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+fn own_lock() -> std::sync::MutexGuard<'static, OwnLog> {
     OWN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -204,39 +243,66 @@ fn own_push(pane: &str, text: &str) {
     if entries.len() > 16 {
         entries.remove(0);
     }
+    own_save(&own_path(), &map);
 }
 
 fn own_forget(pane: &str) {
-    own_lock().remove(pane);
+    let mut map = own_lock();
+    if map.remove(pane).is_some() {
+        own_save(&own_path(), &map);
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Matching the composer against text
 
 const MARKER_OPEN: &str = "[Pasted text";
+/// Claude shows a pasted image path as `[Image #N]`.
+const IMAGE_MARKER_OPEN: &str = "[Image #";
 const MARKER_SENTINEL: char = '\u{1}';
 
-/// `text` with the collapsed-paste markers (`[Pasted text #1 +25 lines]`) replaced by a
-/// sentinel and all whitespace removed (the composer wraps lines anywhere).
+/// The next marker in `text`: its start, the length of its opening and whether it is an
+/// image marker.
+fn next_marker(text: &str) -> Option<(usize, usize, bool)> {
+    let paste = text
+        .find(MARKER_OPEN)
+        .map(|i| (i, MARKER_OPEN.len(), false));
+    let image = text
+        .find(IMAGE_MARKER_OPEN)
+        .map(|i| (i, IMAGE_MARKER_OPEN.len(), true));
+    match (paste, image) {
+        (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+        (a, b) => a.or(b),
+    }
+}
+
+/// `text` with the collapsed-paste markers (`[Pasted text #1 +25 lines]`) and image
+/// markers (`[Image #2]`) replaced by a sentinel and all whitespace removed (the composer
+/// wraps lines anywhere).
 fn squash_with_markers(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
-    while let Some(start) = rest.find(MARKER_OPEN) {
-        let after = &rest[start + MARKER_OPEN.len()..];
+    while let Some((start, open_len, image)) = next_marker(rest) {
+        let after = &rest[start + open_len..];
         let Some(end) = after.find(']') else { break };
         let inner = &after[..end];
         // `[Pasted text #1 +25 lines]`; the number and the count may be missing.
-        let looks_right = inner.chars().all(|c| {
-            c.is_ascii_digit()
-                || c.is_whitespace()
-                || matches!(c, '+' | '#' | ',' | '.' | '_' | 'l' | 'i' | 'n' | 'e' | 's')
-        });
+        // `[Image #2]`: a number only.
+        let looks_right = if image {
+            !inner.is_empty() && inner.chars().all(|c| c.is_ascii_digit())
+        } else {
+            inner.chars().all(|c| {
+                c.is_ascii_digit()
+                    || c.is_whitespace()
+                    || matches!(c, '+' | '#' | ',' | '.' | '_' | 'l' | 'i' | 'n' | 'e' | 's')
+            })
+        };
         out.extend(rest[..start].chars().filter(|c| !c.is_whitespace()));
         if looks_right {
             out.push(MARKER_SENTINEL);
         } else {
             out.extend(
-                rest[start..start + MARKER_OPEN.len() + end + 1]
+                rest[start..start + open_len + end + 1]
                     .chars()
                     .filter(|c| !c.is_whitespace()),
             );
@@ -743,6 +809,47 @@ mod tests {
             Verdict::Exact
         );
         assert_eq!(judge(Some(&other), &prompt), Verdict::Foreign);
+    }
+
+    #[test]
+    fn the_own_draft_log_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("th-own-{}", std::process::id()));
+        let path = dir.join("state").join("own-drafts.json");
+        let _ = std::fs::remove_dir_all(&dir);
+        // Nothing saved yet: empty
+        assert!(own_load(&path).is_empty());
+        let mut log = OwnLog::new();
+        log.insert("%7".into(), vec!["first".into(), " and more".into()]);
+        own_save(&path, &log);
+        // What the next daemon reads back
+        assert_eq!(own_load(&path), log);
+        assert!(!path.with_extension("json.tmp").exists());
+        // A broken file is an empty log, not an error
+        std::fs::write(&path, b"{not json").unwrap();
+        assert!(own_load(&path).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_image_path_shown_as_an_image_marker_still_matches() {
+        let sent = "the plus button should open a menu /home/u/.cache/tmux-harness/uploads/a1.png\n\nand why /home/u/.cache/tmux-harness/uploads/b2.png";
+        assert!(consistent(
+            "the plus button should open a menu [Image #7] and why [Image #8]",
+            sent
+        ));
+        assert!(consistent(
+            "the plus button should open a menu [Image #7]\n\nand why [Image #8]",
+            sent
+        ));
+        // Other text is still other text
+        assert!(!consistent(
+            "something else [Image #7] and why [Image #8]",
+            sent
+        ));
+        // A marker must stand for something
+        assert!(!consistent("menu [Image #1]", "menu"));
+        // Not a marker: `[Image #x]` with no number is literal text
+        assert!(consistent("see [Image #x]", "see [Image #x]"));
     }
 
     #[test]
