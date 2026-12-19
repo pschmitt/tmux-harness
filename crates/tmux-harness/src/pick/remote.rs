@@ -213,9 +213,13 @@ impl Ssh {
     }
 
     /// The options that share one connection per host. `batch` forbids any
-    /// prompt (for calls without a terminal).
+    /// prompt (for calls without a terminal). Every call is quiet (`-q`): a
+    /// `ProxyCommand` may write its route straight to the terminal unless ssh
+    /// runs quietly, which would draw over the picker; failures still show up
+    /// as the call's exit status.
     pub fn options(&self, batch: bool) -> Vec<String> {
         let mut o = vec![
+            "-q".into(),
             "-o".into(),
             "ControlMaster=auto".into(),
             "-o".into(),
@@ -279,8 +283,8 @@ impl Ssh {
             .program
             .iter()
             .map(|w| sh_quote(w))
-            // -q: no "Connection to X closed." or banners in the window
-            .chain(["-t".to_string(), "-q".to_string()])
+            // -q (in the options): no "Connection to X closed." or banners in the window
+            .chain(["-t".to_string()])
             .chain(self.options(false).iter().map(|o| sh_quote(o)))
             .collect();
         let inner = format!(
@@ -509,6 +513,8 @@ pub mod tests {
         assert!(o.contains("ControlPath=/run/u/tmux-harness/ssh-%C"), "{o}");
         assert!(o.contains("BatchMode=yes"), "{o}");
         assert!(o.contains("ConnectTimeout=10"), "{o}");
+        assert!(o.starts_with("-q "), "every call is quiet: {o}");
+        assert!(ssh.options(false).join(" ").starts_with("-q "));
         assert!(!ssh.options(false).join(" ").contains("BatchMode"));
         let c = ssh.attach_shell_command("me@h", "tmux attach \\; x");
         assert!(c.starts_with("sh -c "), "{c}");

@@ -111,7 +111,9 @@ agent's icon, colour and label are the ones the remote daemon reports.
 
 **Enter** opens the local tmux window `@HOST` in the session of `--client`,
 running `ssh -t -q HOST tmux attach -t =SESSION \; select-window -t =SESSION:N
-\; select-pane -t PANE`, and selects it. The window carries the window
+\; select-pane -t PANE`, and selects it. Every ssh call of the picker, the
+background listing and previews included, runs with `-q`, so a `ProxyCommand`
+that reports its route on the terminal stays quiet. The window carries the window
 options `@harness_remote` (the host) and `@harness_remote_session`. The next
 time, any session of that host reuses the window: when it already shows the
 same remote tmux session, `ssh HOST tmux select-window ... \; select-pane ...`
