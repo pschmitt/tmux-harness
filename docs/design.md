@@ -89,6 +89,7 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | `GET /locate?window=` | the session of a tmux window, when the chat opens from the terminal |
 | `POST /sessions/new` | start an agent in a new tmux window (bootstraps a tmux session if none runs) |
 | `POST /sessions/{id}/close` | close an agent: kill its pane (its window when it is the only pane) and return a token to reopen it (see [Closing and resuming](#closing-and-resuming)) |
+| `POST /sessions/{id}/move` | reorder: move the session's tmux window within its tmux session (see [Moving a window](#moving-a-window)) |
 | `POST /sessions/resume` | reopen a closed session from that token |
 | `GET /agents` | the configured agents a client can start (new in the harness) |
 | `GET /dirs` | folder picker for new sessions |
@@ -298,6 +299,31 @@ fork once per event, which is fine for structural changes.
 4. **`capture-pane` only on demand**: when a client opens a session, when a
    state rule needs the screen, or when a send needs the menu check. The
    activity signal is `#{window_activity}` from the pane listing.
+
+### Moving a window
+
+`POST /v1/sessions/{id}/move` with exactly one of `{"before": "<session id>"}`,
+`{"after": "<session id>"}` and `{"index": N}` reorders the session's tmux
+window, so the order a client shows is the order of tmux's own status line,
+window picker and sidebars. `before`/`after` name another session, whose window
+is the anchor; `index` is the position (0 is first, clamped to the last) among
+all windows of the tmux session, not just agent windows. The answer is
+`{"moved": true, "windowIndex": 3}`; `moved` is false when the window was in
+place already (or the anchor is the same window).
+
+- The move is a chain of `tmux swap-window -s W -t NEIGHBOUR`, one per
+  neighbour passed, in a single tmux command. Swapping only exchanges indices
+  between two windows, so the other windows keep their relative order,
+  `renumber-windows` (on or off) and gaps in the numbering make no difference,
+  nothing is created or killed and the active window stays (selected again by id: which window `swap-window` leaves current is not stable across flags and versions). `move-window -a/-b`
+  was not used: it shifts every later window up by one (and needs tmux 3.2).
+- Never across tmux sessions: an anchor in another tmux session is 409.
+  Neither body nor placement given, or several: 400. Unknown session or anchor:
+  404 (with the `replaced` hint as everywhere).
+- A window holding several agent panes moves as a whole.
+- Every window between the old and the new place got a new index: the daemon
+  rescans at once, so each affected session is published as `session.updated`
+  (new `windowIndex`) without waiting for the poll.
 
 ### Closing and resuming
 

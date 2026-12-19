@@ -69,6 +69,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/new", post(create_session))
         .route("/v1/sessions/resume", post(resume_session))
         .route("/v1/sessions/{id}/close", post(close_session))
+        .route("/v1/sessions/{id}/move", post(move_session))
         .route("/v1/agents", get(list_agents))
         .route("/v1/dirs", get(list_dirs))
         .route("/v1/usage", get(get_usage).post(post_usage))
@@ -322,6 +323,97 @@ async fn close_session(
         resumable: token.is_some(),
         resume: token,
         label,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MoveRequest {
+    /// Put the window directly before the window of this session.
+    before: Option<String>,
+    /// Put the window directly after the window of this session.
+    after: Option<String>,
+    /// Put the window at this position (0 is first) of its tmux session.
+    index: Option<usize>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MoveResponse {
+    /// Whether the order changed (false: it was in place already).
+    moved: bool,
+    /// The window's index in its tmux session afterwards.
+    window_index: Option<u32>,
+}
+
+/// Moves the session's tmux window within its tmux session, so the order in
+/// every client (and in tmux's own status line and window picker) follows. A
+/// window with several agent panes moves as a whole. The anchor session must
+/// live in the same tmux session (409 otherwise). Windows are never created,
+/// killed or moved between tmux sessions.
+async fn move_session(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<MoveRequest>,
+) -> Result<Json<MoveResponse>, (StatusCode, String)> {
+    let session = lookup_session(&state.hub, &id)
+        .await
+        .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
+    let anchor = |anchor_id: &str| {
+        state.hub.find(anchor_id).ok_or((
+            StatusCode::NOT_FOUND,
+            format!("session {anchor_id} not found"),
+        ))
+    };
+    let is_before = req.before.is_some();
+    let placement = match (req.before, req.after, req.index) {
+        (Some(other), None, None) | (None, Some(other), None) => {
+            let other_session = anchor(&other)?;
+            if other_session.tmux_session != session.tmux_session {
+                return Err((
+                    StatusCode::CONFLICT,
+                    "the sessions live in different tmux sessions".into(),
+                ));
+            }
+            if other_session.window_id == session.window_id {
+                // The same window: nothing to move.
+                return Ok(Json(MoveResponse {
+                    moved: false,
+                    window_index: Some(session.window_index),
+                }));
+            }
+            if is_before {
+                tmux::Placement::Before(other_session.window_id)
+            } else {
+                tmux::Placement::After(other_session.window_id)
+            }
+        }
+        (None, None, Some(n)) => tmux::Placement::Index(n),
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "give exactly one of before, after and index".into(),
+            ));
+        }
+    };
+    let (tmux_session, window_id) = (session.tmux_session.clone(), session.window_id.clone());
+    let moved = tokio::task::spawn_blocking(move || {
+        tmux::move_window(&tmux_session, &window_id, &placement)
+    })
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "worker join error".into(),
+        )
+    })?
+    .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    // Every window after the new place changed its index: a session.updated
+    // for each, now rather than at the next poll.
+    state.hub.rescan().await;
+    Ok(Json(MoveResponse {
+        moved,
+        window_index: state.hub.find(&session.id).map(|s| s.window_index),
     }))
 }
 

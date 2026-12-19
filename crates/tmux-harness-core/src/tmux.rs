@@ -1521,6 +1521,137 @@ pub fn kill_pane(pane_id: &str) -> Result<(), String> {
     }
 }
 
+/// Where [`move_window`] puts a window, among the windows of its tmux session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Placement {
+    /// Directly before the window with this id.
+    Before(String),
+    /// Directly after the window with this id.
+    After(String),
+    /// At this position (0 is first) in the order of the windows; clamped to
+    /// the last one.
+    Index(usize),
+}
+
+/// The `swap-window` pairs (source, target; window ids) that bring `window`
+/// to `placement` in `order` (the window ids by position), each between
+/// neighbours, so the other windows keep their relative order. Empty when it
+/// is in place already. Errors when `window` or the anchor of the placement
+/// is not in `order`, or is the window itself.
+pub fn plan_window_swaps(
+    order: &[String],
+    window: &str,
+    placement: &Placement,
+) -> Result<Vec<(String, String)>, String> {
+    let from = order
+        .iter()
+        .position(|w| w == window)
+        .ok_or_else(|| format!("window {window} is not in the tmux session"))?;
+    let rest: Vec<&String> = order.iter().filter(|w| *w != window).collect();
+    let anchor_pos = |anchor: &str| {
+        if anchor == window {
+            return Err("a window cannot be placed next to itself".to_string());
+        }
+        rest.iter()
+            .position(|w| *w == anchor)
+            .ok_or_else(|| format!("window {anchor} is not in the tmux session"))
+    };
+    let to = match placement {
+        Placement::Before(anchor) => anchor_pos(anchor)?,
+        Placement::After(anchor) => anchor_pos(anchor)? + 1,
+        Placement::Index(n) => (*n).min(rest.len()),
+    };
+    let neighbours: Vec<&String> = if to < from {
+        order[to..from].iter().rev().collect()
+    } else {
+        order[from + 1..=to].iter().collect()
+    };
+    Ok(neighbours
+        .into_iter()
+        .map(|n| (window.to_string(), n.clone()))
+        .collect())
+}
+
+/// The window ids of a tmux session in order of their index, and the id of its
+/// active window.
+fn window_order(tmux_session: &str) -> Result<(Vec<String>, Option<String>), String> {
+    let out = Command::new("tmux")
+        .args([
+            "list-windows",
+            "-t",
+            tmux_session,
+            "-F",
+            "#{window_index}\t#{window_id}\t#{window_active}",
+        ])
+        .output()
+        .map_err(|e| format!("tmux list-windows failed: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "tmux list-windows failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let mut rows: Vec<(u32, String, bool)> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            Some((
+                f.next()?.parse().ok()?,
+                f.next()?.to_string(),
+                f.next()? == "1",
+            ))
+        })
+        .collect();
+    rows.sort();
+    let active = rows.iter().find(|r| r.2).map(|r| r.1.clone());
+    Ok((rows.into_iter().map(|(_, id, _)| id).collect(), active))
+}
+
+/// Moves the window `window_id` of the tmux session `tmux_session` (its id or
+/// name) to `placement`, as one `swap-window -s W -t NEIGHBOUR` per neighbour passed, chained
+/// into a single tmux command: the other windows keep their relative order
+/// and indices are only exchanged between windows, so `renumber-windows` and
+/// gaps in the numbering do not matter, no window is created or killed and
+/// the active window stays the same (it is selected again by id afterwards). (`move-window -a/-b` would shift every
+/// later window up by one instead.) Returns whether anything moved.
+pub fn move_window(
+    tmux_session: &str,
+    window_id: &str,
+    placement: &Placement,
+) -> Result<bool, String> {
+    let (order, active) = window_order(tmux_session)?;
+    let swaps = plan_window_swaps(&order, window_id, placement)?;
+    if swaps.is_empty() {
+        return Ok(false);
+    }
+    let mut args: Vec<String> = Vec::new();
+    for (i, (src, dst)) in swaps.iter().enumerate() {
+        if i > 0 {
+            args.push(";".into());
+        }
+        args.extend(["swap-window", "-s", src, "-t", dst].map(String::from));
+    }
+    // Whether `swap-window` keeps the session's current window, its current
+    // index or neither (with and without `-d`) differs between versions and
+    // flags: select the active window again by id. Selecting the window that
+    // is current already changes nothing (not even the "last window").
+    if let Some(active) = &active {
+        args.extend([";", "select-window", "-t", active].map(String::from));
+    }
+    let out = Command::new("tmux")
+        .args(&args)
+        .output()
+        .map_err(|e| format!("tmux swap-window failed: {e}"))?;
+    if out.status.success() {
+        Ok(true)
+    } else {
+        Err(format!(
+            "tmux swap-window failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
 /// Whether window `index` of the tmux session named `session` is free.
 fn window_index_free(session: &str, index: u32) -> bool {
     Command::new("tmux")
@@ -2285,5 +2416,100 @@ mod tests {
             })
         );
         assert_eq!(split_cursor("a\nb\n"), ("a\nb\n", None));
+    }
+}
+
+#[cfg(test)]
+mod move_plan_tests {
+    use super::{Placement, plan_window_swaps};
+
+    fn order() -> Vec<String> {
+        ["@1", "@2", "@3", "@4"].map(String::from).to_vec()
+    }
+
+    /// Applies the swaps to `order` the way tmux does (exchanging places).
+    fn apply(mut order: Vec<String>, swaps: &[(String, String)]) -> Vec<String> {
+        for (a, b) in swaps {
+            let (i, j) = (
+                order.iter().position(|w| w == a).unwrap(),
+                order.iter().position(|w| w == b).unwrap(),
+            );
+            order.swap(i, j);
+        }
+        order
+    }
+
+    fn moved(window: &str, placement: Placement) -> Vec<String> {
+        let swaps = plan_window_swaps(&order(), window, &placement).unwrap();
+        apply(order(), &swaps)
+    }
+
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn first_to_last_and_back() {
+        assert_eq!(
+            moved("@1", Placement::After("@4".into())),
+            ids(&["@2", "@3", "@4", "@1"])
+        );
+        assert_eq!(
+            moved("@4", Placement::Before("@1".into())),
+            ids(&["@4", "@1", "@2", "@3"])
+        );
+        assert_eq!(
+            moved("@1", Placement::Index(99)),
+            ids(&["@2", "@3", "@4", "@1"])
+        );
+        assert_eq!(
+            moved("@4", Placement::Index(0)),
+            ids(&["@4", "@1", "@2", "@3"])
+        );
+    }
+
+    #[test]
+    fn middle_moves_keep_the_others_in_order() {
+        assert_eq!(
+            moved("@2", Placement::After("@3".into())),
+            ids(&["@1", "@3", "@2", "@4"])
+        );
+        assert_eq!(
+            moved("@3", Placement::Before("@2".into())),
+            ids(&["@1", "@3", "@2", "@4"])
+        );
+        assert_eq!(
+            moved("@1", Placement::Before("@4".into())),
+            ids(&["@2", "@3", "@1", "@4"])
+        );
+        assert_eq!(
+            moved("@2", Placement::Index(2)),
+            ids(&["@1", "@3", "@2", "@4"])
+        );
+    }
+
+    #[test]
+    fn a_window_in_place_needs_no_swap() {
+        for (window, placement) in [
+            ("@2", Placement::After("@1".into())),
+            ("@2", Placement::Before("@3".into())),
+            ("@1", Placement::Index(0)),
+            ("@4", Placement::Index(3)),
+            ("@4", Placement::Index(10)),
+        ] {
+            assert!(
+                plan_window_swaps(&order(), window, &placement)
+                    .unwrap()
+                    .is_empty(),
+                "{window} {placement:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_or_own_anchors_are_errors() {
+        assert!(plan_window_swaps(&order(), "@9", &Placement::Index(0)).is_err());
+        assert!(plan_window_swaps(&order(), "@1", &Placement::Before("@9".into())).is_err());
+        assert!(plan_window_swaps(&order(), "@1", &Placement::After("@1".into())).is_err());
     }
 }
