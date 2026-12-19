@@ -159,7 +159,7 @@ fn local_ssh(dir: &std::path::Path) -> String {
     let p = dir.join("ssh.sh");
     std::fs::write(
         &p,
-        "while [ $# -gt 0 ]; do\n  case \"$1\" in -o) shift 2;; -t|-T) shift;; --) shift; break;; *) break;; esac\ndone\nshift\nexec sh -c \"$*\"\n",
+        "while [ $# -gt 0 ]; do\n  case \"$1\" in -o) shift 2;; -q|-t|-T) shift;; --) shift; break;; *) break;; esac\ndone\nshift\nexec sh -c \"$*\"\n",
     )
     .unwrap();
     format!("/bin/sh {}", p.display())

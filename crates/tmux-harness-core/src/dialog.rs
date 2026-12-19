@@ -26,12 +26,22 @@ struct OptionLine {
 /// footer line after them. Codex puts the command between the question and
 /// the options. Numbered lists in the transcript do not match: the composer
 /// follows them, so they are never at the bottom.
+///
+/// Claude's own start-up and limit dialogs (folder trust, resume choice,
+/// effort change, usage limit) are recognized by their wording, numbered or
+/// not (newer versions hide the digits); they carry a `kind`.
 pub fn detect_dialog(text: &str) -> Option<Dialog> {
     let mut lines: Vec<String> = text.lines().map(normalize).collect();
     while lines.last().is_some_and(|l| l.trim().is_empty()) {
         lines.pop();
     }
     let lines = &lines[lines.len().saturating_sub(WINDOW)..];
+    detect_numbered(lines)
+        .or_else(|| detect_chooser(lines))
+        .or_else(|| detect_usage_wait(lines))
+}
+
+fn detect_numbered(lines: &[String]) -> Option<Dialog> {
     let len = lines.len();
 
     // The last option line sits at most a few continuation and footer lines
@@ -106,23 +116,36 @@ pub fn detect_dialog(text: &str) -> Option<Dialog> {
         q = q.checked_sub(1)?;
         blanks += 1;
     }
+    // A known dialog whose heading is not the line above the options (folder
+    // trust, resume choice: a paragraph sits in between) is built from its
+    // heading.
+    let known = find_signature(lines, first, &options);
+    if let Some((kq, kind)) = known
+        && (kq != q || !is_question(&lines[q]))
+    {
+        return Some(known_dialog(lines, kq, first, kind, options, true));
+    }
     if is_question(&lines[q]) {
         let question = lines[q].trim().to_string();
         let above = &lines[..q];
         let rule = above.iter().rposition(|l| is_rule(l, '─'));
         let footer_cancels = footer.to_lowercase().contains("esc");
-        if rule.is_none() && !footer_cancels {
+        let kind = known.map(|(_, kind)| kind);
+        if rule.is_none() && !footer_cancels && kind.is_none() {
             return None;
         }
         let (title, detail) = match rule {
             Some(rule) => split_block(&above[rule + 1..]),
             None => (None, Vec::new()),
         };
+        let title = title.or_else(|| kind.and_then(|k| title_for(k, lines, q)));
         return Some(Dialog {
             title,
             question,
             detail,
             options,
+            kind: kind.map(str::to_string),
+            numbered: true,
         });
     }
 
@@ -143,6 +166,204 @@ pub fn detect_dialog(text: &str) -> Option<Dialog> {
         question: lines[q].trim().to_string(),
         detail,
         options,
+        kind: None,
+        numbered: true,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Claude's own dialogs
+
+/// The kind of dialog a line heads, by its wording, given the options below.
+fn signature(line: &str, options: &[DialogOption]) -> Option<&'static str> {
+    let lower = line.trim().to_lowercase();
+    let has = |needle: &str| {
+        options
+            .iter()
+            .any(|o| o.label.to_lowercase().contains(needle))
+    };
+    if lower.contains("trust the files in this folder")
+        || lower.contains("project you created or one you trust")
+    {
+        Some("trust-folder")
+    } else if lower.starts_with("this session is")
+        && has("resume from summary")
+        && has("resume full session")
+    {
+        Some("resume-choice")
+    } else if lower.contains("change effort level?") || lower.contains("effort by default?") {
+        Some("effort-change")
+    } else if lower == "what do you want to do?"
+        && (has("usage credits") || has("limit to reset") || has("continue automatically"))
+    {
+        Some("usage-limit")
+    } else {
+        None
+    }
+}
+
+/// The nearest line above the option at `first` that heads a known dialog.
+fn find_signature(
+    lines: &[String],
+    first: usize,
+    options: &[DialogOption],
+) -> Option<(usize, &'static str)> {
+    (first.saturating_sub(14)..first)
+        .rev()
+        .find_map(|i| signature(&lines[i], options).map(|kind| (i, kind)))
+}
+
+/// The heading above a known dialog's question: the workspace being trusted,
+/// the limit that was hit.
+fn title_for(kind: &str, lines: &[String], q: usize) -> Option<String> {
+    let above = || lines[..q].iter().rev().take(4);
+    match kind {
+        "trust-folder" => {
+            let i = lines[..q]
+                .iter()
+                .rposition(|l| l.trim().to_lowercase().starts_with("accessing workspace"))
+                .filter(|i| q - i <= 4)?;
+            let path = lines[i + 1..q]
+                .iter()
+                .map(|l| l.trim())
+                .find(|l| !l.is_empty());
+            let head = lines[i].trim().trim_end_matches(':');
+            Some(match path {
+                Some(path) => format!("{head}: {path}"),
+                None => head.to_string(),
+            })
+        }
+        "usage-limit" => above()
+            .map(|l| l.trim())
+            .find(|l| l.to_lowercase().contains("limit"))
+            .map(str::to_string),
+        _ => None,
+    }
+}
+
+/// A known dialog headed by line `q` with its first option at `first`: the
+/// question is the line up to its first `?`, the rest of the line and the
+/// lines down to the options are the detail.
+fn known_dialog(
+    lines: &[String],
+    q: usize,
+    first: usize,
+    kind: &'static str,
+    options: Vec<DialogOption>,
+    numbered: bool,
+) -> Dialog {
+    let head = lines[q].trim();
+    let (question, rest) = match head.find('?') {
+        Some(i) => (&head[..=i], head[i + 1..].trim()),
+        None => (head, ""),
+    };
+    let detail = std::iter::once(rest)
+        .chain(lines[q + 1..first].iter().map(|l| l.trim()))
+        .filter(|l| !l.is_empty())
+        .take(MAX_DETAIL)
+        .map(str::to_string)
+        .collect();
+    Dialog {
+        title: title_for(kind, lines, q),
+        question: question.to_string(),
+        detail,
+        options,
+        kind: Some(kind.to_string()),
+        numbered,
+    }
+}
+
+/// Claude 2.1.259 and later may hide the digits: the options are plain
+/// labels, the cursor `❯` on one, the footer `Enter to confirm · Esc to
+/// cancel`. Only dialogs with a known heading are reported (the pickers of
+/// `/model` and the like end in the same footer and are the modal rule's).
+fn detect_chooser(lines: &[String]) -> Option<Dialog> {
+    let footer = lines.iter().rposition(|l| !l.trim().is_empty())?;
+    let hint = lines[footer].to_lowercase();
+    if !(hint.contains("enter to confirm") && hint.contains("esc to cancel")) {
+        return None;
+    }
+    // The run of lines above the footer, up to a blank line
+    let mut end = footer;
+    while end > 0 && lines[end - 1].trim().is_empty() {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && !lines[start - 1].trim().is_empty() {
+        start -= 1;
+    }
+    let run = &lines[start..end];
+    let cursor = run.iter().position(|l| cursor_label(l).is_some())?;
+    let (_, base) = cursor_label(&run[cursor])?;
+    // Option lines sit at the label column; deeper lines continue a label
+    let mut options: Vec<DialogOption> = Vec::new();
+    let mut first = None;
+    for (i, line) in run.iter().enumerate() {
+        let indent = line.chars().take_while(|c| *c == ' ').count();
+        let label = if i == cursor {
+            cursor_label(line)?.0
+        } else if indent == base {
+            line.trim().to_string()
+        } else if indent > base && !options.is_empty() {
+            let last = options.last_mut()?;
+            last.label.push(' ');
+            last.label.push_str(line.trim());
+            continue;
+        } else {
+            continue;
+        };
+        first.get_or_insert(start + i);
+        options.push(DialogOption {
+            key: (options.len() + 1).to_string(),
+            label,
+            selected: i == cursor,
+        });
+    }
+    let first = first?;
+    if options.len() < 2 {
+        return None;
+    }
+    let (q, kind) = find_signature(lines, first, &options)?;
+    Some(known_dialog(lines, q, first, kind, options, false))
+}
+
+/// `❯ No, exit`: the label of the line the cursor is on and its column.
+fn cursor_label(line: &str) -> Option<(String, usize)> {
+    let indent = line.chars().take_while(|c| *c == ' ').count();
+    let rest = line.trim_start();
+    let mut chars = rest.chars().peekable();
+    matches!(chars.next()?, '❯' | '›' | '>' | '▶' | '➤').then_some(())?;
+    chars.next_if(|c| *c == ' ')?;
+    let label = chars.collect::<String>();
+    let label = label.trim();
+    // `❯ 1. Yes` belongs to the numbered rule
+    (!label.is_empty() && parse_option(line).is_none()).then(|| (label.to_string(), indent + 2))
+}
+
+/// Claude waiting out a usage limit shows no options, only a footer:
+/// `Continuing automatically at 4pm · Esc to cancel`.
+fn detect_usage_wait(lines: &[String]) -> Option<Dialog> {
+    let live: Vec<usize> = (0..lines.len())
+        .filter(|&i| !lines[i].trim().is_empty())
+        .collect();
+    let tail = &live[live.len().saturating_sub(6)..];
+    let at = tail.iter().rev().copied().find(|&i| {
+        let l = lines[i].trim().to_lowercase();
+        l.starts_with("continuing automatically") && l.contains("esc to cancel")
+    })?;
+    let title = lines[at.saturating_sub(8)..at]
+        .iter()
+        .rev()
+        .map(|l| l.trim())
+        .find(|l| l.to_lowercase().contains("limit"))
+        .map(str::to_string);
+    Some(Dialog {
+        title,
+        question: lines[at].trim().to_string(),
+        detail: Vec::new(),
+        options: Vec::new(),
+        kind: Some("usage-limit-wait".into()),
+        numbered: true,
     })
 }
 
@@ -324,5 +545,181 @@ mod tests {
         assert_eq!(d.question, "Do you want to proceed?");
         assert_eq!(d.options.len(), 2);
         assert!(d.options.iter().all(|o| !o.selected));
+    }
+
+    fn fixture(name: &str) -> Dialog {
+        let text = match name {
+            "trust_numbered" => {
+                include_str!("../tests/fixtures/screens/claude/dialog_trust_folder_numbered.txt")
+            }
+            "trust_quick" => {
+                include_str!("../tests/fixtures/screens/claude/dialog_trust_folder_quick_check.txt")
+            }
+            "trust_hidden" => include_str!(
+                "../tests/fixtures/screens/claude/dialog_trust_folder_hidden_index_2_1_259.txt"
+            ),
+            "resume_numbered" => {
+                include_str!("../tests/fixtures/screens/claude/dialog_resume_choice_numbered.txt")
+            }
+            "resume_hidden" => include_str!(
+                "../tests/fixtures/screens/claude/dialog_resume_choice_hidden_index.txt"
+            ),
+            "effort_numbered" => {
+                include_str!("../tests/fixtures/screens/claude/dialog_effort_change_2_1_173.txt")
+            }
+            "effort_hidden" => include_str!(
+                "../tests/fixtures/screens/claude/dialog_effort_change_hidden_index.txt"
+            ),
+            "effort_nudge" => include_str!(
+                "../tests/fixtures/screens/claude/dialog_effort_default_nudge_2_1_274.txt"
+            ),
+            "limit_numbered" => {
+                include_str!("../tests/fixtures/screens/claude/dialog_usage_limit_2_1_316.txt")
+            }
+            "limit_hidden" => {
+                include_str!("../tests/fixtures/screens/claude/dialog_usage_limit_hidden_index.txt")
+            }
+            "limit_wait" => {
+                include_str!("../tests/fixtures/screens/claude/usage_limit_wait_2_1_280.txt")
+            }
+            other => panic!("no fixture {other}"),
+        };
+        detect_dialog(text).unwrap_or_else(|| panic!("no dialog in {name}"))
+    }
+
+    fn labels(d: &Dialog) -> Vec<&str> {
+        d.options.iter().map(|o| o.label.as_str()).collect()
+    }
+
+    #[test]
+    fn folder_trust_in_every_wording() {
+        let d = fixture("trust_numbered");
+        assert_eq!(d.kind.as_deref(), Some("trust-folder"));
+        assert_eq!(d.question, "Do you trust the files in this folder?");
+        assert_eq!(labels(&d), ["Yes, proceed", "No, exit"]);
+        assert!(d.numbered && d.options[0].selected);
+
+        let d = fixture("trust_quick");
+        assert_eq!(d.kind.as_deref(), Some("trust-folder"));
+        assert_eq!(
+            d.question,
+            "Quick safety check: Is this a project you created or one you trust?"
+        );
+        assert_eq!(
+            d.title.as_deref(),
+            Some("Accessing workspace: /home/user/project")
+        );
+        assert_eq!(labels(&d), ["Yes, I trust this folder", "No, exit"]);
+        assert!(d.numbered);
+        assert!(
+            d.detail
+                .iter()
+                .any(|l| l.contains("read, edit, and execute"))
+        );
+
+        // Claude 2.1.259: no digits, "No, exit" under the cursor
+        let d = fixture("trust_hidden");
+        assert_eq!(d.kind.as_deref(), Some("trust-folder"));
+        assert!(!d.numbered);
+        assert_eq!(labels(&d), ["No, exit", "Yes, I trust this folder"]);
+        assert_eq!(d.options[0].key, "1");
+        assert!(d.options[0].selected && !d.options[1].selected);
+        assert_eq!(d.title.as_deref(), Some("Accessing workspace: /tmp/probe"));
+    }
+
+    #[test]
+    fn resume_choice() {
+        for name in ["resume_numbered", "resume_hidden"] {
+            let d = fixture(name);
+            assert_eq!(d.kind.as_deref(), Some("resume-choice"), "{name}");
+            assert_eq!(d.question, "This session is 18h old and 560.4k tokens.");
+            assert_eq!(
+                labels(&d),
+                [
+                    "Resume from summary (recommended)",
+                    "Resume full session as-is",
+                    "Don’t ask me again"
+                ],
+                "{name}"
+            );
+            assert_eq!(d.numbered, name == "resume_numbered");
+            assert!(d.options[0].selected);
+        }
+    }
+
+    #[test]
+    fn effort_dialogs() {
+        let d = fixture("effort_numbered");
+        assert_eq!(d.kind.as_deref(), Some("effort-change"));
+        assert_eq!(d.question, "Change effort level?");
+        assert_eq!(labels(&d), ["Yes, switch to high", "No, go back"]);
+
+        let d = fixture("effort_hidden");
+        assert_eq!(d.kind.as_deref(), Some("effort-change"));
+        assert!(!d.numbered);
+        assert_eq!(labels(&d), ["No, go back", "Yes, switch to high"]);
+
+        let d = fixture("effort_nudge");
+        assert_eq!(d.kind.as_deref(), Some("effort-change"));
+        assert_eq!(d.question, "Use Fable 5.1 at high effort by default?");
+        assert_eq!(
+            labels(&d),
+            ["Keep xhigh", "Switch Fable 5.1 to high effort"]
+        );
+        assert!(!d.numbered);
+    }
+
+    #[test]
+    fn usage_limit_dialog_and_wait() {
+        for name in ["limit_numbered", "limit_hidden"] {
+            let d = fixture(name);
+            assert_eq!(d.kind.as_deref(), Some("usage-limit"), "{name}");
+            assert_eq!(d.question, "What do you want to do?");
+            assert_eq!(
+                d.title.as_deref(),
+                Some("You've hit your session limit · resets 2:40am (Europe/Zurich)")
+            );
+            assert_eq!(d.numbered, name == "limit_numbered");
+        }
+        assert_eq!(fixture("limit_numbered").options.len(), 3);
+
+        let d = fixture("limit_wait");
+        assert_eq!(d.kind.as_deref(), Some("usage-limit-wait"));
+        assert_eq!(
+            d.question,
+            "Continuing automatically at 4:00pm · Esc to cancel"
+        );
+        assert!(d.options.is_empty());
+        assert_eq!(
+            d.title.as_deref(),
+            Some("You've hit your session limit · resets 4:00pm (Europe/Zurich)")
+        );
+    }
+
+    #[test]
+    fn other_menus_with_the_same_footer_are_left_to_the_modal_rule() {
+        let text =
+            include_str!("../tests/fixtures/screens/claude/model_picker_footer_not_a_dialog.txt");
+        assert!(detect_dialog(text).is_none());
+    }
+
+    #[test]
+    fn a_dialog_that_scrolled_away_is_not_open() {
+        // The trust prompt was answered; the pane shows the composer
+        let text = format!(
+            "{}\n\n────────────────────────────────────────\n❯ \n────────────────────────────────────────\n  ? for shortcuts",
+            include_str!(
+                "../tests/fixtures/screens/claude/dialog_trust_folder_hidden_index_2_1_259.txt"
+            )
+        );
+        assert!(detect_dialog(&text).is_none());
+    }
+
+    #[test]
+    fn words_alone_are_not_a_chooser() {
+        // Same wording in the transcript, no options and no footer
+        assert!(detect_dialog("Do you trust the files in this folder?\n\nwhat?").is_none());
+        let text = "This session is 3h old and 12k tokens.\n\n❯ Resume from summary\n  Something else\n\nEnter to confirm · Esc to cancel";
+        assert!(detect_dialog(text).is_none());
     }
 }

@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
-use crate::model::{Dialog, SessionInfo};
+use crate::model::{Dialog, Live, SessionInfo};
 use crate::overlay::Overlay;
 use crate::permissions::Permissions;
 use crate::transcript::{TranscriptSummary, apply_summary};
@@ -354,6 +354,25 @@ impl Hub {
         true
     }
 
+    /// Sets what the registry learned from the pane (hook status, permission
+    /// mode) and publishes `session.updated` when it changed. False when the
+    /// pane has no session.
+    pub fn set_pane_live(&self, pane_id: &str, live: Live) -> bool {
+        let updated = {
+            let mut current = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            let Some(s) = current.iter_mut().find(|s| s.pane_id == pane_id) else {
+                return false;
+            };
+            if s.live == live {
+                return true;
+            }
+            s.live = live;
+            s.clone()
+        };
+        self.publish(HubEvent::SessionUpdated { session: updated });
+        true
+    }
+
     /// Sets the state, its start time and the prompt of a known pane's
     /// session and publishes `session.updated` when they changed. False when
     /// the pane has no session.
@@ -411,6 +430,7 @@ mod tests {
             model: None,
             tasks: Vec::new(),
             look: Default::default(),
+            live: Default::default(),
         }
     }
 

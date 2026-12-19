@@ -1,0 +1,29 @@
+{
+  "attachments": [],
+  "dialog": {
+    "detail": [
+      "high is the default effort for Fable 5.1 and is recommended for most",
+      "coding tasks; xhigh spends more tokens per task. You can change this any",
+      "time with /effort.",
+      "xhigh effort is ~1.4x the estimated cost of high (the default)."
+    ],
+    "kind": "effort-change",
+    "numbered": false,
+    "options": [
+      {
+        "key": "1",
+        "label": "Keep xhigh",
+        "selected": true
+      },
+      {
+        "key": "2",
+        "label": "Switch Fable 5.1 to high effort",
+        "selected": false
+      }
+    ],
+    "question": "Use Fable 5.1 at high effort by default?"
+  },
+  "draft": null,
+  "modal": null,
+  "paneError": null
+}

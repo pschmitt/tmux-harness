@@ -553,6 +553,7 @@ pub fn permission_dialog(request: &PermissionRequest) -> Dialog {
                 selected: i == 0,
             })
             .collect(),
+        ..Default::default()
     }
 }
 

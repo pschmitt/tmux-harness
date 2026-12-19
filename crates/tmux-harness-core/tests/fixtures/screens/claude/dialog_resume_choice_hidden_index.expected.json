@@ -1,0 +1,28 @@
+{
+  "attachments": [],
+  "dialog": {
+    "kind": "resume-choice",
+    "numbered": false,
+    "options": [
+      {
+        "key": "1",
+        "label": "Resume from summary (recommended)",
+        "selected": true
+      },
+      {
+        "key": "2",
+        "label": "Resume full session as-is",
+        "selected": false
+      },
+      {
+        "key": "3",
+        "label": "Don’t ask me again",
+        "selected": false
+      }
+    ],
+    "question": "This session is 18h old and 560.4k tokens."
+  },
+  "draft": null,
+  "modal": null,
+  "paneError": null
+}

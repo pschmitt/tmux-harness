@@ -1,0 +1,22 @@
+{
+  "attachments": [],
+  "dialog": {
+    "kind": "trust-folder",
+    "options": [
+      {
+        "key": "1",
+        "label": "Yes, proceed",
+        "selected": true
+      },
+      {
+        "key": "2",
+        "label": "No, exit",
+        "selected": false
+      }
+    ],
+    "question": "Do you trust the files in this folder?"
+  },
+  "draft": null,
+  "modal": null,
+  "paneError": null
+}

@@ -1068,6 +1068,7 @@ mod tests {
             model: None,
             tasks: Vec::new(),
             look: Default::default(),
+            live: Default::default(),
         }
     }
 }

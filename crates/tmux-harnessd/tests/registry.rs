@@ -196,7 +196,12 @@ async fn registry_follows_tmux_through_the_poll() {
         serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "fix  it"}),
     )
     .await;
-    let working = next_event(&mut ws, "working", |e| is(e, "session.updated")).await;
+    // (The registry also reports what it learns from the screen: the first
+    // update need not be the state's.)
+    let working = next_event(&mut ws, "working", |e| {
+        is(e, "session.updated") && e["session"]["state"] == "working"
+    })
+    .await;
     assert_eq!(working["session"]["state"], "working");
     assert_eq!(working["session"]["prompt"], "fix it");
     assert_eq!(
@@ -204,7 +209,10 @@ async fn registry_follows_tmux_through_the_poll() {
         "working"
     );
     post_hook(&sock, &pane, serde_json::json!({"hook_event_name": "Stop"})).await;
-    let done = next_event(&mut ws, "done", |e| is(e, "session.updated")).await;
+    let done = next_event(&mut ws, "done", |e| {
+        is(e, "session.updated") && e["session"]["state"] == "done"
+    })
+    .await;
     assert_eq!(done["session"]["state"], "done");
     assert_eq!(
         env.tmux_ok(&["show-options", "-pqv", "-t", &pane, "@agb_state"]),

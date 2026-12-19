@@ -89,6 +89,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/panes/{pane}/file", get(get_pane_file))
         .route("/v1/images/{id}", get(get_image))
         .merge(crate::hooks::routes())
+        .merge(crate::modes::routes())
         .merge(crate::events_api::routes())
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -2203,6 +2204,7 @@ mod activity_tests {
             model: None,
             tasks: Vec::new(),
             look: Default::default(),
+            live: Default::default(),
         }
     }
 

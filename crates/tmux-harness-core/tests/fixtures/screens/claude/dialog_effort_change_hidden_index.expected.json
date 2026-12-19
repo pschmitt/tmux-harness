@@ -1,0 +1,26 @@
+{
+  "attachments": [],
+  "dialog": {
+    "detail": [
+      "Switching to high means the full history gets re-read before Claude can continue."
+    ],
+    "kind": "effort-change",
+    "numbered": false,
+    "options": [
+      {
+        "key": "1",
+        "label": "No, go back",
+        "selected": true
+      },
+      {
+        "key": "2",
+        "label": "Yes, switch to high",
+        "selected": false
+      }
+    ],
+    "question": "Change effort level?"
+  },
+  "draft": null,
+  "modal": null,
+  "paneError": null
+}

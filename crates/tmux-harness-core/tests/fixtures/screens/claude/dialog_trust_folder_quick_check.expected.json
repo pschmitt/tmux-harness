@@ -1,0 +1,30 @@
+{
+  "attachments": [],
+  "dialog": {
+    "detail": [
+      "(Like your own",
+      "code, a well-known open source project, or work from your team). If not, take a",
+      "moment to review what's in this folder first.",
+      "Claude Code'll be able to read, edit, and execute files here.",
+      "Security guide"
+    ],
+    "kind": "trust-folder",
+    "options": [
+      {
+        "key": "1",
+        "label": "Yes, I trust this folder",
+        "selected": true
+      },
+      {
+        "key": "2",
+        "label": "No, exit",
+        "selected": false
+      }
+    ],
+    "question": "Quick safety check: Is this a project you created or one you trust?",
+    "title": "Accessing workspace: /home/user/project"
+  },
+  "draft": null,
+  "modal": "Menu open in terminal",
+  "paneError": null
+}

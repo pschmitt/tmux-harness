@@ -83,6 +83,7 @@ fn inspect_with_tree(pane: &PaneRow, tree: &HashMap<u32, Vec<u32>>) -> Option<Se
         model: None,
         tasks: Vec::new(),
         look,
+        live: Default::default(),
     })
 }
 
@@ -679,10 +680,12 @@ pub fn send_text_opts(
 pub fn send_response(pane_id: &str, action: &str, text: Option<&str>) -> Result<(), String> {
     match action {
         "approve" => match detect_pane_dialog(pane_id) {
+            Some(d) if !d.numbered => choose_by_cursor(pane_id, &d, label_position(&d, "yes")),
             Some(d) => send_keys(pane_id, &[approve_key(&d)]),
             None => send_keys(pane_id, &["y", "Enter"]),
         },
         "deny" => match detect_pane_dialog(pane_id) {
+            Some(d) if !d.numbered => choose_by_cursor(pane_id, &d, label_position(&d, "no")),
             Some(d) => send_keys(pane_id, &[deny_key(&d)]),
             None => send_keys(pane_id, &["n", "Enter"]),
         },
@@ -692,7 +695,14 @@ pub fn send_response(pane_id: &str, action: &str, text: Option<&str>) -> Result<
         other if other.starts_with("option:") => {
             let key = &other["option:".len()..];
             match key.as_bytes() {
-                [b'1'..=b'9'] => send_keys(pane_id, &[key]),
+                // A chooser without digits is moved to, not typed at
+                [b'1'..=b'9'] => match detect_pane_dialog(pane_id) {
+                    Some(d) if !d.numbered => {
+                        let n = usize::from(key.as_bytes()[0] - b'1');
+                        choose_by_cursor(pane_id, &d, (n < d.options.len()).then_some(n))
+                    }
+                    _ => send_keys(pane_id, &[key]),
+                },
                 _ => Err(format!("invalid option: {key}")),
             }
         }
@@ -705,6 +715,25 @@ pub fn send_response(pane_id: &str, action: &str, text: Option<&str>) -> Result<
         }
         other => Err(format!("unknown response action: {other}")),
     }
+}
+
+/// The index of the first option whose label starts with `word`, in any case.
+fn label_position(dialog: &Dialog, word: &str) -> Option<usize> {
+    dialog
+        .options
+        .iter()
+        .position(|o| o.label.to_lowercase().starts_with(word))
+}
+
+/// Answers a chooser whose options carry no digit: arrow keys from the
+/// option the cursor is on to option `index`, then Enter.
+fn choose_by_cursor(pane_id: &str, dialog: &Dialog, index: Option<usize>) -> Result<(), String> {
+    let target = index.ok_or("the dialog has no such option")?;
+    let from = dialog.options.iter().position(|o| o.selected).unwrap_or(0);
+    let step = if target >= from { "Down" } else { "Up" };
+    let mut keys = vec![step; target.abs_diff(from)];
+    keys.push("Enter");
+    send_keys(pane_id, &keys)
 }
 
 /// The key that approves a dialog: its first option.
@@ -1050,6 +1079,39 @@ pub fn detect_open_modal(pane_id: &str) -> Option<String> {
     let text = String::from_utf8_lossy(&output.stdout);
     detect_open_modal_from_capture(&text)
         .or_else(|| detect_dialog(&text).map(|_| "Approval dialog".to_string()))
+}
+
+/// A plain capture of the last `lines` lines of `pane_id`.
+pub fn capture_plain(pane_id: &str, lines: u32) -> Option<String> {
+    let output = Command::new("tmux")
+        .args(["capture-pane", "-p", "-t", pane_id, "-S"])
+        .arg(format!("-{lines}"))
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// One Shift-Tab into `pane_id`.
+pub fn press_shift_tab(pane_id: &str) -> Result<(), String> {
+    send_keys(pane_id, &["BTab"])
+}
+
+/// A pane as the permission-mode cycle drives it (see `mode::cycle_to`).
+pub struct PaneModePort<'a>(pub &'a str);
+
+impl crate::mode::ModePort for PaneModePort<'_> {
+    fn capture(&mut self) -> Result<String, String> {
+        capture_plain(self.0, 60).ok_or_else(|| "tmux capture-pane failed".to_string())
+    }
+    fn press(&mut self) -> Result<(), String> {
+        press_shift_tab(self.0)
+    }
+    fn wait(&mut self, ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
 }
 
 /// The approval or choice dialog open in `pane_id`, if any.
@@ -1546,6 +1608,7 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
         model: None,
         tasks: Vec::new(),
         look,
+        live: Default::default(),
     })
 }
 

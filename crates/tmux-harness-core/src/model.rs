@@ -97,6 +97,23 @@ pub struct SessionInfo {
     /// The agent's variant, label, icon and colour from the config file.
     #[serde(flatten)]
     pub look: AgentLook,
+    /// What the registry learns by watching the pane.
+    #[serde(flatten)]
+    pub live: Live,
+}
+
+/// What the daemon learns from the pane itself, left out while unknown.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Live {
+    /// Whether the agent's hooks reach the daemon (Claude Code): `unknown`
+    /// before any evidence, `active` once a hook of the session arrived,
+    /// `missing` when the session runs turns without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<crate::canary::HooksStatus>,
+    /// Claude Code's permission mode, from the status line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<crate::mode::PermissionMode>,
 }
 
 /// An approval or choice dialog read from the pane: Claude's "Do you want to
@@ -113,6 +130,32 @@ pub struct Dialog {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub detail: Vec<String>,
     pub options: Vec<DialogOption>,
+    /// Which known dialog this is, when the screen rules know it:
+    /// `trust-folder`, `resume-choice`, `effort-change`, `usage-limit` or
+    /// `usage-limit-wait`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// False for a chooser whose options carry no digit: the daemon moves the
+    /// cursor to the option (`option:N` counts from 1) and presses Enter.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub numbered: bool,
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+impl Default for Dialog {
+    fn default() -> Self {
+        Self {
+            title: None,
+            question: String::new(),
+            detail: Vec::new(),
+            options: Vec::new(),
+            kind: None,
+            numbered: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,6 +422,7 @@ mod tests {
             model: None,
             tasks: Vec::new(),
             look,
+            live: Default::default(),
         }
     }
 

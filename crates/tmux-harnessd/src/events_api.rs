@@ -119,6 +119,7 @@ mod tests {
             model: None,
             tasks: Vec::new(),
             look: Default::default(),
+            live: Default::default(),
         });
         state.hub.set_pane_summary(
             "%1",
