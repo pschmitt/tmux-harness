@@ -968,6 +968,7 @@ mod tests {
             id: format!("opencode:{id}"),
             agent: AgentKind::Opencode,
             tmux_session: "$1".into(),
+            tmux_session_name: "$1".into(),
             window_id: "@1".into(),
             window_index: 0,
             window_name: "oc".into(),

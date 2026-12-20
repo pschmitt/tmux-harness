@@ -816,7 +816,7 @@ Sessions:
   "id": "codex:019b...",
   "agent": "codex",
   "variant": "work",
-  "pane": "%12", "window": "@4", "tmuxSession": "$1",
+  "pane": "%12", "window": "@4", "tmuxSession": "$1", "tmuxSessionName": "main",
   "cwd": "/home/user/src/project",
   "state": "waiting", "since": 1766063000,
   "title": "Fix the parser", "lastPrompt": "...",
@@ -824,6 +824,10 @@ Sessions:
   "capabilities": ["prompt", "approve", "question", "interrupt", "history"]
 }
 ```
+
+`tmuxSession` is the tmux session id, the stable target for every tmux
+command; `tmuxSessionName` is its name, for display only (empty from an older
+daemon, where clients show the id).
 
 Claude Code sessions also carry `hooks` (`unknown`, `active` or `missing`, see
 [Hook activation](#hook-activation)) and `permissionMode`, read from the

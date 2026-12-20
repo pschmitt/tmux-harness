@@ -575,6 +575,7 @@ mod tests {
             id: "claude:s1".into(),
             agent: AgentKind::Claude,
             tmux_session: name.clone(),
+            tmux_session_name: name.clone(),
             window_id: "@0".into(),
             window_index: 0,
             window_name: "w".into(),

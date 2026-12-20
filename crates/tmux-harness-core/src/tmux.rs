@@ -16,6 +16,8 @@ use crate::model::{AgentKind, AgentLook, Dialog, Panel, PendingAttachment, Sessi
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaneRow {
     pub tmux_session: String,
+    /// `#{session_name}`: for display only, it can change; target by `tmux_session`.
+    pub tmux_session_name: String,
     pub window_id: String,
     pub window_index: u32,
     pub window_name: String,
@@ -110,6 +112,7 @@ fn inspect_with_tree(pane: &PaneRow, tree: &HashMap<u32, Vec<u32>>) -> Option<Se
         id: format!("{}:{sid}", kind.as_str()),
         agent: kind,
         tmux_session: pane.tmux_session.clone(),
+        tmux_session_name: pane.tmux_session_name.clone(),
         window_id: pane.window_id.clone(),
         window_index: pane.window_index,
         window_name: pane.window_name.clone(),
@@ -1027,8 +1030,8 @@ fn send_keys(pane_id: &str, keys: &[&str]) -> Result<(), String> {
 }
 
 /// Fields 12 to 15 are [`PaneStamp::parse`]'s, 16 to 18 the panel's (`@follow_owner`, `pane_dead`,
-/// `pane_dead_status`); the prompt comes last because it may hold tabs.
-const LIST_FORMAT: &str = "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{pane_current_command}\t#{@harness_state}\t#{@harness_since}\t#{@agent}\t#{pane_title}\t#{window_activity}\t#{history_size}\t#{cursor_x}\t#{cursor_y}\t#{@follow_owner}\t#{pane_dead}\t#{pane_dead_status}\t#{@harness_prompt}";
+/// `pane_dead_status`), 19 is the session name; the prompt comes last because it may hold tabs.
+const LIST_FORMAT: &str = "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{pane_current_command}\t#{@harness_state}\t#{@harness_since}\t#{@agent}\t#{pane_title}\t#{window_activity}\t#{history_size}\t#{cursor_x}\t#{cursor_y}\t#{@follow_owner}\t#{pane_dead}\t#{pane_dead_status}\t#{session_name}\t#{@harness_prompt}";
 
 fn list_panes() -> Vec<PaneRow> {
     list_pane_rows(None).unwrap_or_default()
@@ -1037,7 +1040,7 @@ fn list_panes() -> Vec<PaneRow> {
 fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
     let mut panes = Vec::new();
     for line in text.lines() {
-        let fields: Vec<&str> = line.splitn(20, '\t').collect();
+        let fields: Vec<&str> = line.splitn(21, '\t').collect();
         if fields.len() < 8 {
             continue;
         }
@@ -1061,7 +1064,7 @@ fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
             .map(str::to_string);
         let since = fields.get(9).and_then(|s| s.trim().parse().ok());
         let prompt = fields
-            .get(19)
+            .get(20)
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
             .map(str::to_string);
@@ -1083,6 +1086,7 @@ fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
         let dead_status = fields.get(18).and_then(|s| s.trim().parse().ok());
         panes.push(PaneRow {
             tmux_session: fields[0].to_string(),
+            tmux_session_name: fields.get(19).map(|s| s.to_string()).unwrap_or_default(),
             window_id: fields[1].to_string(),
             window_index,
             window_name: fields[3].to_string(),
@@ -2292,7 +2296,8 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
         "-d".to_string(),
         "-P".to_string(),
         "-F".to_string(),
-        "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}".to_string(),
+        "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{session_name}"
+            .to_string(),
         "-c".to_string(),
         final_cwd.clone(),
         "-n".to_string(),
@@ -2329,7 +2334,7 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
                 session_name,
                 "-P",
                 "-F",
-                "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}",
+                "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{session_name}",
                 "-c",
                 &final_cwd,
                 "-n",
@@ -2377,6 +2382,7 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
         id: format!("{}:{sid}", agent.as_str()),
         agent,
         tmux_session: fields[0].to_string(),
+        tmux_session_name: fields.get(5).map(|s| s.to_string()).unwrap_or_default(),
         window_id: fields[1].to_string(),
         window_index,
         window_name: fields[3].to_string(),
@@ -3045,12 +3051,15 @@ mod tests {
 
     #[test]
     fn parses_pane_rows() {
-        let text = "$1\t@2\t3\tname\t%4\t1234\t/home/u\tclaude\tworking\t1766063000\t\tOC | t\t1766063100\t7\t4\t2\t\t0\t\tfix it\tand more\n\
-                    $1\t@2\t3\tname\t%5\t1235\t/home/u\tzsh\t\t\t\t\t\t\t\t\t\n\
+        let text = "$1\t@2\t3\tname\t%4\t1234\t/home/u\tclaude\tworking\t1766063000\t\tOC | t\t1766063100\t7\t4\t2\t\t0\t\tmain\tfix it\tand more\n\
+                    $1\t@2\t3\tname\t%5\t1235\t/home/u\tzsh\t\t\t\t\t\t\t\t\t\t\n\
                     broken line\n";
         let rows = parse_pane_rows(text);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].pane_id, "%4");
+        assert_eq!(rows[0].tmux_session, "$1");
+        assert_eq!(rows[0].tmux_session_name, "main");
+        assert_eq!(rows[1].tmux_session_name, "");
         assert_eq!(rows[0].pane_pid, 1234);
         assert_eq!(rows[0].command, "claude");
         assert_eq!(rows[0].state.as_deref(), Some("working"));
@@ -3074,18 +3083,19 @@ mod tests {
         assert_eq!(rows[1].prompt, None);
 
         let with_option = parse_pane_rows(
-            "$1\t@2\t3\tn\t%6\t1\t/h\tclaude\tidle\t5\tclaude-work\tt\t1\t2\t3\t4\t\t0\t\tp\tq\n",
+            "$1\t@2\t3\tn\t%6\t1\t/h\tclaude\tidle\t5\tclaude-work\tt\t1\t2\t3\t4\t\t0\t\tn2\tp\tq\n",
         );
         assert_eq!(with_option[0].agent_option.as_deref(), Some("claude-work"));
         assert_eq!(with_option[0].prompt.as_deref(), Some("p\tq"));
+        assert_eq!(with_option[0].tmux_session_name, "n2");
     }
 
     #[test]
     fn parses_panel_rows() {
-        let text = "$1\t@2\t3\tw\t%7\t99\t/h\ttail\t\t\t\tfollow: gradle tests\t5\t1\t0\t0\t%4\t0\t\t\n\
-                    $1\t@2\t3\tw\t%8\t98\t/h\tcargo\t\t\t\tfollow: build\t5\t1\t0\t0\t%4\t1\t2\t\n\
-                    $1\t@2\t3\tw\t%9\t97\t/h\tzsh\t\t\t\tmine\t5\t1\t0\t0\t\t0\t\t\n\
-                    $1\t@2\t3\tw\t%10\t96\t/h\tzsh\t\t\t\tfollow: x\t5\t1\t0\t0\t%5\t1\t\t\n";
+        let text = "$1\t@2\t3\tw\t%7\t99\t/h\ttail\t\t\t\tfollow: gradle tests\t5\t1\t0\t0\t%4\t0\t\t\t\n\
+                    $1\t@2\t3\tw\t%8\t98\t/h\tcargo\t\t\t\tfollow: build\t5\t1\t0\t0\t%4\t1\t2\t\t\n\
+                    $1\t@2\t3\tw\t%9\t97\t/h\tzsh\t\t\t\tmine\t5\t1\t0\t0\t\t0\t\t\t\n\
+                    $1\t@2\t3\tw\t%10\t96\t/h\tzsh\t\t\t\tfollow: x\t5\t1\t0\t0\t%5\t1\t\t\t\n";
         let rows = parse_pane_rows(text);
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[0].follow_owner.as_deref(), Some("%4"));
@@ -3119,8 +3129,8 @@ mod tests {
 
         // The pid of a dead pane is empty: a panel stays, another pane goes
         let rows = parse_pane_rows(
-            "$1\t@2\t3\tw\t%7\t\t/h\ttail\t\t\t\tfollow: a\t5\t1\t0\t0\t%4\t1\t\t\n\
-             $1\t@2\t3\tw\t%8\t\t/h\tzsh\t\t\t\tb\t5\t1\t0\t0\t\t1\t\t\n",
+            "$1\t@2\t3\tw\t%7\t\t/h\ttail\t\t\t\tfollow: a\t5\t1\t0\t0\t%4\t1\t\t\t\n\
+             $1\t@2\t3\tw\t%8\t\t/h\tzsh\t\t\t\tb\t5\t1\t0\t0\t\t1\t\t\t\n",
         );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].pane_pid, 0);
@@ -3130,7 +3140,7 @@ mod tests {
     #[test]
     fn a_panel_is_never_inspected_as_an_agent() {
         let row =
-            parse_pane_rows("$1\t@2\t3\tw\t%7\t1\t/h\tclaude\t\t\t\tt\t5\t1\t0\t0\t%4\t0\t\t\n")
+            parse_pane_rows("$1\t@2\t3\tw\t%7\t1\t/h\tclaude\t\t\t\tt\t5\t1\t0\t0\t%4\t0\t\t\t\n")
                 .remove(0);
         assert!(inspect_with_tree(&row, &HashMap::new()).is_none());
     }

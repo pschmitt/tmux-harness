@@ -60,6 +60,7 @@ fn session_for(kind: AgentKind, path: &Path, state: &str, prompt: Option<&str>) 
         id: format!("{}:00000000-0000-4000-8000-000000000001", kind.as_str()),
         agent: kind,
         tmux_session: "main".into(),
+        tmux_session_name: "main".into(),
         window_id: "@1".into(),
         window_index: 0,
         window_name: "agent".into(),

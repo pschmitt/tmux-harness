@@ -58,7 +58,7 @@ fn panel<'a>(title: Line<'a>, color: Color) -> Block<'a> {
 }
 
 fn name_of(s: &Session) -> String {
-    format!("{}:{}", s.tmux_session, s.window_name)
+    s.display_name()
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -279,10 +279,7 @@ fn draw_preview(
         Span::raw(" "),
         accent(badge.label.clone(), badge.color),
         dim("  "),
-        Span::styled(
-            format!("{}:{}", s.tmux_session, s.window_name),
-            Style::default().fg(TEXT),
-        ),
+        Span::styled(s.display_name(), Style::default().fg(TEXT)),
         if s.host.is_empty() {
             Span::raw("")
         } else {

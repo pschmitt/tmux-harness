@@ -117,6 +117,7 @@ async fn two_clients_get_each_appended_item_once() {
         id: "claude:s1".into(),
         agent: AgentKind::Claude,
         tmux_session: "test".into(),
+        tmux_session_name: "test".into(),
         window_id: "@0".into(),
         window_index: 0,
         window_name: "claude".into(),

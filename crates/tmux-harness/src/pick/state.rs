@@ -12,6 +12,8 @@ pub struct Session {
     pub id: String,
     pub agent: String,
     pub tmux_session: String,
+    /// The session's name, for display; empty from an older daemon.
+    pub tmux_session_name: String,
     pub window_id: String,
     pub window_index: u32,
     pub window_name: String,
@@ -96,6 +98,23 @@ pub fn state_label(state: Option<&str>) -> &'static str {
     }
 }
 
+impl Session {
+    /// The tmux session as shown: its name, else its id (an older daemon
+    /// sends no name). Every tmux target keeps using `tmux_session`.
+    pub fn session_label(&self) -> &str {
+        if self.tmux_session_name.is_empty() {
+            &self.tmux_session
+        } else {
+            &self.tmux_session_name
+        }
+    }
+
+    /// `session:window`, as shown in a row.
+    pub fn display_name(&self) -> String {
+        format!("{}:{}", self.session_label(), self.window_name)
+    }
+}
+
 /// By host (local first, then config order), then sessions that need
 /// attention first, then most recently changed first.
 pub fn compare_sessions(a: &Session, b: &Session) -> std::cmp::Ordering {
@@ -103,7 +122,7 @@ pub fn compare_sessions(a: &Session, b: &Session) -> std::cmp::Ordering {
         .cmp(&b.host_rank)
         .then_with(|| attention_rank(a.state.as_deref()).cmp(&attention_rank(b.state.as_deref())))
         .then(b.since.cmp(&a.since))
-        .then_with(|| a.tmux_session.cmp(&b.tmux_session))
+        .then_with(|| a.session_label().cmp(b.session_label()))
         .then(a.window_index.cmp(&b.window_index))
         .then_with(|| a.pane_id.cmp(&b.pane_id))
 }
@@ -123,6 +142,7 @@ pub fn matches_filter(s: &Session, query: &str) -> bool {
         },
         s.agent.as_str(),
         state_label(s.state.as_deref()),
+        s.session_label(),
         s.tmux_session.as_str(),
         s.window_name.as_str(),
         s.cwd.as_str(),
@@ -189,7 +209,7 @@ pub fn row_cells(s: &Session, now: u64) -> [String; 6] {
     [
         state_label(s.state.as_deref()).to_string(),
         s.agent.clone(),
-        format!("{}:{}", s.tmux_session, s.window_name),
+        s.display_name(),
         title,
         age(now, s.since),
         snippet,
@@ -794,6 +814,22 @@ mod tests {
         sort_sessions(&mut v);
         let order: Vec<&str> = v.iter().map(|s| s.pane_id.as_str()).collect();
         assert_eq!(order, ["%5", "%3", "%6", "%4", "%2", "%1"]);
+    }
+
+    #[test]
+    fn rows_show_the_session_name_and_fall_back_to_the_id() {
+        let mut x = s("%1", "idle", 1);
+        x.tmux_session = "$0".into();
+        x.window_name = "tmux-harness".into();
+        assert_eq!(x.display_name(), "$0:tmux-harness");
+        x.tmux_session_name = "main".into();
+        assert_eq!(x.display_name(), "main:tmux-harness");
+        assert_eq!(x.tmux_session, "$0");
+        assert!(matches_filter(&x, "main"));
+        assert!(matches_filter(&x, "$0"));
+        let json = r#"{"tmuxSession":"$0","tmuxSessionName":"main","windowName":"w"}"#;
+        let parsed: Session = serde_json::from_str(json).unwrap();
+        assert_eq!(parsed.display_name(), "main:w");
     }
 
     #[test]

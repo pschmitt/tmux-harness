@@ -126,6 +126,7 @@ fn is_fallback_id(session: &SessionInfo) -> bool {
 fn refreshed(prev: &SessionInfo, row: &PaneRow) -> SessionInfo {
     SessionInfo {
         tmux_session: row.tmux_session.clone(),
+        tmux_session_name: row.tmux_session_name.clone(),
         window_id: row.window_id.clone(),
         window_index: row.window_index,
         window_name: row.window_name.clone(),
@@ -926,6 +927,7 @@ mod tests {
     fn row(pane: &str, pid: u32, command: &str) -> PaneRow {
         PaneRow {
             tmux_session: "$1".into(),
+            tmux_session_name: "$1".into(),
             window_id: "@1".into(),
             window_index: 0,
             window_name: "w".into(),
@@ -950,6 +952,7 @@ mod tests {
             id: format!("claude:{sid}"),
             agent: AgentKind::Claude,
             tmux_session: row.tmux_session.clone(),
+            tmux_session_name: row.tmux_session_name.clone(),
             window_id: row.window_id.clone(),
             window_index: row.window_index,
             window_name: row.window_name.clone(),

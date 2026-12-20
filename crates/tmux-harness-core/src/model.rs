@@ -65,6 +65,10 @@ pub struct SessionInfo {
     pub id: String,
     pub agent: AgentKind,
     pub tmux_session: String,
+    /// The session's name, for display (it can change; the id targets tmux).
+    /// Empty from older daemons.
+    #[serde(default)]
+    pub tmux_session_name: String,
     pub window_id: String,
     pub window_index: u32,
     pub window_name: String,
@@ -572,6 +576,7 @@ mod tests {
             id: "claude:s".into(),
             agent: AgentKind::Claude,
             tmux_session: "$1".into(),
+            tmux_session_name: "$1".into(),
             window_id: "@1".into(),
             window_index: 0,
             window_name: "w".into(),

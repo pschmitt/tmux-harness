@@ -23,7 +23,7 @@ filter line (always there, with a cursor) and a key bar. Both panels have rounde
 
 Each row shows a state glyph in colour (bell `needs you`, cross `error`,
 check `done`, spinner `working`, circle `idle`), the agent's icon in its
-colour, `session:window`, the title (else the last two parts of the working
+colour, `session:window` (the session name, not its id), the title (else the last two parts of the working
 directory) and the time since the last state change. Sessions that need you
 come first (`needs you`, `error`, `done`, `working`, `idle`), the most recently
 changed first within a state. The list follows the daemon's event stream, and

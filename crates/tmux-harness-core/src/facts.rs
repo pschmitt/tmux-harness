@@ -737,6 +737,7 @@ mod tests {
             id: "codex:x".into(),
             agent: crate::model::AgentKind::Codex,
             tmux_session: "$1".into(),
+            tmux_session_name: "$1".into(),
             window_id: "@1".into(),
             window_index: 0,
             window_name: "w".into(),
