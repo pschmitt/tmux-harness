@@ -29,6 +29,7 @@ use tmux_harness_core::codex_appserver::{
     ClientCore, Effect, PaneCand, Plan, codex_home_of_pane, hook_for_prompt, hook_for_status,
     socket_path,
 };
+use tmux_harness_core::model::QuestionAnswer;
 use tmux_harness_core::state::summarize;
 
 use crate::hub::{Hub, HubEvent};
@@ -57,7 +58,7 @@ pub fn spawn(hub: Arc<Hub>) {
 }
 
 /// Answers the open approval of the pane's Codex thread (`approve`, `deny`,
-/// `option:N`) or interrupts its turn (`interrupt`). `None` when the pane has
+/// `escape` (cancel), `option:N`) or interrupts its turn (`interrupt`). `None` when the pane has
 /// no attached thread or the action is for the TUI (send the keys).
 pub async fn respond(pane_id: &str, action: &str) -> Option<Result<(), String>> {
     let backend = BACKEND.get()?;
@@ -68,6 +69,27 @@ pub async fn respond(pane_id: &str, action: &str) -> Option<Result<(), String>> 
     }
     backend.with_slot(pane_id, |b, slot| {
         match slot.core.respond(pane_id, action) {
+            Ok(Some(effects)) => {
+                b.apply(slot, effects);
+                Some(Ok(()))
+            }
+            Ok(None) => None,
+            Err(e) => Some(Err(e)),
+        }
+    })?
+}
+
+/// Answers all questions of the open request of the pane's Codex thread
+/// (`item/tool/requestUserInput`, an MCP elicitation form) with the
+/// `answers` action. `None` when the pane has no attached thread or no such
+/// request is open.
+pub async fn respond_answers(
+    pane_id: &str,
+    answers: &[QuestionAnswer],
+) -> Option<Result<(), String>> {
+    let backend = BACKEND.get()?;
+    backend.with_slot(pane_id, |b, slot| {
+        match slot.core.respond_answers(pane_id, answers) {
             Ok(Some(effects)) => {
                 b.apply(slot, effects);
                 Some(Ok(()))
@@ -552,6 +574,26 @@ mod tests {
     async fn fake_server(listener: UnixListener, seen: mpsc::UnboundedSender<Value>) {
         let (stream, _) = listener.accept().await.unwrap();
         let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        // More requests, one after each answer, once a turn starts
+        let mut later: std::collections::VecDeque<Value> = [
+            json!({"method": "item/tool/requestUserInput", "id": 6, "params": {
+                "threadId": "t1", "turnId": "u2", "itemId": "i2", "isBlocking": true,
+                "questions": [{"id": "q", "header": "Pick", "question": "Which?",
+                    "options": [{"label": "A", "description": "first"}, {"label": "B", "description": "second"}]}]}}),
+            json!({"method": "item/fileChange/requestApproval", "id": 7, "params": {
+                "threadId": "t1", "turnId": "u2", "itemId": "i3", "reason": "write elsewhere"}}),
+            json!({"method": "item/permissions/requestApproval", "id": 8, "params": {
+                "threadId": "t1", "turnId": "u2", "itemId": "i4", "cwd": "/home/user/p",
+                "permissions": {"network": {"enabled": true}}}}),
+            json!({"method": "mcpServer/elicitation/request", "id": 9, "params": {
+                "serverName": "deploy", "threadId": "t1", "mode": "form", "message": "Deploy?",
+                "requestedSchema": {"type": "object", "required": ["env"], "properties": {
+                    "env": {"type": "string", "enum": ["dev", "prod"]}, "dry": {"type": "boolean"}}}}}),
+            json!({"method": "mcpServer/elicitation/request", "id": 10, "params": {
+                "serverName": "deploy", "threadId": "t1", "mode": "url", "message": "Sign in",
+                "elicitationId": "e1", "url": "https://example.com/auth"}}),
+        ]
+        .into();
         let thread = |path: Value| {
             json!({"id": "t1", "cwd": "/home/user/p", "path": path, "ephemeral": false,
                    "parentThreadId": null, "status": {"type": "idle"}})
@@ -588,8 +630,20 @@ mod tests {
                         ws.send(Message::text(m.to_string())).await.unwrap();
                     }
                 }
-                Some("turn/start") => ws.send(reply(json!({"turn": {"id": "u2"}}))).await.unwrap(),
+                Some("turn/start") => {
+                    ws.send(reply(json!({"turn": {"id": "u2"}}))).await.unwrap();
+                    if let Some(next) = later.pop_front() {
+                        ws.send(Message::text(next.to_string())).await.unwrap();
+                    }
+                }
                 Some("turn/interrupt") => ws.send(reply(json!({}))).await.unwrap(),
+                None if frame.get("result").is_some() && frame["id"] != 5 => {
+                    let resolved = json!({"method": "serverRequest/resolved", "params": {"threadId": "t1", "requestId": frame["id"]}});
+                    ws.send(Message::text(resolved.to_string())).await.unwrap();
+                    if let Some(next) = later.pop_front() {
+                        ws.send(Message::text(next.to_string())).await.unwrap();
+                    }
+                }
                 None if frame.get("result").is_some() => {
                     for m in [
                         json!({"method": "serverRequest/resolved", "params": {"threadId": "t1", "requestId": 5}}),
@@ -611,6 +665,15 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         panic!("timed out waiting for {what}");
+    }
+
+    async fn next_result(seen: &mut mpsc::UnboundedReceiver<Value>) -> Value {
+        loop {
+            let f = seen.recv().await.unwrap();
+            if f.get("result").is_some() {
+                return f;
+            }
+        }
     }
 
     #[tokio::test]
@@ -702,8 +765,111 @@ mod tests {
         };
         assert_eq!(turn["params"]["threadId"], "t1");
         assert_eq!(turn["params"]["input"][0]["text"], "hello");
+        // A question of the agent: structured, answered at once
+        let session = until("the question", || {
+            hub.find("%1")
+                .filter(|s| s.dialog.as_ref().is_some_and(|d| !d.questions.is_empty()))
+        })
+        .await;
+        let q = &session.dialog.unwrap().questions[0];
+        assert_eq!(q.question, "Which?");
+        assert_eq!(q.options[1].label, "B");
+        let answer = |keys: &[&str], text: Option<&str>, question| QuestionAnswer {
+            question,
+            options: keys.iter().map(|k| k.to_string()).collect(),
+            text: text.map(str::to_string),
+        };
+        // A bad answer keeps it open
+        assert!(matches!(
+            respond_answers("%1", &[answer(&["9"], None, 0)]).await,
+            Some(Err(_))
+        ));
+        assert_eq!(
+            respond_answers("%1", &[answer(&["2"], None, 0)]).await,
+            Some(Ok(()))
+        );
+        assert_eq!(
+            next_result(&mut seen).await,
+            json!({"id": 6, "result": {"answers": {"q": {"answers": ["B"]}}}})
+        );
+
+        // A file change: approve
+        until("the file change", || {
+            hub.find("%1").filter(|s| {
+                s.dialog
+                    .as_ref()
+                    .is_some_and(|d| d.title.as_deref() == Some("File changes"))
+            })
+        })
+        .await;
+        // Answers need a question
+        assert_eq!(
+            respond_answers("%1", &[answer(&["1"], None, 0)]).await,
+            None
+        );
+        assert_eq!(respond("%1", "approve").await, Some(Ok(())));
+        assert_eq!(
+            next_result(&mut seen).await,
+            json!({"id": 7, "result": {"decision": "accept"}})
+        );
+
+        // Permissions: the session-wide grant
+        until("the permissions", || {
+            hub.find("%1").filter(|s| {
+                s.dialog
+                    .as_ref()
+                    .is_some_and(|d| d.title.as_deref() == Some("Permissions"))
+            })
+        })
+        .await;
+        assert_eq!(respond("%1", "option:2").await, Some(Ok(())));
+        assert_eq!(
+            next_result(&mut seen).await,
+            json!({"id": 8, "result": {"permissions": {"network": {"enabled": true}}, "scope": "session"}})
+        );
+
+        // An MCP elicitation form: typed content
+        let session = until("the form", || {
+            hub.find("%1").filter(|s| {
+                s.dialog.as_ref().is_some_and(|d| {
+                    d.title.as_deref() == Some("MCP: deploy") && !d.questions.is_empty()
+                })
+            })
+        })
+        .await;
+        assert_eq!(session.dialog.unwrap().questions.len(), 2);
+        // Questions are in key order: dry, env
+        assert_eq!(
+            respond_answers("%1", &[answer(&["1"], None, 0), answer(&["2"], None, 1)]).await,
+            Some(Ok(()))
+        );
+        assert_eq!(
+            next_result(&mut seen).await,
+            json!({"id": 9, "result": {"action": "accept", "content": {"dry": true, "env": "prod"}}})
+        );
+
+        // Escape cancels an open request instead of typing into the TUI
+        until("the url request", || {
+            hub.find("%1").filter(|s| {
+                s.dialog
+                    .as_ref()
+                    .is_some_and(|d| d.detail == ["https://example.com/auth"])
+            })
+        })
+        .await;
+        assert_eq!(respond("%1", "escape").await, Some(Ok(())));
+        assert_eq!(
+            next_result(&mut seen).await,
+            json!({"id": 10, "result": {"action": "cancel"}})
+        );
+        until("the dialog to close", || {
+            hub.find("%1").filter(|s| s.dialog.is_none())
+        })
+        .await;
+
         // A pane the backend does not serve
         assert_eq!(prompt("%9", "x", false).await, None);
+        assert_eq!(respond_answers("%9", &[]).await, None);
         assert_eq!(respond("%9", "approve").await, None);
 
         // The connection goes away: the session keeps its id, nothing hangs

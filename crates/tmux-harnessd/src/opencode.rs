@@ -18,6 +18,12 @@
 //!   its state and dialog come from the server only, and the registry stops
 //!   scanning its screen and ignores its hooks (see [`Hub::is_backend`]).
 //!   When the connection drops the pane returns to the lower sources.
+//! - **Questions.** OpenCode 2.6 asks questions (its `question` tool) as
+//!   *forms*: `form.created`, `form.replied` and `form.cancelled` events,
+//!   `GET /api/session/{id}/form` for the open ones (asked every 20 s for the
+//!   sessions that run a turn), and
+//!   `POST /api/session/{id}/form/{form}/reply` with `{"answer": {key:
+//!   value}}`. A form is the pane's dialog with `questions`.
 //! - **Input.** A permission request is the pane's [`Dialog`]; `approve`,
 //!   `deny` and `option:N` answer it with
 //!   `POST /api/session/{id}/permission/{id}/reply`, prompts go to
@@ -38,9 +44,9 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use tmux_harness_core::model::{AgentKind, SessionInfo};
+use tmux_harness_core::model::{AgentKind, QuestionAnswer, SessionInfo};
 use tmux_harness_core::opencode::{
-    ChunkDecoder, Event, PermissionRequest, Service, SessionTrack, SseParser, Tracker,
+    ChunkDecoder, Event, FormRequest, PermissionRequest, Service, SessionTrack, SseParser, Tracker,
     decision_for_key, parse_event, parse_response_head,
 };
 use tmux_harness_core::state::{Action, State};
@@ -84,6 +90,15 @@ pub async fn send(pane_id: &str, text: &str, clear_first: bool) -> Option<Result
 /// apply (the caller sends keys).
 pub async fn respond(pane_id: &str, action: &str) -> Option<Result<(), String>> {
     BACKEND.get()?.respond(pane_id, action).await
+}
+
+/// Answers all questions of the open form of the pane's session (OpenCode's
+/// `question` tool) through the API. `None` when no form is open.
+pub async fn respond_answers(
+    pane_id: &str,
+    answers: &[QuestionAnswer],
+) -> Option<Result<(), String>> {
+    BACKEND.get()?.respond_answers(pane_id, answers).await
 }
 
 /// Switches the model of the pane's session from its next model call on
@@ -330,6 +345,33 @@ impl Backend {
                 .unwrap_or_default();
             self.lock().tracker.sync_active(&active);
         }
+        // The forms of the sessions that run a turn: only they can ask
+        let running: Vec<String> = self
+            .lock()
+            .tracker
+            .sessions()
+            .filter(|(_, t)| t.running)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for session in running {
+            let path = format!("/api/session/{session}/form");
+            let Ok((200, body)) = http(service, "GET", &path, None).await else {
+                continue;
+            };
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
+                continue;
+            };
+            let open: Vec<FormRequest> = v
+                .get("data")
+                .and_then(|d| d.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|f| FormRequest::from_value(f, None))
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.lock().tracker.sync_forms(&session, &open);
+        }
         let dirs: HashSet<String> = self
             .opencode_sessions()
             .into_iter()
@@ -454,20 +496,100 @@ impl Backend {
         }
     }
 
+    /// What a form takes besides `answers`: `deny` dismisses it (the server
+    /// has no cancel call: the turn is interrupted, which cancels it), and
+    /// `option:N` answers a form of one question.
+    async fn respond_form(
+        &self,
+        pane_id: &str,
+        service: &Service,
+        session: &str,
+        track: &SessionTrack,
+        action: &str,
+    ) -> Option<Result<(), String>> {
+        let form = track.forms.first()?;
+        if action == "deny" {
+            return Some(interrupt(service, session).await);
+        }
+        let key = action.strip_prefix("option:")?;
+        if form.questions.len() != 1 {
+            return Some(Err("answer all questions at once".into()));
+        }
+        let answer = QuestionAnswer {
+            question: 0,
+            options: vec![key.to_string()],
+            text: None,
+        };
+        Some(
+            self.reply_form(pane_id, service, session, form, &[answer])
+                .await,
+        )
+    }
+
+    pub async fn respond_answers(
+        &self,
+        pane_id: &str,
+        answers: &[QuestionAnswer],
+    ) -> Option<Result<(), String>> {
+        let (service, session, track) = self.target(pane_id)?;
+        let form = track.forms.first()?;
+        Some(
+            self.reply_form(pane_id, &service, &session, form, answers)
+                .await,
+        )
+    }
+
+    async fn reply_form(
+        &self,
+        pane_id: &str,
+        service: &Service,
+        session: &str,
+        form: &FormRequest,
+        answers: &[QuestionAnswer],
+    ) -> Result<(), String> {
+        let body = form.reply(answers)?.to_string();
+        let path = format!("/api/session/{session}/form/{}/reply", form.id);
+        match http(service, "POST", &path, Some(&body)).await {
+            // 404: answered in the TUI first; the reply event follows.
+            Ok((200..=299 | 404, _)) => {}
+            Ok((status, _)) => return Err(format!("opencode answered {status}")),
+            Err(e) => return Err(e),
+        }
+        let event = Event::FormSettled {
+            session: session.to_string(),
+            form: form.id.clone(),
+        };
+        self.lock().tracker.apply(&event);
+        self.show_now(pane_id).await;
+        Ok(())
+    }
+
+    /// Shows the tracker's current dialog at once instead of with the next
+    /// event.
+    async fn show_now(&self, pane_id: &str) {
+        let track = self.target(pane_id).map(|(_, _, t)| t);
+        let (hub, pane) = (self.hub.clone(), pane_id.to_string());
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(track) = track {
+                apply_track(&hub, &pane, &track);
+            }
+        })
+        .await;
+    }
+
     pub async fn respond(&self, pane_id: &str, action: &str) -> Option<Result<(), String>> {
         let (service, session, track) = self.target(pane_id)?;
         if action == "escape" {
             if !track.running {
                 return None;
             }
-            let path = format!("/api/session/{session}/interrupt");
-            return Some(match http(&service, "POST", &path, None).await {
-                Ok((200..=299, _)) => Ok(()),
-                Ok((status, _)) => Err(format!("opencode answered {status}")),
-                Err(e) => Err(e),
-            });
+            return Some(interrupt(&service, &session).await);
         }
-        let request = track.pending.first()?;
+        let Some(request) = track.pending.first() else {
+            return self
+                .respond_form(pane_id, &service, &session, &track, action)
+                .await;
+        };
         let decision = match action {
             "approve" => "once",
             "deny" => "reject",
@@ -504,6 +626,16 @@ impl Backend {
             .await;
         }
         Some(result)
+    }
+}
+
+/// Interrupts the session's turn.
+async fn interrupt(service: &Service, session: &str) -> Result<(), String> {
+    let path = format!("/api/session/{session}/interrupt");
+    match http(service, "POST", &path, None).await {
+        Ok((200..=299, _)) => Ok(()),
+        Ok((status, _)) => Err(format!("opencode answered {status}")),
+        Err(e) => Err(e),
     }
 }
 
@@ -866,7 +998,8 @@ mod tests {
     }
 
     fn sse_chunk(data: &str) -> String {
-        let payload = format!("data: {data}\n\n");
+        // One line of JSON per event
+        let payload = format!("data: {}\n\n", data.replace('\n', " "));
         format!("{:x}\r\n{payload}\r\n", payload.len())
     }
 
@@ -930,6 +1063,10 @@ mod tests {
                     } else if path.starts_with("/api/permission/request") {
                         let body = open_requests;
                         let _ = writer.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+                    } else if path == "/api/session/ses_1/form" {
+                        let form: serde_json::Value = serde_json::from_str(FORM_EVENT).unwrap();
+                        let body = serde_json::json!({"data": [form["data"]["form"]]}).to_string();
+                        let _ = writer.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
                     } else if path.ends_with("/reply") || path.ends_with("/model") {
                         let _ = writer
                             .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
@@ -960,6 +1097,104 @@ mod tests {
     }
 
     const ASKED: &str = r#"{"type":"permission.asked","location":{"directory":"/home/user/project"},"data":{"id":"per_1","sessionID":"ses_1","action":"shell","resources":["echo hi > out.txt"],"save":["echo *"],"source":{"type":"tool","messageID":"msg_1","id":"call_1"}}}"#;
+
+    /// The `question` tool of OpenCode 2.6 asking two questions.
+    const FORM_EVENT: &str = r#"{"type":"form.created","location":{"directory":"/home/user/project"},"data":{"form":{"id":"frm_1","sessionID":"ses_1","title":"Questions","metadata":{"kind":"question"},"fields":[
+        {"key":"q0","title":"Color","description":"Which color?","type":"string","custom":true,"options":[{"value":"Red","label":"Red","description":"warm"},{"value":"Blue","label":"Blue","description":"cold"}]},
+        {"key":"q1","title":"Hosts","description":"Which hosts?","type":"multiselect","custom":true,"options":[{"value":"a","label":"a","description":""},{"value":"b","label":"b","description":""}]}]}}}"#;
+
+    #[tokio::test]
+    async fn answers_a_question_form_through_the_api() {
+        crate::followers::isolate_tmux();
+        let initial = vec![
+            r#"{"type":"session.execution.started","data":{"sessionID":"ses_1"}}"#.to_string(),
+            FORM_EVENT.to_string(),
+        ];
+        let fake = fake_server(initial, r#"{"location":{},"data":[]}"#).await;
+        let hub = Arc::new(Hub::new());
+        hub.upsert_session(session("%9", "ses_1", "/home/user/project"));
+        let service = Service {
+            url: format!("http://{}", fake.addr),
+            password: None,
+            pid: None,
+        };
+        let backend = Arc::new(Backend::new(
+            hub.clone(),
+            Box::new(move || Some(service.clone())),
+        ));
+        tokio::spawn(backend.clone().run());
+
+        until("the questions", || {
+            hub.find("%9")
+                .is_some_and(|s| s.dialog.is_some_and(|d| d.questions.len() == 2))
+        })
+        .await;
+        assert_eq!(hub.find("%9").unwrap().state.as_deref(), Some("waiting"));
+        let answer = |question, keys: &[&str]| QuestionAnswer {
+            question,
+            options: keys.iter().map(|k| k.to_string()).collect(),
+            text: None,
+        };
+        // A bad answer is refused and keeps the form
+        assert!(
+            backend
+                .respond_answers("%9", &[answer(0, &["9"]), answer(1, &["1"])])
+                .await
+                .unwrap()
+                .is_err()
+        );
+        backend
+            .respond_answers("%9", &[answer(0, &["2"]), answer(1, &["1", "2"])])
+            .await
+            .unwrap()
+            .unwrap();
+        let reply = fake
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, p, _)| p == "/api/session/ses_1/form/frm_1/reply")
+            .cloned()
+            .unwrap();
+        assert_eq!(reply.0, "POST");
+        let body: serde_json::Value = serde_json::from_str(&reply.2).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"answer": {"q0": "Blue", "q1": ["a", "b"]}})
+        );
+        // Answered: the turn goes on, nothing left to answer
+        let s = hub.find("%9").unwrap();
+        assert_eq!(s.state.as_deref(), Some("working"));
+        assert!(s.dialog.is_none());
+        assert!(backend.respond_answers("%9", &[]).await.is_none());
+        assert!(backend.respond("%9", "option:1").await.is_none());
+
+        // The same form again (the list endpoint knows it): dismissed, which
+        // interrupts the turn
+        fake.events.send(FORM_EVENT.into()).unwrap();
+        until("the questions again", || {
+            hub.find("%9").is_some_and(|s| s.dialog.is_some())
+        })
+        .await;
+        // Two questions: option:N is not enough
+        assert!(backend.respond("%9", "option:1").await.unwrap().is_err());
+        backend.respond("%9", "deny").await.unwrap().unwrap();
+        assert!(
+            fake.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(m, p, _)| m == "POST" && p == "/api/session/ses_1/interrupt")
+        );
+        // Closed by the server
+        fake.events
+            .send(r#"{"type":"form.cancelled","data":{"id":"frm_1","sessionID":"ses_1"}}"#.into())
+            .unwrap();
+        until("the form to close", || {
+            hub.find("%9").is_some_and(|s| s.dialog.is_none())
+        })
+        .await;
+    }
 
     #[tokio::test]
     async fn follows_a_turn_and_answers_its_permission_through_the_api() {

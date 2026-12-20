@@ -524,6 +524,14 @@ impl Syncer {
                 self.screens
                     .get(&session.pane_id)
                     .and_then(|seen| tmux_harness_core::dialog::detect_dialog(&seen.text))
+                    .map(|mut d| {
+                        // agy has no structured channel: its screen dialog is
+                        // offered as one question, answered with its keys
+                        if session.agent == AgentKind::Agy {
+                            tmux_harness_core::questions::add_screen_question(&mut d);
+                        }
+                        d
+                    })
             } else {
                 None
             };

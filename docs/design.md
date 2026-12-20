@@ -709,10 +709,50 @@ offer.
 | Agent | State | Conversation | Prompts | Approvals and questions | Interrupt |
 | --- | --- | --- | --- | --- | --- |
 | Claude Code | hooks, transcript growth when there are none | transcript JSONL (path from the hook) | paste into the pane | blocking `PermissionRequest` hook (`tmux-harness hook --wait`, implemented); AskUserQuestion through `updatedInput.answers`; screen rules plus keys for sessions without the hook | Escape |
-| Codex | app-server status (implemented), hooks | rollout JSONL (path from the thread); app-server items later | `turn/start`, `turn/steer`; keys as fallback | `item/*/requestApproval` server requests (implemented); keys as fallback | `turn/interrupt` (`interrupt` action; Escape as fallback) |
-| OpenCode | server events (implemented) | database (server messages later) | `POST /api/session/{id}/prompt` (implemented; paste as fallback) | `POST .../permission/{id}/reply` (implemented) | `POST .../interrupt` (implemented, as `escape` while a turn runs) |
-| agy | hooks | brain transcript JSONL | paste into the pane | screen rules plus keys | Escape |
+| Codex | app-server status (implemented), hooks | rollout JSONL (path from the thread); app-server items later | `turn/start`, `turn/steer`; keys as fallback | `item/*/requestApproval`, `item/tool/requestUserInput`, `mcpServer/elicitation/request` server requests (implemented); keys as fallback | `turn/interrupt` (`interrupt` action; Escape as fallback) |
+| OpenCode | server events (implemented) | database (server messages later) | `POST /api/session/{id}/prompt` (implemented; paste as fallback) | `POST .../permission/{id}/reply`, forms (`question` tool) through `POST .../form/{id}/reply` (implemented) | `POST .../interrupt` (implemented, as `escape` while a turn runs) |
+| agy | hooks | brain transcript JSONL | paste into the pane | screen rules plus keys; the screen dialog is offered as one question (`answers`, see below) | Escape |
 | others (gemini, ...) | hooks or screen rules | none at first | paste into the pane | screen rules plus keys | Escape |
+
+### Structured questions for every agent
+
+`dialog.questions` and `{"action":"answers","answers":[...]}` (see Claude
+approvals) are the one shape for questions, whatever the agent. The daemon
+routes `answers` to the first place that has a request for the pane: a Claude
+hook request, the Codex app-server request, the OpenCode form, else the
+dialog read from the screen. The common check is `questions.rs` in the core
+crate: options by key (several only for a multi-select question), free text
+only where the agent takes it, every question answered once; a problem
+refuses the answer (`respond_refused` on the ws, 400 on HTTP) and the request
+stays. With nothing to answer, `answers` is a 409 on HTTP and an error frame
+on the ws. The older `approve`, `deny`, `escape` and `option:N` keep working
+everywhere.
+
+| Agent | Source of the questions | Free text | Multi-select | Cancel (`escape`/`deny`) |
+| --- | --- | --- | --- | --- |
+| Claude Code | `AskUserQuestion` in the `PermissionRequest` hook | yes ("Other") | yes | `escape` cancels the hook request and types Escape |
+| Codex | `item/tool/requestUserInput`, MCP elicitation forms | where `isOther` or no options; JSON object for forms that are not simple | MCP multi-select arrays only | `{"answers":{}}` or `{"action":"decline"/"cancel"}` |
+| OpenCode | `form.created` (the `question` tool) | where the field is `custom` (or plain text) | `multiselect` fields | interrupts the turn |
+| agy | screen dialog only (below) | no | no | `escape` types Escape |
+
+**agy.** agy's hooks are `PreInvocation`, `PostInvocation`, `PreToolUse`,
+`PostToolUse` and the session events; their results can only allow or deny a
+tool (`allowTool`, `denyReason`, permission overrides). There is no hook for
+its `ask_question` tool or its permission prompt and no channel to answer
+them: a `PreToolUse` hook that blocks to ask the phone would answer a
+permission, but cannot carry the answer of a question, and agy's own
+permission prompt is not reported by any event. `agy remote-control` is
+Google's WebRTC relay to their web and mobile apps (it registers the machine
+with the account), and `agy --hub` replaces the TUI; neither is used. So agy
+keeps the screen path: the numbered options that `detect_dialog` reads from
+the pane are offered as one single-select question (header the dialog title),
+and `answers` types the chosen digit, as `option:N` does. Limits: only the
+question on screen (a multi-question `ask_question` flow shows one at a time),
+no free text, no descriptions, no multi-select, and only for dialogs the
+screen rules recognize (no real agy approval or question capture exists in the
+fixtures yet; the user's own agy runs with permission prompts off). Mapping
+agy's permission prompt and `ask_question` to the structured path needs a
+capture of both from a live session.
 
 agy's `remote-control` is Google's WebRTC relay and `agy --hub` replaces the
 TUI, so neither is a local attach point.
@@ -1056,15 +1096,73 @@ stream.
   `availableDecisions` (`accept`, `acceptWithExecpolicyAmendment`,
   `acceptForSession`, network policy amendments, `decline`, `cancel`), in
   order, keyed 1 to 9; `approve` is `accept`, `deny` is `decline`, else
-  `cancel`, and `option:N` the Nth decision. A permissions request grants
-  exactly what was asked, for the turn or the session, or nothing.
+  `cancel`, and `option:N` the Nth decision; `escape` answers `cancel` (else
+  the deny option) instead of typing Escape into the TUI. A permissions
+  request grants exactly what was asked, for the turn or the session, or
+  nothing.
+- **Codex questions** (implemented, schema of Codex 0.177 generated with
+  `codex app-server generate-json-schema`; not yet run against a real
+  question): the same session dialog carries `questions`, and
+  `{"action":"answers"}` answers them (see "Structured questions for every
+  agent" below). `item/tool/requestUserInput` (the `request_user_input`
+  tool): one question per entry, the options as options (label and
+  description), `isOther` or a question without options takes free text. A
+  question with `isSecret` is not exposed (the secret would travel through the
+  app); it stays with the TUI. Result:
+  `{"answers": {"<question id>": {"answers": ["<label>"]}}}`, the chosen
+  option's label; free text goes as `"user_note: <text>"`, which is how
+  Codex's own composer reports a note (an assumption, not verified). With
+  one question `option:N` works too. `mcpServer/elicitation/request`: a
+  `form` whose properties are all booleans, enums (`enum`, `enum` with
+  `enumNames`, `oneOf` with `const`/`title`), multi-select arrays (`items.enum`
+  or `items.anyOf`), strings or numbers becomes one question per property
+  (header the title or the name, booleans offered as Yes and No); the
+  properties come in the key order of the JSON object, which is sorted; the
+  result is `{"action":"accept","content":{name: value}}` with typed values
+  (`true`, `"prod"`, `["eu","us"]`, `3`); required properties must be
+  answered. Any other form (`openai/form`, `openaiForm`, a property that is
+  not simple) is one free-text question that takes a JSON object and sends it
+  as `content`. A `url` request shows the URL and the options Continue
+  (`{"action":"accept"}`), Decline and Cancel. `deny` answers
+  `{"action":"decline"}`, `escape` `{"action":"cancel"}`. The request
+  user input schema has no decline: both send `{"answers":{}}`, and whether
+  Codex then ends the turn or continues without answers is unverified. The
+  thread's status is `waiting_input` for questions, `waiting_approval` for
+  approvals; both are the state `waiting`.
 - **OpenCode approvals**: `permission.asked` is the session's dialog, with
   three options: `1` Yes (`once`), `2` Yes and don't ask again for the
   request's patterns (`always`), `3` No (`reject`). `approve`, `deny` and
   `option:N` answer it with `POST /api/session/{id}/permission/{request}/reply`
   (`{"decision": ...}`); a reply that got 404 means the TUI answered first. An
   answer in the TUI (`permission.replied`) clears the dialog. When the pane is
-  not attached, or no request is open, the keys are sent as before.
+  not attached, or no request is open, the keys are sent as before. The
+  three options are also what the dialog's `options` hold (keys 1 to 3, the
+  decision of each named in the label); permissions carry no `questions`, so
+  clients keep the approve/deny buttons.
+- **OpenCode questions** (OpenCode 2.6.4; found in the embedded API
+  reference and the bundled source of the binary, no server was started or
+  queried): the `question` tool and any other form of a tool or plugin are
+  *forms*. Events `form.created` (`data.form`: `id`, `sessionID`, `title`,
+  `metadata`, `fields`), `form.replied` and `form.cancelled` (`data.id`,
+  `data.sessionID`); `GET /api/session/{id}/form` lists the open ones (asked
+  every 20 s for the sessions that run a turn, besides the events);
+  `POST /api/session/{id}/form/{form}/reply` takes
+  `{"answer": {"<field key>": <value>}}`. The `question` tool makes a field
+  `q0`, `q1`, ... per question (`title` the header, `description` the
+  question, type `string`, or `multiselect` for `multiple`, `options` with
+  `value`, `label` and `description`, `custom` for free text); the value of an
+  answer is the option's value (the label as written, "(Recommended)"
+  included), a list for a multiselect, or the typed text (a list of one for a
+  multiselect). Other field types map too: `string` without options is text,
+  `number` and `integer` text parsed to a number, `boolean` Yes and No
+  (`true`, `false`); `hidden` fields are skipped and a form with an
+  `external` field (a URL to open) stays with the TUI. The session shows the
+  form as its dialog (`questions`; a permission request comes first), state
+  `waiting`. There is no cancel call: `deny` interrupts the session's turn
+  (`.../interrupt`), which makes the server cancel the form (`form.cancelled`
+  closes the dialog); `escape` does the same while a turn runs. Not verified
+  against a live server: the reply and the events were read from the API
+  reference and the bundled schemas, the fake-server tests pin the encoding.
 - **Everything else**: screen rules find the dialog and the daemon sends the
   keys for the chosen option.
 

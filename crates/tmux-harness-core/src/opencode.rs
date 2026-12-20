@@ -14,7 +14,9 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::model::{Dialog, DialogOption};
+use crate::model::{Dialog, DialogOption, DialogQuestion, QuestionAnswer, QuestionOption};
+use crate::permission::split_recommended;
+use crate::questions::{Picked, Rules, pick_all};
 
 // ---------------------------------------------------------------------------
 // The background service
@@ -248,6 +250,205 @@ impl PermissionRequest {
     }
 }
 
+/// A form the agent asks the user to fill in (OpenCode 2.6: the `question`
+/// tool, and any other form a tool or plugin raises). `form.created` carries
+/// it, `GET /api/session/{id}/form` lists the open ones, and
+/// `POST /api/session/{id}/form/{form}/reply` answers it with
+/// `{"answer": {key: value}}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormRequest {
+    pub id: String,
+    pub session: String,
+    pub title: String,
+    /// The project directory of the session, when the event said.
+    pub directory: Option<String>,
+    fields: Vec<FormField>,
+    /// One per field, in the order of the fields.
+    pub questions: Vec<DialogQuestion>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FormField {
+    key: String,
+    kind: FieldKind,
+    required: bool,
+    /// Free text is accepted besides the options (`custom`).
+    custom: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FieldKind {
+    Text,
+    Number {
+        integer: bool,
+    },
+    /// Options `1` true and `2` false.
+    Bool,
+    /// The option values, in the order of the options.
+    Select(Vec<String>),
+    Multi(Vec<String>),
+}
+
+impl FormRequest {
+    /// Reads a `Form.Info`; `None` when it has a field that cannot be shown as
+    /// a question (an `external` one, an unknown type): the TUI keeps it.
+    pub fn from_value(v: &Value, directory: Option<&str>) -> Option<Self> {
+        let text = |o: &Value, k: &str| {
+            o.get(k)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        let mut fields = Vec::new();
+        let mut questions = Vec::new();
+        for f in v.get("fields")?.as_array()? {
+            if f.get("hidden").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let key = text(f, "key")?;
+            let options = f.get("options").and_then(Value::as_array);
+            let option_list = |o: &[Value]| -> Option<Vec<(String, String, String)>> {
+                o.iter()
+                    .map(|o| {
+                        let value = text(o, "value")?;
+                        let label = text(o, "label").unwrap_or_else(|| value.clone());
+                        Some((value, label, text(o, "description").unwrap_or_default()))
+                    })
+                    .collect()
+            };
+            let (kind, options) = match f.get("type")?.as_str()? {
+                "string" => match options.filter(|o| !o.is_empty()) {
+                    Some(o) => {
+                        let list = option_list(o)?;
+                        (
+                            FieldKind::Select(list.iter().map(|o| o.0.clone()).collect()),
+                            list,
+                        )
+                    }
+                    None => (FieldKind::Text, Vec::new()),
+                },
+                "multiselect" => {
+                    let list = option_list(options?)?;
+                    (
+                        FieldKind::Multi(list.iter().map(|o| o.0.clone()).collect()),
+                        list,
+                    )
+                }
+                "boolean" => (
+                    FieldKind::Bool,
+                    vec![
+                        ("true".into(), "Yes".into(), String::new()),
+                        ("false".into(), "No".into(), String::new()),
+                    ],
+                ),
+                "number" => (FieldKind::Number { integer: false }, Vec::new()),
+                "integer" => (FieldKind::Number { integer: true }, Vec::new()),
+                _ => return None,
+            };
+            let title = text(f, "title");
+            let question = text(f, "description")
+                .or_else(|| title.clone())
+                .unwrap_or_else(|| key.clone());
+            let options = options
+                .iter()
+                .enumerate()
+                .map(|(i, (_, label, description))| {
+                    let (label, recommended) = split_recommended(label);
+                    QuestionOption {
+                        key: (i + 1).to_string(),
+                        label,
+                        description: description.clone(),
+                        recommended,
+                    }
+                })
+                .collect();
+            questions.push(DialogQuestion {
+                header: title,
+                question,
+                multi_select: matches!(kind, FieldKind::Multi(_)),
+                options,
+            });
+            fields.push(FormField {
+                key,
+                kind,
+                required: f.get("required").and_then(Value::as_bool) == Some(true),
+                custom: f.get("custom").and_then(Value::as_bool) == Some(true),
+            });
+        }
+        if fields.is_empty() {
+            return None;
+        }
+        Some(Self {
+            id: text(v, "id")?,
+            session: text(v, "sessionID")?,
+            title: text(v, "title").unwrap_or_else(|| "Questions".into()),
+            directory: directory.map(str::to_string),
+            fields,
+            questions,
+        })
+    }
+
+    /// The dialog of the form: its questions; the flat fields describe the
+    /// first one.
+    pub fn dialog(&self) -> Dialog {
+        let first = &self.questions[0];
+        Dialog {
+            title: Some(self.title.clone()),
+            question: first.question.clone(),
+            options: first
+                .options
+                .iter()
+                .enumerate()
+                .map(|(i, o)| DialogOption {
+                    key: o.key.clone(),
+                    label: o.label.clone(),
+                    selected: i == 0,
+                })
+                .collect(),
+            questions: self.questions.clone(),
+            ..Default::default()
+        }
+    }
+
+    /// The body of the reply for the answers to all questions.
+    pub fn reply(&self, given: &[QuestionAnswer]) -> Result<Value, String> {
+        let rules: Vec<Rules> = self
+            .fields
+            .iter()
+            .map(|f| Rules {
+                other: f.custom || matches!(f.kind, FieldKind::Text | FieldKind::Number { .. }),
+                optional: !f.required,
+            })
+            .collect();
+        let picked = pick_all(&self.questions, given, &rules)?;
+        let mut answer = serde_json::Map::new();
+        for (f, p) in self.fields.iter().zip(picked) {
+            let Some(p) = p else { continue };
+            let value = match (&f.kind, p) {
+                (FieldKind::Bool, Picked::Options(i)) => Value::Bool(i == [0]),
+                (FieldKind::Select(values), Picked::Options(i)) => {
+                    Value::from(values[i[0]].clone())
+                }
+                (FieldKind::Multi(values), Picked::Options(i)) => {
+                    Value::from(i.iter().map(|&i| values[i].clone()).collect::<Vec<_>>())
+                }
+                (FieldKind::Multi(_), Picked::Text(t)) => Value::from(vec![t]),
+                (FieldKind::Number { integer }, Picked::Text(t)) => {
+                    match (integer, t.parse::<i64>(), t.parse::<f64>()) {
+                        (_, Ok(n), _) => Value::from(n),
+                        (false, _, Ok(n)) if n.is_finite() => Value::from(n),
+                        _ => return Err(format!("{}: not a number: {t}", f.key)),
+                    }
+                }
+                (_, Picked::Text(t)) => Value::from(t),
+                _ => return Err(format!("{}: answer does not fit", f.key)),
+            };
+            answer.insert(f.key.clone(), value);
+        }
+        Ok(serde_json::json!({ "answer": answer }))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Succeeded,
@@ -281,6 +482,12 @@ pub enum Event {
     PermissionReplied {
         session: String,
         request: String,
+    },
+    FormAsked(FormRequest),
+    /// A form was answered (`form.replied`) or cancelled (`form.cancelled`).
+    FormSettled {
+        session: String,
+        form: String,
     },
 }
 
@@ -335,6 +542,14 @@ pub fn parse_event(data: &str) -> Option<Event> {
             session: session()?,
             request: body.get("requestID")?.as_str()?.to_string(),
         },
+        "form.created" => Event::FormAsked(FormRequest::from_value(
+            body.get("form")?,
+            directory.as_deref(),
+        )?),
+        "form.replied" | "form.cancelled" => Event::FormSettled {
+            session: session()?,
+            form: body.get("id")?.as_str()?.to_string(),
+        },
         _ => return None,
     })
 }
@@ -354,12 +569,19 @@ pub struct SessionTrack {
     pub prompt: Option<String>,
     /// Open permission requests, oldest first; the first one is shown.
     pub pending: Vec<PermissionRequest>,
+    /// Open forms (questions), oldest first; shown when no permission
+    /// request is open.
+    pub forms: Vec<FormRequest>,
 }
 
 impl SessionTrack {
-    /// The dialog of the oldest open permission request.
+    /// The dialog of the oldest open permission request, else of the oldest
+    /// open form.
     pub fn dialog(&self) -> Option<Dialog> {
-        self.pending.first().map(permission_dialog)
+        self.pending
+            .first()
+            .map(permission_dialog)
+            .or_else(|| self.forms.first().map(FormRequest::dialog))
     }
 }
 
@@ -409,6 +631,7 @@ impl Tracker {
                 track.failed = *outcome == Outcome::Failed;
                 // Nothing can be answered once the turn is over.
                 track.pending.clear();
+                track.forms.clear();
                 Some(session.clone())
             }
             Event::PermissionAsked(request) => {
@@ -423,6 +646,23 @@ impl Tracker {
                 // missed (the stream is lossy).
                 track.running = true;
                 Some(request.session.clone())
+            }
+            Event::FormAsked(form) => {
+                let track = self.entry(&form.session);
+                if form.directory.is_some() {
+                    track.directory = form.directory.clone();
+                }
+                if !track.forms.iter().any(|f| f.id == form.id) {
+                    track.forms.push(form.clone());
+                }
+                track.running = true;
+                Some(form.session.clone())
+            }
+            Event::FormSettled { session, form } => {
+                let track = self.sessions.get_mut(session)?;
+                let before = track.forms.len();
+                track.forms.retain(|f| f.id != *form);
+                (track.forms.len() != before).then(|| session.clone())
             }
             Event::PermissionReplied { session, request } => {
                 let track = self.sessions.get_mut(session)?;
@@ -443,6 +683,7 @@ impl Tracker {
                 track.running = now;
                 if !now {
                     track.pending.clear();
+                    track.forms.clear();
                 }
                 changed.push(id.clone());
             }
@@ -454,6 +695,25 @@ impl Tracker {
             }
         }
         changed
+    }
+
+    /// Replaces the open forms of `session` with `open`
+    /// (`GET /api/session/{id}/form`); `true` when that changed something.
+    pub fn sync_forms(&mut self, session: &str, open: &[FormRequest]) -> bool {
+        let Some(track) = self.sessions.get_mut(session) else {
+            return false;
+        };
+        let before = track.forms.clone();
+        track.forms.retain(|f| open.iter().any(|o| o.id == f.id));
+        let directory = track.directory.clone();
+        for form in open {
+            if !track.forms.iter().any(|f| f.id == form.id) {
+                let mut form = form.clone();
+                form.directory = form.directory.or(directory.clone());
+                track.forms.push(form);
+            }
+        }
+        track.forms != before
     }
 
     /// Replaces the open requests of the sessions in `directory` with `open`
@@ -560,6 +820,7 @@ pub fn permission_dialog(request: &PermissionRequest) -> Dialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn chunked_bodies_decode_across_arbitrary_splits() {
@@ -693,5 +954,160 @@ mod tests {
         assert!(t.get("s").unwrap().pending.is_empty());
         assert_eq!(t.sync_active(&[]), ["s"]);
         assert!(!t.get("s").unwrap().running);
+    }
+
+    /// What the `question` tool of OpenCode 2.6 raises: a field per question
+    /// (`q0`, ...), `custom` for the free-text answer.
+    const QUESTION_FORM: &str = r#"{"type":"form.created","location":{"directory":"/w"},"data":{"form":{
+        "id":"frm_1","sessionID":"s","title":"Questions","metadata":{"kind":"question","tool":{"messageID":"m","id":"c"}},
+        "fields":[
+          {"key":"q0","title":"Color","description":"Which color?","type":"string","custom":true,
+           "options":[{"value":"Red (Recommended)","label":"Red (Recommended)","description":"warm"},{"value":"Blue","label":"Blue","description":"cold"}]},
+          {"key":"q1","title":"Hosts","description":"Which hosts?","type":"multiselect","custom":true,
+           "options":[{"value":"a","label":"a","description":""},{"value":"b","label":"b","description":""},{"value":"c","label":"c","description":""}]}]}}}"#;
+
+    fn form() -> FormRequest {
+        match parse_event(QUESTION_FORM) {
+            Some(Event::FormAsked(f)) => f,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn pick(question: usize, keys: &[&str], text: Option<&str>) -> QuestionAnswer {
+        QuestionAnswer {
+            question,
+            options: keys.iter().map(|k| k.to_string()).collect(),
+            text: text.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn a_question_form_becomes_a_structured_dialog() {
+        let f = form();
+        assert_eq!(f.directory.as_deref(), Some("/w"));
+        let d = f.dialog();
+        assert_eq!(d.title.as_deref(), Some("Questions"));
+        assert_eq!(d.question, "Which color?");
+        assert_eq!(d.questions.len(), 2);
+        assert_eq!(d.questions[0].header.as_deref(), Some("Color"));
+        assert_eq!(d.questions[0].options[0].label, "Red");
+        assert!(d.questions[0].options[0].recommended);
+        assert_eq!(d.questions[0].options[1].description, "cold");
+        assert!(d.questions[1].multi_select);
+        // The flat options are the first question's
+        assert_eq!(d.options.len(), 2);
+    }
+
+    #[test]
+    fn form_answers_are_values_by_field_key() {
+        let f = form();
+        assert_eq!(
+            f.reply(&[pick(0, &["1"], None), pick(1, &["3", "1"], None)])
+                .unwrap(),
+            // The value is the label as the model wrote it
+            json!({"answer": {"q0": "Red (Recommended)", "q1": ["a", "c"]}})
+        );
+        assert_eq!(
+            f.reply(&[pick(0, &[], Some("green")), pick(1, &[], Some("d"))])
+                .unwrap(),
+            json!({"answer": {"q0": "green", "q1": ["d"]}})
+        );
+        assert!(f.reply(&[pick(0, &["1", "2"], None)]).is_err());
+        assert!(f.reply(&[pick(0, &["3"], None)]).is_err());
+    }
+
+    #[test]
+    fn typed_fields_and_optional_ones() {
+        let v: Value = serde_json::from_str(
+            r#"{"id":"f","sessionID":"s","title":"Setup","fields":[
+              {"key":"name","type":"string","title":"Name","required":true},
+              {"key":"n","type":"integer","title":"Count"},
+              {"key":"ok","type":"boolean","title":"Sure?"},
+              {"key":"skip","type":"string","hidden":true}]}"#,
+        )
+        .unwrap();
+        let f = FormRequest::from_value(&v, None).unwrap();
+        assert_eq!(f.questions.len(), 3);
+        assert_eq!(f.questions[2].options[0].label, "Yes");
+        assert_eq!(
+            f.reply(&[
+                pick(0, &[], Some("x")),
+                pick(2, &["2"], None),
+                pick(1, &[], Some("4"))
+            ])
+            .unwrap(),
+            json!({"answer": {"name": "x", "n": 4, "ok": false}})
+        );
+        assert_eq!(
+            f.reply(&[pick(0, &[], Some("x"))]).unwrap(),
+            json!({"answer": {"name": "x"}})
+        );
+        assert!(f.reply(&[pick(1, &[], Some("4"))]).is_err());
+        assert!(
+            f.reply(&[pick(0, &[], Some("x")), pick(1, &[], Some("4.5"))])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_form_with_an_external_field_stays_with_the_tui() {
+        let v: Value = serde_json::from_str(
+            r#"{"id":"f","sessionID":"s","title":"Login","fields":[{"key":"u","type":"external","url":"https://example.com"}]}"#,
+        )
+        .unwrap();
+        assert!(FormRequest::from_value(&v, None).is_none());
+    }
+
+    #[test]
+    fn the_tracker_follows_a_form() {
+        let mut t = Tracker::default();
+        t.apply(
+            &parse_event(r#"{"type":"session.execution.started","data":{"sessionID":"s"}}"#)
+                .unwrap(),
+        );
+        assert_eq!(
+            t.apply(&parse_event(QUESTION_FORM).unwrap()).as_deref(),
+            Some("s")
+        );
+        // Twice is once
+        t.apply(&parse_event(QUESTION_FORM).unwrap());
+        let track = t.get("s").unwrap();
+        assert_eq!(track.forms.len(), 1);
+        assert_eq!(track.dialog().unwrap().questions.len(), 2);
+        // A permission request comes first
+        t.apply(
+            &parse_event(
+                r#"{"type":"permission.asked","data":{"id":"p","sessionID":"s","action":"edit","resources":["a"]}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(t.get("s").unwrap().dialog().unwrap().questions.is_empty());
+        t.apply(
+            &parse_event(
+                r#"{"type":"permission.replied","data":{"sessionID":"s","requestID":"p"}}"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(t.get("s").unwrap().dialog().unwrap().questions.len(), 2);
+        for settled in ["form.replied", "form.cancelled"] {
+            let mut t2 = Tracker::default();
+            t2.apply(&parse_event(QUESTION_FORM).unwrap());
+            let e = format!(
+                r#"{{"type":"{settled}","data":{{"id":"frm_1","sessionID":"s","answer":{{}}}}}}"#
+            );
+            assert_eq!(t2.apply(&parse_event(&e).unwrap()).as_deref(), Some("s"));
+            assert!(t2.get("s").unwrap().dialog().is_none());
+        }
+        // The list endpoint is the truth
+        assert!(t.sync_forms("s", &[]));
+        assert!(!t.sync_forms("s", &[]));
+        assert!(t.get("s").unwrap().forms.is_empty());
+        assert!(t.sync_forms("s", &[form()]));
+        // A finished turn closes it
+        t.apply(
+            &parse_event(r#"{"type":"session.execution.succeeded","data":{"sessionID":"s"}}"#)
+                .unwrap(),
+        );
+        assert!(t.get("s").unwrap().forms.is_empty());
     }
 }

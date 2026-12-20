@@ -1545,7 +1545,7 @@ async fn handle_ws(
                                     if action == "answers" {
                                         let outcome = match answers {
                                             Some(Ok(a)) => {
-                                                crate::permissions::respond_answers(&state.hub, &pane_id, &a)
+                                                respond_answers_any(&state.hub, &pane_id, session.agent, &a).await
                                             }
                                             Some(Err(e)) => crate::permissions::Respond::Refused(
                                                 format!("bad answers: {e}"),
@@ -1919,6 +1919,51 @@ async fn upload_image(
     }))
 }
 
+/// Answers all questions of the pane's open request, wherever it lives: a
+/// Claude hook request, the Codex app-server, an OpenCode form, or (agy) the
+/// one question of a dialog read from the screen.
+async fn respond_answers_any(
+    hub: &crate::hub::Hub,
+    pane_id: &str,
+    agent: AgentKind,
+    answers: &[crate::model::QuestionAnswer],
+) -> crate::permissions::Respond {
+    use crate::permissions::Respond;
+    match crate::permissions::respond_answers(hub, pane_id, answers) {
+        Respond::NoRequest => {}
+        other => return other,
+    }
+    let backend = match crate::codex::respond_answers(pane_id, answers).await {
+        Some(r) => Some(r),
+        None => crate::opencode::respond_answers(pane_id, answers).await,
+    };
+    if let Some(r) = backend {
+        return r.map_or_else(Respond::Refused, |()| Respond::Done);
+    }
+    let Some(dialog) = hub.find(pane_id).and_then(|s| s.dialog) else {
+        return Respond::NoRequest;
+    };
+    if dialog.questions.is_empty() {
+        return Respond::NoRequest;
+    }
+    match tmux_harness_core::questions::screen_action(&dialog, answers) {
+        Ok(action) => {
+            hub.nudge();
+            let pane = pane_id.to_string();
+            match tokio::task::spawn_blocking(move || {
+                tmux::send_response(&pane, agent, &action, None)
+            })
+            .await
+            {
+                Ok(Ok(())) => Respond::Done,
+                Ok(Err(e)) => Respond::Refused(e),
+                Err(_) => Respond::Refused("worker join error".into()),
+            }
+        }
+        Err(e) => Respond::Refused(e),
+    }
+}
+
 async fn respond_session(
     AxumPath(id): AxumPath<String>,
     Json(req): Json<RespondRequest>,
@@ -1936,7 +1981,7 @@ async fn respond_session(
         let hub = HUB
             .get()
             .ok_or((StatusCode::SERVICE_UNAVAILABLE, "daemon not ready".into()))?;
-        return match crate::permissions::respond_answers(hub, &pane_id, answers) {
+        return match respond_answers_any(hub, &pane_id, agent, answers).await {
             crate::permissions::Respond::Done => Ok(StatusCode::NO_CONTENT),
             crate::permissions::Respond::Refused(e) => Err((StatusCode::BAD_REQUEST, e)),
             crate::permissions::Respond::NoRequest => {

@@ -69,7 +69,7 @@ pub fn questions(event: &Value) -> Option<Vec<Question>> {
 }
 
 /// The label without Claude's "(Recommended)" suffix, and whether it had one.
-fn split_recommended(label: &str) -> (String, bool) {
+pub fn split_recommended(label: &str) -> (String, bool) {
     let trimmed = label.trim_end();
     const TAG: &str = "(recommended)";
     if trimmed.len() >= TAG.len() && trimmed.is_char_boundary(trimmed.len() - TAG.len()) {

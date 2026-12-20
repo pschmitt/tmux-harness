@@ -26,9 +26,10 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-use crate::model::{Dialog, DialogOption};
+use crate::model::{Dialog, DialogOption, DialogQuestion, QuestionAnswer, QuestionOption};
+use crate::questions::{Picked, Rules, pick_all};
 
 /// The control socket below a `CODEX_HOME`.
 pub fn socket_path(codex_home: &Path) -> PathBuf {
@@ -320,6 +321,10 @@ pub enum ApprovalKind {
     Command,
     FileChange,
     Permissions,
+    /// `item/tool/requestUserInput`: the agent asks questions.
+    UserInput,
+    /// `mcpServer/elicitation/request`: an MCP server asks for input.
+    Elicitation,
 }
 
 /// A pending server-to-client approval request and what each option of its
@@ -334,23 +339,473 @@ pub struct Approval {
     results: Vec<Value>,
     approve: usize,
     deny: usize,
+    /// The option `escape` answers with (an approval's `cancel`, else its
+    /// `deny`).
+    cancel: usize,
+    /// Set for requests that are answered with `answers`.
+    ask: Option<Ask>,
+}
+
+/// A request that asks questions: how its answers become the `result`.
+#[derive(Clone, Debug, PartialEq)]
+struct Ask {
+    shape: Shape,
+    /// The `result` for `deny`, and for `escape`.
+    decline: Value,
+    cancel: Value,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Shape {
+    /// `item/tool/requestUserInput`: question ids, and whether free text
+    /// ("Other") is accepted on each.
+    UserInput { ids: Vec<String>, other: Vec<bool> },
+    /// A simple MCP elicitation form, one question per property.
+    Form(Vec<FormField>),
+    /// An elicitation form that does not map to questions: free text that is
+    /// a JSON object, sent as the content.
+    Raw,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct FormField {
+    name: String,
+    kind: FieldKind,
+    required: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum FieldKind {
+    /// Options `1` true and `2` false.
+    Bool,
+    Single(Vec<String>),
+    Multi(Vec<String>),
+    Text,
+    Number {
+        integer: bool,
+    },
 }
 
 impl Approval {
-    /// The `result` for a response action: `approve`, `deny` or `option:N`;
-    /// an error when the action does not name an option.
-    pub fn answer(&self, action: &str) -> Result<&Value, String> {
+    /// The `result` for a response action: `approve`, `deny`, `escape` or
+    /// `option:N`; an error when the action does not name an option. A
+    /// request that asks questions takes `deny` (decline), `escape` (cancel)
+    /// and, with one question, `option:N`; use [`Approval::answer_questions`]
+    /// for the rest.
+    pub fn answer(&self, action: &str) -> Result<Value, String> {
+        if let Some(ask) = &self.ask {
+            return match action {
+                "deny" => Ok(ask.decline.clone()),
+                "escape" => Ok(ask.cancel.clone()),
+                other => match other.strip_prefix("option:") {
+                    Some(key) if self.dialog.questions.len() == 1 => {
+                        self.answer_questions(&[QuestionAnswer {
+                            question: 0,
+                            options: vec![key.to_string()],
+                            text: None,
+                        }])
+                    }
+                    Some(_) => Err("answer all questions at once".into()),
+                    None => Err(format!("not an answer: {other}")),
+                },
+            };
+        }
         let index = match action {
             "approve" => self.approve,
             "deny" => self.deny,
+            "escape" => self.cancel,
             other => match other.strip_prefix("option:").map(str::parse::<usize>) {
                 Some(Ok(n)) if (1..=self.results.len()).contains(&n) => n - 1,
                 Some(_) => return Err(format!("invalid option: {other}")),
                 None => return Err(format!("not an approval answer: {other}")),
             },
         };
-        Ok(&self.results[index])
+        Ok(self.results[index].clone())
     }
+
+    /// Whether the request asks questions (`answers` applies).
+    pub fn asks(&self) -> bool {
+        self.ask.is_some()
+    }
+
+    /// The `result` for the answers to all questions of the request.
+    pub fn answer_questions(&self, given: &[QuestionAnswer]) -> Result<Value, String> {
+        let Some(ask) = &self.ask else {
+            return Err("answers need a question".into());
+        };
+        let questions = &self.dialog.questions;
+        match &ask.shape {
+            Shape::UserInput { ids, other } => {
+                let rules: Vec<Rules> = other
+                    .iter()
+                    .map(|&other| Rules {
+                        other,
+                        optional: false,
+                    })
+                    .collect();
+                let picked = pick_all(questions, given, &rules)?;
+                let mut answers = Map::new();
+                for ((id, q), p) in ids.iter().zip(questions).zip(picked) {
+                    let list: Vec<String> = match p {
+                        Some(Picked::Options(i)) => {
+                            i.into_iter().map(|i| q.options[i].label.clone()).collect()
+                        }
+                        // How Codex's own composer reports a typed note
+                        Some(Picked::Text(t)) => vec![format!("user_note: {t}")],
+                        None => Vec::new(),
+                    };
+                    answers.insert(id.clone(), json!({"answers": list}));
+                }
+                Ok(json!({"answers": answers}))
+            }
+            Shape::Form(fields) => {
+                let rules: Vec<Rules> = fields
+                    .iter()
+                    .map(|f| Rules {
+                        other: matches!(f.kind, FieldKind::Text | FieldKind::Number { .. }),
+                        optional: !f.required,
+                    })
+                    .collect();
+                let picked = pick_all(questions, given, &rules)?;
+                let mut content = Map::new();
+                for (f, p) in fields.iter().zip(picked) {
+                    let Some(p) = p else { continue };
+                    let value = match (&f.kind, p) {
+                        (FieldKind::Bool, Picked::Options(i)) => json!(i == [0]),
+                        (FieldKind::Single(values), Picked::Options(i)) => json!(values[i[0]]),
+                        (FieldKind::Multi(values), Picked::Options(i)) => {
+                            json!(i.iter().map(|&i| &values[i]).collect::<Vec<_>>())
+                        }
+                        (FieldKind::Text, Picked::Text(t)) => json!(t),
+                        (FieldKind::Number { integer }, Picked::Text(t)) => {
+                            match (integer, t.parse::<i64>(), t.parse::<f64>()) {
+                                (_, Ok(n), _) => json!(n),
+                                (false, _, Ok(n)) if n.is_finite() => json!(n),
+                                _ => return Err(format!("{}: not a number: {t}", f.name)),
+                            }
+                        }
+                        _ => return Err(format!("{}: answer does not fit", f.name)),
+                    };
+                    content.insert(f.name.clone(), value);
+                }
+                Ok(json!({"action": "accept", "content": content}))
+            }
+            Shape::Raw => {
+                let rules = [Rules {
+                    other: true,
+                    optional: false,
+                }];
+                let picked = pick_all(questions, given, &rules)?;
+                let Some(Some(Picked::Text(text))) = picked.into_iter().next() else {
+                    return Err("the question takes text".into());
+                };
+                match serde_json::from_str::<Value>(&text) {
+                    Ok(v) if v.is_object() => Ok(json!({"action": "accept", "content": v})),
+                    _ => Err("answer with a JSON object".into()),
+                }
+            }
+        }
+    }
+}
+
+/// Parses a server request that needs the user: the approvals of
+/// [`parse_approval`], `item/tool/requestUserInput` and
+/// `mcpServer/elicitation/request`. `None` for any other.
+pub fn parse_request(id: &Value, method: &str, params: &Value) -> Option<Approval> {
+    match method {
+        "item/tool/requestUserInput" => parse_user_input(id, params),
+        "mcpServer/elicitation/request" => parse_elicitation(id, params),
+        _ => parse_approval(id, method, params),
+    }
+}
+
+fn flat_dialog(title: &str, message: &str, questions: Vec<DialogQuestion>) -> Dialog {
+    let first = questions.first();
+    Dialog {
+        title: Some(title.to_string()),
+        question: message.to_string(),
+        options: first
+            .map(|q| {
+                q.options
+                    .iter()
+                    .enumerate()
+                    .map(|(i, o)| DialogOption {
+                        key: o.key.clone(),
+                        label: o.label.clone(),
+                        selected: i == 0,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        questions,
+        ..Default::default()
+    }
+}
+
+fn question_option(i: usize, label: &str, description: &str) -> QuestionOption {
+    QuestionOption {
+        key: (i + 1).to_string(),
+        label: label.to_string(),
+        description: description.to_string(),
+        recommended: false,
+    }
+}
+
+/// `item/tool/requestUserInput`: the questions with their options. A
+/// question that asks for a secret stays with the TUI (`None`), so that the
+/// secret does not travel through the app.
+fn parse_user_input(id: &Value, params: &Value) -> Option<Approval> {
+    let thread_id = params.get("threadId")?.as_str()?.to_string();
+    let list = params.get("questions")?.as_array()?;
+    let mut ids = Vec::new();
+    let mut other = Vec::new();
+    let mut questions = Vec::new();
+    for q in list {
+        if q.get("isSecret").and_then(Value::as_bool) == Some(true) {
+            return None;
+        }
+        let options: Vec<QuestionOption> = q
+            .get("options")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(i, o)| {
+                let text = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or_default();
+                question_option(i, text("label"), text("description"))
+            })
+            .collect();
+        let isother = q.get("isOther").and_then(Value::as_bool) == Some(true);
+        ids.push(q.get("id")?.as_str()?.to_string());
+        // Without options the question is free text
+        other.push(isother || options.is_empty());
+        questions.push(DialogQuestion {
+            header: q
+                .get("header")
+                .and_then(Value::as_str)
+                .filter(|h| !h.is_empty())
+                .map(str::to_string),
+            question: q.get("question")?.as_str()?.to_string(),
+            multi_select: false,
+            options,
+        });
+    }
+    if questions.is_empty() {
+        return None;
+    }
+    let message = questions[0].question.clone();
+    Some(Approval {
+        request_id: id.clone(),
+        thread_id,
+        kind: ApprovalKind::UserInput,
+        dialog: flat_dialog("Question", &message, questions),
+        results: Vec::new(),
+        approve: 0,
+        deny: 0,
+        cancel: 0,
+        ask: Some(Ask {
+            shape: Shape::UserInput { ids, other },
+            // The schema has no decline: no answers
+            decline: json!({"answers": {}}),
+            cancel: json!({"answers": {}}),
+        }),
+    })
+}
+
+fn string_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+/// The `(value, title)` pairs of a titled enum (`oneOf`, `anyOf`).
+fn titled(list: &Value) -> Option<Vec<(String, String)>> {
+    list.as_array()?
+        .iter()
+        .map(|o| {
+            let value = o.get("const")?.as_str()?.to_string();
+            let title = string_of(o, "title").unwrap_or(&value).to_string();
+            Some((value, title))
+        })
+        .collect()
+}
+
+/// One property of an elicitation schema as a question; `None` for a shape
+/// that is not a simple enum, boolean, string or number.
+fn elicit_field(name: &str, schema: &Value, required: bool) -> Option<(DialogQuestion, FormField)> {
+    let strings = |v: &Value| -> Option<Vec<String>> {
+        v.as_array()?
+            .iter()
+            .map(|s| s.as_str().map(str::to_string))
+            .collect()
+    };
+    let (kind, options): (FieldKind, Vec<(String, String)>) = match schema.get("type")?.as_str()? {
+        "boolean" => (
+            FieldKind::Bool,
+            vec![("true".into(), "Yes".into()), ("false".into(), "No".into())],
+        ),
+        "number" => (FieldKind::Number { integer: false }, Vec::new()),
+        "integer" => (FieldKind::Number { integer: true }, Vec::new()),
+        "string" => {
+            let pairs = if let Some(list) = schema.get("enum") {
+                let values = strings(list)?;
+                let names = schema.get("enumNames").and_then(strings);
+                Some(
+                    values
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            let title = names.as_ref().and_then(|n| n.get(i)).unwrap_or(v);
+                            (v.clone(), title.clone())
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            } else if let Some(list) = schema.get("oneOf") {
+                Some(titled(list)?)
+            } else {
+                None
+            };
+            match pairs {
+                Some(p) => (
+                    FieldKind::Single(p.iter().map(|(v, _)| v.clone()).collect()),
+                    p,
+                ),
+                None => (FieldKind::Text, Vec::new()),
+            }
+        }
+        "array" => {
+            let items = schema.get("items")?;
+            let pairs = if let Some(list) = items.get("enum") {
+                strings(list)?.into_iter().map(|v| (v.clone(), v)).collect()
+            } else {
+                titled(items.get("anyOf")?)?
+            };
+            (
+                FieldKind::Multi(pairs.iter().map(|(v, _)| v.clone()).collect()),
+                pairs,
+            )
+        }
+        _ => return None,
+    };
+    let title = string_of(schema, "title");
+    let question = match (title, string_of(schema, "description")) {
+        (Some(t), Some(d)) => format!("{t} - {d}"),
+        (Some(t), None) => t.to_string(),
+        (None, Some(d)) => d.to_string(),
+        (None, None) => name.to_string(),
+    };
+    let question = DialogQuestion {
+        header: Some(title.unwrap_or(name).to_string()),
+        question,
+        multi_select: matches!(kind, FieldKind::Multi(_)),
+        options: options
+            .iter()
+            .enumerate()
+            .map(|(i, (_, label))| question_option(i, label, ""))
+            .collect(),
+    };
+    Some((
+        question,
+        FormField {
+            name: name.to_string(),
+            kind,
+            required,
+        },
+    ))
+}
+
+/// `mcpServer/elicitation/request`: a simple form becomes one question per
+/// property; any other form one free-text question (a JSON object); a `url`
+/// request asks to continue or decline.
+fn parse_elicitation(id: &Value, params: &Value) -> Option<Approval> {
+    let thread_id = params.get("threadId")?.as_str()?.to_string();
+    let server = string_of(params, "serverName").unwrap_or("MCP server");
+    let message = string_of(params, "message").unwrap_or("The MCP server asks for input");
+    let title = format!("MCP: {server}");
+    let decline = json!({"action": "decline"});
+    let cancel = json!({"action": "cancel"});
+    let request = |dialog: Dialog, ask: Option<Ask>, results: Vec<Value>| Approval {
+        request_id: id.clone(),
+        thread_id: thread_id.clone(),
+        kind: ApprovalKind::Elicitation,
+        dialog,
+        approve: 0,
+        deny: 1,
+        cancel: 2,
+        results,
+        ask,
+    };
+
+    if params.get("mode").and_then(Value::as_str) == Some("url") {
+        let mut detail = Vec::new();
+        if let Some(url) = string_of(params, "url") {
+            detail.push(url.to_string());
+        }
+        let labels = ["Continue", "Decline", "Cancel"];
+        let dialog = Dialog {
+            title: Some(title),
+            question: message.to_string(),
+            detail,
+            options: labels
+                .iter()
+                .enumerate()
+                .map(|(i, l)| DialogOption {
+                    key: (i + 1).to_string(),
+                    label: l.to_string(),
+                    selected: i == 0,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        return Some(request(
+            dialog,
+            None,
+            vec![json!({"action": "accept"}), decline, cancel],
+        ));
+    }
+
+    let schema = params.get("requestedSchema");
+    let required: Vec<&str> = schema
+        .and_then(|s| s.get("required"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mapped: Option<Vec<(DialogQuestion, FormField)>> =
+        (params.get("mode").and_then(Value::as_str) == Some("form"))
+            .then(|| {
+                schema?
+                    .get("properties")?
+                    .as_object()?
+                    .iter()
+                    .map(|(name, s)| elicit_field(name, s, required.contains(&name.as_str())))
+                    .collect()
+            })
+            .flatten()
+            .filter(|m: &Vec<_>| !m.is_empty());
+    let (questions, shape) = match mapped {
+        Some(m) => {
+            let (qs, fields): (Vec<_>, Vec<_>) = m.into_iter().unzip();
+            (qs, Shape::Form(fields))
+        }
+        None => (
+            vec![DialogQuestion {
+                header: Some("Response".into()),
+                question: format!("{message} (answer with a JSON object)"),
+                multi_select: false,
+                options: Vec::new(),
+            }],
+            Shape::Raw,
+        ),
+    };
+    Some(request(
+        flat_dialog(&title, message, questions),
+        Some(Ask {
+            shape,
+            decline,
+            cancel,
+        }),
+        Vec::new(),
+    ))
 }
 
 /// Parses `item/commandExecution/requestApproval`,
@@ -424,6 +879,7 @@ pub fn parse_approval(id: &Value, method: &str, params: &Value) -> Option<Approv
                 ],
             )
         }
+        ApprovalKind::UserInput | ApprovalKind::Elicitation => return None,
         ApprovalKind::Permissions => {
             if let Some(cwd) = text("cwd") {
                 detail.push(format!("in {cwd}"));
@@ -482,6 +938,14 @@ pub fn parse_approval(id: &Value, method: &str, params: &Value) -> Option<Approv
                 .unwrap_or(labels.len() - 1),
         )
     };
+    // `escape`: cancel where the request offers it
+    let cancel = if kind == ApprovalKind::Permissions {
+        deny
+    } else {
+        (0..labels.len())
+            .find(|&i| choices[i].as_str() == Some("cancel"))
+            .unwrap_or(deny)
+    };
     let options = labels
         .iter()
         .enumerate()
@@ -505,6 +969,8 @@ pub fn parse_approval(id: &Value, method: &str, params: &Value) -> Option<Approv
         results,
         approve,
         deny,
+        cancel,
+        ask: None,
     })
 }
 
@@ -744,7 +1210,7 @@ impl ClientCore {
         match frame {
             Incoming::Response { id, result } => self.on_response(&id, result, &mut out),
             Incoming::Request { id, method, params } => {
-                if let Some(a) = parse_approval(&id, &method, &params)
+                if let Some(a) = parse_request(&id, &method, &params)
                     && !self.approvals.iter().any(|p| p.request_id == id)
                 {
                     self.thread(&a.thread_id);
@@ -980,10 +1446,10 @@ impl ClientCore {
                 thread_id.clone(),
                 t.meta.as_ref().and_then(|m| m.path.clone()),
             );
-            let status = if approval.is_some() {
+            let status = if let Some(a) = approval {
                 ThreadStatus::Active {
-                    waiting_approval: true,
-                    waiting_input: false,
+                    waiting_approval: !a.asks(),
+                    waiting_input: a.asks(),
                 }
             } else {
                 t.status.clone()
@@ -1055,17 +1521,44 @@ impl ClientCore {
             return Ok(None);
         };
         let result = match self.approvals[i].answer(action) {
-            Ok(r) => r.clone(),
-            // `escape` and `keys` are for the TUI
+            Ok(r) => r,
+            // `keys` and the like are for the TUI
             Err(e) if action.starts_with("option:") => return Err(e),
             Err(_) => return Ok(None),
         };
+        Ok(Some(self.send_result(i, result)))
+    }
+
+    /// Answers all questions of the open request of the pane's thread.
+    /// `Ok(None)` when the pane has no such request; `Err` (the request
+    /// stays open) when the answers do not fit it.
+    pub fn respond_answers(
+        &mut self,
+        pane: &str,
+        given: &[QuestionAnswer],
+    ) -> Result<Option<Vec<Effect>>, String> {
+        let Some((thread_id, _)) = self.thread_of(pane) else {
+            return Ok(None);
+        };
+        let thread_id = thread_id.clone();
+        let Some(i) = self
+            .approvals
+            .iter()
+            .position(|a| a.thread_id == thread_id && a.asks())
+        else {
+            return Ok(None);
+        };
+        let result = self.approvals[i].answer_questions(given)?;
+        Ok(Some(self.send_result(i, result)))
+    }
+
+    fn send_result(&mut self, i: usize, result: Value) -> Vec<Effect> {
         let approval = self.approvals.remove(i);
         let mut out = vec![Effect::Send(
             json!({"id": approval.request_id, "result": result}),
         )];
         out.extend(self.finish());
-        Ok(Some(out))
+        out
     }
 
     /// Plans a prompt: `turn/start` on an idle thread, `turn/steer` on a
@@ -1378,20 +1871,19 @@ mod tests {
         assert_eq!(keys, ["1", "2", "3"]);
         assert!(a.dialog.options[0].selected && !a.dialog.options[1].selected);
 
-        assert_eq!(a.answer("approve").unwrap(), &json!({"decision": "accept"}));
+        assert_eq!(a.answer("approve").unwrap(), json!({"decision": "accept"}));
         assert_eq!(
             a.answer("option:2").unwrap(),
-            &json!({"decision": {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["touch", "a.txt"]}}})
+            json!({"decision": {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["touch", "a.txt"]}}})
         );
         // No decline offered: deny cancels
-        assert_eq!(a.answer("deny").unwrap(), &json!({"decision": "cancel"}));
-        assert_eq!(
-            a.answer("option:3").unwrap(),
-            &json!({"decision": "cancel"})
-        );
+        assert_eq!(a.answer("deny").unwrap(), json!({"decision": "cancel"}));
+        assert_eq!(a.answer("option:3").unwrap(), json!({"decision": "cancel"}));
         assert!(a.answer("option:4").is_err());
         assert!(a.answer("option:0").is_err());
-        assert!(a.answer("escape").is_err());
+        // escape cancels
+        assert_eq!(a.answer("escape").unwrap(), json!({"decision": "cancel"}));
+        assert!(a.answer("keys").is_err());
     }
 
     #[test]
@@ -1403,11 +1895,11 @@ mod tests {
         assert_eq!(a.kind, ApprovalKind::FileChange);
         assert_eq!(a.dialog.title.as_deref(), Some("File changes"));
         assert_eq!(a.dialog.options.len(), 4);
-        assert_eq!(a.answer("deny").unwrap(), &json!({"decision": "decline"}));
-        assert_eq!(a.answer("approve").unwrap(), &json!({"decision": "accept"}));
+        assert_eq!(a.answer("deny").unwrap(), json!({"decision": "decline"}));
+        assert_eq!(a.answer("approve").unwrap(), json!({"decision": "accept"}));
         assert_eq!(
             a.answer("option:2").unwrap(),
-            &json!({"decision": "acceptForSession"})
+            json!({"decision": "acceptForSession"})
         );
     }
 
@@ -1425,15 +1917,15 @@ mod tests {
         );
         assert_eq!(
             a.answer("approve").unwrap(),
-            &json!({"permissions": perms, "scope": "turn"})
+            json!({"permissions": perms, "scope": "turn"})
         );
         assert_eq!(
             a.answer("option:2").unwrap(),
-            &json!({"permissions": perms, "scope": "session"})
+            json!({"permissions": perms, "scope": "session"})
         );
         assert_eq!(
             a.answer("deny").unwrap(),
-            &json!({"permissions": {}, "scope": "turn"})
+            json!({"permissions": {}, "scope": "turn"})
         );
     }
 
@@ -1620,7 +2112,7 @@ mod tests {
         assert!(c.on_frame(&frame(request)).is_empty());
 
         // Not an answer for an approval: the keys
-        assert_eq!(c.respond("%3", "escape"), Ok(None));
+        assert_eq!(c.respond("%3", "keys"), Ok(None));
         assert!(c.respond("%3", "option:5").is_err());
         assert_eq!(c.respond("%9", "approve"), Ok(None));
         // A prompt waits for the approval
@@ -1788,6 +2280,308 @@ mod tests {
         assert_eq!(
             (v["hook_event_name"].as_str(), v["prompt"].as_str()),
             (Some("UserPromptSubmit"), Some("hi"))
+        );
+    }
+
+    fn request(method: &str, params: Value) -> Approval {
+        parse_request(&json!(9), method, &params).unwrap()
+    }
+
+    fn pick(question: usize, keys: &[&str], text: Option<&str>) -> QuestionAnswer {
+        QuestionAnswer {
+            question,
+            options: keys.iter().map(|k| k.to_string()).collect(),
+            text: text.map(str::to_string),
+        }
+    }
+
+    fn user_input() -> Approval {
+        request(
+            "item/tool/requestUserInput",
+            json!({"threadId": "t1", "turnId": "u", "itemId": "i", "isBlocking": true, "questions": [
+                {"id": "color", "header": "Color", "question": "Which color?", "isOther": true,
+                 "options": [{"label": "Red", "description": "warm"}, {"label": "Blue", "description": "cold"}]},
+                {"id": "strict", "header": "Strict", "question": "Strict mode?",
+                 "options": [{"label": "Yes", "description": ""}, {"label": "No", "description": ""}]},
+                {"id": "note", "header": "Note", "question": "Anything else?", "options": null}]}),
+        )
+    }
+
+    #[test]
+    fn user_input_becomes_questions() {
+        let a = user_input();
+        assert_eq!(a.kind, ApprovalKind::UserInput);
+        let d = &a.dialog;
+        assert_eq!(d.questions.len(), 3);
+        assert_eq!(d.question, "Which color?");
+        assert_eq!(d.questions[0].header.as_deref(), Some("Color"));
+        assert!(!d.questions[0].multi_select);
+        assert_eq!(d.questions[0].options[1].label, "Blue");
+        assert_eq!(d.questions[0].options[1].description, "cold");
+        assert_eq!(d.questions[0].options[1].key, "2");
+        assert!(d.questions[2].options.is_empty());
+        // The flat fields describe the first question
+        assert_eq!(d.options.len(), 2);
+        assert!(a.asks());
+    }
+
+    #[test]
+    fn user_input_answers_map_ids_to_labels_and_notes() {
+        let a = user_input();
+        let given = [
+            pick(0, &["2"], None),
+            pick(1, &["1"], None),
+            pick(2, &[], Some("ship it")),
+        ];
+        assert_eq!(
+            a.answer_questions(&given).unwrap(),
+            json!({"answers": {
+                "color": {"answers": ["Blue"]},
+                "strict": {"answers": ["Yes"]},
+                "note": {"answers": ["user_note: ship it"]}}})
+        );
+        // Other is allowed on the first question only
+        let other = [
+            pick(0, &[], Some("green")),
+            pick(1, &["2"], None),
+            pick(2, &[], Some("x")),
+        ];
+        assert_eq!(
+            a.answer_questions(&other).unwrap()["answers"]["color"],
+            json!({"answers": ["user_note: green"]})
+        );
+        let bad = [
+            pick(0, &["1"], None),
+            pick(1, &[], Some("maybe")),
+            pick(2, &[], Some("x")),
+        ];
+        assert!(a.answer_questions(&bad).is_err());
+        assert!(a.answer_questions(&given[..2]).is_err());
+        // Cancel and decline: no answers
+        assert_eq!(a.answer("escape").unwrap(), json!({"answers": {}}));
+        assert_eq!(a.answer("deny").unwrap(), json!({"answers": {}}));
+        assert!(a.answer("option:1").is_err());
+        assert!(a.answer("approve").is_err());
+    }
+
+    #[test]
+    fn a_secret_question_stays_with_the_tui() {
+        assert!(
+            parse_request(
+                &json!(1),
+                "item/tool/requestUserInput",
+                &json!({"threadId": "t1", "turnId": "u", "itemId": "i", "isBlocking": true,
+                    "questions": [{"id": "k", "header": "Key", "question": "API key?", "isSecret": true}]})
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_single_question_takes_option_n() {
+        let a = request(
+            "item/tool/requestUserInput",
+            json!({"threadId": "t1", "turnId": "u", "itemId": "i", "isBlocking": true, "questions": [
+                {"id": "q", "header": "H", "question": "Go?", "options": [{"label": "A", "description": ""}, {"label": "B", "description": ""}]}]}),
+        );
+        assert_eq!(
+            a.answer("option:2").unwrap(),
+            json!({"answers": {"q": {"answers": ["B"]}}})
+        );
+        assert!(a.answer("option:3").is_err());
+    }
+
+    fn form() -> Approval {
+        request(
+            "mcpServer/elicitation/request",
+            json!({"serverName": "deploy", "threadId": "t1", "turnId": null, "mode": "form",
+                "message": "Configure the deploy",
+                "requestedSchema": {"type": "object", "required": ["env", "retries"], "properties": {
+                    "env": {"type": "string", "title": "Environment", "enum": ["dev", "prod"], "enumNames": ["Development", "Production"]},
+                    "dry": {"type": "boolean", "title": "Dry run"},
+                    "regions": {"type": "array", "title": "Regions", "items": {"anyOf": [
+                        {"const": "eu", "title": "Europe"}, {"const": "us", "title": "US"}]}},
+                    "retries": {"type": "integer", "description": "How often"},
+                    "tag": {"type": "string"}}}}),
+        )
+    }
+
+    #[test]
+    fn a_simple_elicitation_form_becomes_questions() {
+        let a = form();
+        assert_eq!(a.kind, ApprovalKind::Elicitation);
+        assert_eq!(a.dialog.title.as_deref(), Some("MCP: deploy"));
+        assert_eq!(a.dialog.question, "Configure the deploy");
+        // Properties come in the order of the JSON object (sorted)
+        let names: Vec<_> = a
+            .dialog
+            .questions
+            .iter()
+            .map(|q| q.header.clone().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            ["Dry run", "Environment", "Regions", "retries", "tag"]
+        );
+        let by = |h: &str| {
+            a.dialog
+                .questions
+                .iter()
+                .find(|q| q.header.as_deref() == Some(h))
+                .unwrap()
+        };
+        assert_eq!(by("Environment").options[1].label, "Production");
+        assert!(by("Regions").multi_select);
+        assert_eq!(by("Regions").options[0].label, "Europe");
+        assert_eq!(by("Dry run").options[0].label, "Yes");
+        assert!(by("tag").options.is_empty());
+        assert_eq!(by("retries").question, "How often");
+    }
+
+    #[test]
+    fn elicitation_answers_become_typed_content() {
+        let a = form();
+        // Questions in order: dry, env, regions, retries, tag
+        let given = [
+            pick(0, &["2"], None),
+            pick(1, &["2"], None),
+            pick(2, &["1", "2"], None),
+            pick(3, &[], Some("3")),
+        ];
+        assert_eq!(
+            a.answer_questions(&given).unwrap(),
+            json!({"action": "accept", "content": {
+                "dry": false, "env": "prod", "regions": ["eu", "us"], "retries": 3}})
+        );
+        // The optional text may be given; required ones may not be left out
+        let mut with_tag = given.to_vec();
+        with_tag.push(pick(4, &[], Some("v1")));
+        assert_eq!(
+            a.answer_questions(&with_tag).unwrap()["content"]["tag"],
+            json!("v1")
+        );
+        assert!(a.answer_questions(&given[..1]).is_err());
+        assert!(
+            a.answer_questions(&[
+                pick(0, &["1"], None),
+                pick(1, &["1"], None),
+                pick(2, &["1"], None),
+                pick(3, &[], Some("many")),
+            ])
+            .is_err()
+        );
+        // An enum takes no free text
+        assert!(
+            a.answer_questions(&[
+                pick(0, &["1"], None),
+                pick(1, &[], Some("staging")),
+                pick(2, &["1"], None),
+                pick(3, &[], Some("1")),
+            ])
+            .is_err()
+        );
+        assert_eq!(a.answer("deny").unwrap(), json!({"action": "decline"}));
+        assert_eq!(a.answer("escape").unwrap(), json!({"action": "cancel"}));
+    }
+
+    #[test]
+    fn other_elicitation_forms_are_one_free_text_question() {
+        for params in [
+            json!({"serverName": "s", "threadId": "t1", "mode": "openai/form", "message": "Fill in",
+                "requestedSchema": {"anything": true}}),
+            json!({"serverName": "s", "threadId": "t1", "mode": "form", "message": "Fill in",
+                "requestedSchema": {"type": "object", "properties": {"x": {"type": "object"}}}}),
+        ] {
+            let a = request("mcpServer/elicitation/request", params);
+            assert_eq!(a.dialog.questions.len(), 1);
+            assert!(a.dialog.questions[0].options.is_empty());
+            assert_eq!(
+                a.answer_questions(&[pick(0, &[], Some(r#"{"x": 1}"#))])
+                    .unwrap(),
+                json!({"action": "accept", "content": {"x": 1}})
+            );
+            assert!(a.answer_questions(&[pick(0, &[], Some("plain"))]).is_err());
+            assert_eq!(a.answer("escape").unwrap(), json!({"action": "cancel"}));
+        }
+    }
+
+    #[test]
+    fn a_url_elicitation_asks_to_continue() {
+        let a = request(
+            "mcpServer/elicitation/request",
+            json!({"serverName": "s", "threadId": "t1", "mode": "url", "message": "Sign in",
+                "elicitationId": "e1", "url": "https://example.com/auth"}),
+        );
+        assert!(!a.asks());
+        assert_eq!(a.dialog.detail, ["https://example.com/auth"]);
+        assert_eq!(a.answer("approve").unwrap(), json!({"action": "accept"}));
+        assert_eq!(a.answer("deny").unwrap(), json!({"action": "decline"}));
+        assert_eq!(a.answer("escape").unwrap(), json!({"action": "cancel"}));
+        assert_eq!(a.answer("option:3").unwrap(), json!({"action": "cancel"}));
+    }
+
+    #[test]
+    fn answering_questions_through_the_core() {
+        let mut c = connected();
+        let out = read_main(&mut c, 3, json!("/r.jsonl"));
+        let resume_id = sent(&out)[0]["id"].clone();
+        c.on_frame(&frame(json!({"id": resume_id, "result": {"thread": {"id": "main", "cwd": "/home/user/src/project", "path": "/r.jsonl", "status": {"type": "idle"}}}})));
+        let out = c.on_frame(&frame(json!({"method": "item/tool/requestUserInput", "id": 11, "params": {
+            "threadId": "main", "turnId": "u", "itemId": "i", "isBlocking": true,
+            "questions": [{"id": "q", "header": "H", "question": "Go?",
+                "options": [{"label": "A", "description": ""}, {"label": "B", "description": ""}]}]}})));
+        let dialog = out
+            .iter()
+            .find_map(|e| match e {
+                Effect::Dialog {
+                    dialog: Some(d), ..
+                } => Some(d.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(dialog.questions.len(), 1);
+        // The thread waits for input, not for an approval
+        assert!(out.contains(&Effect::Status {
+            pane_id: "%3".into(),
+            status: ThreadStatus::Active {
+                waiting_approval: false,
+                waiting_input: true
+            },
+            initial: false
+        }));
+        // A refused answer keeps the request
+        assert!(c.respond_answers("%3", &[pick(0, &["7"], None)]).is_err());
+        assert_eq!(c.respond_answers("%9", &[pick(0, &["1"], None)]), Ok(None));
+        let out = c
+            .respond_answers("%3", &[pick(0, &["2"], None)])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            sent(&out)[0],
+            &json!({"id": 11, "result": {"answers": {"q": {"answers": ["B"]}}}})
+        );
+        assert!(out.contains(&Effect::Dialog {
+            pane_id: "%3".into(),
+            dialog: None
+        }));
+        assert_eq!(c.respond_answers("%3", &[pick(0, &["1"], None)]), Ok(None));
+    }
+
+    #[test]
+    fn escape_cancels_an_open_request() {
+        let mut c = connected();
+        let out = read_main(&mut c, 3, json!("/r.jsonl"));
+        let resume_id = sent(&out)[0]["id"].clone();
+        c.on_frame(&frame(json!({"id": resume_id, "result": {"thread": {"id": "main", "cwd": "/home/user/src/project", "path": "/r.jsonl", "status": {"type": "idle"}}}})));
+        c.on_frame(&frame(
+            json!({"method": "mcpServer/elicitation/request", "id": 12, "params": {
+            "serverName": "s", "threadId": "main", "mode": "url", "message": "Sign in",
+            "elicitationId": "e", "url": "https://example.com"}}),
+        ));
+        let out = c.respond("%3", "escape").unwrap().unwrap();
+        assert_eq!(
+            sent(&out)[0],
+            &json!({"id": 12, "result": {"action": "cancel"}})
         );
     }
 }
