@@ -1560,38 +1560,58 @@ pub fn detect_pane_error_from_capture(text: &str) -> Option<String> {
             continue;
         }
         let lower = line.to_lowercase();
+        // The line without the marker the TUI draws before it ("⎿ ", "● ", "• ", "┃ "): an error
+        // line starts with the agent's own words, a mention in prose does not
+        let head = lower
+            .trim_start_matches(|c: char| {
+                c.is_whitespace()
+                    || matches!(c, '⎿' | '●' | '•' | '·' | '┃' | '│' | '*' | '-' | ':')
+            })
+            .to_string();
+        // Generic words ("usage limit", "quota exceeded") only count at the start of the line
         let is_quota = lower.contains("you've hit your limit")
-            || lower.contains("usage limit")
-            || lower.contains("quota exceeded")
+            || head.starts_with("usage limit")
+            || head.starts_with("claude usage limit")
+            || head.starts_with("quota exceeded")
             || lower.contains("exceeded your current quota")
             || lower.contains("out of extra usage")
             || lower.contains("credit balance is too low")
-            || lower.contains("rate limit exceeded")
+            || head.starts_with("rate limit exceeded")
             || lower.contains("rate_limit_error")
-            || lower.contains("weekly limit reached")
-            || lower.contains("5-hour limit reached")
+            || head.starts_with("weekly limit reached")
+            || head.starts_with("5-hour limit reached")
             || lower.contains("hit your usage limit");
-        let is_api_err = lower.starts_with("api error")
-            || lower.contains("api error:")
+        // An agent's own "Error: …" line (OpenCode, agy) with a provider cause anywhere in it
+        let is_error_line = head.starts_with("error")
+            && (lower.contains("invalid api key")
+                || lower.contains("quota exceeded")
+                || lower.contains("resource has been exhausted")
+                || lower.contains("usage limit")
+                || lower.contains("rate limit")
+                || lower.contains("overloaded"));
+        let is_api_err = is_error_line
+            || head.starts_with("api error")
             || lower.contains("overloaded_error")
             || lower.contains("authentication_error")
             || lower.contains("invalid x-api-key")
-            || lower.contains("invalid api key")
             || lower.contains("oauth token has expired")
-            || lower.contains("token expired")
-            || lower.contains("529 overloaded")
-            || lower.contains("500 internal server error")
-            || lower.contains("502 bad gateway")
-            || lower.contains("503 service unavailable");
-        // A provider error the agent retries on its own: OpenCode "Retry due · attempt 8 · Provider
+            || head.starts_with("529 overloaded")
+            || head.starts_with("500 internal server error")
+            || head.starts_with("502 bad gateway")
+            || head.starts_with("503 service unavailable");
+        // A provider error the agent retries by itself: OpenCode "Retry due · attempt 8 · Provider
         // request failed with HTTP 504 (…)", Claude "Retrying in 12s · attempt 3/10", Codex
-        // "Reconnecting... 2/5" or "stream disconnected - retrying"
-        let is_retry = lower.starts_with("retry due")
-            || lower.starts_with("retrying")
-            || lower.contains("· retrying")
-            || lower.contains("- retrying")
-            || lower.starts_with("reconnecting")
-            || (lower.contains("attempt ") && lower.contains("retr"));
+        // "Reconnecting... 2/5"; "attempt" has to be followed by a number
+        let attempt_n = head
+            .split("attempt ")
+            .skip(1)
+            .any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+        let reconnect_n = head.starts_with("reconnecting")
+            && head.contains('/')
+            && head.chars().any(|c| c.is_ascii_digit());
+        let is_retry = ((head.starts_with("retry due") || head.starts_with("retrying in"))
+            && attempt_n)
+            || reconnect_n;
         if is_quota || is_api_err || is_retry {
             // The TUI wraps a long one: an open parenthesis continues on the next line
             let mut full = line.to_string();
@@ -2496,6 +2516,14 @@ mod tests {
             Some("⎿ Retrying in 12s · attempt 3/10")
         );
         assert!(detect_pane_error_from_capture("all good\n").is_none());
+        // Prose that only mentions these words is no error
+        let prose = "• Retries: when an agent retries a failed request on its own, an amber card \"Retrying · attempt N\" appears\n  • Pasted text: the API Error: line from before is gone\n";
+        assert!(detect_pane_error_from_capture(prose).is_none());
+        assert_eq!(
+            detect_pane_error_from_capture("  ⎿  API Error: Connection lost mid-response.\n")
+                .as_deref(),
+            Some("⎿  API Error: Connection lost mid-response.")
+        );
     }
 
     #[test]
