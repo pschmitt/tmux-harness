@@ -1696,6 +1696,74 @@ fn is_retry_head(head: &str) -> bool {
     ((head.starts_with("retry due") || head.starts_with("retrying in")) && attempt_n) || reconnect_n
 }
 
+/// agy's quota limit, read from its screen (agy has no structured channel): the line
+/// "⚠ You've reached your Google AI Pro quota limit. Resets 10:43 PM." among the last 20
+/// lines, and when it resets as Unix seconds (the next time that local clock time comes).
+pub fn agy_quota_from_capture(text: &str, now: u64) -> Option<(String, Option<u64>)> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let start = lines.len().saturating_sub(20);
+    let line = lines[start..].iter().rev().find(|l| {
+        let head = line_head(&l.to_lowercase());
+        head.starts_with("you've reached your") && head.contains("quota limit")
+    })?;
+    let clean = line
+        .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '⚠' | '\u{fe0f}'))
+        .to_string();
+    let resets = clean
+        .to_lowercase()
+        .split("resets ")
+        .nth(1)
+        .and_then(parse_clock)
+        .and_then(|(h, m)| next_local_time(now, h, m));
+    Some((clean, resets))
+}
+
+/// "10:43 pm", "22:43" or "9 am" at the start of `s`: hours (0-23) and minutes.
+fn parse_clock(s: &str) -> Option<(u32, u32)> {
+    let s = s.trim();
+    let end = s
+        .find(|c: char| !(c.is_ascii_digit() || c == ':'))
+        .unwrap_or(s.len());
+    let (clock, rest) = s.split_at(end);
+    let mut parts = clock.split(':');
+    let mut h: u32 = parts.next()?.parse().ok()?;
+    let m: u32 = parts.next().map_or(Some(0), |m| m.parse().ok())?;
+    let rest = rest.trim_start();
+    if rest.starts_with("pm") && h < 12 {
+        h += 12;
+    } else if rest.starts_with("am") && h == 12 {
+        h = 0;
+    }
+    (h < 24 && m < 60).then_some((h, m))
+}
+
+/// The next moment after `now` at which the local clock shows `hour:minute`.
+fn next_local_time(now: u64, hour: u32, minute: u32) -> Option<u64> {
+    let t = libc::time_t::try_from(now).ok()?;
+    // SAFETY: `tm` is plain data that localtime_r fills; mktime reads and normalises it.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return None;
+        }
+        tm.tm_hour = i32::try_from(hour).ok()?;
+        tm.tm_min = i32::try_from(minute).ok()?;
+        tm.tm_sec = 0;
+        tm.tm_isdst = -1;
+        let mut at = libc::mktime(&mut tm);
+        if at <= t {
+            tm.tm_mday += 1;
+            tm.tm_isdst = -1;
+            at = libc::mktime(&mut tm);
+        }
+        u64::try_from(at).ok()
+    }
+}
+
 pub fn detect_pane_error_from_capture(text: &str) -> Option<String> {
     let lines: Vec<&str> = text
         .lines()
@@ -2646,6 +2714,23 @@ fn extract_uuid(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn agys_quota_line_gives_the_limit_and_its_next_reset() {
+        let screen = "⚠ You've reached your Google AI Pro quota limit. Resets 10:43 PM.\n> \n";
+        let now = 1_797_000_000;
+        let (line, resets) = agy_quota_from_capture(screen, now).expect("quota");
+        assert!(line.starts_with("You've reached your"), "{line}");
+        let resets = resets.expect("reset time");
+        // The next 22:43 local time: within the coming day
+        assert!(resets > now && resets <= now + 86_400, "{resets}");
+        assert_eq!(parse_clock("10:43 pm."), Some((22, 43)));
+        assert_eq!(parse_clock("12:05 am"), Some((0, 5)));
+        assert_eq!(parse_clock("9 am"), Some((9, 0)));
+        assert_eq!(parse_clock("22:43"), Some((22, 43)));
+        assert_eq!(parse_clock("soon"), None);
+        assert!(agy_quota_from_capture("Usage limit: an amber card\n", now).is_none());
+    }
+
     #[test]
     fn agys_quota_screen_is_a_pane_error_with_its_reset_time() {
         let screen = "\

@@ -540,6 +540,15 @@ impl Hub {
         }
     }
 
+    /// The usage limit the account of `agent` has reached, if any.
+    pub fn agent_limit(&self, agent: AgentKind) -> Option<LimitInfo> {
+        self.limits
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&agent)
+            .cloned()
+    }
+
     /// Sets the usage limit the account of `agent` has reached (`None`: it has room) and
     /// publishes the sessions of that agent whose `live.limitHit` changed.
     pub fn set_agent_limit(&self, agent: AgentKind, limit: Option<LimitInfo>) {

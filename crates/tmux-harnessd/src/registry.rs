@@ -45,7 +45,7 @@ use tokio::sync::{broadcast, mpsc};
 use tmux_harness_core::canary::{HookCanary, HooksStatus, PromptWatch, trusted_hook};
 use tmux_harness_core::gate::{CaptureGate, PaneStamp};
 use tmux_harness_core::mode::{parse_permission_mode, screen_shows_working};
-use tmux_harness_core::model::AgentKind;
+use tmux_harness_core::model::{AgentKind, LimitInfo};
 use tmux_harness_core::state::{Action, State, action_for};
 
 use crate::fallback;
@@ -550,6 +550,7 @@ impl Syncer {
     /// caused is cleared again.
     fn scan_dialogs(&mut self, hub: &Hub) {
         let sessions = hub.sessions();
+        self.scan_agy_quota(hub, &sessions);
         // A hook request of a pane that is gone can never be answered
         let live = sessions.iter().map(|s| s.pane_id.clone()).collect();
         hub.permissions.cancel_missing(&live);
@@ -604,6 +605,40 @@ impl Syncer {
             }
             next.dialog = dialog;
             hub.upsert_session(next);
+        }
+    }
+
+    /// agy's quota limit (an account's, like Codex's), from its screen: agy has no structured
+    /// channel. Set while an agy pane shows "You've reached your ... quota limit. Resets ...";
+    /// it holds until agy works again or the reset time has passed.
+    fn scan_agy_quota(&self, hub: &Hub, sessions: &[SessionInfo]) {
+        let now = unix_now();
+        let mut shown = None;
+        let mut working = false;
+        for session in sessions.iter().filter(|s| s.agent == AgentKind::Agy) {
+            working |= session.state.as_deref() == Some("working");
+            // Screen fallback: agy records its quota limit nowhere else
+            if let Some(seen) = self.screens.get(&session.pane_id)
+                && let Some(found) =
+                    tmux_harness_core::tmux::agy_quota_from_capture(&seen.text, now)
+            {
+                shown = Some(found);
+            }
+        }
+        if let Some((line, resets_at)) = shown {
+            hub.set_agent_limit(
+                AgentKind::Agy,
+                Some(LimitInfo {
+                    since: now,
+                    detail: Some(line),
+                    auto_resume: None,
+                    resets_at,
+                }),
+            );
+        } else if let Some(held) = hub.agent_limit(AgentKind::Agy)
+            && (working || held.resets_at.is_some_and(|at| at <= now))
+        {
+            hub.set_agent_limit(AgentKind::Agy, None);
         }
     }
 

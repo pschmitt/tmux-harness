@@ -1436,7 +1436,7 @@ unknown:
 | `effort` | reasoning effort: Claude's status line `effort.level`, Codex `effort`, the OpenCode model variant |
 | `agentName` | OpenCode's selected agent (`build`, `plan`, ...) |
 | `tokens` | `{total?, context?, window?, contextPercent?, cost?}`: `contextPercent` is the share of the context window in use (Claude's status line; for Codex computed from `context` over `window`), `cost` what the session cost in US dollars (Claude's status line, OpenCode's server; Codex reports none), `total` the session's tokens (Codex thread, OpenCode input, output, reasoning and cache; Claude's status line carries none, so it is left out), `context` what the last Codex model call put into the window |
-| `limitHit` | `{since, detail?, autoResume?, resetsAt?}` while a usage limit holds (Unix seconds): Claude `StopFailure` with `rate_limit`, Codex a rate-limit window at 100 %; see the table below |
+| `limitHit` | `{since, detail?, autoResume?, resetsAt?}` while a usage limit holds (Unix seconds): Claude `StopFailure` with `rate_limit`, Codex a rate-limit window at 100 %, agy its quota line on the screen; see the table below |
 | `tasks` | the background commands and agents (Claude's task items, kind `shell` for the Codex background terminals and OpenCode shells) |
 
 On the chat connection's `state` frame: `queued` (true when `queueSize` is
@@ -1846,7 +1846,7 @@ verification status in the Codex and OpenCode sections above.
 | --- | --- | --- | --- | --- |
 | Approvals, questions | `PermissionRequest` hook (screen only for sessions without it) | app-server requests (screen without the socket) | `permission.asked`, `form.created` (screen while the server is not followed) | screen (no channel) |
 | Startup dialogs (trust folder, resume, effort) | screen (no channel) | screen (no channel) | screen (no channel) | screen (no channel) |
-| `limitHit` | `StopFailure` `rate_limit`, `quota_auto_resume_*` notifications, reset from the status line; the chooser's options stay on the screen (no channel) | a window of `account/rateLimits/updated` at 100 % (account-wide, so every Codex session); a rate-limit `error` notification is an error item only, no limit | no push channel: the allowance's `limited` and `percent` are read only when a client asks for `/v1/usage`, and `session.retry.scheduled` is an error item; `limitHit` stays absent | screen (no channel) |
+| `limitHit` | `StopFailure` `rate_limit`, `quota_auto_resume_*` notifications, reset from the status line; the chooser's options stay on the screen (no channel) | a window of `account/rateLimits/updated` at 100 % (account-wide, so every Codex session); a rate-limit `error` notification is an error item only, no limit | no push channel: the allowance's `limited` and `percent` are read only when a client asks for `/v1/usage`, and `session.retry.scheduled` is an error item; `limitHit` stays absent | screen (no channel): "You've reached your … quota limit. Resets 10:43 PM." sets it account-wide with the next such local time as `resetsAt`; it ends when agy works again or that time has passed |
 | Open picker or modal | screen (no channel) | screen (no channel) | screen (no channel) | screen (no channel) |
 | Errors | typed records, `StopFailure`; the in-flight retry line stays on the screen (no channel) | `error` notification | `session.error`, `session.retry.scheduled` | OSC 7501 `error` (experimental tap), text on the screen |
 | Composer draft, image chips | screen (no channel) | screen (no channel) | screen (no channel) | screen (no channel) |
