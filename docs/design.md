@@ -1919,6 +1919,19 @@ sets `waiting`, answered in the TUI (the hook is not blocking, unlike
 `ElicitationResult` resumes; `PostModelSwitch` (`from_model`, `to_model`,
 `source`) sets the model.
 
+### Channels considered and not used
+
+Sources looked at for more structured data, and why the daemon does not use
+them (yet). Check here before evaluating one again.
+
+| Source | What it would give | Why not (status) |
+|---|---|---|
+| Claude Code **channels** (`--channels`, an MCP server that pushes events into a session and can carry replies) | Prompts into a running session without pasting into the composer, and replies out of it, as a protocol instead of keystrokes | Research preview. Needs a claude.ai login, and on Team or Enterprise plans the organization must allow it (`channelsEnabled` in managed settings); one test account's organization blocks it ("--channels blocked by org policy"). Revisit when it is generally available. Would replace pasting for Claude only; parity needs the paste path for the others anyway |
+| Claude Code **OpenTelemetry** (`CLAUDE_CODE_ENABLE_TELEMETRY`, metrics and log events such as `api_request` with tokens and cost, `api_error` with the status, `tool_result`) | Token use, cost and API errors per request | Mostly duplicates hooks (`StopFailure`, `PostToolUseFailure`), the transcript and the status line. Its exporters speak OTLP over HTTP or gRPC, so the daemon would have to listen on a TCP port, which it never does (Unix sockets only) |
+| Claude Code **plugins** | Hooks, skills, MCP servers and commands in one package | Packaging only: a plugin's hooks receive the same payloads as hooks from the settings. Nothing new for the daemon |
+| agy **plugins** (Agent Plugins `hooks.json`) | `SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`, `UserPromptSubmit` | The same events as agy's settings hooks, which the daemon already gets; no error, limit or dialog event |
+| agy **log** (`~/.gemini/antigravity-cli/log/cli-*.log`, glog) | `errorreport.go` lines with the gRPC status, e.g. a `ResourceExhausted` usage limit with "Resets in 4h45m9s" | **Used** for agy's `limitHit` (watched, new bytes only). Other agent errors in it are not used yet; the format is agy's internal log and may change between versions |
+
 ### OSC 7501 tap (experimental, off)
 
 `[osc]` `tap = true` in the config file makes the daemon open `tmux pipe-pane
