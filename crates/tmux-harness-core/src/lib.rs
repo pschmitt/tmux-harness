@@ -3,6 +3,7 @@
 //! (`tmux-harnessd`) builds on this.
 
 pub mod activity;
+pub mod agy_log;
 pub mod canary;
 pub mod claude_facts;
 pub mod codex_appserver;

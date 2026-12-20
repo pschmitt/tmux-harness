@@ -1,3 +1,4 @@
+mod agy_log;
 mod claude;
 mod codex;
 mod complete_commands;
@@ -105,6 +106,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     summaries::spawn(state.hub.clone(), state.followers.clone());
     codex::spawn(state.hub.clone());
     opencode::spawn(state.hub.clone());
+    agy_log::spawn(state.hub.clone());
     let app = server::router(state);
     if let Some(parent) = socket_path.parent() {
         fs::create_dir_all(parent)?;
