@@ -102,6 +102,11 @@ pub fn action_for(event: &Value) -> Action {
         "SessionStart" if field("source") == "compact" => Action::Ignore,
         "SessionStart" => Action::Set(State::Idle),
         "UserPromptSubmit" => Action::Prompt(summarize(field("prompt"), 160)),
+        // Claude runs background subagents in the same session and tags their hook events with
+        // `agent_id`: their tool calls must not make a finished main turn look busy again
+        "PreToolUse" | "PostToolUse" | "PostToolUseFailure" if !field("agent_id").is_empty() => {
+            Action::Ignore
+        }
         "PreToolUse" | "PostToolUse" | "PostToolUseFailure" => Action::Resume,
         "PermissionRequest" => Action::Set(State::Waiting),
         "Notification" => match field("notification_type") {
@@ -212,5 +217,15 @@ mod tests {
         for s in ["idle", "done", "working", "waiting", "error"] {
             assert_eq!(State::parse(s).unwrap().as_str(), s);
         }
+    }
+
+    #[test]
+    fn subagent_tool_calls_do_not_resume_the_main_turn() {
+        let ev = json!({"hook_event_name": "PreToolUse", "agent_id": "a1b2", "agent_type": "general-purpose"});
+        assert!(matches!(action_for(&ev), Action::Ignore));
+        let main = json!({"hook_event_name": "PreToolUse"});
+        assert!(matches!(action_for(&main), Action::Resume));
+        let perm = json!({"hook_event_name": "PermissionRequest", "agent_id": "a1b2"});
+        assert!(matches!(action_for(&perm), Action::Set(State::Waiting)));
     }
 }
