@@ -1313,6 +1313,7 @@ struct PaneSent {
     dialog: Option<Dialog>,
     pane_error: Option<String>,
     queued: bool,
+    can_background: bool,
     draft: Option<String>,
     attachments: Vec<PendingAttachment>,
 }
@@ -1334,13 +1335,15 @@ impl PaneSent {
             || view.dialog != self.dialog
             || view.pane_error != self.pane_error
             || view.queued != self.queued
+            || view.can_background != self.can_background
         {
             self.state = state;
             self.modal = view.modal.clone();
             self.dialog = view.dialog.clone();
             self.pane_error = view.pane_error.clone();
             self.queued = view.queued;
-            frames.push(serde_json::json!({
+            self.can_background = view.can_background;
+            let mut frame = serde_json::json!({
                 "type": "state",
                 "state": view.effective_state(),
                 "prompt": view.prompt,
@@ -1348,7 +1351,12 @@ impl PaneSent {
                 "dialog": view.dialog,
                 "paneError": view.pane_error,
                 "queued": view.queued,
-            }));
+            });
+            // Omitted when false
+            if view.can_background {
+                frame["canBackground"] = true.into();
+            }
+            frames.push(frame);
         }
         if include_draft && (view.draft != self.draft || view.attachments != self.attachments) {
             self.draft = view.draft.clone();
@@ -2413,6 +2421,28 @@ mod file_path_tests {
 #[cfg(test)]
 mod draft_frame_tests {
     use super::*;
+
+    #[test]
+    fn the_state_frame_says_when_a_command_can_go_to_the_background() {
+        let mut sent = PaneSent::default();
+        let state = |sent: &mut PaneSent, can_background: bool| {
+            let view = PaneView {
+                can_background,
+                ..Default::default()
+            };
+            sent.frames(&view, false, |_| Vec::new())
+                .into_iter()
+                .find(|f| f["type"] == "state")
+        };
+        // Nothing to say at first: false is the default and the key is omitted
+        let first = state(&mut sent, false);
+        assert!(first.is_none_or(|f| f.get("canBackground").is_none()));
+        let frame = state(&mut sent, true).expect("a state frame");
+        assert_eq!(frame["canBackground"], true);
+        assert!(state(&mut sent, true).is_none());
+        let frame = state(&mut sent, false).expect("a state frame");
+        assert!(frame.get("canBackground").is_none());
+    }
 
     #[test]
     fn the_draft_frame_carries_the_chips_of_the_draft() {

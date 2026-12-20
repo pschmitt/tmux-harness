@@ -209,6 +209,8 @@ pub struct PaneSnapshot {
     /// The agent holds prompts sent while it works (Claude's "Press up to
     /// edit queued messages").
     pub queued: bool,
+    /// A foreground command shows Claude's "ctrl+b to run in background" hint.
+    pub can_background: bool,
 }
 
 impl PaneSnapshot {
@@ -222,6 +224,7 @@ impl PaneSnapshot {
             draft: None,
             attachments: Vec::new(),
             queued: false,
+            can_background: false,
         }
     }
 }
@@ -266,6 +269,7 @@ pub fn snapshot_from_capture_at(
     let dialog = detect_dialog(&plain_pane);
     let pane_error = detect_pane_error_from_capture(&plain_pane);
     let queued = detect_queued(&plain_pane);
+    let can_background = detect_can_background(&plain_pane);
     let (draft, attachments) = if include_draft {
         let text = extract_pending_prompt(raw_pane, cursor);
         let atts = extract_pending_attachments(raw_pane, text.as_deref(), images);
@@ -281,7 +285,63 @@ pub fn snapshot_from_capture_at(
         draft,
         attachments,
         queued,
+        can_background,
     }
+}
+
+/// Whether a foreground command can be moved to the background: Claude Code
+/// shows "ctrl+b to run in background" on the tool's line (inside tmux:
+/// "ctrl+b ctrl+b (twice) to run in background", after the first press
+/// "Press Ctrl-B again to run in background"), in any case, often in
+/// parentheses and possibly wrapped over two lines. agy's hint, "Press ctrl+b
+/// to send a long task to the background.", counts as well.
+pub(crate) fn detect_can_background(plain_pane: &str) -> bool {
+    let lines: Vec<&str> = plain_pane
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let text = lines[lines.len().saturating_sub(15)..]
+        .join(" ")
+        .to_lowercase()
+        .replace("ctrl-b", "ctrl+b")
+        .replace("ctrl + b", "ctrl+b");
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.contains("ctrl+b to send a long task to the background") {
+        return true;
+    }
+    text.match_indices("run in background").any(|(i, _)| {
+        let before = &text[..i];
+        let start = before.char_indices().rev().nth(50).map_or(0, |(at, _)| at);
+        before[start..].contains("ctrl+b")
+    })
+}
+
+/// Moves the pane's foreground command to the background: Ctrl+B straight
+/// to the pane (not through tmux's prefix handling), then a look at the
+/// screen. Claude inside tmux wants it twice ("press again"), so the key is
+/// sent at most twice; success when the hint is gone.
+pub fn run_in_background(pane_id: &str) -> Result<(), String> {
+    const PRESSES: usize = 2;
+    let shows_hint = || -> Result<bool, String> {
+        let output = capture_with_cursor(pane_id).ok_or("could not read the pane")?;
+        let (full, _) = split_cursor(&output);
+        let plain: Vec<String> = full.lines().map(strip_ansi).collect();
+        Ok(detect_can_background(&plain.join("\n")))
+    };
+    if !shows_hint()? {
+        return Err("no command is running in the foreground".into());
+    }
+    for _ in 0..PRESSES {
+        send_keys(pane_id, &["C-b"])?;
+        // The agent redraws within a moment; look a few times before pressing again
+        for _ in 0..8 {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            if !shows_hint()? {
+                return Ok(());
+            }
+        }
+    }
+    Err("the command is still in the foreground".into())
 }
 
 /// Placeholders an agent shows in its empty input line; never a draft.
@@ -794,6 +854,13 @@ pub fn send_response(
         // `interrupt` stops the running turn: the Escape key, unless a structured
         // backend (the Codex app-server) takes it first
         "escape" | "interrupt" => send_keys(pane_id, &["Escape"]),
+        // Ctrl+B moves a foreground command to the background (Claude, agy)
+        "background" => {
+            if !matches!(agent, AgentKind::Claude | AgentKind::Agy) {
+                return Err("only Claude and agy can run a command in the background".into());
+            }
+            run_in_background(pane_id)
+        }
         other if other.starts_with("option:") => {
             let key = &other["option:".len()..];
             match key.as_bytes() {

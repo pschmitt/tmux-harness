@@ -584,6 +584,8 @@ pub struct PaneView {
     pub attachments: Vec<PendingAttachment>,
     /// The agent holds queued prompts.
     pub queued: bool,
+    /// A foreground command can be moved to the background (Claude).
+    pub can_background: bool,
 }
 
 impl PaneView {
@@ -759,6 +761,7 @@ fn publish(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub, tx: &watch::Send
             draft: snap.draft.clone(),
             attachments: snap.attachments.clone(),
             queued: snap.queued,
+            can_background: snap.can_background,
         };
         let changed = *view != next;
         *view = next;

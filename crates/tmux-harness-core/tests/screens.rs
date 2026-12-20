@@ -246,3 +246,47 @@ fn empty_input_line_is_no_draft_at_any_cursor() {
     let snap = snapshot_from_capture_at(&screen, cursor, (None, None), true, &store());
     assert!(snap.draft.is_none());
 }
+
+/// Claude's "run in background" hint marks a foreground command, in any case, with or without
+/// parentheses, inside tmux ("twice"), after the first press ("again") and wrapped over lines;
+/// idle screens and a stale hint high up in the scrollback do not count.
+#[test]
+fn background_hint_is_detected_on_the_screen() {
+    let rule = "─".repeat(40);
+    let can = |body: &str| {
+        let raw = format!("{body}\n\n{rule}\n❯ \n{rule}\n  ⏵⏵ accept edits on\n");
+        snapshot_from_capture(&raw, (None, None), true, &store()).can_background
+    };
+    for shown in [
+        "● Bash(sleep 600)\n  ⎿  Running… (12s · ctrl+b to run in background)",
+        "● Bash(sleep 600)\n  ⎿  Running… (ctrl+b to run in background)",
+        "● Bash(make)\n  ⎿  Running… ctrl+b to run in background",
+        "● Bash(make)\n  ⎿  Running… (CTRL+B TO RUN IN BACKGROUND)",
+        "● Bash(make)\n  ⎿  Running… (3s · ctrl+b ctrl+b (twice) to run in background)",
+        "● Bash(make)\n  ⎿  Running… Press Ctrl-B again to run in background",
+        // wrapped on a narrow pane
+        "● Bash(make)\n  ⎿  Running… (3s · ctrl+b to run\n     in background)",
+        "● Bash(make)\n  ⎿  Running… (3s · ctrl+b to run in\n     background)",
+        "● Bash(make)\n  ⎿  Running… (3s · ctrl+b\n     to run in background)",
+        // agy's hint (from its binary, not a captured screen)
+        "● run_command(make)\n  Press ctrl+b to send a long task to the background.",
+        // with colour codes
+        "● Bash(make)\n  ⎿  \x1b[2mRunning… (3s · ctrl+b to run in background)\x1b[0m",
+    ] {
+        assert!(can(shown), "no hint found in:\n{shown}");
+    }
+    for hidden in [
+        "● Done\n  ⎿  Finished in 3s",
+        "● Bash(make)\n  ⎿  Running in the background (bash_1)",
+        "● Use run in background for slow commands",
+        "● Run it in the background with the tool option",
+    ] {
+        assert!(!can(hidden), "hint found in:\n{hidden}");
+    }
+    // Far above the last screen rows the hint is stale
+    let stale = format!(
+        "● Bash(make)\n  ⎿  Running… (ctrl+b to run in background)\n{}",
+        "x\n".repeat(30)
+    );
+    assert!(!can(&stale), "stale hint found");
+}

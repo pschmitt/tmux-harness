@@ -131,13 +131,15 @@ camelCase keys.
   until the prompt is sent. Only worked out for a draft that holds a chip. Sent right after `ready` if there is any,
   then whenever either changes (not for 450 ms after the client sent a
   `draft` and 500 ms after a `send`, so the client's own typing is not echoed).
-- `{"type":"state","state":S|null,"prompt":S|null,"modal":S|null,"dialog":D|null,"paneError":S|null}`:
+- `{"type":"state","state":S|null,"prompt":S|null,"modal":S|null,"dialog":D|null,"paneError":S|null,"canBackground":true}`:
   the agent state, the open interactive menu, the open approval dialog (see
   [Dialogs](#dialogs)) and a pane error. Sent when any of the five differs
   from what this connection last sent (initially all null, so a first frame
   follows the `ready` if any is set). `dialog` is additive: clients that do
   not know it ignore it. With a dialog open the state is `waiting`, also when
-  no hook said so.
+  no hook said so. `canBackground` is present (as `true`) only while a
+  foreground command can be moved to the background, see [Run in
+  background](#run-in-background); it counts as a sixth field for "differs".
 - `{"type":"error","code":S,"message":S,"phase":P,"duplicateRisk":B}`: answer
   to a failed `send` or `draft`; see [Sending a prompt](#sending-a-prompt)
   for the codes, the phases and what `duplicateRisk` means. The `state`
@@ -157,7 +159,8 @@ the keys of a quick option; `POST /sessions/{id}/respond` takes the same
 `action`. Actions: `approve`, `deny`, `escape`, `answers` (all questions of an
 `AskUserQuestion` at once, with `answers`; see Claude approvals), `interrupt` (stops the running
 turn of a Codex thread attached through the app-server, else Escape), `keys`
-(with `text`) and `option:N` (N a digit 1 to 9), which presses that digit in the pane: a numbered
+(with `text`), `background` (see [Run in background](#run-in-background)) and
+`option:N` (N a digit 1 to 9), which presses that digit in the pane: a numbered
 dialog selects the option at once. With a numbered dialog open, `approve`
 means its first option and `deny` its "No" option (else the last one) instead
 of typing `y` or `n`.
@@ -1605,6 +1608,50 @@ processes a minute.
 `scripts/bench-idle.sh` is how to check a change: `BIN=target/release/tmux-harnessd
 scripts/bench-idle.sh` (`DURATION`, `IDLE_AGENTS`, `BUSY_AGENTS` and `WARMUP`
 tune it). A regression shows as captures in the idle phase.
+
+## Run in background
+
+A command the agent runs in the foreground (Claude's Bash tool) can be moved
+to the background with Ctrl+B. The pane snapshot already taken for the `state`
+frame says when: `canBackground: true` while one of the last 15 non-empty
+lines of the screen holds the hint. No extra tmux call, no polling: it is one
+more field of the existing screen analysis (`detect_can_background`).
+
+The hint, lowercased, whitespace collapsed (so a hint wrapped over two lines
+matches), `ctrl-b` read as `ctrl+b`:
+
+- Claude Code (and Claude Work): `ctrl+b to run in background`, usually in
+  parentheses on the tool's line (`Running… (12s · ctrl+b to run in
+  background)`). Inside tmux it reads `ctrl+b ctrl+b (twice) to run in
+  background`, and after the first press `Press Ctrl-B again to run in
+  background`. Any `run in background` with `ctrl+b` in the 50 characters
+  before it matches.
+- agy: `Press ctrl+b to send a long task to the background.` Taken from the
+  strings of agy 1.5.27's binary, no live screen was captured: unverified
+  against a running agy.
+
+`respond` with the action `background` (HTTP `POST /sessions/{id}/respond`,
+or the ws `respond` frame) refuses (400, "no command is running in the
+foreground") when the hint is not on the screen. Otherwise it sends `C-b` with
+`tmux send-keys -t PANE C-b`, which goes to the pane's program whatever tmux's
+prefix is, and looks at the screen for up to 1.2 s: hint gone, success (204).
+Still there (or Claude asked to press again), one more `C-b`, then the same
+look; if the hint is still on the screen the answer is 400 "the command is
+still in the foreground". At most two presses. A hook approval pending for the
+pane refuses it like any answer that does not fit.
+
+Per agent:
+
+| Agent | Run in background | Why |
+| --- | --- | --- |
+| Claude, Claude Work | yes | Ctrl+B, hint above |
+| agy | yes, unverified | Ctrl+B, hint from the binary |
+| Codex | no | no key moves a running command to the background; "Run in background" in its exit dialog leaves the task running when quitting. Its unified exec backgrounds a command on its own |
+| OpenCode | no | Ctrl+B pages the diff viewer; commands move to the background by themselves after their timeout, no user action |
+
+Tests: `tests/screens.rs` (hint fixtures: cases, wrapping, colour codes, stale
+hint), `tests/background.rs` (a stand-in program on a private tmux server: one
+press, two presses, a command that stays, other agents).
 
 ## Sending a prompt
 
