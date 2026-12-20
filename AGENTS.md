@@ -15,6 +15,13 @@ before changing anything; update it when a decision changes.
   change, a busy timer), fix it in the same change or right after, and
   measure with `scripts/bench-idle.sh`; see "Performance" in
   [docs/design.md](docs/design.md).
+- Feature parity across agents (Claude, Codex, OpenCode, agy): every feature
+  the daemon offers for one agent (state, structured questions and approvals,
+  model and mode switching, activity, artifacts, completions, resume, ...) is
+  built for all of them in the same change, through each agent's own
+  mechanism (hooks, app-server, server API, screen). Where an agent cannot do
+  it, document why in docs/design.md and degrade cleanly; never leave it out
+  silently.
 - Agent formats change often: every parser and screen rule gets golden
   fixtures (transcripts, backend event logs, pane captures) per agent version.
 - Never query OpenCode's `/api/provider`, `/config` or `/config/providers`
