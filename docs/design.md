@@ -1785,6 +1785,74 @@ Tests: `tests/screens.rs` (hint fixtures: cases, wrapping, colour codes, stale
 hint), `tests/background.rs` (a stand-in program on a private tmux server: one
 press, two presses, a command that stays, other agents).
 
+## Panels
+
+**Status: designed, not built.** A panel is a pane an agent opened next to
+its own to show the user something live, typically a log (the `follow`
+pattern: build, deploy, `rworker logs -f`, `journalctl -f`). On the laptop
+it is the tmux pane itself; in the Chat View it is a floating button that
+opens a read-only view of that pane.
+
+Decisions (2026-12-20):
+
+- **Tagged panes only.** A pane is a panel when its pane option
+  `@follow_owner` names an agent pane (`%12`). Other panes in the agent's
+  window, such as one the user split themselves, never appear in the chat.
+- **Read-only**, with one action: **Stop** (Ctrl-C, after a confirmation, as
+  the composer's stop button). No typing into a panel; that is what the
+  terminal is for.
+- **Floating by default**: a new panel appears as a floating button; one tap
+  opens it, docked under the header, resizable.
+
+### Host
+
+- **Discovery, no extra call:** the pane listing the registry already runs
+  (see [tmux](#tmux)) gains `#{@follow_owner}`, `#{pane_dead}` and
+  `#{pane_dead_status}`. A row whose `@follow_owner` is a known agent pane
+  becomes a panel of that session: `panels: [{paneId, title, running,
+  exitStatus}]` on the session (`title` is the pane title without its
+  `follow: ` prefix). Added, closed, retitled or finished panels publish a
+  `SessionUpdated`; nothing else changes.
+- **End of the command:** a panel's pane keeps its last screen after the
+  command ends through `remain-on-exit` (set when the panel is opened), so
+  `pane_dead` and `pane_dead_status` give the exit status without reading any
+  text. The follow skill's `echo '[log ended]'; read -r _` tail is replaced by
+  that.
+- **Content, only while watched:** `GET /v1/panels/{pane}/stream`
+  (WebSocket) sends the pane's visible lines with their colours (ANSI) when
+  opened, then only the lines that changed, gated by the pane's activity
+  stamp like every other capture (see [Performance](#performance)). Nothing
+  is captured for a panel nobody has open. This is the one place the daemon
+  reads a pane for its content rather than for a fact; it is the content the
+  user asked to see, not a rule.
+- **Stop:** `POST /v1/panels/{pane}/stop` sends `C-c` to that pane only.
+- **Opening one** (later, optional): `tmux-harness panel open [--title T]
+  [--icon I] -- CMD` splits below the agent's pane (`$TMUX_PANE`) without
+  taking the focus, tags it, sets `remain-on-exit` and the title, and reuses
+  the agent's existing panel (respawning it) instead of stacking splits;
+  `panel close` kills it. The follow skill calls these instead of its own
+  `split-window` lines. An MCP tool would only wrap the same command; every
+  agent runs shell commands, so the CLI gives parity without a per-agent MCP
+  configuration.
+
+### App (Chat View)
+
+- A floating button per panel, over the conversation at the side (stacked
+  when there are several), with the panel's icon and a status dot: pulsing
+  while running, green after exit status 0, red otherwise. Long-press for
+  Stop and Close.
+- Tap: the panel docks under the header as a split, in the terminal font,
+  showing the stream; drag its edge to resize, swipe it up or tap minimise to
+  float it again. Only a docked panel holds a stream open.
+- The panel disappears when its pane closes. A finished panel keeps its exit
+  status until the agent or the user closes it.
+
+### Not in the first version
+
+Panels that show something other than a pane (a diff, an image, a file, a
+progress bar), panels of panes outside the agent's window, and input into a
+panel.
+
 ## Compaction
 
 When an agent compacts the conversation the chat view shows it: the `state`
