@@ -32,8 +32,12 @@
               ];
             };
             cargoLock.lockFile = ./Cargo.lock;
-            # The integration tests drive isolated tmux servers
-            nativeCheckInputs = [ pkgs.tmux ];
+            # The integration tests drive isolated tmux servers; the completion
+            # tests build git repositories
+            nativeCheckInputs = [
+              pkgs.tmux
+              pkgs.git
+            ];
 
             meta = {
               description = "Structured access to the coding agents running in your tmux panes";
@@ -54,6 +58,7 @@
             rustfmt
             clippy
             tmux
+            git
             nixfmt
             statix
             deadnix

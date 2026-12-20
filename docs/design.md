@@ -1002,7 +1002,8 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   - `kind=file`: `[{path, dir}]`, relative to the session's working directory
     (the pane's), directories with a trailing `/`, at most `limit` (default
     30, 200 at most). A git repository is listed with `git ls-files -co
-    --exclude-standard` (so `.gitignore` is respected), anything else with a
+    --exclude-standard` (so `.gitignore` is respected; `git` must be in the
+    daemon's `PATH`, else the walk below serves), anything else with a
     walk bounded to 8 levels and 30 000 entries that skips `.git`,
     `node_modules`, `target`, `.direnv` and `__pycache__`. The list is kept
     per directory (8 directories) and reused for every keystroke; it is
