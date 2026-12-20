@@ -310,6 +310,23 @@ fn window_of(env: &Env, pane: &str) -> String {
     ])
 }
 
+/// The window of a pane that was just opened. `pane_current_path` follows the pane's
+/// process, and right after tmux forks it that process has not yet changed into the
+/// window's directory, so the path is read until it settles.
+fn assert_window(env: &Env, pane: &str, expected: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let got = window_of(env, pane);
+        if got == expected {
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            assert_eq!(got, expected);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn close_kills_the_window_and_resume_reopens_it() {
     let mut env = Env::new();
@@ -422,9 +439,10 @@ async fn close_kills_the_window_and_resume_reopens_it() {
         assert_eq!(status, 200, "{body}");
         let back: Value = serde_json::from_str(&body).unwrap();
         let new_pane = back["paneId"].as_str().unwrap().to_string();
-        assert_eq!(
-            window_of(&env, &new_pane),
-            format!("main:{index}:{agent}-win:{work_s}")
+        assert_window(
+            &env,
+            &new_pane,
+            &format!("main:{index}:{agent}-win:{work_s}"),
         );
         wait_until("the resume command", Duration::from_secs(10), || {
             env.args_log().lines().any(|l| l == resumed)
@@ -684,9 +702,10 @@ async fn opencode_panes_of_one_directory_resume_their_own_sessions() {
         .await;
         assert_eq!(status, 200, "{body}");
         let back: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(
-            window_of(&env, back["paneId"].as_str().unwrap()),
-            format!("main:{index}:oc-{id}:{work_s}")
+        assert_window(
+            &env,
+            back["paneId"].as_str().unwrap(),
+            &format!("main:{index}:oc-{id}:{work_s}"),
         );
         // Its own session, and no --model: the TUI refuses it.
         let resumed = format!("opencode --session {id}");
