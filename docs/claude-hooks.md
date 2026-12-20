@@ -15,6 +15,8 @@ In `settings.json` (user settings, or a file passed with `--settings`):
     "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
     "PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
     "Notification": [{"hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
+    "PreCompact": [{"hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
+    "PostCompact": [{"hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
     "Stop": [{"hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
     "StopFailure": [{"hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
     "SessionEnd": [{"hooks": [{"type": "command", "command": "tmux-harness hook"}]}],

@@ -16,19 +16,22 @@
     {
       "id": "sys-2",
       "kind": "system",
-      "text": "Context compacted",
+      "status": "compacted",
+      "text": "Conversation compacted",
       "timestamp": "2026-01-01T00:00:03Z"
     },
     {
       "id": "sys-3",
       "kind": "system",
-      "text": "Context compacted",
+      "status": "compacted",
+      "text": "Conversation compacted",
       "timestamp": "2026-01-01T00:00:04Z"
     },
     {
       "id": "sys-4",
       "kind": "system",
-      "text": "Context compacted",
+      "status": "compacted",
+      "text": "Conversation compacted",
       "timestamp": "2026-01-01T00:00:05Z"
     },
     {
@@ -61,19 +64,22 @@
     {
       "id": "sys-2",
       "kind": "system",
-      "text": "Context compacted",
+      "status": "compacted",
+      "text": "Conversation compacted",
       "timestamp": "2026-01-01T00:00:03Z"
     },
     {
       "id": "sys-3",
       "kind": "system",
-      "text": "Context compacted",
+      "status": "compacted",
+      "text": "Conversation compacted",
       "timestamp": "2026-01-01T00:00:04Z"
     },
     {
       "id": "sys-4",
       "kind": "system",
-      "text": "Context compacted",
+      "status": "compacted",
+      "text": "Conversation compacted",
       "timestamp": "2026-01-01T00:00:05Z"
     },
     {
@@ -96,7 +102,8 @@
       {
         "id": "sys-4",
         "kind": "system",
-        "text": "Context compacted",
+        "status": "compacted",
+        "text": "Conversation compacted",
         "timestamp": "2026-01-01T00:00:05Z"
       },
       {

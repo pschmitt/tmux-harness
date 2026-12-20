@@ -30,6 +30,12 @@ pub struct TranscriptParser {
     /// Background task notices already shown, by task id and status: Claude can record one both
     /// as a queued attachment and as a user record.
     task_notices: std::collections::HashSet<(String, String)>,
+    /// Claude's `compact_boundary` record was shown: the summary message after it is not a second
+    /// notice.
+    compact_boundary_shown: bool,
+    /// The kind of the last Codex compaction record shown (`compacted` or `context_compacted`):
+    /// Codex writes both for one compaction.
+    codex_compaction: Option<&'static str>,
 }
 
 impl TranscriptParser {
@@ -47,6 +53,8 @@ impl TranscriptParser {
             byte_offset: 0,
             last_db_sig: None,
             task_notices: std::collections::HashSet::new(),
+            compact_boundary_shown: false,
+            codex_compaction: None,
         }
     }
 
@@ -345,6 +353,23 @@ impl TranscriptParser {
                     );
                 }
             }
+            "compaction" => {
+                let trigger = match part.get("auto").and_then(Value::as_bool) {
+                    Some(true) => Some("auto"),
+                    Some(false) => Some("manual"),
+                    None => None,
+                };
+                let id = part_id.unwrap_or_else(|| self.next_id("oc-sys"));
+                self.push_item(
+                    ChatItem::System {
+                        id,
+                        timestamp: ts,
+                        text: compaction_text(trigger, None),
+                        status: Some(COMPACTED_STATUS.into()),
+                    },
+                    changed,
+                );
+            }
             "tool" => {
                 let name = part
                     .get("name")
@@ -450,6 +475,33 @@ impl TranscriptParser {
         );
     }
 
+    /// The user message that carries a compaction's summary: the notice, unless the agent's own
+    /// boundary record showed it already.
+    fn push_compaction_summary(&mut self, ts: Option<String>, changed: &mut Vec<ChatItem>) {
+        if std::mem::take(&mut self.compact_boundary_shown) {
+            return;
+        }
+        self.push_compaction_notice(&compaction_text(None, None), ts, changed);
+    }
+
+    fn push_compaction_notice(
+        &mut self,
+        text: &str,
+        ts: Option<String>,
+        changed: &mut Vec<ChatItem>,
+    ) {
+        let id = self.next_id("sys");
+        self.push_item(
+            ChatItem::System {
+                id,
+                timestamp: ts,
+                text: text.to_string(),
+                status: Some(COMPACTED_STATUS.into()),
+            },
+            changed,
+        );
+    }
+
     fn next_id(&mut self, prefix: &str) -> String {
         let id = format!("{prefix}-{}", self.next_seq);
         self.next_seq += 1;
@@ -475,6 +527,22 @@ impl TranscriptParser {
 
     fn ingest_claude(&mut self, v: &Value, changed: &mut Vec<ChatItem>) {
         let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
+        if kind == "system" && v.get("subtype").and_then(Value::as_str) == Some("compact_boundary")
+        {
+            let meta = v.get("compactMetadata");
+            let text = compaction_text(
+                meta.and_then(|m| m.get("trigger")).and_then(Value::as_str),
+                meta.and_then(|m| m.get("preTokens"))
+                    .and_then(Value::as_u64),
+            );
+            let ts = v
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            self.compact_boundary_shown = true;
+            self.push_compaction_notice(&text, ts, changed);
+            return;
+        }
         // A prompt typed while Claude works is recorded as a `queued_command`
         // attachment when it is delivered, never as a `user` record.
         if kind == "attachment" {
@@ -527,16 +595,7 @@ impl TranscriptParser {
                     .unwrap_or(false);
                 if let Some(text) = content.as_str() {
                     if is_compact_flag || is_compaction_summary_text(text) {
-                        let id = self.next_id("sys");
-                        self.push_item(
-                            ChatItem::System {
-                                id,
-                                timestamp: ts,
-                                text: "Context compacted".into(),
-                                status: None,
-                            },
-                            changed,
-                        );
+                        self.push_compaction_summary(ts, changed);
                         return;
                     }
                     if self.apply_claude_shell(text, ts.clone(), changed) {
@@ -573,16 +632,7 @@ impl TranscriptParser {
                             "text" => {
                                 if let Some(t) = block.get("text").and_then(Value::as_str) {
                                     if is_compact_flag || is_compaction_summary_text(t) {
-                                        let id = self.next_id("sys");
-                                        self.push_item(
-                                            ChatItem::System {
-                                                id,
-                                                timestamp: ts.clone(),
-                                                text: "Context compacted".into(),
-                                                status: None,
-                                            },
-                                            changed,
-                                        );
+                                        self.push_compaction_summary(ts.clone(), changed);
                                         return;
                                     }
                                     if self.apply_claude_shell(t, ts.clone(), changed) {
@@ -810,7 +860,31 @@ impl TranscriptParser {
     }
 
     fn ingest_codex(&mut self, v: &Value, changed: &mut Vec<ChatItem>) {
-        if v.get("type").and_then(Value::as_str) != Some("response_item") {
+        let record = v.get("type").and_then(Value::as_str).unwrap_or("");
+        let compaction = match record {
+            "compacted" => Some("compacted"),
+            "event_msg"
+                if v.pointer("/payload/type").and_then(Value::as_str)
+                    == Some("context_compacted") =>
+            {
+                Some("context_compacted")
+            }
+            _ => None,
+        };
+        if let Some(kind) = compaction {
+            // The other record of the same compaction was shown already
+            if self.codex_compaction.take().is_some_and(|k| k != kind) {
+                return;
+            }
+            self.codex_compaction = Some(kind);
+            let ts = v
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            self.push_compaction_notice(&compaction_text(None, None), ts, changed);
+            return;
+        }
+        if record != "response_item" {
             return;
         }
         let ts = v
@@ -851,16 +925,7 @@ impl TranscriptParser {
                 images.extend(extract_local_images(&text, &self.images));
                 if role == "user" {
                     if is_compaction_summary_text(&text) {
-                        let id = self.next_id("sys");
-                        self.push_item(
-                            ChatItem::System {
-                                id,
-                                timestamp: ts,
-                                text: "Context compacted".into(),
-                                status: None,
-                            },
-                            changed,
-                        );
+                        self.push_compaction_summary(ts, changed);
                         return;
                     }
                     let id = self.next_id("u");
@@ -988,16 +1053,7 @@ impl TranscriptParser {
                 }
                 if let Some(raw) = v.get("content").and_then(Value::as_str) {
                     if is_compaction_summary_text(raw) {
-                        let id = self.next_id("sys");
-                        self.push_item(
-                            ChatItem::System {
-                                id,
-                                timestamp: ts,
-                                text: "Context compacted".into(),
-                                status: None,
-                            },
-                            changed,
-                        );
+                        self.push_compaction_summary(ts, changed);
                         return;
                     }
                     let imgs = extract_local_images(raw, &self.images);
@@ -1375,6 +1431,24 @@ fn strip_image_paths(text: &str) -> String {
 
 /// Remove injected hook/system XML blocks (`<system-reminder>`, `<task-notification>`, etc.)
 /// so they do not clutter the chat thread as user bubbles.
+/// The `status` of the system item that marks a compaction.
+pub const COMPACTED_STATUS: &str = "compacted";
+
+/// "Conversation compacted", with what is known of it: "· auto · 332k tokens".
+fn compaction_text(trigger: Option<&str>, pre_tokens: Option<u64>) -> String {
+    let mut text = String::from("Conversation compacted");
+    if let Some(t) = trigger.filter(|t| !t.is_empty()) {
+        text.push_str(" · ");
+        text.push_str(t);
+    }
+    match pre_tokens {
+        Some(n) if n >= 1000 => text.push_str(&format!(" · {}k tokens", (n + 500) / 1000)),
+        Some(n) if n > 0 => text.push_str(&format!(" · {n} tokens")),
+        _ => {}
+    }
+    text
+}
+
 fn is_compaction_summary_text(text: &str) -> bool {
     let trimmed = text.trim();
     trimmed.starts_with("This session is being continued from a previous conversation")

@@ -1,0 +1,168 @@
+{
+  "byteOffset": 2111,
+  "emitted": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Start a long task",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "a-1",
+      "kind": "assistant",
+      "markdown": "Working on it.",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "sys-2",
+      "kind": "system",
+      "status": "compacted",
+      "text": "Conversation compacted · auto · 168k tokens",
+      "timestamp": "2026-01-01T00:00:03Z"
+    },
+    {
+      "id": "u-3",
+      "kind": "user",
+      "text": "Please continue",
+      "timestamp": "2026-01-01T00:00:05Z"
+    },
+    {
+      "id": "sys-4",
+      "kind": "system",
+      "status": "compacted",
+      "text": "Conversation compacted · manual · 850 tokens",
+      "timestamp": "2026-01-01T00:00:06Z"
+    },
+    {
+      "id": "sys-5",
+      "kind": "system",
+      "status": "compacted",
+      "text": "Conversation compacted",
+      "timestamp": "2026-01-01T00:00:08Z"
+    },
+    {
+      "id": "a-6",
+      "kind": "assistant",
+      "markdown": "Continuing.",
+      "timestamp": "2026-01-01T00:00:09Z"
+    }
+  ],
+  "fileLen": 2111,
+  "items": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Start a long task",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "a-1",
+      "kind": "assistant",
+      "markdown": "Working on it.",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "sys-2",
+      "kind": "system",
+      "status": "compacted",
+      "text": "Conversation compacted · auto · 168k tokens",
+      "timestamp": "2026-01-01T00:00:03Z"
+    },
+    {
+      "id": "u-3",
+      "kind": "user",
+      "text": "Please continue",
+      "timestamp": "2026-01-01T00:00:05Z"
+    },
+    {
+      "id": "sys-4",
+      "kind": "system",
+      "status": "compacted",
+      "text": "Conversation compacted · manual · 850 tokens",
+      "timestamp": "2026-01-01T00:00:06Z"
+    },
+    {
+      "id": "sys-5",
+      "kind": "system",
+      "status": "compacted",
+      "text": "Conversation compacted",
+      "timestamp": "2026-01-01T00:00:08Z"
+    },
+    {
+      "id": "a-6",
+      "kind": "assistant",
+      "markdown": "Continuing.",
+      "timestamp": "2026-01-01T00:00:09Z"
+    }
+  ],
+  "replay": {
+    "afterOffset": 1165,
+    "byteOffset": 2111,
+    "emitted": [
+      {
+        "id": "sys-4",
+        "kind": "system",
+        "status": "compacted",
+        "text": "Conversation compacted · manual · 850 tokens",
+        "timestamp": "2026-01-01T00:00:06Z"
+      },
+      {
+        "id": "sys-5",
+        "kind": "system",
+        "status": "compacted",
+        "text": "Conversation compacted",
+        "timestamp": "2026-01-01T00:00:08Z"
+      },
+      {
+        "id": "a-6",
+        "kind": "assistant",
+        "markdown": "Continuing.",
+        "timestamp": "2026-01-01T00:00:09Z"
+      }
+    ]
+  },
+  "summary": {
+    "idle": {
+      "lastSnippet": "Continuing.",
+      "options": [],
+      "title": "Start a long task"
+    },
+    "waiting_numbered": {
+      "lastSnippet": "Which one? 1. Keep it simple 2. Do the full thing",
+      "options": [
+        {
+          "action": "send",
+          "label": "1 · Keep it simple",
+          "value": "1"
+        },
+        {
+          "action": "send",
+          "label": "2 · Do the full th…",
+          "value": "2"
+        }
+      ],
+      "title": "Start a long task"
+    },
+    "waiting_plain": {
+      "lastSnippet": "Allow this command?",
+      "options": [
+        {
+          "action": "respond",
+          "label": "Approve",
+          "value": "approve"
+        },
+        {
+          "action": "respond",
+          "label": "Deny",
+          "value": "deny"
+        }
+      ],
+      "title": "Start a long task"
+    },
+    "working": {
+      "lastSnippet": "Continuing.",
+      "options": [],
+      "title": "Start a long task"
+    }
+  }
+}

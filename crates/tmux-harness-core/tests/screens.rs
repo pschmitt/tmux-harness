@@ -290,3 +290,39 @@ fn background_hint_is_detected_on_the_screen() {
     );
     assert!(!can(&stale), "stale hint found");
 }
+
+/// Claude's "Compacting conversation…" status line, behind any spinner glyph and with or without
+/// the timer; prose that mentions compaction, the finished notice and a stale line do not count.
+#[test]
+fn compaction_is_detected_on_the_screen() {
+    let rule = "─".repeat(40);
+    let compacting = |body: &str| {
+        let raw = format!("{body}\n\n{rule}\n❯ \n{rule}\n  ⏵⏵ accept edits on\n");
+        snapshot_from_capture(&raw, (None, None), true, &store()).compacting
+    };
+    for shown in [
+        "✶ Compacting conversation… (6m 20s · ↓ 5.2k tokens)\n  ⎿  Tip: esc twice to rewind",
+        "✢ Compacting conversation… (12s · ↓ 300 tokens)",
+        "· Compacting conversation…",
+        "✻ Compacting conversation...",
+        "✽ Compacting conversation",
+        "* Compacting conversation… (3s)",
+        "● Done\n\n\x1b[38;5;174m✳\x1b[39m Compacting conversation… (1s)",
+    ] {
+        assert!(compacting(shown), "not detected in:\n{shown}");
+    }
+    for hidden in [
+        "● Working\n  ⎿  Tip: esc twice to rewind",
+        "● Compacting conversation… is what the status line says",
+        "● The status line reads Compacting conversation… while it runs",
+        "  Compacting conversation… (a continuation line of prose)",
+        "- Compacting conversation… (a list item)",
+        "> Compacting conversation…",
+        "✻ Conversation compacted (ctrl+o for history)",
+        "✶ Compacting context for the build",
+    ] {
+        assert!(!compacting(hidden), "detected in:\n{hidden}");
+    }
+    let stale = format!("✶ Compacting conversation… (6s)\n{}", "x\n".repeat(30));
+    assert!(!compacting(&stale), "stale line found");
+}

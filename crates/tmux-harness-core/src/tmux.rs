@@ -211,6 +211,8 @@ pub struct PaneSnapshot {
     pub queued: bool,
     /// A foreground command shows Claude's "ctrl+b to run in background" hint.
     pub can_background: bool,
+    /// Claude shows "Compacting conversation…" with its spinner.
+    pub compacting: bool,
 }
 
 impl PaneSnapshot {
@@ -225,6 +227,7 @@ impl PaneSnapshot {
             attachments: Vec::new(),
             queued: false,
             can_background: false,
+            compacting: false,
         }
     }
 }
@@ -270,6 +273,7 @@ pub fn snapshot_from_capture_at(
     let pane_error = detect_pane_error_from_capture(&plain_pane);
     let queued = detect_queued(&plain_pane);
     let can_background = detect_can_background(&plain_pane);
+    let compacting = detect_compacting(&plain_pane);
     let (draft, attachments) = if include_draft {
         let text = extract_pending_prompt(raw_pane, cursor);
         let atts = extract_pending_attachments(raw_pane, text.as_deref(), images);
@@ -286,7 +290,32 @@ pub fn snapshot_from_capture_at(
         attachments,
         queued,
         can_background,
+        compacting,
     }
+}
+
+/// FALLBACK, for a session that delivers no hooks (the hooks are the source, see
+/// `Compaction` in the daemon's hub). Whether Claude compacts the conversation: its status line "✶ Compacting conversation… (6m 20s
+/// · ↓ 5.2k tokens)", the spinner's glyph first, within the last rows of the screen. Only a line
+/// that starts with the glyph and the words counts: prose that mentions compaction (a bullet, a
+/// quote, a message of the user) does not.
+pub(crate) fn detect_compacting(plain_pane: &str) -> bool {
+    /// What Claude's spinner cycles through ("*" in terminals without the others).
+    const SPINNER: &[char] = &['·', '✢', '✳', '✶', '✻', '✽', '*', '∗'];
+    let lines: Vec<&str> = plain_pane
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    lines[lines.len().saturating_sub(15)..].iter().any(|line| {
+        let mut chars = line.chars();
+        chars.next().is_some_and(|c| SPINNER.contains(&c))
+            && chars
+                .as_str()
+                .trim_start()
+                .strip_prefix("Compacting conversation")
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['…', '.', ' ', '(']))
+    })
 }
 
 /// Whether a foreground command can be moved to the background: Claude Code

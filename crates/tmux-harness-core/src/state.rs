@@ -121,6 +121,22 @@ pub fn action_for(event: &Value) -> Action {
     }
 }
 
+/// What a hook event says about a compaction of the conversation: `Some(true)` when Claude is
+/// about to compact (`PreCompact`), `Some(false)` when it ended (`PostCompact`, or the
+/// `SessionStart` with source `compact` that follows) or the session moved on.
+pub fn compaction_of(event: &Value) -> Option<bool> {
+    let name = event
+        .get("hook_event_name")
+        .or_else(|| event.get("hookEventName"))
+        .and_then(Value::as_str)?;
+    match name {
+        "PreCompact" => Some(true),
+        "PostCompact" | "Stop" | "StopFailure" | "SessionEnd" | "UserPromptSubmit" => Some(false),
+        "SessionStart" => Some(false),
+        _ => None,
+    }
+}
+
 /// One line of at most `max` characters: whitespace collapsed, control
 /// characters dropped, and safe to pass to tmux as a single argument (tmux
 /// splits commands at arguments that end with `;`).
@@ -227,5 +243,30 @@ mod tests {
         assert!(matches!(action_for(&main), Action::Resume));
         let perm = json!({"hook_event_name": "PermissionRequest", "agent_id": "a1b2"});
         assert!(matches!(action_for(&perm), Action::Set(State::Waiting)));
+    }
+
+    #[test]
+    fn compaction_hooks_start_and_end_a_compaction() {
+        let on = |name: &str| compaction_of(&json!({"hook_event_name": name}));
+        assert_eq!(on("PreCompact"), Some(true));
+        for end in [
+            "PostCompact",
+            "Stop",
+            "StopFailure",
+            "SessionEnd",
+            "UserPromptSubmit",
+        ] {
+            assert_eq!(on(end), Some(false), "{end}");
+        }
+        assert_eq!(
+            compaction_of(&json!({"hook_event_name": "SessionStart", "source": "compact"})),
+            Some(false)
+        );
+        assert_eq!(on("PreToolUse"), None);
+        // A compaction is no turn: the state is left alone
+        assert_eq!(
+            action_for(&json!({"hook_event_name": "PreCompact"})),
+            Action::Ignore
+        );
     }
 }

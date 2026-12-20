@@ -1314,6 +1314,7 @@ struct PaneSent {
     pane_error: Option<String>,
     queued: bool,
     can_background: bool,
+    compacting: bool,
     draft: Option<String>,
     attachments: Vec<PendingAttachment>,
 }
@@ -1336,6 +1337,7 @@ impl PaneSent {
             || view.pane_error != self.pane_error
             || view.queued != self.queued
             || view.can_background != self.can_background
+            || view.compacting != self.compacting
         {
             self.state = state;
             self.modal = view.modal.clone();
@@ -1343,6 +1345,7 @@ impl PaneSent {
             self.pane_error = view.pane_error.clone();
             self.queued = view.queued;
             self.can_background = view.can_background;
+            self.compacting = view.compacting;
             let mut frame = serde_json::json!({
                 "type": "state",
                 "state": view.effective_state(),
@@ -1355,6 +1358,9 @@ impl PaneSent {
             // Omitted when false
             if view.can_background {
                 frame["canBackground"] = true.into();
+            }
+            if view.compacting {
+                frame["compacting"] = true.into();
             }
             frames.push(frame);
         }
@@ -2442,6 +2448,27 @@ mod draft_frame_tests {
         assert!(state(&mut sent, true).is_none());
         let frame = state(&mut sent, false).expect("a state frame");
         assert!(frame.get("canBackground").is_none());
+    }
+
+    #[test]
+    fn the_state_frame_says_when_the_agent_compacts() {
+        let mut sent = PaneSent::default();
+        let state = |sent: &mut PaneSent, compacting: bool| {
+            let view = PaneView {
+                compacting,
+                ..Default::default()
+            };
+            sent.frames(&view, false, |_| Vec::new())
+                .into_iter()
+                .find(|f| f["type"] == "state")
+        };
+        let first = state(&mut sent, false);
+        assert!(first.is_none_or(|f| f.get("compacting").is_none()));
+        let frame = state(&mut sent, true).expect("a state frame");
+        assert_eq!(frame["compacting"], true);
+        assert!(state(&mut sent, true).is_none());
+        let frame = state(&mut sent, false).expect("a state frame");
+        assert!(frame.get("compacting").is_none());
     }
 
     #[test]

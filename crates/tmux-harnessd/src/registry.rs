@@ -577,6 +577,7 @@ impl Syncer {
         if hub.overlay.is_foreign_hook(pane_id, event) {
             return;
         }
+        hub.compaction.on_hook(pane_id, event);
         let known = hub.find(pane_id).is_some();
         let restarts = matches!(
             event_name(event),

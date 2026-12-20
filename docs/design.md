@@ -131,7 +131,7 @@ camelCase keys.
   until the prompt is sent. Only worked out for a draft that holds a chip. Sent right after `ready` if there is any,
   then whenever either changes (not for 450 ms after the client sent a
   `draft` and 500 ms after a `send`, so the client's own typing is not echoed).
-- `{"type":"state","state":S|null,"prompt":S|null,"modal":S|null,"dialog":D|null,"paneError":S|null,"canBackground":true}`:
+- `{"type":"state","state":S|null,"prompt":S|null,"modal":S|null,"dialog":D|null,"paneError":S|null,"canBackground":true,"compacting":true}`:
   the agent state, the open interactive menu, the open approval dialog (see
   [Dialogs](#dialogs)) and a pane error. Sent when any of the five differs
   from what this connection last sent (initially all null, so a first frame
@@ -140,6 +140,8 @@ camelCase keys.
   no hook said so. `canBackground` is present (as `true`) only while a
   foreground command can be moved to the background, see [Run in
   background](#run-in-background); it counts as a sixth field for "differs".
+  `compacting` is present (as `true`) only while the agent compacts the
+  conversation, see [Compaction](#compaction); a seventh field for "differs".
 - `{"type":"error","code":S,"message":S,"phase":P,"duplicateRisk":B}`: answer
   to a failed `send` or `draft`; see [Sending a prompt](#sending-a-prompt)
   for the codes, the phases and what `duplicateRisk` means. The `state`
@@ -1652,6 +1654,53 @@ Per agent:
 Tests: `tests/screens.rs` (hint fixtures: cases, wrapping, colour codes, stale
 hint), `tests/background.rs` (a stand-in program on a private tmux server: one
 press, two presses, a command that stays, other agents).
+
+## Compaction
+
+When an agent compacts the conversation the chat view shows it: the `state`
+frame carries `compacting: true` while it runs (omitted otherwise), and the
+transcript gets one `system` item when it is done.
+
+**Live.** Reading the pane is the last resort, so the hooks come first and the screen
+is a fallback only for a pane that never delivered a hook (an agent started without them):
+
+- Claude's `PreCompact` hook sets it; `PostCompact`, the `SessionStart` with
+  source `compact`, `UserPromptSubmit`, `Stop`, `StopFailure` and `SessionEnd`
+  clear it (`state::compaction_of`, kept by `Hub::compaction` per pane, and
+  lapsing after 30 minutes should no hook end it). `PreCompact` changes no
+  state: a compaction is not a turn. Add `PreCompact` (and `PostCompact`) to the
+  hooks in [claude-hooks.md](claude-hooks.md).
+- FALLBACK, used only while no hook ever arrived for the pane: the pane snapshot
+  already taken for the `state` frame
+  (`detect_compacting`, no extra tmux call): one of the last 15 non-empty lines
+  starts with one of Claude's spinner glyphs (`·` `✢` `✳` `✶` `✻` `✽` `*`) and
+  then `Compacting conversation`, as in `✶ Compacting conversation… (6m 20s ·
+  ↓ 5.2k tokens)`. Prose that mentions compaction (a bullet, a quote, a
+  continuation line) has no glyph first and does not match; neither does the
+  finished `Conversation compacted (ctrl+o for history)`. This works for
+  sessions without hooks.
+
+Neither Codex, OpenCode nor agy expose a compaction in progress in their event
+streams or files that we know of, and we do not read their screens for it: their
+`compacting` stays absent (the finished compaction shows in the transcript).
+
+**Transcript.** One `system` item with `status: "compacted"`, text
+`Conversation compacted`, plus ` · auto` or ` · manual` and ` · 168k tokens`
+(tokens before the compaction) where the record says so. The app draws it as a
+divider.
+
+| Agent | Live (`compacting`) | Record | Text |
+| --- | --- | --- | --- |
+| Claude, Claude Work | `PreCompact` hook (source); spinner line (FALLBACK, panes without hooks) | `{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"\|"manual","preTokens":N}}`; the summary message after it (`isCompactSummary`) is not shown twice | `Conversation compacted · auto · 332k tokens` |
+| Codex | none | rollout item `{"type":"compacted",...}` and the event `{"type":"event_msg","payload":{"type":"context_compacted"}}`; Codex writes both for one compaction, one notice is shown. Taken from Codex's source, no rollout with a compaction was at hand: unverified against a real one | `Conversation compacted` |
+| OpenCode | none | a message part `{"type":"compaction","auto":true\|false,"overflow":bool}`; the summary message (`summary: true`) stays hidden | `Conversation compacted · auto` |
+| agy | none | no record of its own; the user input that carries the summary (`<CONTEXT_SUMMARY>`) is the notice | `Conversation compacted` |
+
+Older Claude transcripts without the boundary record still get the notice from
+their summary message. Tests: `tests/screens.rs` (screen cases, prose, stale
+line), `state.rs` and `hub.rs` (hook mapping), `server.rs` (the frame),
+`tests/transcripts.rs` goldens `compact_boundary` (Claude), `compacted_records`
+(Codex) and `compaction` (OpenCode).
 
 ## Sending a prompt
 

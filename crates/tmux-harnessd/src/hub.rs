@@ -58,6 +58,54 @@ pub const REPLACED_FOR: Duration = Duration::from_secs(600);
 /// A request for the registry to rescan tmux now; it answers when done.
 pub type RescanRequest = oneshot::Sender<()>;
 
+/// The panes in the middle of a compaction, as the hooks tell. A flag that no hook ended
+/// (a crash) lapses after [`Compaction::MAX`].
+#[derive(Default)]
+pub struct Compaction {
+    panes: Mutex<HashMap<String, Instant>>,
+    /// Panes whose session delivers hooks: for them the screen is not asked.
+    hooked: Mutex<HashSet<String>>,
+}
+
+impl Compaction {
+    const MAX: Duration = Duration::from_secs(30 * 60);
+
+    /// A hook event happened in `pane`: starts or ends its compaction when the event says so.
+    pub fn on_hook(&self, pane: &str, event: &serde_json::Value) {
+        self.hooked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(pane.to_string());
+        let Some(on) = tmux_harness_core::state::compaction_of(event) else {
+            return;
+        };
+        let mut panes = self.panes.lock().unwrap_or_else(|e| e.into_inner());
+        if on {
+            panes.insert(pane.to_string(), Instant::now());
+        } else {
+            panes.remove(pane);
+        }
+    }
+
+    /// Whether the pane compacts: what the hooks say, and only for a pane that never delivered a
+    /// hook (an agent started without them) the screen's spinner line, `on_screen`. That is the
+    /// fallback; the hooks and the transcript are the sources.
+    pub fn compacting(&self, pane: &str, on_screen: bool) -> bool {
+        self.is_active(pane)
+            || (on_screen
+                && !self
+                    .hooked
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(pane))
+    }
+
+    pub fn is_active(&self, pane: &str) -> bool {
+        let panes = self.panes.lock().unwrap_or_else(|e| e.into_inner());
+        panes.get(pane).is_some_and(|at| at.elapsed() < Self::MAX)
+    }
+}
+
 pub struct Hub {
     /// What structured backends know about panes' sessions.
     pub overlay: Overlay,
@@ -73,6 +121,8 @@ pub struct Hub {
     rescan_rx: Mutex<Option<mpsc::UnboundedReceiver<RescanRequest>>>,
     /// Pending `PermissionRequest` hook requests (Claude).
     pub permissions: Permissions,
+    /// Panes whose Claude announced a compaction (`PreCompact`) and has not ended it yet.
+    pub compaction: Compaction,
     /// Ids that were replaced, with their successor and the time.
     replaced: Mutex<HashMap<String, (String, Instant)>>,
     pulse: Pulse,
@@ -133,6 +183,7 @@ impl Hub {
             rescan_tx,
             rescan_rx: Mutex::new(Some(rescan_rx)),
             permissions: Permissions::default(),
+            compaction: Compaction::default(),
             replaced: Mutex::new(HashMap::new()),
             pulse: Pulse::default(),
             screens: ScreenCache::default(),
@@ -697,5 +748,41 @@ mod tests {
         hub.remove_pane("%1");
         hub.upsert_session(session("%1", None));
         assert_eq!(hub.find("%1").unwrap().title, None);
+    }
+}
+
+#[cfg(test)]
+mod compaction_tests {
+    use super::*;
+
+    #[test]
+    fn pre_compact_marks_the_pane_until_the_compaction_ends() {
+        let c = Compaction::default();
+        let ev = |name: &str| serde_json::json!({"hook_event_name": name});
+        assert!(!c.is_active("%1"));
+        c.on_hook("%1", &ev("PreCompact"));
+        assert!(c.is_active("%1") && !c.is_active("%2"));
+        c.on_hook("%1", &ev("PreToolUse"));
+        assert!(c.is_active("%1"));
+        c.on_hook(
+            "%1",
+            &serde_json::json!({"hook_event_name": "SessionStart", "source": "compact"}),
+        );
+        assert!(!c.is_active("%1"));
+        c.on_hook("%1", &ev("PreCompact"));
+        c.on_hook("%1", &ev("Stop"));
+        assert!(!c.is_active("%1"));
+    }
+
+    #[test]
+    fn the_screen_is_the_fallback_for_panes_without_hooks() {
+        let c = Compaction::default();
+        assert!(c.compacting("%1", true));
+        assert!(!c.compacting("%1", false));
+        // Once a hook arrived the screen is not asked
+        c.on_hook("%1", &serde_json::json!({"hook_event_name": "PreToolUse"}));
+        assert!(!c.compacting("%1", true));
+        c.on_hook("%1", &serde_json::json!({"hook_event_name": "PreCompact"}));
+        assert!(c.compacting("%1", false));
     }
 }

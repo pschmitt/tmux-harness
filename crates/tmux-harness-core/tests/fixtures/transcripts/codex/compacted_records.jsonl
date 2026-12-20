@@ -1,0 +1,8 @@
+{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"00000000-0000-4000-8000-000000000002","cwd":"/home/user/project","cli_version":"0.0.0-test"}}
+{"timestamp":"2026-01-01T00:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Long task"}]}}
+{"timestamp":"2026-01-01T00:00:02Z","type":"compacted","payload":{"message":"Summary","replacement_history":[]}}
+{"timestamp":"2026-01-01T00:00:02Z","type":"event_msg","payload":{"type":"context_compacted"}}
+{"timestamp":"2026-01-01T00:00:03Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Continuing."}]}}
+{"timestamp":"2026-01-01T00:00:04Z","type":"event_msg","payload":{"type":"context_compacted"}}
+{"timestamp":"2026-01-01T00:00:04Z","type":"compacted","payload":{"message":"Summary","replacement_history":[]}}
+{"timestamp":"2026-01-01T00:00:05Z","type":"event_msg","payload":{"type":"context_compacted"}}

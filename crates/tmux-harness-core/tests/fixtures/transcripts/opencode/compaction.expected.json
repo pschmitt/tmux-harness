@@ -1,0 +1,58 @@
+{
+  "emitted": [
+    {
+      "id": "prt_01",
+      "kind": "user",
+      "text": "Long task",
+      "timestamp": "1000"
+    },
+    {
+      "id": "prt_02",
+      "kind": "system",
+      "status": "compacted",
+      "text": "Conversation compacted · auto",
+      "timestamp": "2000"
+    },
+    {
+      "id": "prt_04",
+      "kind": "system",
+      "status": "compacted",
+      "text": "Conversation compacted · manual",
+      "timestamp": "3000"
+    },
+    {
+      "id": "prt_05",
+      "kind": "assistant",
+      "markdown": "Continuing.",
+      "timestamp": "4000"
+    }
+  ],
+  "items": [
+    {
+      "id": "prt_01",
+      "kind": "user",
+      "text": "Long task",
+      "timestamp": "1000"
+    },
+    {
+      "id": "prt_02",
+      "kind": "system",
+      "status": "compacted",
+      "text": "Conversation compacted · auto",
+      "timestamp": "2000"
+    },
+    {
+      "id": "prt_04",
+      "kind": "system",
+      "status": "compacted",
+      "text": "Conversation compacted · manual",
+      "timestamp": "3000"
+    },
+    {
+      "id": "prt_05",
+      "kind": "assistant",
+      "markdown": "Continuing.",
+      "timestamp": "4000"
+    }
+  ]
+}

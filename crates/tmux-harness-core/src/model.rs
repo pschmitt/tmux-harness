@@ -275,7 +275,8 @@ pub enum ChatItem {
         #[serde(skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
         text: String,
-        /// For a background task's notice: `ok`, `stopped` or `failed`, so the app can colour it.
+        /// For a background task's notice: `ok`, `stopped` or `failed`, so the app can colour it;
+        /// `compacted` marks the notice of a conversation compaction (a divider in the app).
         #[serde(skip_serializing_if = "Option::is_none")]
         status: Option<String>,
     },

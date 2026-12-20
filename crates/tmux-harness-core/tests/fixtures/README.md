@@ -40,6 +40,7 @@ Present for Claude, Codex and agy unless noted.
 | `diffs` (Claude, agy), `apply_patch` (Codex) | Edit / edit_file / apply_patch turned into diff items, failed and pending edits, edits missing their arguments |
 | `images` | base64 and data-URL images in user messages and tool results, malformed image data, remote URLs, paths of images that do not exist |
 | `compaction` | compaction summaries shown as a system divider |
+| `compact_boundary` (Claude), `compacted_records` (Codex), `compaction` (OpenCode) | the agent's own compaction record: one notice with trigger and token count where known, no duplicate for the summary or for Codex's two records |
 | `subagent` (Claude) | a `Task` tool call and its result. Sidechain records themselves, which are skipped: `regressions/` |
 | `errors` | error tool results, malformed lines, blank lines, records without content |
 | `unknown_records` | record and block types the parser does not know, which must be skipped without disturbing the rest |

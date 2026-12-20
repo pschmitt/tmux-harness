@@ -586,6 +586,9 @@ pub struct PaneView {
     pub queued: bool,
     /// A foreground command can be moved to the background (Claude).
     pub can_background: bool,
+    /// The agent compacts the conversation (Claude: the `PreCompact` hook; the spinner line only
+    /// for a pane without hooks).
+    pub compacting: bool,
 }
 
 impl PaneView {
@@ -762,6 +765,7 @@ fn publish(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub, tx: &watch::Send
             attachments: snap.attachments.clone(),
             queued: snap.queued,
             can_background: snap.can_background,
+            compacting: hub.compaction.compacting(pane_id, snap.compacting),
         };
         let changed = *view != next;
         *view = next;
