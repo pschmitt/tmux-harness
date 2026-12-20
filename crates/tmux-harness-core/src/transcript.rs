@@ -441,6 +441,14 @@ impl TranscriptParser {
 
     fn ingest_claude(&mut self, v: &Value, changed: &mut Vec<ChatItem>) {
         let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
+        // A prompt typed while Claude works is recorded as a `queued_command`
+        // attachment when it is delivered, never as a `user` record.
+        if kind == "attachment" {
+            if let Some(user) = queued_prompt_as_user(v) {
+                self.ingest_claude(&user, changed);
+            }
+            return;
+        }
         // Meta records and sub-agent (sidechain) conversations are not chat
         let skipped: &[&str] = if self.sidechain {
             &["isMeta"]
@@ -1095,6 +1103,30 @@ fn clean_agy_user_input(raw: &str) -> String {
         raw
     };
     stripped.trim().to_string()
+}
+
+/// A human prompt delivered from Claude's queue (`attachment` of type
+/// `queued_command`, `commandMode` `prompt`) as the `user` record it stands for.
+/// Task notifications travel the same way and are not prompts.
+fn queued_prompt_as_user(v: &Value) -> Option<Value> {
+    let a = v.get("attachment")?;
+    if a.get("type").and_then(Value::as_str) != Some("queued_command")
+        || a.get("commandMode").and_then(Value::as_str) != Some("prompt")
+        || a.pointer("/origin/kind").and_then(Value::as_str) != Some("human")
+    {
+        return None;
+    }
+    let prompt = a.get("prompt")?;
+    let mut user = serde_json::json!({"type": "user", "message": {"content": prompt}});
+    if let Some(ts) = v.get("timestamp").or_else(|| a.get("timestamp")) {
+        user["timestamp"] = ts.clone();
+    }
+    for flag in ["isMeta", "isSidechain"] {
+        if let Some(f) = v.get(flag) {
+            user[flag] = f.clone();
+        }
+    }
+    Some(user)
 }
 
 fn short_tool_name(name: &str) -> String {
@@ -1796,6 +1828,49 @@ mod tests {
             }
         ));
         assert!(matches!(parser.items[3], ChatItem::Assistant { .. }));
+    }
+
+    #[test]
+    fn queued_prompts_are_user_messages_and_notifications_are_not() {
+        let images = ImageStore::new(std::env::temp_dir().join("th-queued-test"));
+        let mut p = TranscriptParser::new(AgentKind::Claude, images);
+        let mut out = Vec::new();
+        p.ingest_value(
+            &json!({"type": "attachment", "timestamp": "2026-12-19T23:50:00Z",
+                "attachment": {"type": "queued_command", "commandMode": "prompt",
+                    "origin": {"kind": "human"}, "prompt": "and my last prompt?"}}),
+            &mut out,
+        );
+        p.ingest_value(
+            &json!({"type": "attachment", "timestamp": "2026-12-19T23:51:00Z",
+                "attachment": {"type": "queued_command", "commandMode": "prompt",
+                    "origin": {"kind": "human"}, "prompt": [
+                        {"type": "text", "text": "[Image #13] two things"},
+                        {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                            "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="}}]}}),
+            &mut out,
+        );
+        p.ingest_value(
+            &json!({"type": "attachment", "timestamp": "2026-12-19T23:52:00Z",
+                "attachment": {"type": "queued_command", "commandMode": "task-notification",
+                    "origin": {"kind": "task-notification"},
+                    "prompt": "<task-notification><task-id>x</task-id></task-notification>"}}),
+            &mut out,
+        );
+        let users: Vec<_> = out
+            .iter()
+            .filter_map(|i| match i {
+                ChatItem::User { text, images, .. } => Some((text.clone(), images.len())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            users,
+            vec![
+                ("and my last prompt?".to_string(), 0),
+                ("[Image #13] two things".to_string(), 1)
+            ]
+        );
     }
 
     #[test]
