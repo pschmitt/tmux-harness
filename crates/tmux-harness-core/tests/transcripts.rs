@@ -151,11 +151,12 @@ fn describe_file_fixture(kind: AgentKind, path: &Path) -> Value {
 fn describe_opencode_fixture(path: &Path) -> Value {
     let mut parser = TranscriptParser::new(AgentKind::Opencode, store("golden-opencode"));
     let mut emitted = Vec::new();
-    for line in fs::read_to_string(path).unwrap().lines() {
-        if let Ok(row) = serde_json::from_str::<Value>(line) {
-            parser.ingest_value(&row, &mut emitted);
-        }
-    }
+    let rows: Vec<Value> = fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect();
+    parser.ingest_opencode_rows(&rows, &mut emitted);
     json!({
         "items": items_json(&parser.items),
         "emitted": items_json(&emitted),

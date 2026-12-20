@@ -277,8 +277,22 @@ pub enum ChatItem {
         text: String,
         /// For a background task's notice: `ok`, `stopped` or `failed`, so the app can colour it;
         /// `compacted` marks the notice of a conversation compaction (a divider in the app).
+        /// For an agent's API or provider error: `error` (final) or `retrying` (the agent tries
+        /// again), with `text` the error text as the agent recorded it.
         #[serde(skip_serializing_if = "Option::is_none")]
         status: Option<String>,
+        /// Of an error: the agent's own classification, as a snake_case word (Claude's `error`
+        /// field such as `server_error` or `rate_limit`, Codex's `codexErrorInfo` such as
+        /// `usage_limit_exceeded`, OpenCode's error `type` such as `provider.internal`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        /// Of an error: the HTTP status of the provider's answer, when the agent recorded one.
+        #[serde(
+            default,
+            rename = "httpStatus",
+            skip_serializing_if = "Option::is_none"
+        )]
+        http_status: Option<u16>,
     },
     /// A shell command the user ran themselves (Claude Code's `!` prompts):
     /// the command, and its output once it arrives.

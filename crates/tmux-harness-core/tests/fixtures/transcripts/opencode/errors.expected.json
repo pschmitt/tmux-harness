@@ -1,0 +1,108 @@
+{
+  "emitted": [
+    {
+      "id": "msg_01",
+      "kind": "user",
+      "text": "Add a changelog entry",
+      "timestamp": "1000"
+    },
+    {
+      "code": "provider.internal",
+      "httpStatus": 504,
+      "id": "err-msg_02",
+      "kind": "system",
+      "status": "error",
+      "text": "Upstream returned 504 Gateway Timeout",
+      "timestamp": "2000"
+    },
+    {
+      "id": "msg_03",
+      "kind": "user",
+      "text": "retry",
+      "timestamp": "3000"
+    },
+    {
+      "id": "msg_04:0",
+      "kind": "assistant",
+      "markdown": "Partial answer",
+      "timestamp": "4000"
+    },
+    {
+      "id": "msg_04:1",
+      "kind": "assistant",
+      "markdown": "More",
+      "timestamp": "4001"
+    },
+    {
+      "code": "provider.free-limit",
+      "httpStatus": 429,
+      "id": "err-msg_04",
+      "kind": "system",
+      "status": "error",
+      "text": "Free limit reached",
+      "timestamp": "4001"
+    },
+    {
+      "code": "api_error",
+      "httpStatus": 429,
+      "id": "err-msg_06",
+      "kind": "system",
+      "status": "error",
+      "text": "Rate limit exceeded",
+      "timestamp": "6000"
+    }
+  ],
+  "items": [
+    {
+      "id": "msg_01",
+      "kind": "user",
+      "text": "Add a changelog entry",
+      "timestamp": "1000"
+    },
+    {
+      "code": "provider.internal",
+      "httpStatus": 504,
+      "id": "err-msg_02",
+      "kind": "system",
+      "status": "error",
+      "text": "Upstream returned 504 Gateway Timeout",
+      "timestamp": "2000"
+    },
+    {
+      "id": "msg_03",
+      "kind": "user",
+      "text": "retry",
+      "timestamp": "3000"
+    },
+    {
+      "id": "msg_04:0",
+      "kind": "assistant",
+      "markdown": "Partial answer",
+      "timestamp": "4000"
+    },
+    {
+      "id": "msg_04:1",
+      "kind": "assistant",
+      "markdown": "More",
+      "timestamp": "4001"
+    },
+    {
+      "code": "provider.free-limit",
+      "httpStatus": 429,
+      "id": "err-msg_04",
+      "kind": "system",
+      "status": "error",
+      "text": "Free limit reached",
+      "timestamp": "4001"
+    },
+    {
+      "code": "api_error",
+      "httpStatus": 429,
+      "id": "err-msg_06",
+      "kind": "system",
+      "status": "error",
+      "text": "Rate limit exceeded",
+      "timestamp": "6000"
+    }
+  ]
+}

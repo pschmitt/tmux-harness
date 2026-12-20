@@ -209,9 +209,11 @@ impl TranscriptParser {
              ORDER BY m.seq ASC, COALESCE(p.ordinal, 0) ASC;"
         );
         let sql_v1 = format!(
-            "SELECT p.id AS part_id, p.message_id, p.time_created, m.data AS msg_data, p.data AS part_data \
-             FROM part p JOIN message m ON m.id = p.message_id \
-             WHERE p.session_id = '{escaped}' \
+            "SELECT COALESCE(p.id, m.id) AS part_id, m.id AS message_id, \
+                    COALESCE(p.time_created, m.time_created) AS time_created, \
+                    m.data AS msg_data, p.data AS part_data \
+             FROM message m LEFT JOIN part p ON p.message_id = m.id \
+             WHERE m.session_id = '{escaped}' \
              ORDER BY m.time_created ASC, p.time_created ASC, p.id ASC;"
         );
         let mut rows: Vec<Value> = Vec::new();
@@ -232,9 +234,7 @@ impl TranscriptParser {
         self.tool_index.clear();
         self.next_seq = 0;
         let mut scratch = Vec::new();
-        for row in &rows {
-            self.ingest_opencode_row(row, &mut scratch);
-        }
+        self.ingest_opencode_rows(&rows, &mut scratch);
         let mut emitted = Vec::new();
         let floor = emit_after_offset as usize;
         for (idx, item) in self.items.iter().enumerate() {
@@ -246,6 +246,123 @@ impl TranscriptParser {
         }
         self.byte_offset = self.items.len() as u64;
         Ok(emitted)
+    }
+
+    /// Ingests the joined rows of an OpenCode session in order. A failed assistant message
+    /// carries its error in the message data, repeated on every row of its parts: it becomes
+    /// one error item, after the last part of the message (a failed message often has none).
+    pub fn ingest_opencode_rows(&mut self, rows: &[Value], changed: &mut Vec<ChatItem>) {
+        for (i, row) in rows.iter().enumerate() {
+            self.ingest_opencode_row(row, changed);
+            let message_id = |r: &Value| {
+                r.get("message_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            };
+            let last_of_message = rows
+                .get(i + 1)
+                .is_none_or(|next| message_id(next) != message_id(row));
+            if last_of_message {
+                self.ingest_opencode_error(row, changed);
+            }
+        }
+    }
+
+    /// The error of an OpenCode assistant message, as an error item. v2 databases record
+    /// `error: {type, message, status, retryAfterMs}`, v1 ones `error: {name, data: {message,
+    /// statusCode}}`. A turn the user interrupted (`aborted`) is no error.
+    fn ingest_opencode_error(&mut self, row: &Value, changed: &mut Vec<ChatItem>) {
+        let msg_str = row.get("msg_data").and_then(Value::as_str).unwrap_or("");
+        let Ok(msg) = serde_json::from_str::<Value>(msg_str) else {
+            return;
+        };
+        let role = row
+            .get("msg_type")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| msg.get("role").and_then(Value::as_str))
+            .unwrap_or("");
+        let Some(err) = msg.get("error").filter(|e| e.is_object()) else {
+            return;
+        };
+        if role != "assistant" {
+            return;
+        }
+        let code = err
+            .get("type")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| err.get("name").and_then(Value::as_str).map(snake_case));
+        if matches!(
+            code.as_deref(),
+            Some("aborted" | "message_aborted_error" | "MessageAbortedError")
+        ) {
+            return;
+        }
+        let text = err
+            .get("message")
+            .or_else(|| err.pointer("/data/message"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .or_else(|| code.clone())
+            .unwrap_or_else(|| "Error".into());
+        let http_status = err
+            .get("status")
+            .or_else(|| err.pointer("/data/statusCode"))
+            .and_then(Value::as_u64)
+            .and_then(|n| u16::try_from(n).ok());
+        let id = format!(
+            "err-{}",
+            row.get("message_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        );
+        let ts = row
+            .get("time_created")
+            .and_then(Value::as_i64)
+            .map(|n| n.to_string());
+        self.push_error(id, ts, text, "error", code, http_status, changed);
+    }
+
+    /// An error or retry notice of the agent. A retry notice directly before it is replaced in
+    /// place (same id), so a run of retries is one item that ends as the final error.
+    #[allow(clippy::too_many_arguments)]
+    fn push_error(
+        &mut self,
+        id: String,
+        timestamp: Option<String>,
+        text: String,
+        status: &str,
+        code: Option<String>,
+        http_status: Option<u16>,
+        changed: &mut Vec<ChatItem>,
+    ) {
+        let id = match self.items.last() {
+            Some(ChatItem::System {
+                id: last,
+                status: Some(s),
+                ..
+            }) if s == "retrying" => last.clone(),
+            _ => id,
+        };
+        let item = ChatItem::System {
+            id: id.clone(),
+            timestamp,
+            text: truncate(&text, 4000),
+            status: Some(status.into()),
+            code,
+            http_status,
+        };
+        if let Some(idx) = self.items.iter().rposition(|i| i.id() == id) {
+            if self.items[idx] != item {
+                self.items[idx] = item.clone();
+                changed.push(item);
+            }
+        } else {
+            self.push_item(item, changed);
+        }
     }
 
     fn ingest_opencode_row(&mut self, row: &Value, changed: &mut Vec<ChatItem>) {
@@ -366,6 +483,8 @@ impl TranscriptParser {
                         timestamp: ts,
                         text: compaction_text(trigger, None),
                         status: Some(COMPACTED_STATUS.into()),
+                        code: None,
+                        http_status: None,
                     },
                     changed,
                 );
@@ -470,6 +589,8 @@ impl TranscriptParser {
                 timestamp: ts,
                 text: summary,
                 status: Some(task_notice_status(text)),
+                code: None,
+                http_status: None,
             },
             changed,
         );
@@ -497,6 +618,8 @@ impl TranscriptParser {
                 timestamp: ts,
                 text: text.to_string(),
                 status: Some(COMPACTED_STATUS.into()),
+                code: None,
+                http_status: None,
             },
             changed,
         );
@@ -677,6 +800,27 @@ impl TranscriptParser {
                 let Some(blocks) = content.as_array() else {
                     return;
                 };
+                // Claude Code writes an API failure as a synthetic assistant message with the
+                // error text: an error item, not something the model said
+                if v.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true) {
+                    let text = blocks
+                        .iter()
+                        .filter_map(|b| b.get("text").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let code = v.get("error").and_then(Value::as_str).map(str::to_string);
+                    let http_status = v
+                        .get("apiErrorStatus")
+                        .and_then(Value::as_u64)
+                        .and_then(|n| u16::try_from(n).ok());
+                    let id = self.next_id("err");
+                    let text = match text.trim() {
+                        "" => code.clone().unwrap_or_else(|| "API error".into()),
+                        t => t.to_string(),
+                    };
+                    self.push_error(id, ts, text, "error", code, http_status, changed);
+                    return;
+                }
                 for block in blocks {
                     match block.get("type").and_then(Value::as_str).unwrap_or("") {
                         "thinking" => {
@@ -884,6 +1028,10 @@ impl TranscriptParser {
             self.push_compaction_notice(&compaction_text(None, None), ts, changed);
             return;
         }
+        if record == "event_msg" {
+            self.ingest_codex_event(v, changed);
+            return;
+        }
         if record != "response_item" {
             return;
         }
@@ -1037,6 +1185,30 @@ impl TranscriptParser {
         }
     }
 
+    /// Codex's `error` events (a turn failed) and `stream_error` events (the stream broke and
+    /// Codex reconnects: a retry), with `codex_error_info` as the classification.
+    fn ingest_codex_event(&mut self, v: &Value, changed: &mut Vec<ChatItem>) {
+        let Some(p) = v.get("payload") else {
+            return;
+        };
+        let status = match p.get("type").and_then(Value::as_str) {
+            Some("error") => "error",
+            Some("stream_error") => "retrying",
+            _ => return,
+        };
+        let ts = v
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let (code, http_status) = codex_error_info(p.get("codex_error_info"));
+        let text = match p.get("message").and_then(Value::as_str).map(str::trim) {
+            Some(t) if !t.is_empty() => t.to_string(),
+            _ => code.clone().unwrap_or_else(|| "Error".into()),
+        };
+        let id = self.next_id("err");
+        self.push_error(id, ts, text, status, code, http_status, changed);
+    }
+
     fn ingest_agy(&mut self, v: &Value, changed: &mut Vec<ChatItem>) {
         let step_type = v.get("type").and_then(Value::as_str).unwrap_or("");
         let ts = v
@@ -1136,6 +1308,51 @@ impl TranscriptParser {
             _ => {}
         }
     }
+}
+
+/// The classification and HTTP status of a Codex `CodexErrorInfo`: a bare word
+/// (`"usage_limit_exceeded"`) or an object with one key and the status inside
+/// (`{"http_connection_failed": {"http_status_code": 500}}`), in the rollout's snake_case or
+/// the app-server's camelCase.
+fn codex_error_info(info: Option<&Value>) -> (Option<String>, Option<u16>) {
+    match info {
+        Some(Value::String(word)) => (Some(snake_case(word)), None),
+        Some(Value::Object(map)) => {
+            let Some((key, inner)) = map.iter().next() else {
+                return (None, None);
+            };
+            let status = inner
+                .get("http_status_code")
+                .or_else(|| inner.get("httpStatusCode"))
+                .and_then(Value::as_u64)
+                .and_then(|n| u16::try_from(n).ok());
+            (Some(snake_case(key)), status)
+        }
+        _ => (None, None),
+    }
+}
+
+/// `usageLimitExceeded` and `APIError` as `usage_limit_exceeded` and `api_error`; words that are
+/// snake_case or dotted already stay as they are.
+fn snake_case(word: &str) -> String {
+    let chars: Vec<char> = word.chars().collect();
+    let mut out = String::with_capacity(word.len() + 4);
+    for (i, &c) in chars.iter().enumerate() {
+        if c.is_uppercase() {
+            let prev_lower =
+                i > 0 && (chars[i - 1].is_lowercase() || chars[i - 1].is_ascii_digit());
+            let acronym_end = i > 0
+                && chars[i - 1].is_uppercase()
+                && chars.get(i + 1).is_some_and(|n| n.is_lowercase());
+            if prev_lower || acronym_end {
+                out.push('_');
+            }
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn build_tool_or_diff(
@@ -2328,6 +2545,39 @@ mod tests {
                 ("Deny", "respond", "option:3")
             ]
         );
+    }
+
+    #[test]
+    fn error_words_become_snake_case() {
+        assert_eq!(snake_case("usageLimitExceeded"), "usage_limit_exceeded");
+        assert_eq!(snake_case("APIError"), "api_error");
+        assert_eq!(snake_case("server_error"), "server_error");
+        assert_eq!(snake_case("provider.free-limit"), "provider.free-limit");
+        assert_eq!(
+            codex_error_info(Some(
+                &json!({"httpConnectionFailed": {"httpStatusCode": 503}})
+            )),
+            (Some("http_connection_failed".into()), Some(503))
+        );
+        assert_eq!(codex_error_info(None), (None, None));
+    }
+
+    #[test]
+    fn a_run_of_retries_is_one_item_that_ends_as_the_error() {
+        let mut p = TranscriptParser::new(AgentKind::Codex, ImageStore::new(std::env::temp_dir()));
+        let mut out = Vec::new();
+        let event = |kind: &str, msg: &str| json!({"type": "event_msg", "payload": {"type": kind, "message": msg}});
+        p.ingest_value(&event("stream_error", "Reconnecting... 1/5"), &mut out);
+        p.ingest_value(&event("stream_error", "Reconnecting... 2/5"), &mut out);
+        assert_eq!(p.items.len(), 1);
+        p.ingest_value(&event("error", "gave up"), &mut out);
+        assert_eq!(p.items.len(), 1);
+        assert!(matches!(
+            &p.items[0],
+            ChatItem::System { text, status: Some(s), .. } if text == "gave up" && s == "error"
+        ));
+        // Same id each time, so a client updates the item in place
+        assert!(out.windows(2).all(|w| w[0].id() == w[1].id()));
     }
 }
 

@@ -1378,15 +1378,53 @@ impl PaneSent {
     }
 }
 
+/// Whether the agent's latest word in the transcript is a structured error or retry item. The
+/// screen's pane error (`PaneView::pane_error`) is the fallback for agents without such an item:
+/// while the transcript already tells of the error, the pane error would show it a second time,
+/// so it is left out until something else follows (see "Errors" in docs/design.md).
+#[derive(Default)]
+struct StructuredError(bool);
+
+impl StructuredError {
+    /// Folds items in; returns whether the flag changed.
+    fn observe(&mut self, items: &[ChatItem]) -> bool {
+        let before = self.0;
+        for item in items {
+            match item {
+                ChatItem::System {
+                    status: Some(status),
+                    ..
+                } if status == "error" || status == "retrying" => self.0 = true,
+                // Notices (compaction, background tasks) say nothing about the turn
+                ChatItem::System { .. } => {}
+                _ => self.0 = false,
+            }
+        }
+        self.0 != before
+    }
+
+    fn apply<'a>(&self, view: &'a PaneView) -> std::borrow::Cow<'a, PaneView> {
+        if self.0 && view.pane_error.is_some() {
+            let mut view = view.clone();
+            view.pane_error = None;
+            std::borrow::Cow::Owned(view)
+        } else {
+            std::borrow::Cow::Borrowed(view)
+        }
+    }
+}
+
 async fn push_pane_view(
     socket: &mut WebSocket,
     sent: &mut PaneSent,
     view: &PaneView,
+    structured: &StructuredError,
     include_draft: bool,
     pane_id: &str,
     images: &ImageStore,
 ) -> bool {
-    for frame in sent.frames(view, include_draft, |t| draft_chips(pane_id, t, images)) {
+    let view = structured.apply(view);
+    for frame in sent.frames(&view, include_draft, |t| draft_chips(pane_id, t, images)) {
         if !send_frame(socket, frame).await {
             return false;
         }
@@ -1421,6 +1459,8 @@ async fn handle_ws(
     if !send_items(&mut socket, &replayed, current_offset).await {
         return;
     }
+    let mut structured = StructuredError::default();
+    structured.observe(&replayed);
     let ready_frame = serde_json::json!({
         "type": "ready",
         "byteOffset": current_offset,
@@ -1452,7 +1492,17 @@ async fn handle_ws(
             return;
         }
     }
-    if !push_pane_view(&mut socket, &mut sent, &view, true, &pane_id, &images).await {
+    if !push_pane_view(
+        &mut socket,
+        &mut sent,
+        &view,
+        &structured,
+        true,
+        &pane_id,
+        &images,
+    )
+    .await
+    {
         return;
     }
 
@@ -1635,6 +1685,12 @@ async fn handle_ws(
                 if !send_items(&mut socket, &update.items, update.offset).await {
                     return;
                 }
+                if structured.observe(&update.items) {
+                    let view = pane.rx.borrow().clone();
+                    if !push_pane_view(&mut socket, &mut sent, &view, &structured, true, &pane_id, &images).await {
+                        return;
+                    }
+                }
             }
             changed = pane.rx.changed() => {
                 if changed.is_err() {
@@ -1645,7 +1701,7 @@ async fn handle_ws(
                 if include_draft {
                     ignore_draft_until = None;
                 }
-                if !push_pane_view(&mut socket, &mut sent, &view, include_draft, &pane_id, &images).await {
+                if !push_pane_view(&mut socket, &mut sent, &view, &structured, include_draft, &pane_id, &images).await {
                     return;
                 }
             }
@@ -1658,7 +1714,7 @@ async fn handle_ws(
                 // The client's own draft has had time to show up in the pane.
                 ignore_draft_until = None;
                 let view = pane.rx.borrow().clone();
-                if !push_pane_view(&mut socket, &mut sent, &view, true, &pane_id, &images).await {
+                if !push_pane_view(&mut socket, &mut sent, &view, &structured, true, &pane_id, &images).await {
                     return;
                 }
             }
@@ -1668,7 +1724,11 @@ async fn handle_ws(
                     && s.pane_id == pane_id
                     && let Some((items, offset)) =
                         feed.retarget(PathBuf::from(&s.transcript_path), s.id.clone()).await
-                    && !send_items(&mut socket, &items, offset).await
+                    && !{
+                        structured = StructuredError::default();
+                        structured.observe(&items);
+                        send_items(&mut socket, &items, offset).await
+                    }
                 {
                     return;
                 }
@@ -1681,7 +1741,11 @@ async fn handle_ws(
                     if let Some(found) = found
                         && let Some((items, offset)) =
                             feed.retarget(PathBuf::from(found.transcript_path), found.id).await
-                        && !send_items(&mut socket, &items, offset).await
+                        && !{
+                        structured = StructuredError::default();
+                        structured.observe(&items);
+                        send_items(&mut socket, &items, offset).await
+                    }
                     {
                         return;
                     }
@@ -2412,6 +2476,39 @@ mod file_path_tests {
             resolve_file_path("  a.rs:7-9 ", "/w"),
             PathBuf::from("/w/a.rs")
         );
+    }
+
+    #[test]
+    fn a_structured_error_hides_the_screens_pane_error_until_something_follows() {
+        let system = |status: Option<&str>| ChatItem::System {
+            id: "s".into(),
+            timestamp: None,
+            text: "API Error: 500".into(),
+            status: status.map(str::to_string),
+            code: None,
+            http_status: None,
+        };
+        let view = PaneView {
+            pane_error: Some("API Error: 500".into()),
+            ..PaneView::default()
+        };
+        let mut structured = StructuredError::default();
+        assert_eq!(structured.apply(&view).pane_error, view.pane_error);
+        assert!(structured.observe(&[system(Some("error"))]));
+        assert_eq!(structured.apply(&view).pane_error, None);
+        // A notice says nothing about the turn
+        assert!(!structured.observe(&[system(Some("ok")), system(None)]));
+        assert_eq!(structured.apply(&view).pane_error, None);
+        // The next prompt (or any other item) ends it
+        assert!(structured.observe(&[ChatItem::User {
+            id: "u".into(),
+            timestamp: None,
+            text: "again".into(),
+            images: Vec::new(),
+            chips: Vec::new(),
+        }]));
+        assert_eq!(structured.apply(&view).pane_error, view.pane_error);
+        assert!(structured.observe(&[system(Some("retrying"))]));
     }
 
     #[test]

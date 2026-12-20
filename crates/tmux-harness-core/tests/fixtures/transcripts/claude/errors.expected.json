@@ -27,9 +27,10 @@
       "timestamp": "2026-01-01T00:00:02Z"
     },
     {
-      "id": "a-1",
-      "kind": "assistant",
-      "markdown": "The tests fail with a compile error.",
+      "id": "err-1",
+      "kind": "system",
+      "status": "error",
+      "text": "The tests fail with a compile error.",
       "timestamp": "2026-01-01T00:00:04Z"
     }
   ],
@@ -52,9 +53,10 @@
       "timestamp": "2026-01-01T00:00:02Z"
     },
     {
-      "id": "a-1",
-      "kind": "assistant",
-      "markdown": "The tests fail with a compile error.",
+      "id": "err-1",
+      "kind": "system",
+      "status": "error",
+      "text": "The tests fail with a compile error.",
       "timestamp": "2026-01-01T00:00:04Z"
     }
   ],
@@ -63,16 +65,17 @@
     "byteOffset": 1220,
     "emitted": [
       {
-        "id": "a-1",
-        "kind": "assistant",
-        "markdown": "The tests fail with a compile error.",
+        "id": "err-1",
+        "kind": "system",
+        "status": "error",
+        "text": "The tests fail with a compile error.",
         "timestamp": "2026-01-01T00:00:04Z"
       }
     ]
   },
   "summary": {
     "idle": {
-      "lastSnippet": "The tests fail with a compile error.",
+      "lastSnippet": "You: Run the tests",
       "options": [],
       "title": "Run the tests"
     },
@@ -109,7 +112,7 @@
       "title": "Run the tests"
     },
     "working": {
-      "lastSnippet": "The tests fail with a compile error.",
+      "lastSnippet": "You: Run the tests",
       "options": [],
       "title": "Run the tests"
     }

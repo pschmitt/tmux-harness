@@ -1,0 +1,7 @@
+{"part_id":"msg_01","message_id":"msg_01","msg_type":"user","time_created":1000,"msg_data":"{\"text\":\"Add a changelog entry\"}","part_data":""}
+{"part_id":"msg_02","message_id":"msg_02","msg_type":"assistant","time_created":2000,"msg_data":"{\"error\":{\"type\":\"provider.internal\",\"message\":\"Upstream returned 504 Gateway Timeout\",\"status\":504}}","part_data":""}
+{"part_id":"msg_03","message_id":"msg_03","msg_type":"user","time_created":3000,"msg_data":"{\"text\":\"retry\"}","part_data":""}
+{"part_id":"msg_04:0","message_id":"msg_04","msg_type":"assistant","time_created":4000,"msg_data":"{\"error\":{\"type\":\"provider.free-limit\",\"message\":\"Free limit reached\",\"status\":429,\"retryAfterMs\":60000}}","part_data":"{\"type\":\"text\",\"text\":\"Partial answer\"}"}
+{"part_id":"msg_04:1","message_id":"msg_04","msg_type":"assistant","time_created":4001,"msg_data":"{\"error\":{\"type\":\"provider.free-limit\",\"message\":\"Free limit reached\",\"status\":429,\"retryAfterMs\":60000}}","part_data":"{\"type\":\"text\",\"text\":\"More\"}"}
+{"part_id":"msg_05","message_id":"msg_05","msg_type":"assistant","time_created":5000,"msg_data":"{\"error\":{\"type\":\"aborted\",\"message\":\"The operation was aborted\"}}","part_data":""}
+{"part_id":"prt_06","message_id":"msg_06","time_created":6000,"msg_data":"{\"role\":\"assistant\",\"error\":{\"name\":\"APIError\",\"data\":{\"message\":\"Rate limit exceeded\",\"statusCode\":429}}}","part_data":""}

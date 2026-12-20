@@ -27,7 +27,14 @@
       "timestamp": "2026-01-01T00:00:02Z"
     },
     {
-      "id": "a-1",
+      "id": "err-1",
+      "kind": "system",
+      "status": "error",
+      "text": "stream disconnected",
+      "timestamp": "2026-01-01T00:00:04Z"
+    },
+    {
+      "id": "a-2",
       "kind": "assistant",
       "markdown": "The build failed.",
       "timestamp": "2026-01-01T00:00:05Z"
@@ -52,7 +59,14 @@
       "timestamp": "2026-01-01T00:00:02Z"
     },
     {
-      "id": "a-1",
+      "id": "err-1",
+      "kind": "system",
+      "status": "error",
+      "text": "stream disconnected",
+      "timestamp": "2026-01-01T00:00:04Z"
+    },
+    {
+      "id": "a-2",
       "kind": "assistant",
       "markdown": "The build failed.",
       "timestamp": "2026-01-01T00:00:05Z"
@@ -63,7 +77,14 @@
     "byteOffset": 1013,
     "emitted": [
       {
-        "id": "a-1",
+        "id": "err-1",
+        "kind": "system",
+        "status": "error",
+        "text": "stream disconnected",
+        "timestamp": "2026-01-01T00:00:04Z"
+      },
+      {
+        "id": "a-2",
         "kind": "assistant",
         "markdown": "The build failed.",
         "timestamp": "2026-01-01T00:00:05Z"

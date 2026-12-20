@@ -1,0 +1,142 @@
+{
+  "byteOffset": 1505,
+  "emitted": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Fix the build",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "code": "server_error",
+      "httpStatus": 500,
+      "id": "err-1",
+      "kind": "system",
+      "status": "error",
+      "text": "API Error: 500 Post \"http://127.0.0.1:18000/v1/chat/completions\": read tcp 127.0.0.1:50000->127.0.0.1:18000: read: connection reset by peer. See https://example.invalid/status",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "u-2",
+      "kind": "user",
+      "text": "try again",
+      "timestamp": "2026-01-01T00:00:03Z"
+    },
+    {
+      "code": "rate_limit",
+      "id": "err-3",
+      "kind": "system",
+      "status": "error",
+      "text": "You've hit your limit - resets 5pm",
+      "timestamp": "2026-01-01T00:00:04Z"
+    },
+    {
+      "id": "a-4",
+      "kind": "assistant",
+      "markdown": "API Error: this is prose the model wrote about errors.",
+      "timestamp": "2026-01-01T00:00:05Z"
+    }
+  ],
+  "fileLen": 1505,
+  "items": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Fix the build",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "code": "server_error",
+      "httpStatus": 500,
+      "id": "err-1",
+      "kind": "system",
+      "status": "error",
+      "text": "API Error: 500 Post \"http://127.0.0.1:18000/v1/chat/completions\": read tcp 127.0.0.1:50000->127.0.0.1:18000: read: connection reset by peer. See https://example.invalid/status",
+      "timestamp": "2026-01-01T00:00:02Z"
+    },
+    {
+      "id": "u-2",
+      "kind": "user",
+      "text": "try again",
+      "timestamp": "2026-01-01T00:00:03Z"
+    },
+    {
+      "code": "rate_limit",
+      "id": "err-3",
+      "kind": "system",
+      "status": "error",
+      "text": "You've hit your limit - resets 5pm",
+      "timestamp": "2026-01-01T00:00:04Z"
+    },
+    {
+      "id": "a-4",
+      "kind": "assistant",
+      "markdown": "API Error: this is prose the model wrote about errors.",
+      "timestamp": "2026-01-01T00:00:05Z"
+    }
+  ],
+  "replay": {
+    "afterOffset": 895,
+    "byteOffset": 1505,
+    "emitted": [
+      {
+        "code": "rate_limit",
+        "id": "err-3",
+        "kind": "system",
+        "status": "error",
+        "text": "You've hit your limit - resets 5pm",
+        "timestamp": "2026-01-01T00:00:04Z"
+      },
+      {
+        "id": "a-4",
+        "kind": "assistant",
+        "markdown": "API Error: this is prose the model wrote about errors.",
+        "timestamp": "2026-01-01T00:00:05Z"
+      }
+    ]
+  },
+  "summary": {
+    "idle": {
+      "lastSnippet": "API Error: this is prose the model wrote about errors.",
+      "options": [],
+      "title": "Fix the build"
+    },
+    "waiting_numbered": {
+      "lastSnippet": "Which one? 1. Keep it simple 2. Do the full thing",
+      "options": [
+        {
+          "action": "send",
+          "label": "1 · Keep it simple",
+          "value": "1"
+        },
+        {
+          "action": "send",
+          "label": "2 · Do the full th…",
+          "value": "2"
+        }
+      ],
+      "title": "Fix the build"
+    },
+    "waiting_plain": {
+      "lastSnippet": "Allow this command?",
+      "options": [
+        {
+          "action": "respond",
+          "label": "Approve",
+          "value": "approve"
+        },
+        {
+          "action": "respond",
+          "label": "Deny",
+          "value": "deny"
+        }
+      ],
+      "title": "Fix the build"
+    },
+    "working": {
+      "lastSnippet": "API Error: this is prose the model wrote about errors.",
+      "options": [],
+      "title": "Fix the build"
+    }
+  }
+}

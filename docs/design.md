@@ -133,7 +133,8 @@ camelCase keys.
   `draft` and 500 ms after a `send`, so the client's own typing is not echoed).
 - `{"type":"state","state":S|null,"prompt":S|null,"modal":S|null,"dialog":D|null,"paneError":S|null,"canBackground":true,"compacting":true}`:
   the agent state, the open interactive menu, the open approval dialog (see
-  [Dialogs](#dialogs)) and a pane error. Sent when any of the five differs
+  [Dialogs](#dialogs)) and a pane error (left out while the transcript tells
+  of the error itself, see [Errors](#errors)). Sent when any of the five differs
   from what this connection last sent (initially all null, so a first frame
   follows the `ready` if any is set). `dialog` is additive: clients that do
   not know it ignore it. With a dialog open the state is `waiting`, also when
@@ -1610,6 +1611,41 @@ processes a minute.
 `scripts/bench-idle.sh` is how to check a change: `BIN=target/release/tmux-harnessd
 scripts/bench-idle.sh` (`DURATION`, `IDLE_AGENTS`, `BUSY_AGENTS` and `WARMUP`
 tune it). A regression shows as captures in the idle phase.
+
+## Errors
+
+An API or provider error of the agent is a conversation item, read from the
+agent's structured record of it: a `system` item with `status` `error` (the
+turn failed) or `retrying` (the agent tries again), `text` the error text as
+the agent recorded it, and optionally `code` (the agent's own classification as
+a snake_case word) and `httpStatus` (the provider's HTTP status). The text is
+never cut into a title in the daemon; the client derives "Server error · 500"
+from `code`, `httpStatus` and the text. A client that does not know the two
+fields (or the statuses) shows the text as a plain notice line, as before.
+
+| Agent | Structured source | Fields | Retries |
+| --- | --- | --- | --- |
+| Claude Code | transcript record `type: "assistant"` with `isApiErrorMessage: true` (a synthetic message, `model: "<synthetic>"`) | `code` = `error` (`authentication_failed`, `oauth_org_not_allowed`, `billing_error`, `rate_limit`, `invalid_request`, `server_error`, `unknown`, `max_output_tokens`, and `model_not_found` as the binary of 2.1.353 lists them); `httpStatus` = `apiErrorStatus`; text = the message's text blocks | not in the transcript (the TUI shows "Retrying in ...s" only); the screen rule below covers them |
+| Codex | rollout `event_msg` of type `error` and `stream_error` (`message`, `codex_error_info`); the app-server `error` notification (`error.message`, `error.codexErrorInfo`, `willRetry`) carries the same facts live | `code` = the key or word of `codex_error_info` (`usage_limit_exceeded`, `http_connection_failed`, ...); `httpStatus` = its `http_status_code` | `stream_error` is a retry (`retrying`); a run of retries is one item (same id) that becomes the final `error`. The app-server notification with `willRetry: true` is the same retry |
+| OpenCode | the database: `error` in the data of an assistant message (v2 `session_message`: `type`, `message`, `status`, `retryAfterMs`; v1 `message`: `name`, `data.message`, `data.statusCode`); the `session.error` event carries the same | `code` = `type` (`provider.internal`, `provider.free-limit`, `provider.transport`, ...) or the snake_cased `name`; `httpStatus` = `status` | none recorded; an `aborted` error is the user's interrupt, no item |
+| agy | none: the brain transcript records a step `status` (`ERROR`) but no error text | | the screen rule only |
+
+The Codex items come from the rollout, which is also what a reconnecting
+client replays; the app-server notification is not turned into an item of its
+own (it is not replayed), and the rollout persisting `error` and `stream_error`
+events depends on the Codex version (the types exist in 0.179, a rollout with
+one was not available to verify). OpenCode's error item stands after the last
+part of its message (a failed message often has none), with the id
+`err-<message id>`, so a re-read of the database updates it in place.
+
+The screen's `paneError` (`detect_pane_error_from_capture`) stays the fallback:
+for agents without a structured error (agy), for retries Claude shows only on
+the screen, and for a session whose transcript is not followed. A connection
+that follows the transcript leaves `paneError` out of its `state` frames while
+the latest item of the transcript is an error or retry item, so the one error
+is not shown twice (as a card and as a notice); the next item of any other kind
+(the user's next prompt, the agent's answer) ends that, and a screen error
+after it is raised again.
 
 ## Run in background
 
