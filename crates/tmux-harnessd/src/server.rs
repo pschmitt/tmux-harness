@@ -97,6 +97,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/sessions/{id}/focus", post(focus_session))
         .route("/v1/sessions/{id}/file", get(get_session_file))
+        .route("/v1/sessions/{id}/complete", get(complete_session))
         .route("/v1/panes/{pane}/file", get(get_pane_file))
         .route("/v1/images/{id}", get(get_image))
         .merge(crate::hooks::routes())
@@ -2055,6 +2056,64 @@ struct FileQuery {
     raw: bool,
     /// `dark` or `light`: ask for syntax highlighting of text files.
     highlight: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CompleteQuery {
+    /// `file` (the composer's `@`) or `command` (`/`).
+    kind: String,
+    #[serde(default)]
+    q: String,
+    limit: Option<usize>,
+}
+
+/// Completions for the composer: the files of the session's working
+/// directory, or the agent's slash commands and skills.
+async fn complete_session(
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<CompleteQuery>,
+) -> Result<Response, (StatusCode, String)> {
+    let session = find_session(&id)
+        .await
+        .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
+    let limit = query.limit.unwrap_or(30).clamp(1, 200);
+    let q = query.q;
+    let body = match query.kind.as_str() {
+        "file" => {
+            let cwd = PathBuf::from(&session.cwd);
+            tokio::task::spawn_blocking(move || {
+                serde_json::to_value(crate::complete_files::complete(&cwd, &q, limit))
+            })
+            .await
+        }
+        "command" => {
+            let env = crate::complete_commands::Env::for_session(
+                session.agent,
+                &session.cwd,
+                &session.transcript_path,
+            );
+            let agent = session.agent;
+            tokio::task::spawn_blocking(move || {
+                serde_json::to_value(crate::complete_commands::complete(agent, &env, &q, limit))
+            })
+            .await
+        }
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "kind must be file or command".into(),
+            ));
+        }
+    };
+    let value = body
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "worker join error".into(),
+            )
+        })?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(value).into_response())
 }
 
 async fn get_session_file(

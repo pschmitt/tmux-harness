@@ -995,6 +995,50 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   The language comes from the file name or extension, then the first line
   (shebang); no match means no `highlight`. Limits: 512 KiB of text, 10 000
   lines, 2 000 characters per line and 300 ms, past which the preview is plain.
+- **Prompt completion**, implemented: `GET /v1/sessions/{id}/complete?kind=file|command&q=PREFIX&limit=N`
+  feeds the composer's `@` and `/`. `404` for an unknown session, `400` for
+  another `kind`; a daemon without it answers `404` to every session, which
+  clients read as "no completions".
+  - `kind=file`: `[{path, dir}]`, relative to the session's working directory
+    (the pane's), directories with a trailing `/`, at most `limit` (default
+    30, 200 at most). A git repository is listed with `git ls-files -co
+    --exclude-standard` (so `.gitignore` is respected), anything else with a
+    walk bounded to 8 levels and 30 000 entries that skips `.git`,
+    `node_modules`, `target`, `.direnv` and `__pycache__`. The list is kept
+    per directory (8 directories) and reused for every keystroke; it is
+    rebuilt when the mtime of the repository's `index` changed or after 20 s
+    (a new untracked file does not touch the index), by one request at a
+    time. Ranking: an empty `q` gives the top level; a prefix of the path
+    comes first and, when `q` names a directory (`src/`), shows that
+    directory's children only (drilling down), then a prefix of the name, a
+    substring, and last the letters in order; shallower and shorter first.
+  - `kind=command`: `[{name, description, kind, insert}]` with `kind` `skill`,
+    `command` (a file the user wrote) or `builtin`, and `insert` the text the
+    agent understands, which clients put in the prompt as is. `q` (a leading
+    `/` or `$` is ignored) matches a prefix of the name, a word of it, a
+    substring, then the description. Files only are read, never an agent's
+    server (OpenCode's `/config` stays untouched). The scan is cached per
+    agent, working directory and configuration directory, and checked against
+    the mtimes of everything it read (directories and `SKILL.md` files) at
+    most every 5 s. The configuration directory is taken from the session's
+    transcript path (`<dir>/projects/...` for Claude, so Claude Work's own
+    directory counts; `<dir>/sessions/...` for Codex), not from the process
+    environment. The first of a name wins: project, user, plugins, built-ins.
+    Skills with `user-invocable: false` are left out. Project directories are
+    the working directory and its parents up to the repository root.
+
+    | Agent | Sources | `insert` |
+    | --- | --- | --- |
+    | Claude Code, Claude Work | skills `<config>/skills/*/SKILL.md` and project `.claude/skills`; commands `<config>/commands/**.md` and project `.claude/commands` (`a/b.md` is `a:b`); plugins from `<config>/plugins/installed_plugins.json` (`skills/`, `commands/` of each install path, named `plugin:name`); fixed built-ins | `/name` |
+    | Codex | skills `$CODEX_HOME/skills/*` (and `.system`), `~/.agents/skills`, project `.agents/skills` and `.codex/skills`, `/etc/codex/skills`; custom prompts `$CODEX_HOME/prompts/*.md`; fixed built-ins (table of 0.179) | skills `$name`, prompts `/prompts:name`, built-ins `/name` |
+    | OpenCode | command files `command/` and `commands/` in `~/.config/opencode` and project `.opencode`; the `command` key of `opencode.json` (only that key is read); skills `skills/` there plus `.claude/skills` and `.agents/skills`; fixed built-ins | `/name`; skills are no slash commands in OpenCode (the agent loads them with its skill tool), so the insert is the sentence ``Use the skill `name`: `` |
+    | Antigravity (agy) | skills `~/.gemini/config/skills`, `~/.gemini/skills`, `~/.gemini/antigravity-cli/skills`, `~/.agents/skills`, project `.agents`, `.agent`, `_agents`, `_agent` `/skills`; legacy workflows `workflows/*.md` there and in `~/.gemini/config/{workflows,global_workflows}`; plugins `plugins/<name>/skills` (`plugin:skill`) under `~/.gemini/config`, `~/.gemini/antigravity-cli` and its `builtin`; the CLI's own skills; fixed built-ins (from its changelog and `/help`) | `/name` |
+
+    Built-in lists are tables in the source and follow the CLI versions
+    named there; a new built-in is missing until the table is updated (only
+    Codex shows its commands in a way no file lists). The agy plugin
+    directories are the documented layout; no plugin was installed to verify
+    them.
 - **`GET /events`** (target form, see below): the only source of state. On connect a
   snapshot of the sessions, then events: `session.added`, `session.updated`,
   `session.removed`, `item.added`, `item.updated`, `item.delta`,

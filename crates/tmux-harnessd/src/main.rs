@@ -1,4 +1,6 @@
 mod codex;
+mod complete_commands;
+mod complete_files;
 mod events_api;
 mod fallback;
 mod followers;
