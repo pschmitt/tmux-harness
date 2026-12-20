@@ -786,7 +786,8 @@ Sources by precedence, highest first:
    Only a state it set itself is ever replaced by it: a hook event, a dialog
    on the screen or a restored state always wins, and a session that was
    never seen working stays without a state;
-5. OSC 7501 status written by the agent into the terminal, as a last resort.
+5. OSC 7501 status written by the agent into the terminal, as a last resort
+   (agy; the tap is experimental and off, see "OSC 7501 tap").
 
 A backend does not keep a second state next to the hooks: its status events
 are applied through the same state machine as hook events (the Codex
@@ -1650,7 +1651,10 @@ after it is raised again.
 ## Run in background
 
 A command the agent runs in the foreground (Claude's Bash tool) can be moved
-to the background with Ctrl+B. The pane snapshot already taken for the `state`
+to the background with Ctrl+B. For Claude the hint on the screen only counts
+while the hooks say a foreground `Bash` call is in flight (`PreToolUse` without
+a `PostToolUse` of the same `tool_use_id`); a session without tool hooks falls
+back to the screen alone. The pane snapshot already taken for the `state`
 frame says when: `canBackground: true` while one of the last 15 non-empty
 lines of the screen holds the hint. No extra tmux call, no polling: it is one
 more field of the existing screen analysis (`detect_can_background`).
@@ -1737,6 +1741,99 @@ their summary message. Tests: `tests/screens.rs` (screen cases, prose, stale
 line), `state.rs` and `hub.rs` (hook mapping), `server.rs` (the frame),
 `tests/transcripts.rs` goldens `compact_boundary` (Claude), `compacted_records`
 (Codex) and `compaction` (OpenCode).
+
+## Screen reads per agent
+
+Reading the pane is the last resort (see `AGENTS.md`). Every screen rule in
+the code carries a `Screen fallback: <why>` comment. The table says where each
+fact comes from; "screen (no channel)" marks what no agent offers. Codex and
+OpenCode entries are from the research of the structured channels (Codex
+0.179.0 app-server schema generated locally; OpenCode 2.6.5 binary strings);
+what is still on the screen for them is being moved in the parallel
+Codex/OpenCode work and may differ on that branch.
+
+| Fact | Claude (incl. Claude Work) | Codex | OpenCode | agy |
+| --- | --- | --- | --- | --- |
+| Approvals, questions | `PermissionRequest` hook (screen only for sessions without it) | app-server requests | `permission.asked`, `form.created` | screen (no channel) |
+| Startup dialogs (trust folder, resume, effort) | screen (no channel) | screen | screen | screen (no channel) |
+| Usage limit hit | `StopFailure` `rate_limit`, `quota_auto_resume_*` notifications, reset from the status line; the chooser's options stay on the screen (no channel) | `account/rateLimits/updated` | `session.retry.scheduled` | screen (no channel) |
+| Open picker or modal | screen (no channel) | screen (no channel) | screen (no channel) | screen (no channel) |
+| Errors | typed records, `StopFailure` (p29); the in-flight retry line stays on the screen (no channel) | `error` notification | `session.error`, `session.retry.scheduled` | OSC 7501 `error` (experimental tap), text on the screen |
+| Composer draft, image chips | screen (no channel) | screen (no channel) | screen (no channel) | screen (no channel) |
+| Queued prompts | transcript `queue-operation` records (count); screen hint only without a readable transcript | `thread/queue/*` | `session.inbox.*` | screen (no channel) |
+| Run in background possible | `PreToolUse`/`PostToolUse` of a foreground `Bash` gate the screen hint; hint alone without tool hooks | none | `session.shell.*` (to verify) | screen hint (no channel) |
+| Background tasks | transcript tool results and `task_status` attachments | `thread/backgroundTerminals/list` | `session.shell.*` (to verify) | none |
+| Permission mode | hook `permission_mode`, transcript `permission-mode` record; footer only as fallback | `thread/settings/updated` | `session.agent.selected` | none |
+| Model | status line `model.id`, `PostModelSwitch`, then the transcript | `thread/settings/updated`, rollout `turn_context` | `session.model.selected` | transcript |
+| Usage, pace | status line `rate_limits` (preferred), then the fetched numbers | `account/rateLimits/updated` | `/api/experimental/usage/limits` | `agy usage --json` |
+| Working spinner | hooks, transcript; screen only without hooks (canary) | app-server status | server events | hooks; OSC 7501 (experimental) |
+| Blocked on the user | hooks | app-server | server events | OSC 7501 `blocked` (experimental tap); else screen dialog |
+| Send verification (composer before and after Enter) | screen (no channel) | app-server `turn/start` | prompt API | screen (no channel) |
+| Compaction | `PreCompact`/`PostCompact` hooks; spinner line only without hooks | none of its own | none of its own | none (the summary input) |
+
+## Claude's structured channels
+
+What the daemon learns about a Claude session without the screen
+(`tmux-harness-core/src/claude_facts.rs`, `tmux-harnessd/src/claude.rs`):
+
+- **Hook payloads** (`HookFacts`, applied in the hook endpoint before the
+  event is published, so a view that looks after a hook sees it): the common
+  `permission_mode`; `PreToolUse`/`PostToolUse`/`PostToolUseFailure`/
+  `PermissionDenied` of the main agent for the foreground `Bash` calls in
+  flight (matched by `tool_use_id`; `tool_input.run_in_background: true` and
+  subagent calls (`agent_id`) do not count; a turn's end, `Interrupt` and
+  the session's start or end clear them); `StopFailure` with `error:
+  rate_limit` and the `quota_auto_resume_fired|stale|disabled`
+  notifications for a hit limit (`live.limitHit`; ends with the next prompt,
+  `Stop` or `fired`); `PostModelSwitch.to_model` for the model.
+- **The transcript tail** (`TranscriptTail`): a `stat` per pass, the appended
+  whole lines only (a first look reads the last 256 KiB). It folds
+  `queue-operation` (`enqueue` +1, `dequeue` and `remove` -1) into the queue
+  size and `permission-mode` records into the mode. The queue size is
+  `queuedCount` next to `queued` on the pane `state` frame.
+- **The status line** (`tmux-harness statusline`, see
+  [claude-hooks.md](claude-hooks.md)): `model.id`, `context_window`,
+  `rate_limits.five_hour|seven_day`, `cost`, `effort`, kept per pane. It wins
+  for the model, and for `GET /v1/usage`: the status line's windows replace
+  the fetched numbers of the agent entry (a window past its `resets_at` is
+  dropped) and the pace is computed from them; a configured Home Assistant
+  override still wins over both. `live` carries `contextPercent`, `costCents`
+  and `effort`.
+
+Permission mode precedence: the newest of hook payload and transcript record;
+the footer only while neither has told. **Mode switching** reads back the mode
+after every Shift-Tab: a transcript `permission-mode` record that appeared
+since the press comes first, the footer is the fallback. Assumed, not
+verified: that every Shift-Tab writes such a record (the transcripts show
+records at session start and on changes, but a press was not captured); when
+none arrives within the 1 s window the footer decides as before. The start of
+a cycle is the footer's mode, the structured one when a custom status line
+hides it (the default mode's `? for shortcuts` marker disappears with a custom
+status line).
+
+New hook events (payload fields checked against the hooks documentation, no
+live capture): `PermissionDenied` (`tool_name`, `tool_use_id`, `reason`)
+resumes the turn and withdraws a pending request; `Interrupt` (`source`,
+`reason`, `via`) ends the turn (Claude fires no `Stop` for it) and withdraws
+a request; `SubagentStop` is ignored for the state (the main turn goes on);
+`Elicitation` (`mcp_server_name`, `message`, `mode`, `requested_schema`)
+sets `waiting`, answered in the TUI (the hook is not blocking, unlike
+`PermissionRequest`; a form answer through the hook output is left for later);
+`ElicitationResult` resumes; `PostModelSwitch` (`from_model`, `to_model`,
+`source`) sets the model.
+
+### OSC 7501 tap (experimental, off)
+
+`[osc]` `tap = true` in the config file makes the daemon open `tmux pipe-pane
+-o -O` on each agy pane, running `tmux-harness osc-tap`: it blocks on the
+pane's output (no polling, no cost while the pane is quiet), feeds it to a
+byte-wise parser for `ESC ] 7501 ; status [; title] BEL|ST` and posts a
+changed status as an `OscState` event on the hook endpoint (`blocked` is
+`waiting`, `done` finishes the turn, `working` resumes, `idle`, `error`). `-o`
+leaves a pipe the user opened alone. It is off because the payload layout is
+assumed (no agy was run to capture the sequence; the open question below
+stands), and a process per agy pane is only worth it once that is verified.
+The parser and the mapping have fixtures with made-up byte streams.
 
 ## Sending a prompt
 

@@ -14,6 +14,12 @@ In `settings.json` (user settings, or a file passed with `--settings`):
     "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
     "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
     "PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
+    "PostToolUseFailure": [{"matcher": "*", "hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
+    "PermissionDenied": [{"matcher": "*", "hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
+    "Interrupt": [{"hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
+    "Elicitation": [{"matcher": "*", "hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
+    "ElicitationResult": [{"matcher": "*", "hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
+    "PostModelSwitch": [{"hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
     "Notification": [{"hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
     "PreCompact": [{"hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
     "PostCompact": [{"hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
@@ -38,6 +44,52 @@ entry is the blocking one: `--wait` holds the request until a client answers
 it. Its `timeout` (seconds) is how long Claude lets the command run; the
 command gives up on its own after `--timeout` seconds (default 540), a bit
 earlier. Keep the two in that order.
+
+What each event gives the daemon:
+
+| Event | Used for |
+| --- | --- |
+| `SessionStart`, `SessionEnd` | state; the pane is inspected again |
+| `UserPromptSubmit`, `Stop`, `StopFailure` | state, the prompt, errors; `StopFailure` with `error: rate_limit` is a hit usage limit (`live.limitHit`) |
+| `PreToolUse`, `PostToolUse`, `PostToolUseFailure` | state; a foreground `Bash` call in flight (by `tool_use_id`), which gates `canBackground` |
+| `PermissionRequest` | the dialog (blocking with `--wait`) |
+| `PermissionDenied` | the tool was refused: the turn goes on, a pending request is withdrawn |
+| `Interrupt` | Esc or Ctrl+C ended the turn (Claude fires no `Stop`): idle or done |
+| `Notification` | `permission_prompt` and `elicitation_dialog` set `waiting`; `quota_auto_resume_fired`, `_stale` and `_disabled` tell what Claude does about a limit |
+| `Elicitation`, `ElicitationResult` | an MCP server asks the user: `waiting`, then resumed (answered in the TUI) |
+| `PostModelSwitch` | the session's model (`to_model`) |
+| `PreCompact`, `PostCompact` | compaction |
+| any event | the common `permission_mode` |
+
+`SubagentStop` and `SubagentStart` need no entry: they would not change the
+main turn's state.
+
+## Status line
+
+The status line's JSON is Claude's only channel for the model, the context
+window, the 5-hour and 7-day rate limits and the cost. `tmux-harness
+statusline` forwards it to the daemon and runs your own status-line command on
+the same input, printing its output unchanged:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "tmux-harness statusline -- /path/to/your-statusline-command"
+  }
+}
+```
+
+Without a status line of your own, leave out `-- ...` (the status line stays
+empty besides Claude's own footer). A command that needs a shell can come from
+the environment instead, `TMUX_HARNESS_STATUSLINE_COMMAND='your | pipeline'`
+(run by `sh -c`) with `"command": "tmux-harness statusline"`. Keep the
+`padding` and `refreshInterval` you use now. The daemon takes the model,
+`contextPercent`, `costCents`, `effort` and the limits from it: they win for
+the session's model and for `GET /v1/usage` and the pace. It runs on every
+redraw of Claude's status line, so it does one short connection to the local
+socket (dropped after 100 ms, free when the daemon is down) and starts no
+process besides your command. Its exit status is your command's.
 
 ## What happens
 
