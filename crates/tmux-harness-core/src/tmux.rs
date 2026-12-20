@@ -1376,18 +1376,57 @@ pub fn capture_plain(pane_id: &str, lines: u32) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// The visible lines of a pane with their SGR colours (`capture-pane -e -p`),
-/// the blank ones at the end dropped: what a panel shows. `None` when the pane
-/// cannot be captured (it is gone).
-pub fn capture_visible_lines(pane_id: &str) -> Option<Vec<String>> {
-    let output = Command::new("tmux")
-        .args(["capture-pane", "-e", "-p", "-t", pane_id])
-        .output()
-        .ok()?;
+/// What one read of a panel's pane returns.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PanelScreen {
+    /// `#{history_size}` at the read.
+    pub history_size: u32,
+    /// The newest history lines asked for, oldest first, with their SGR colours.
+    pub history: Vec<String>,
+    /// The visible lines with their colours, the blank ones at the end dropped.
+    pub screen: Vec<String>,
+}
+
+const PANEL_MARK: &str = "@@th-panel@@";
+
+/// Reads a panel's pane in one `tmux` process: its `history_size`, the newest
+/// `history_lines` lines of its history (`capture-pane -e -p -S -N -E -1`; none
+/// when 0) and the visible screen. `None` when the pane is gone.
+pub fn capture_panel(pane_id: &str, history_lines: usize) -> Option<PanelScreen> {
+    let mut cmd = Command::new("tmux");
+    cmd.args([
+        "display-message",
+        "-p",
+        "-t",
+        pane_id,
+        &format!("{PANEL_MARK}size #{{history_size}}"),
+    ]);
+    if history_lines > 0 {
+        cmd.args([";", "capture-pane", "-e", "-p", "-t", pane_id, "-S"])
+            .arg(format!("-{history_lines}"))
+            .args(["-E", "-1"]);
+    }
+    cmd.args([";", "display-message", "-p", "-t", pane_id])
+        .arg(format!("{PANEL_MARK}screen"))
+        .args([";", "capture-pane", "-e", "-p", "-t", pane_id]);
+    let output = cmd.output().ok()?;
     output
         .status
         .success()
-        .then(|| visible_lines(&String::from_utf8_lossy(&output.stdout)))
+        .then(|| parse_panel_capture(&String::from_utf8_lossy(&output.stdout)))
+        .flatten()
+}
+
+/// [`capture_panel`]'s output: the size marker, the history, the screen marker, the screen.
+pub fn parse_panel_capture(out: &str) -> Option<PanelScreen> {
+    let rest = out.strip_prefix(PANEL_MARK)?.strip_prefix("size ")?;
+    let (size, rest) = rest.split_once('\n')?;
+    let (history, screen) = rest.split_once(&format!("{PANEL_MARK}screen\n"))?;
+    Some(PanelScreen {
+        history_size: size.trim().parse().ok()?,
+        history: history.lines().map(str::to_string).collect(),
+        screen: visible_lines(screen),
+    })
 }
 
 /// The lines of a `capture-pane -e -p` output without the blank ones at the
@@ -3094,6 +3133,23 @@ mod tests {
             parse_pane_rows("$1\t@2\t3\tw\t%7\t1\t/h\tclaude\t\t\t\tt\t5\t1\t0\t0\t%4\t0\t\t\n")
                 .remove(0);
         assert!(inspect_with_tree(&row, &HashMap::new()).is_none());
+    }
+
+    #[test]
+    fn a_panel_capture_splits_into_size_history_and_screen() {
+        let out = "@@th-panel@@size 3\nh1\n\x1b[31mh2\x1b[0m\n@@th-panel@@screen\ns1\n\n\n";
+        assert_eq!(
+            parse_panel_capture(out),
+            Some(PanelScreen {
+                history_size: 3,
+                history: vec!["h1".into(), "\x1b[31mh2\x1b[0m".into()],
+                screen: vec!["s1".into()],
+            })
+        );
+        // Without a history capture
+        let out = "@@th-panel@@size 0\n@@th-panel@@screen\n\n";
+        assert_eq!(parse_panel_capture(out).unwrap().history.len(), 0);
+        assert_eq!(parse_panel_capture("garbage"), None);
     }
 
     #[test]

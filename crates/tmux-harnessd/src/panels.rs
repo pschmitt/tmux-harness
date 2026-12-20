@@ -23,6 +23,7 @@ use tokio::time::MissedTickBehavior;
 
 use tmux_harness_core::gate::CaptureGate;
 use tmux_harness_core::model::Panel;
+use tmux_harness_core::tmux::PanelScreen;
 
 use crate::hub::Hub;
 use crate::registry::SAFETY_REFRESH;
@@ -129,18 +130,134 @@ async fn send(socket: &mut WebSocket, frame: Value) -> bool {
         .is_ok()
 }
 
-async fn capture(pane: &str) -> Option<Vec<String>> {
+async fn capture(pane: &str, history: usize) -> Option<PanelScreen> {
     let pane = pane.to_string();
-    tokio::task::spawn_blocking(move || tmux::capture_visible_lines(&pane))
+    tokio::task::spawn_blocking(move || tmux::capture_panel(&pane, history))
         .await
         .ok()
         .flatten()
+}
+
+/// The history lines a snapshot carries, the newest ones.
+const HISTORY_KEEP: usize = 5000;
+/// The kept history may grow to this before the front is cut (with a new
+/// snapshot): cutting at every update past [`HISTORY_KEEP`] would send the
+/// whole list each time.
+const HISTORY_MAX: usize = HISTORY_KEEP + HISTORY_KEEP / 5;
+
+/// What to read of a panel's pane next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fetch {
+    /// The visible screen only: the history did not move.
+    Screen,
+    /// The screen and this many new history lines.
+    Delta(u32),
+    /// All of it again.
+    Full,
+}
+
+/// What a read turned into.
+#[derive(Debug, PartialEq)]
+enum Out {
+    Snapshot(Vec<String>),
+    Update(Value),
+    Unchanged,
+    /// The read does not fit what was assumed (the pane moved meanwhile):
+    /// read it again in full.
+    Inconsistent,
+}
+
+/// The list a stream shows: the history kept so far, then the screen.
+#[derive(Default)]
+struct Feed {
+    started: bool,
+    /// The kept history lines (oldest first).
+    history: Vec<String>,
+    /// `#{history_size}` as of the last read.
+    size: u32,
+    /// The full list as the client has it.
+    shown: Vec<String>,
+}
+
+impl Feed {
+    /// What to read, given the history size of the registry's last listing
+    /// (`None` before one exists).
+    fn plan(&self, listed: Option<u32>) -> Fetch {
+        match listed {
+            Some(n) if self.started && n == self.size => Fetch::Screen,
+            Some(n)
+                if self.started
+                    && n > self.size
+                    && self.history.len() + (n - self.size) as usize <= HISTORY_MAX =>
+            {
+                Fetch::Delta(n - self.size)
+            }
+            _ => Fetch::Full,
+        }
+    }
+
+    /// Applies a read made for `fetch`. A new snapshot is the answer when the
+    /// history was cleared or shrank, or the front has to be cut; else the
+    /// diff of the list by index.
+    fn take(&mut self, fetch: Fetch, cap: PanelScreen) -> Out {
+        let snapshot = match fetch {
+            Fetch::Screen => {
+                if cap.history_size != self.size {
+                    return Out::Inconsistent;
+                }
+                false
+            }
+            Fetch::Delta(d) => {
+                if cap.history_size != self.size + d || cap.history.len() != d as usize {
+                    return Out::Inconsistent;
+                }
+                self.history.extend(cap.history);
+                self.size = cap.history_size;
+                false
+            }
+            Fetch::Full => {
+                let snapshot = !self.started
+                    || cap.history_size < self.size
+                    || cap.history.len() >= HISTORY_KEEP;
+                self.history = cap.history;
+                self.size = cap.history_size;
+                self.started = true;
+                snapshot
+            }
+        };
+        let mut list = self.history.clone();
+        list.extend(cap.screen);
+        if snapshot {
+            self.shown = list.clone();
+            return Out::Snapshot(list);
+        }
+        let out = update_frame(&self.shown, &list).map_or(Out::Unchanged, Out::Update);
+        self.shown = list;
+        out
+    }
 }
 
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// Reads the pane as `feed` needs (all of it when `full`) and applies it.
+/// `None` when the pane is gone.
+async fn read(feed: &mut Feed, pane: &str, hub: &Hub, full: bool) -> Option<Out> {
+    let listed = hub.stamp(pane).map(|s| s.history);
+    let fetch = if full { Fetch::Full } else { feed.plan(listed) };
+    let want = match fetch {
+        Fetch::Screen => 0,
+        Fetch::Delta(d) => d as usize,
+        Fetch::Full => HISTORY_KEEP,
+    };
+    let out = feed.take(fetch, capture(pane, want).await?);
+    if out != Out::Inconsistent || fetch == Fetch::Full {
+        return Some(out);
+    }
+    Some(feed.take(Fetch::Full, capture(pane, HISTORY_KEEP).await?))
 }
 
 /// One open stream. It wakes when the registry publishes the stamps of a
@@ -154,13 +271,15 @@ async fn serve(mut socket: WebSocket, hub: Arc<Hub>, first: Panel) {
     let mut stamps = hub.subscribe_stamps();
     let mut gate = CaptureGate::new(SAFETY_REFRESH).with_min_gap(MIN_GAP);
 
-    let Some(mut shown) = capture(&pane).await else {
+    let mut feed = Feed::default();
+    let Some(Out::Snapshot(lines)) = read(&mut feed, &pane, &hub, true).await else {
         let _ = socket.send(WsMessage::Close(None)).await;
         return;
     };
     gate.captured(&pane, hub.stamp(&pane).as_ref(), unix_now(), Instant::now());
+    let mut last_full = Instant::now();
     let mut panel = first;
-    if !send(&mut socket, snapshot_frame(&shown, &panel)).await {
+    if !send(&mut socket, snapshot_frame(&lines, &panel)).await {
         return;
     }
 
@@ -184,15 +303,24 @@ async fn serve(mut socket: WebSocket, hub: Arc<Hub>, first: Panel) {
                     gate.forget(&pane);
                 }
                 if gate.due(&pane, hub.stamp(&pane).as_ref(), Instant::now()) {
-                    let Some(lines) = capture(&pane).await else {
+                    // A full read now and then keeps a missed history change from lasting
+                    let full = last_full.elapsed() >= SAFETY_REFRESH;
+                    let Some(out) = read(&mut feed, &pane, &hub, full).await else {
                         break;
                     };
+                    if full {
+                        last_full = Instant::now();
+                    }
                     gate.captured(&pane, hub.stamp(&pane).as_ref(), unix_now(), Instant::now());
-                    if let Some(frame) = update_frame(&shown, &lines) {
-                        if !send(&mut socket, frame).await {
-                            return;
-                        }
-                        shown = lines;
+                    let frame = match out {
+                        Out::Snapshot(lines) => Some(snapshot_frame(&lines, &now)),
+                        Out::Update(frame) => Some(frame),
+                        Out::Unchanged | Out::Inconsistent => None,
+                    };
+                    if let Some(frame) = frame
+                        && !send(&mut socket, frame).await
+                    {
+                        return;
                     }
                 }
                 if status_changed {
@@ -233,6 +361,97 @@ mod tests {
             running,
             exit_status: status,
         }
+    }
+
+    fn cap(size: u32, history: &[&str], screen: &[&str]) -> PanelScreen {
+        PanelScreen {
+            history_size: size,
+            history: lines(history),
+            screen: lines(screen),
+        }
+    }
+
+    fn started(history: &[&str], screen: &[&str]) -> Feed {
+        let mut feed = Feed::default();
+        let out = feed.take(Fetch::Full, cap(history.len() as u32, history, screen));
+        assert!(matches!(out, Out::Snapshot(_)));
+        feed
+    }
+
+    #[test]
+    fn the_first_read_is_a_snapshot_with_the_history_first() {
+        let mut feed = Feed::default();
+        assert_eq!(feed.plan(Some(2)), Fetch::Full);
+        let out = feed.take(Fetch::Full, cap(2, &["h1", "h2"], &["s1", "s2"]));
+        assert_eq!(out, Out::Snapshot(lines(&["h1", "h2", "s1", "s2"])));
+    }
+
+    #[test]
+    fn lines_that_scrolled_into_history_are_appended_and_only_new_ones_sent() {
+        let mut feed = started(&["h1", "h2"], &["s1", "s2"]);
+        // Nothing moved in the history: the screen alone is read
+        assert_eq!(feed.plan(Some(2)), Fetch::Screen);
+        assert_eq!(
+            feed.take(Fetch::Screen, cap(2, &[], &["s1", "s2", "s3"])),
+            Out::Update(json!({"type":"update","count":5,"changes":[[4,"s3"]]}))
+        );
+        // One line scrolled off: history +1, the screen is the same list shifted
+        assert_eq!(feed.plan(Some(3)), Fetch::Delta(1));
+        let out = feed.take(Fetch::Delta(1), cap(3, &["s1"], &["s2", "s3", "s4"]));
+        assert_eq!(
+            out,
+            Out::Update(json!({"type":"update","count":6,"changes":[[5,"s4"]]}))
+        );
+        assert_eq!(feed.history, lines(&["h1", "h2", "s1"]));
+        // The same read again changes nothing
+        assert_eq!(
+            feed.take(Fetch::Screen, cap(3, &[], &["s2", "s3", "s4"])),
+            Out::Unchanged
+        );
+    }
+
+    #[test]
+    fn a_cleared_history_is_a_new_snapshot() {
+        let mut feed = started(&["h1", "h2", "h3"], &["s1"]);
+        assert_eq!(feed.plan(Some(0)), Fetch::Full);
+        let out = feed.take(Fetch::Full, cap(0, &[], &["new"]));
+        assert_eq!(out, Out::Snapshot(lines(&["new"])));
+        assert!(feed.history.is_empty());
+    }
+
+    #[test]
+    fn a_read_that_does_not_fit_is_asked_again_in_full() {
+        let mut feed = started(&["h1"], &["s1"]);
+        // The listing said +1 but the pane moved on by 3
+        assert_eq!(
+            feed.take(Fetch::Delta(1), cap(4, &["a"], &["s"])),
+            Out::Inconsistent
+        );
+        assert_eq!(
+            feed.take(Fetch::Screen, cap(2, &[], &["s"])),
+            Out::Inconsistent
+        );
+        assert_eq!(feed.history, lines(&["h1"]), "nothing was applied");
+    }
+
+    #[test]
+    fn the_front_is_cut_only_with_a_new_snapshot_and_not_at_every_line() {
+        let big: Vec<String> = (0..HISTORY_KEEP).map(|i| format!("h{i}")).collect();
+        let mut feed = Feed::default();
+        let out = feed.take(
+            Fetch::Full,
+            PanelScreen {
+                history_size: HISTORY_KEEP as u32,
+                history: big,
+                screen: lines(&["s"]),
+            },
+        );
+        assert!(matches!(out, Out::Snapshot(_)));
+        // Some growth still fits: appended, no snapshot
+        assert_eq!(feed.plan(Some(HISTORY_KEEP as u32 + 10)), Fetch::Delta(10));
+        // Past the maximum: read again (and snapshot)
+        let over = (HISTORY_MAX + 1) as u32;
+        assert_eq!(feed.plan(Some(over)), Fetch::Full);
     }
 
     #[test]
@@ -336,7 +555,7 @@ mod tests {
             "-P",
             "-F",
             "#{pane_id}",
-            "echo one; read x; echo two; sleep 60",
+            "i=1; while [ $i -le 20 ]; do echo line$i; i=$((i+1)); done; read x; echo two; sleep 60",
         ]);
         tmux(&["set-option", "-p", "-t", &panel, "@follow_owner", &agent]);
         tmux(&["set-option", "-p", "-t", &panel, "remain-on-exit", "on"]);
@@ -414,7 +633,11 @@ mod tests {
             .0;
         let snap = frame(&mut client).await.unwrap();
         assert_eq!(snap["type"], "snapshot");
-        assert_eq!(snap["lines"], json!(["one"]));
+        // 20 lines in a pane of a few rows: the ones that scrolled off are in it
+        let all = snap["lines"].as_array().unwrap();
+        assert_eq!(all.len(), 20, "{snap}");
+        assert_eq!(all[0], "line1");
+        assert_eq!(all[19], "line20");
         assert_eq!(snap["running"], true);
         assert!(snap["exitStatus"].is_null());
         assert!(hub.panel_streams_open());
@@ -425,9 +648,17 @@ mod tests {
         poll(&hub, &session);
         let update = frame(&mut client).await.unwrap();
         assert_eq!(update["type"], "update");
-        assert_eq!(update["count"], 3);
+        // The typed "go" and "two" are appended; nothing before them is resent
+        assert_eq!(update["count"], 22, "{update}");
         let changes = update["changes"].as_array().unwrap();
-        assert!(changes.iter().any(|c| c[1] == "two"), "{update}");
+        assert!(
+            changes.iter().any(|c| c[0] == 21 && c[1] == "two"),
+            "{update}"
+        );
+        assert!(
+            changes.iter().all(|c| c[0].as_u64().unwrap() >= 20),
+            "{update}"
+        );
 
         // Stop sends Ctrl-C: the command ends, the pane stays, the status follows
         let status = http(&sock, "POST", &format!("/v1/panels/{encoded}/stop")).await;

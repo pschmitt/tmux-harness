@@ -98,7 +98,7 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | `GET /sessions/{id}/ws` | live items after an offset, drafts and errors; draft and send from the phone |
 | `GET /sessions/{id}/events` | the older SSE variant of `ws` |
 | `POST /sessions/{id}/send` | send a prompt (with uploaded images); 200 with the delivery (below), or the error JSON of [Sending a prompt](#sending-a-prompt) |
-| `POST /sessions/{id}/upload` | upload an image from the phone |
+| `POST /sessions/{id}/upload` | upload an image or file from the phone: the raw body, `Content-Type` and `X-Filename`; limited to 250 MiB (axum's default of 2 MB refused photos), over it 413 `upload exceeds the 250 MiB limit`. The body is read once into one buffer, hashed and written from the blocking pool |
 | `POST /sessions/{id}/respond` | approvals and quick options as keys |
 | `POST /sessions/{id}/focus` | switch tmux to the session's window |
 | `GET /sessions/{id}/file` | a file the transcript mentions (`path:line` allowed) |
@@ -1819,8 +1819,9 @@ Decisions (2026-12-20):
   text. The follow skill's `echo '[log ended]'; read -r _` tail is replaced by
   that.
 - **Content, only while watched:** `GET /v1/panels/{pane}/stream`
-  (WebSocket) sends the pane's visible lines with their colours (ANSI) when
-  opened, then only the lines that changed, gated by the pane's activity
+  (WebSocket) sends the pane's scrollback and visible lines with their
+  colours (ANSI) as one list, history first, when opened, then only the lines
+  that changed, gated by the pane's activity
   stamp like every other capture (see [Performance](#performance)). Nothing
   is captured for a panel nobody has open. This is the one place the daemon
   reads a pane for its content rather than for a fact; it is the content the
@@ -1857,9 +1858,26 @@ Decisions (2026-12-20):
   that is not `%N` is 400. The socket wakes on the registry's publication of
   stamps (the existing 2 s to 5 s listing, no timer of its own besides the
   20 s ping), looks the panel up again, and captures
-  (`capture-pane -e -p`, trailing blank lines dropped) only when its
-  `CaptureGate` says the stamp changed (minimum gap 500 ms, safety refresh
-  60 s). A status change forces one last capture before the `status` frame.
+  only when its `CaptureGate` says the stamp changed (minimum gap 500 ms,
+  safety refresh 60 s).
+- **Scrollback.** The list a stream shows is the kept history followed by
+  the visible screen (trailing blank screen lines dropped). The snapshot reads
+  the newest 5000 history lines (`capture-pane -e -p -S -5000 -E -1`) and the
+  screen in one `tmux` process together with `#{history_size}`. Afterwards the
+  `history_size` of the registry's listing says what to read: unchanged, the
+  screen only; grown by d, the d newest history lines (`-S -d -E -1`) are
+  appended to the kept history and the screen is read again, so an update
+  never rereads the history. A read whose `history_size` or line count does
+  not match the listing (the pane moved meanwhile) is repeated in full. A new
+  `snapshot` replaces the list (the app accepts one at any time,
+  `ChatPanelContent`) when the history shrank or was cleared or the kept
+  history would pass 6000 lines (the front is then cut back to 5000; the slack
+  keeps a busy log from sending a snapshot at every line). Otherwise the
+  list is sent as the usual `update` diff by index, which for output that
+  scrolls is only the new lines. A full read also runs every 60 s and is
+  diffed, so a history change the sizes hid (cleared and regrown between two
+  listings) lasts at most a minute. tmux's own `history-limit` bounds the
+  history anyway (2000 lines by default). A status change forces one last capture before the `status` frame.
   `window_activity` is per window, so output in the agent's own pane also
   makes the panel due once; the diff then sends nothing. While a stream is
   open the registry does not slow to the 5 s quiet poll (`Hub::panel_stream`),

@@ -25,6 +25,9 @@ pub struct ImageStore {
     upload_dir: PathBuf,
 }
 
+/// The largest upload the store saves; the daemon's body limit is the same.
+pub const MAX_UPLOAD_BYTES: usize = 250 * 1024 * 1024;
+
 impl ImageStore {
     pub fn new(upload_dir: PathBuf) -> Self {
         let _ = fs::create_dir_all(&upload_dir);
@@ -93,8 +96,11 @@ impl ImageStore {
         if bytes.is_empty() {
             return Err("empty file upload".into());
         }
-        if bytes.len() > 50 * 1024 * 1024 {
-            return Err("file exceeds 50 MiB limit".into());
+        if bytes.len() > MAX_UPLOAD_BYTES {
+            return Err(format!(
+                "file exceeds {} MiB limit",
+                MAX_UPLOAD_BYTES / (1024 * 1024)
+            ));
         }
         let mime = mime_type
             .split(';')

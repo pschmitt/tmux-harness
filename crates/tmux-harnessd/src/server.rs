@@ -88,7 +88,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/events", get(stream_events))
         .route("/v1/sessions/{id}/ws", get(ws_session))
         .route("/v1/sessions/{id}/send", post(send_message))
-        .route("/v1/sessions/{id}/upload", post(upload_image))
+        .route("/v1/sessions/{id}/upload", upload_route())
         .route("/v1/sessions/{id}/respond", post(respond_session))
         .route("/v1/sessions/{id}/model", post(set_model))
         .route(
@@ -2005,15 +2005,36 @@ async fn get_task_items(
     Ok(Json(response))
 }
 
+/// The most a client may upload to a session, in bytes (axum's default of 2 MB
+/// refused photos).
+pub(crate) const MAX_UPLOAD: usize = crate::images::MAX_UPLOAD_BYTES;
+
+/// `POST /v1/sessions/{id}/upload` with its explicit body limit.
+fn upload_route() -> axum::routing::MethodRouter<AppState> {
+    post(upload_image).layer(axum::extract::DefaultBodyLimit::max(MAX_UPLOAD))
+}
+
+/// The body is read once into one `Bytes`, which goes to the blocking thread
+/// by move and is hashed and written from there: a single copy in memory.
 async fn upload_image(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Result<Bytes, axum::extract::rejection::BytesRejection>,
 ) -> Result<Json<UploadResponse>, (StatusCode, String)> {
-    let _session = find_session(&id)
+    let _session = lookup_session(&state.hub, &id)
         .await
         .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
+    let body = body.map_err(|e| match e.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "upload exceeds the {} MiB limit",
+                MAX_UPLOAD / (1024 * 1024)
+            ),
+        ),
+        status => (status, e.body_text()),
+    })?;
     let mime = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -2742,6 +2763,107 @@ mod agents_tests {
         assert_eq!(listed.agents[0].label, "Renamed");
         assert_eq!(listed.agents.len(), 4);
         unsafe { std::env::remove_var("TMUX_HARNESS_CONFIG") };
+    }
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::*;
+    use crate::followers::PaneWatchers;
+    use crate::hub::Hub;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{UnixListener, UnixStream};
+
+    /// Posts `len` bytes (sent in 1 MiB pieces, so the test holds one piece).
+    async fn post_body(sock: &std::path::Path, len: usize) -> String {
+        let mut stream = UnixStream::connect(sock).await.unwrap();
+        let head = format!(
+            "POST /v1/sessions/claude:s1/upload HTTP/1.1\r\nHost: x\r\nContent-Type: image/jpeg\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let piece = vec![7u8; 1024 * 1024];
+        let mut left = len;
+        while left > 0 {
+            let n = left.min(piece.len());
+            // The server may answer 413 and hang up before it has read everything
+            if stream.write_all(&piece[..n]).await.is_err() {
+                break;
+            }
+            left -= n;
+        }
+        // Read what comes until the server closes or says no more: it may keep
+        // waiting for the rest of a body it refused
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        while let Ok(Ok(n)) =
+            tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf)).await
+        {
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[tokio::test]
+    async fn uploads_over_the_default_limit_pass_and_over_the_set_one_get_413() {
+        let dir = tempfile::tempdir().unwrap();
+        let images = ImageStore::new(dir.path().join("images"));
+        let hub = Arc::new(Hub::new());
+        let state = AppState {
+            host: "test".into(),
+            images: images.clone(),
+            usage_cache: Arc::new(Mutex::new(UsageCache::default())),
+            followers: Followers::new(images.clone()),
+            panes: PaneWatchers::new(images, hub.clone()),
+            hub: hub.clone(),
+        };
+        let mut s = SessionInfo {
+            id: "claude:s1".into(),
+            agent: AgentKind::Claude,
+            tmux_session: "t".into(),
+            window_id: "@0".into(),
+            window_index: 0,
+            window_name: "w".into(),
+            pane_id: "%0".into(),
+            cwd: "/".into(),
+            state: None,
+            since: None,
+            prompt: None,
+            transcript_path: String::new(),
+            title: None,
+            last_snippet: None,
+            options: Vec::new(),
+            dialog: None,
+            model: None,
+            tasks: Vec::new(),
+            artifacts: Vec::new(),
+            look: Default::default(),
+            live: Default::default(),
+            panels: Vec::new(),
+        };
+        s.id = "claude:s1".into();
+        hub.upsert_session(s);
+        let sock = dir.path().join("u.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let app = Router::new()
+            .route("/v1/sessions/{id}/upload", upload_route())
+            .with_state(state);
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        // 3 MB: refused by axum's default of 2 MB, accepted now
+        let out = post_body(&sock, 3 * 1024 * 1024).await;
+        assert!(
+            out.starts_with("HTTP/1.1 200"),
+            "{}",
+            &out[..out.len().min(300)]
+        );
+
+        // Past the limit: 413 with a message
+        let out = post_body(&sock, MAX_UPLOAD + 1024 * 1024).await;
+        assert!(out.starts_with("HTTP/1.1 413"), "{out}");
+        assert!(out.contains("upload exceeds the 250 MiB limit"), "{out}");
     }
 }
 
