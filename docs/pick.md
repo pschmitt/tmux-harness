@@ -193,6 +193,7 @@ through ssh (the text travels on stdin), and the window is not switched.
 | Command | |
 | --- | --- |
 | `tmux-harness sessions [--json] [--socket PATH]` | The daemon's session list (with `--json` the raw `/v1/sessions?summary=1` answer, else tab-separated rows) |
+| `tmux-harness panel open [--title T] -- CMD` / `panel close` | Run in an agent's pane: open (or reuse) or close that agent's panel (see [design](design.md#panels)) |
 | `tmux-harness send [--socket PATH] ID [TEXT]` | Send a line; the text comes from stdin when omitted |
 | `tmux-harness respond [--socket PATH] ID ACTION [--text T]` | Answer an approval or dialog |
 

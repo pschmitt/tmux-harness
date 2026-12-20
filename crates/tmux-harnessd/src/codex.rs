@@ -603,6 +603,7 @@ mod tests {
             artifacts: Vec::new(),
             look: Default::default(),
             live: Default::default(),
+            panels: Vec::new(),
         }
     }
 

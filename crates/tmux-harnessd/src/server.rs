@@ -102,6 +102,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/images/{id}", get(get_image))
         .merge(crate::hooks::routes())
         .merge(crate::modes::routes())
+        .merge(crate::panels::routes())
         .merge(crate::events_api::routes())
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -2274,7 +2275,7 @@ async fn get_pane_file(
 }
 
 /// A tmux pane id: `%` and digits.
-fn is_pane_id(id: &str) -> bool {
+pub(crate) fn is_pane_id(id: &str) -> bool {
     id.strip_prefix('%')
         .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
@@ -2788,6 +2789,7 @@ mod activity_tests {
             artifacts: Vec::new(),
             look: Default::default(),
             live: Default::default(),
+            panels: Vec::new(),
         }
     }
 
@@ -2888,7 +2890,8 @@ mod activity_tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(typed.contains("/model claude-opus-4-7"), "{typed}");
-        tmux(&["kill-server"]);
+        // (Not kill-server: the other tests share this private server.)
+        tmux(&["kill-session", "-t", "t"]);
 
         // Agents that cannot switch from here say so.
         for (agent, pane) in [

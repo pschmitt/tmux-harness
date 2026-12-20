@@ -2693,6 +2693,7 @@ mod summary_tests {
             artifacts: Vec::new(),
             look: Default::default(),
             live: Default::default(),
+            panels: Vec::new(),
         };
         apply_summary(&mut session, Some(&summary));
         assert_eq!(session.last_snippet.as_deref(), Some("All done."));

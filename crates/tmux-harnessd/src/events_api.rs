@@ -123,6 +123,7 @@ mod tests {
             artifacts: Vec::new(),
             look: Default::default(),
             live: Default::default(),
+            panels: Vec::new(),
         });
         state.hub.set_pane_summary(
             "%1",

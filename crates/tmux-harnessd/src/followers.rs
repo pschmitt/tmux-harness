@@ -1338,6 +1338,7 @@ mod tests {
             artifacts: Vec::new(),
             look: Default::default(),
             live: Default::default(),
+            panels: Vec::new(),
         }
     }
 
@@ -1371,6 +1372,7 @@ mod tests {
             artifacts: Vec::new(),
             look: Default::default(),
             live: Default::default(),
+            panels: Vec::new(),
         });
         let mut snap = tmux::PaneSnapshot::empty();
         snap.can_background = true;

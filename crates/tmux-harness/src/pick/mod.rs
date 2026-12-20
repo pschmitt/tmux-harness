@@ -9,7 +9,7 @@ mod config;
 pub mod kitty;
 mod remote;
 mod state;
-mod tmux;
+pub(crate) mod tmux;
 mod ui;
 
 use std::io::{IsTerminal, Write};

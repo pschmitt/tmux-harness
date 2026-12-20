@@ -7,6 +7,7 @@
 mod cli;
 mod hook;
 mod osc_tap;
+mod panel;
 mod pick;
 mod statusline;
 
@@ -66,6 +67,12 @@ enum Command {
     Send(cli::SendArgs),
     /// Answer a session's approval or dialog.
     Respond(cli::RespondArgs),
+    /// The panel of the agent in this pane (`$TMUX_PANE`): a pane next to it
+    /// that the Chat View shows live.
+    Panel {
+        #[command(subcommand)]
+        action: panel::Action,
+    },
     /// Set the `harness_host` kitty user variable of the terminal at `--tty`
     /// to `--host` (clear it without `--host`), so `pick` with
     /// `enter = "kitty"` on another host can focus that window. For tmux's
@@ -90,6 +97,7 @@ fn main() {
         Command::Sessions(args) => std::process::exit(cli::sessions(args)),
         Command::Send(args) => std::process::exit(cli::send(args)),
         Command::Respond(args) => std::process::exit(cli::respond(args)),
+        Command::Panel { action } => std::process::exit(panel::run(action)),
         Command::KittyMark { tty, host } => {
             let host = host.filter(|h| !h.trim().is_empty());
             if !tty.is_empty() {

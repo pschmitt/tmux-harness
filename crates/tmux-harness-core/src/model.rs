@@ -104,6 +104,24 @@ pub struct SessionInfo {
     /// What the registry learns by watching the pane.
     #[serde(flatten)]
     pub live: Live,
+    /// The panes the agent opened next to its own to show something live
+    /// (see `docs/design.md`, "Panels"); left out when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panels: Vec<Panel>,
+}
+
+/// A tmux pane tagged `@follow_owner` with an agent's pane: a live view the
+/// agent opened for the user, typically a log.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Panel {
+    pub pane_id: String,
+    /// The pane's title without its `follow: ` prefix.
+    pub title: String,
+    /// False once the command ended (the pane stays through `remain-on-exit`).
+    pub running: bool,
+    /// The command's exit status once it ended; null while running.
+    pub exit_status: Option<i32>,
 }
 
 /// What the daemon learns from the pane itself, left out while unknown.
@@ -572,6 +590,7 @@ mod tests {
             artifacts: Vec::new(),
             look,
             live: Default::default(),
+            panels: Vec::new(),
         }
     }
 
@@ -601,5 +620,35 @@ mod tests {
         let old = r#"{"id":"i","agent":"codex","tmuxSession":"m","windowId":"@1","windowIndex":2,"windowName":"w","paneId":"%1","cwd":"/x","transcriptPath":""}"#;
         let old: SessionInfo = serde_json::from_str(old).unwrap();
         assert_eq!(old.look, AgentLook::default());
+    }
+
+    #[test]
+    fn panels_are_camel_case_and_left_out_when_empty() {
+        let mut s = session(AgentLook::default());
+        assert!(serde_json::to_value(&s).unwrap().get("panels").is_none());
+        s.panels = vec![
+            Panel {
+                pane_id: "%31".into(),
+                title: "gradle tests+build".into(),
+                running: true,
+                exit_status: None,
+            },
+            Panel {
+                pane_id: "%32".into(),
+                title: "x".into(),
+                running: false,
+                exit_status: Some(1),
+            },
+        ];
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(
+            json["panels"],
+            serde_json::json!([
+                {"paneId":"%31","title":"gradle tests+build","running":true,"exitStatus":null},
+                {"paneId":"%32","title":"x","running":false,"exitStatus":1}
+            ])
+        );
+        let back: SessionInfo = serde_json::from_value(json).unwrap();
+        assert_eq!(back.panels, s.panels);
     }
 }

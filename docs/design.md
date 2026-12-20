@@ -1787,7 +1787,7 @@ press, two presses, a command that stays, other agents).
 
 ## Panels
 
-**Status: designed, not built.** A panel is a pane an agent opened next to
+**Status: built (host side; the Chat View side is the app's).** A panel is a pane an agent opened next to
 its own to show the user something live, typically a log (the `follow`
 pattern: build, deploy, `rworker logs -f`, `journalctl -f`). On the laptop
 it is the tmux pane itself; in the Chat View it is a floating button that
@@ -1826,14 +1826,55 @@ Decisions (2026-12-20):
   reads a pane for its content rather than for a fact; it is the content the
   user asked to see, not a rule.
 - **Stop:** `POST /v1/panels/{pane}/stop` sends `C-c` to that pane only.
-- **Opening one** (later, optional): `tmux-harness panel open [--title T]
-  [--icon I] -- CMD` splits below the agent's pane (`$TMUX_PANE`) without
-  taking the focus, tags it, sets `remain-on-exit` and the title, and reuses
-  the agent's existing panel (respawning it) instead of stacking splits;
-  `panel close` kills it. The follow skill calls these instead of its own
+- **Opening one:** `tmux-harness panel open [--title T] -- CMD` splits
+  below the agent's pane (`$TMUX_PANE`, 35 % high) without taking the focus,
+  tags it, sets `remain-on-exit` and the title `follow: T` (default: the
+  command), prints the pane id, and reuses the agent's existing panel
+  (`respawn-pane -k`) instead of stacking splits; `panel close` kills it.
+  Both act only on the caller's own panel and talk to tmux alone, not to the
+  daemon. (`--icon` is not built.) The follow skill calls these instead of its own
   `split-window` lines. An MCP tool would only wrap the same command; every
   agent runs shell commands, so the CLI gives parity without a per-agent MCP
   configuration.
+
+### As built (host)
+
+- `PaneRow` carries `follow_owner`, `dead` and `dead_status` (fields 16 to
+  18 of `LIST_FORMAT`, before the prompt, which stays last because it may
+  hold tabs). `panels_by_owner` maps the rows to `Panel`s; the registry keeps
+  those whose owner is a known session (`session_panels`) in the hub
+  (`Hub::set_panels`), and the hub applies them to every session it stores
+  (`decorate`), so a panel change publishes a `SessionUpdated` through the
+  usual diff in `replace_sessions` and no other code path loses them.
+- A row with `@follow_owner` is never inspected as an agent, whatever runs
+  in it (`build`, `inspect_pane`, `discover_sessions`).
+- `panels` is on `SessionInfo`: `[{paneId, title, running, exitStatus}]`,
+  camelCase, left out when empty; `exitStatus` is `null` while running (and
+  for a pane killed by a signal, which has no status).
+- The stream (`crates/tmux-harnessd/src/panels.rs`): the panel must exist
+  (the registry's last listing, else one `list-panes` of that pane, so a panel
+  opened a second ago works) and have a known owner, else 404; a pane id
+  that is not `%N` is 400. The socket wakes on the registry's publication of
+  stamps (the existing 2 s to 5 s listing, no timer of its own besides the
+  20 s ping), looks the panel up again, and captures
+  (`capture-pane -e -p`, trailing blank lines dropped) only when its
+  `CaptureGate` says the stamp changed (minimum gap 500 ms, safety refresh
+  60 s). A status change forces one last capture before the `status` frame.
+  `window_activity` is per window, so output in the agent's own pane also
+  makes the panel due once; the diff then sends nothing. While a stream is
+  open the registry does not slow to the 5 s quiet poll (`Hub::panel_stream`),
+  as for a followed pane. Frames: `snapshot`, `update` (`count`, `changes` =
+  `[index, line]` pairs that differ, lines past the old end included; a
+  shorter screen is an update with the new count and no changes), `status`;
+  when the pane stops being a panel the socket closes normally.
+- A dead pane has no pid, so the listing parser keeps a pid-less row only
+  when it is a panel (pid 0). The listing now runs `tmux -u`: without a UTF-8
+  locale (a service's environment) tmux prints the tabs between the fields
+  as `_` and every row was lost.
+- Stop sends `C-c` only to a running panel; a finished one answers 204 and
+  does nothing.
+- Not done here: the `--icon` of `panel open`, the follow skill's change to
+  call the CLI.
 
 ### App (Chat View)
 

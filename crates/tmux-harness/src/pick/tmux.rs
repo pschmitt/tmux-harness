@@ -17,7 +17,7 @@ pub struct Tmux {
 }
 
 impl Tmux {
-    pub(super) fn run(&self, args: &[&str]) -> Result<String, String> {
+    pub(crate) fn run(&self, args: &[&str]) -> Result<String, String> {
         let mut cmd = Command::new("tmux");
         if let Some(name) = &self.socket_name {
             cmd.args(["-L", name]);

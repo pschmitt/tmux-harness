@@ -755,6 +755,7 @@ mod tests {
             artifacts: Vec::new(),
             look: Default::default(),
             live: Default::default(),
+            panels: Vec::new(),
         };
         let facts = AgentFacts {
             queue: Some(2),

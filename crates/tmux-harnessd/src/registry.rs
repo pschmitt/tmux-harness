@@ -147,6 +147,10 @@ fn build(
     let prev: HashMap<&str, &SessionInfo> = prev.iter().map(|s| (s.pane_id.as_str(), s)).collect();
     let mut fresh = Vec::new();
     for row in rows {
+        // A panel is never a conversation, whatever runs in it
+        if row.follow_owner.is_some() {
+            continue;
+        }
         let known = prev.get(row.pane_id.as_str());
         let changed = seen
             .get(&row.pane_id)
@@ -169,6 +173,18 @@ fn build(
         fresh.extend(session);
     }
     fresh
+}
+
+/// The panels of the sessions in `sessions`, by the pane of their agent: the
+/// panes of `rows` tagged with one of those panes (a tag naming an unknown
+/// pane makes no panel).
+pub(crate) fn session_panels(
+    rows: &[PaneRow],
+    sessions: &[SessionInfo],
+) -> HashMap<String, Vec<tmux_harness_core::model::Panel>> {
+    let mut panels = tmux::panels_by_owner(rows);
+    panels.retain(|owner, _| sessions.iter().any(|s| &s.pane_id == owner));
+    panels
 }
 
 /// What the registry remembers between syncs. Lives behind a mutex because
@@ -252,7 +268,9 @@ impl Syncer {
         let Some(rows) = tmux::list_pane_rows(None) else {
             return;
         };
-        hub.replace_sessions(tmux::discover_sessions());
+        let sessions = tmux::discover_sessions();
+        hub.set_panels(session_panels(&rows, &sessions));
+        hub.replace_sessions(sessions);
         self.remember(&rows);
     }
 
@@ -264,6 +282,8 @@ impl Syncer {
         let inspect = |row: &PaneRow| tmux::inspect_pane(row).map(|s| hub.overlay.apply(s));
         let fresh = build(&rows, &self.seen, &hub.sessions(), mode, inspect);
         self.remember(&rows);
+        // The panels first: the sessions are decorated with them
+        hub.set_panels(session_panels(&rows, &fresh));
         hub.replace_sessions(fresh);
         self.note_stamps(hub, &rows);
         self.observe_screens(hub);
@@ -313,7 +333,10 @@ impl Syncer {
     /// How long to wait before the next poll.
     fn next_delay(&self, hub: &Hub) -> Duration {
         let quiet = self.last_change.map_or(Duration::ZERO, |t| t.elapsed());
-        poll_delay(!hub.followed_panes().is_empty(), quiet)
+        poll_delay(
+            !hub.followed_panes().is_empty() || hub.panel_streams_open(),
+            quiet,
+        )
     }
 
     /// Whether a rule reads the screen of this session: the Claude panes
@@ -916,6 +939,9 @@ mod tests {
             agent_option: None,
             pane_title: String::new(),
             stamp: PaneStamp::default(),
+            follow_owner: None,
+            dead: false,
+            dead_status: None,
         }
     }
 
@@ -942,7 +968,84 @@ mod tests {
             artifacts: Vec::new(),
             look: Default::default(),
             live: Default::default(),
+            panels: Vec::new(),
         }
+    }
+
+    fn panel_row(pane: &str, owner: &str, title: &str) -> PaneRow {
+        PaneRow {
+            follow_owner: Some(owner.into()),
+            pane_title: format!("follow: {title}"),
+            ..row(pane, 50, "tail")
+        }
+    }
+
+    #[test]
+    fn panels_belong_to_the_session_of_their_owner() {
+        let agent = row("%1", 10, "claude");
+        let sessions = [session(&agent, "a")];
+        let rows = [
+            agent,
+            panel_row("%2", "%1", "build"),
+            panel_row("%3", "%9", "orphan"),
+            row("%4", 40, "zsh"),
+        ];
+        let panels = session_panels(&rows, &sessions);
+        assert_eq!(panels.len(), 1);
+        assert_eq!(panels["%1"].len(), 1);
+        assert_eq!(panels["%1"][0].pane_id, "%2");
+        assert_eq!(panels["%1"][0].title, "build");
+    }
+
+    #[test]
+    fn a_panel_row_is_never_a_session() {
+        // Even a program the detection would take for an agent
+        let mut inspected = Vec::new();
+        let rows = [panel_row("%2", "%1", "claude --resume")];
+        let fresh = build(&rows, &HashMap::new(), &[], Mode::Full, |r| {
+            inspected.push(r.pane_id.clone());
+            Some(session(r, "x"))
+        });
+        assert!(fresh.is_empty());
+        assert!(inspected.is_empty());
+    }
+
+    #[test]
+    fn a_changed_panel_publishes_the_session_as_updated() {
+        let hub = Hub::new();
+        let agent = row("%1", 10, "claude");
+        let s = session(&agent, "a");
+        hub.replace_sessions(vec![s.clone()]);
+        let mut rx = hub.subscribe();
+        let mut rows = vec![agent, panel_row("%2", "%1", "build")];
+        hub.set_panels(session_panels(&rows, std::slice::from_ref(&s)));
+        hub.replace_sessions(vec![s.clone()]);
+        let Ok(crate::hub::HubEvent::SessionUpdated { session }) = rx.try_recv() else {
+            panic!("no update");
+        };
+        assert_eq!(session.panels.len(), 1);
+        assert!(session.panels[0].running);
+        // Nothing changed: nothing published
+        hub.replace_sessions(vec![s.clone()]);
+        assert!(rx.try_recv().is_err());
+        // The command ended
+        rows[1].dead = true;
+        rows[1].dead_status = Some(1);
+        hub.set_panels(session_panels(&rows, std::slice::from_ref(&s)));
+        hub.replace_sessions(vec![s.clone()]);
+        let Ok(crate::hub::HubEvent::SessionUpdated { session }) = rx.try_recv() else {
+            panic!("no update");
+        };
+        assert_eq!(session.panels[0].exit_status, Some(1));
+        assert!(!session.panels[0].running);
+        // The panel closed
+        hub.set_panels(HashMap::new());
+        hub.replace_sessions(vec![s]);
+        let Ok(crate::hub::HubEvent::SessionUpdated { session }) = rx.try_recv() else {
+            panic!("no update");
+        };
+        assert!(session.panels.is_empty());
+        assert!(hub.panel("%2").is_none());
     }
 
     #[test]

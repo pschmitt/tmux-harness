@@ -13,6 +13,7 @@ mod hub;
 mod modes;
 mod opencode;
 mod overlay;
+mod panels;
 mod permissions;
 mod registry;
 mod screens;

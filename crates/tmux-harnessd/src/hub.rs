@@ -4,7 +4,8 @@
 //! walking `/proc` per request or per connection.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, RwLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use tmux_harness_core::gate::PaneStamp;
@@ -15,7 +16,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 
-use crate::model::{AgentKind, Dialog, LimitInfo, Live, SessionInfo};
+use crate::model::{AgentKind, Dialog, LimitInfo, Live, Panel, SessionInfo};
 use crate::overlay::Overlay;
 use crate::permissions::Permissions;
 use crate::transcript::{TranscriptSummary, apply_summary};
@@ -130,6 +131,10 @@ pub struct Hub {
     limits: RwLock<HashMap<AgentKind, LimitInfo>>,
     /// Panes whose state and dialog a structured backend owns.
     backend_panes: RwLock<HashSet<String>>,
+    /// The panels of the sessions by the pane of their agent, as the
+    /// registry's last listing found them. The sessions are stored with these
+    /// applied.
+    panels: RwLock<HashMap<String, Vec<Panel>>>,
     events: broadcast::Sender<HubEvent>,
     rescan_tx: mpsc::UnboundedSender<RescanRequest>,
     rescan_rx: Mutex<Option<mpsc::UnboundedReceiver<RescanRequest>>>,
@@ -165,6 +170,8 @@ struct Pulse {
     seq: watch::Sender<u64>,
     /// Panes a client follows.
     followed: Mutex<HashSet<String>>,
+    /// Open panel streams (see [`Hub::panel_stream`]).
+    panel_streams: AtomicUsize,
     nudge: Notify,
     nudged_until: Mutex<Option<Instant>>,
 }
@@ -176,9 +183,19 @@ impl Default for Pulse {
             stamps_at: Mutex::new(None),
             seq: watch::channel(0).0,
             followed: Mutex::new(HashSet::new()),
+            panel_streams: AtomicUsize::new(0),
             nudge: Notify::new(),
             nudged_until: Mutex::new(None),
         }
+    }
+}
+
+/// An open panel stream (see [`Hub::panel_stream`]).
+pub struct PanelStream(Arc<Hub>);
+
+impl Drop for PanelStream {
+    fn drop(&mut self) {
+        self.0.pulse.panel_streams.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -199,6 +216,7 @@ impl Hub {
             facts: RwLock::new(HashMap::new()),
             limits: RwLock::new(HashMap::new()),
             backend_panes: RwLock::new(HashSet::new()),
+            panels: RwLock::new(HashMap::new()),
             events,
             rescan_tx,
             rescan_rx: Mutex::new(Some(rescan_rx)),
@@ -266,6 +284,39 @@ impl Hub {
             // The registry lists now, so the new follower has stamps
             self.pulse.nudge.notify_one();
         }
+    }
+
+    /// Notes an open panel stream until the guard drops: the registry polls
+    /// at its normal pace meanwhile (the stream waits for the stamps of the
+    /// listing), and lists at once now. Nothing else is done for a panel
+    /// nobody has open.
+    pub fn panel_stream(self: &Arc<Self>) -> PanelStream {
+        self.pulse.panel_streams.fetch_add(1, Ordering::Relaxed);
+        self.pulse.nudge.notify_one();
+        PanelStream(self.clone())
+    }
+
+    /// Whether any panel stream is open.
+    pub fn panel_streams_open(&self) -> bool {
+        self.pulse.panel_streams.load(Ordering::Relaxed) > 0
+    }
+
+    /// Replaces the panels of the sessions (by agent pane), as the registry's
+    /// listing found them. The sessions pick them up with the next
+    /// [`replace_sessions`](Self::replace_sessions).
+    pub fn set_panels(&self, panels: HashMap<String, Vec<Panel>>) {
+        *self.panels.write().unwrap_or_else(|e| e.into_inner()) = panels;
+    }
+
+    /// The panel on `pane_id`, if the last listing found one.
+    pub fn panel(&self, pane_id: &str) -> Option<Panel> {
+        self.panels
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .flatten()
+            .find(|p| p.pane_id == pane_id)
+            .cloned()
     }
 
     pub fn followed_panes(&self) -> Vec<String> {
@@ -529,6 +580,13 @@ impl Hub {
         if let Some(facts) = facts.get(&session.pane_id) {
             facts.apply(session);
         }
+        session.panels = self
+            .panels
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&session.pane_id)
+            .cloned()
+            .unwrap_or_default();
         // Claude reports its limit per session (hooks); the others' is the account's
         if session.agent != AgentKind::Claude {
             session.live.limit_hit = self
@@ -815,6 +873,7 @@ mod tests {
             artifacts: Vec::new(),
             look: Default::default(),
             live: Default::default(),
+            panels: Vec::new(),
         }
     }
 

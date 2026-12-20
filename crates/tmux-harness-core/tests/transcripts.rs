@@ -78,6 +78,7 @@ fn session_for(kind: AgentKind, path: &Path, state: &str, prompt: Option<&str>) 
         artifacts: Vec::new(),
         look: Default::default(),
         live: Default::default(),
+        panels: Vec::new(),
     }
 }
 

@@ -10,7 +10,7 @@ use crate::config::{self, Probe};
 use crate::dialog::detect_dialog;
 pub use crate::gate::PaneStamp;
 use crate::images::ImageStore;
-use crate::model::{AgentKind, AgentLook, Dialog, PendingAttachment, SessionInfo};
+use crate::model::{AgentKind, AgentLook, Dialog, Panel, PendingAttachment, SessionInfo};
 
 /// One tmux pane as `list-panes` reports it, before any agent detection.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +36,42 @@ pub struct PaneRow {
     pub pane_title: String,
     /// What changes when the pane's screen does (see [`crate::gate`]).
     pub stamp: PaneStamp,
+    /// The pane option `@follow_owner`: the agent pane this pane is a panel
+    /// of (see [`panel_of`]).
+    pub follow_owner: Option<String>,
+    /// `#{pane_dead}`: the command ended and `remain-on-exit` keeps the pane.
+    pub dead: bool,
+    /// `#{pane_dead_status}` of a dead pane.
+    pub dead_status: Option<i32>,
+}
+
+/// The title prefix the `follow` pattern puts on a panel's pane.
+const PANEL_TITLE_PREFIX: &str = "follow: ";
+
+/// The panel a pane is: it names an agent pane in `@follow_owner`. The owner
+/// is not checked here (the registry keeps the panels of known sessions).
+pub fn panel_of(row: &PaneRow) -> Option<(&str, Panel)> {
+    let owner = row.follow_owner.as_deref()?;
+    let title = row.pane_title.as_str();
+    let title = title.strip_prefix(PANEL_TITLE_PREFIX).unwrap_or(title);
+    Some((
+        owner,
+        Panel {
+            pane_id: row.pane_id.clone(),
+            title: title.trim().to_string(),
+            running: !row.dead,
+            exit_status: row.dead.then_some(row.dead_status).flatten(),
+        },
+    ))
+}
+
+/// The panels of `rows` by the pane of their owner, in listing order.
+pub fn panels_by_owner(rows: &[PaneRow]) -> HashMap<String, Vec<Panel>> {
+    let mut map: HashMap<String, Vec<Panel>> = HashMap::new();
+    for (owner, panel) in rows.iter().filter_map(panel_of) {
+        map.entry(owner.to_string()).or_default().push(panel);
+    }
+    map
 }
 
 /// Discover all live tmux panes running Claude Code, Codex, or Antigravity (`agy`).
@@ -58,6 +94,10 @@ pub fn inspect_pane(pane: &PaneRow) -> Option<SessionInfo> {
 }
 
 fn inspect_with_tree(pane: &PaneRow, tree: &HashMap<u32, Vec<u32>>) -> Option<SessionInfo> {
+    // A panel is never a conversation, whatever runs in it
+    if pane.follow_owner.is_some() {
+        return None;
+    }
     let (kind, sid, transcript, process) = find_pane_agent(
         pane.pane_pid,
         &pane.cwd,
@@ -88,6 +128,7 @@ fn inspect_with_tree(pane: &PaneRow, tree: &HashMap<u32, Vec<u32>>) -> Option<Se
         artifacts: Vec::new(),
         look,
         live: Default::default(),
+        panels: Vec::new(),
     })
 }
 
@@ -126,8 +167,10 @@ fn agent_look(kind: AgentKind, process: &AgentProcess, agent_option: Option<&str
 /// empty list. Never starts a server.
 pub fn list_pane_rows(only: Option<&str>) -> Option<Vec<PaneRow>> {
     let filter = only.map(|pane| format!("#{{==:#{{pane_id}},{pane}}}"));
+    // `-u`: without a UTF-8 locale (a service's environment) tmux prints the
+    // tabs between the fields as `_`
     let out = Command::new("tmux")
-        .args(["list-panes", "-a"])
+        .args(["-u", "list-panes", "-a"])
         .args(filter.iter().flat_map(|f| ["-f", f.as_str()]))
         .args(["-F", LIST_FORMAT])
         .output()
@@ -983,8 +1026,9 @@ fn send_keys(pane_id: &str, keys: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-/// The last four fields are [`PaneStamp::parse`]'s; the prompt comes last because it may hold tabs.
-const LIST_FORMAT: &str = "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{pane_current_command}\t#{@harness_state}\t#{@harness_since}\t#{@agent}\t#{pane_title}\t#{window_activity}\t#{history_size}\t#{cursor_x}\t#{cursor_y}\t#{@harness_prompt}";
+/// Fields 12 to 15 are [`PaneStamp::parse`]'s, 16 to 18 the panel's (`@follow_owner`, `pane_dead`,
+/// `pane_dead_status`); the prompt comes last because it may hold tabs.
+const LIST_FORMAT: &str = "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{pane_current_command}\t#{@harness_state}\t#{@harness_since}\t#{@agent}\t#{pane_title}\t#{window_activity}\t#{history_size}\t#{cursor_x}\t#{cursor_y}\t#{@follow_owner}\t#{pane_dead}\t#{pane_dead_status}\t#{@harness_prompt}";
 
 fn list_panes() -> Vec<PaneRow> {
     list_pane_rows(None).unwrap_or_default()
@@ -993,14 +1037,21 @@ fn list_panes() -> Vec<PaneRow> {
 fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
     let mut panes = Vec::new();
     for line in text.lines() {
-        let fields: Vec<&str> = line.splitn(17, '\t').collect();
+        let fields: Vec<&str> = line.splitn(20, '\t').collect();
         if fields.len() < 8 {
             continue;
         }
         let Ok(window_index) = fields[2].parse::<u32>() else {
             continue;
         };
-        let Ok(pane_pid) = fields[5].parse::<u32>() else {
+        // A pane whose command ended has no pid; only a panel is kept then
+        // (`remain-on-exit`), for its exit status
+        let is_panel = fields.get(16).is_some_and(|s| !s.trim().is_empty());
+        let Some(pane_pid) = fields[5]
+            .parse::<u32>()
+            .ok()
+            .or_else(|| is_panel.then_some(0))
+        else {
             continue;
         };
         let state = fields
@@ -1010,7 +1061,7 @@ fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
             .map(str::to_string);
         let since = fields.get(9).and_then(|s| s.trim().parse().ok());
         let prompt = fields
-            .get(16)
+            .get(19)
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
             .map(str::to_string);
@@ -1023,6 +1074,13 @@ fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
             .get(11)
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
+        let follow_owner = fields
+            .get(16)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let dead = fields.get(17).is_some_and(|s| s.trim() == "1");
+        let dead_status = fields.get(18).and_then(|s| s.trim().parse().ok());
         panes.push(PaneRow {
             tmux_session: fields[0].to_string(),
             window_id: fields[1].to_string(),
@@ -1038,6 +1096,9 @@ fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
             agent_option,
             pane_title,
             stamp: fields.get(12..16).map(PaneStamp::parse).unwrap_or_default(),
+            follow_owner,
+            dead,
+            dead_status,
         });
     }
     panes
@@ -1313,6 +1374,52 @@ pub fn capture_plain(pane_id: &str, lines: u32) -> Option<String> {
         .status
         .success()
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The visible lines of a pane with their SGR colours (`capture-pane -e -p`),
+/// the blank ones at the end dropped: what a panel shows. `None` when the pane
+/// cannot be captured (it is gone).
+pub fn capture_visible_lines(pane_id: &str) -> Option<Vec<String>> {
+    let output = Command::new("tmux")
+        .args(["capture-pane", "-e", "-p", "-t", pane_id])
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| visible_lines(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// The lines of a `capture-pane -e -p` output without the blank ones at the
+/// end (a line is blank when nothing is left of it after the colour
+/// sequences and the spaces are removed).
+pub fn visible_lines(captured: &str) -> Vec<String> {
+    let mut lines: Vec<String> = captured.lines().map(str::to_string).collect();
+    while lines
+        .last()
+        .is_some_and(|l| strip_ansi(l).trim().is_empty())
+    {
+        lines.pop();
+    }
+    lines
+}
+
+/// What changed between two screens of a panel: the new number of lines and
+/// the lines that differ by index (the lines past the old end included).
+/// `None` when the screens are equal.
+pub fn diff_lines(old: &[String], new: &[String]) -> Option<(usize, Vec<(usize, String)>)> {
+    let changes: Vec<(usize, String)> = new
+        .iter()
+        .enumerate()
+        .filter(|(i, line)| old.get(*i) != Some(*line))
+        .map(|(i, line)| (i, line.clone()))
+        .collect();
+    (old.len() != new.len() || !changes.is_empty()).then_some((new.len(), changes))
+}
+
+/// Sends Ctrl-C to one pane (the stop of a panel).
+pub fn send_interrupt(pane_id: &str) -> Result<(), String> {
+    send_keys(pane_id, &["C-c"])
 }
 
 const BATCH_MARK: &str = "@@th-capture@@ ";
@@ -2249,6 +2356,7 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
         artifacts: Vec::new(),
         look,
         live: Default::default(),
+        panels: Vec::new(),
     })
 }
 
@@ -2898,7 +3006,7 @@ mod tests {
 
     #[test]
     fn parses_pane_rows() {
-        let text = "$1\t@2\t3\tname\t%4\t1234\t/home/u\tclaude\tworking\t1766063000\t\tOC | t\t1766063100\t7\t4\t2\tfix it\tand more\n\
+        let text = "$1\t@2\t3\tname\t%4\t1234\t/home/u\tclaude\tworking\t1766063000\t\tOC | t\t1766063100\t7\t4\t2\t\t0\t\tfix it\tand more\n\
                     $1\t@2\t3\tname\t%5\t1235\t/home/u\tzsh\t\t\t\t\t\t\t\t\t\n\
                     broken line\n";
         let rows = parse_pane_rows(text);
@@ -2927,10 +3035,90 @@ mod tests {
         assert_eq!(rows[1].prompt, None);
 
         let with_option = parse_pane_rows(
-            "$1\t@2\t3\tn\t%6\t1\t/h\tclaude\tidle\t5\tclaude-work\tt\t1\t2\t3\t4\tp\tq\n",
+            "$1\t@2\t3\tn\t%6\t1\t/h\tclaude\tidle\t5\tclaude-work\tt\t1\t2\t3\t4\t\t0\t\tp\tq\n",
         );
         assert_eq!(with_option[0].agent_option.as_deref(), Some("claude-work"));
         assert_eq!(with_option[0].prompt.as_deref(), Some("p\tq"));
+    }
+
+    #[test]
+    fn parses_panel_rows() {
+        let text = "$1\t@2\t3\tw\t%7\t99\t/h\ttail\t\t\t\tfollow: gradle tests\t5\t1\t0\t0\t%4\t0\t\t\n\
+                    $1\t@2\t3\tw\t%8\t98\t/h\tcargo\t\t\t\tfollow: build\t5\t1\t0\t0\t%4\t1\t2\t\n\
+                    $1\t@2\t3\tw\t%9\t97\t/h\tzsh\t\t\t\tmine\t5\t1\t0\t0\t\t0\t\t\n\
+                    $1\t@2\t3\tw\t%10\t96\t/h\tzsh\t\t\t\tfollow: x\t5\t1\t0\t0\t%5\t1\t\t\n";
+        let rows = parse_pane_rows(text);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].follow_owner.as_deref(), Some("%4"));
+        assert!(!rows[0].dead);
+        assert_eq!(rows[1].follow_owner.as_deref(), Some("%4"));
+        assert!(rows[1].dead);
+        assert_eq!(rows[1].dead_status, Some(2));
+        assert_eq!(rows[2].follow_owner, None);
+        let panels = panels_by_owner(&rows);
+        assert_eq!(
+            panels["%4"],
+            [
+                Panel {
+                    pane_id: "%7".into(),
+                    title: "gradle tests".into(),
+                    running: true,
+                    exit_status: None
+                },
+                Panel {
+                    pane_id: "%8".into(),
+                    title: "build".into(),
+                    running: false,
+                    exit_status: Some(2)
+                },
+            ]
+        );
+        // A dead pane without a status (killed) has none to report
+        assert_eq!(panels["%5"][0].exit_status, None);
+        assert!(!panels["%5"][0].running);
+        assert!(!panels.contains_key(""));
+
+        // The pid of a dead pane is empty: a panel stays, another pane goes
+        let rows = parse_pane_rows(
+            "$1\t@2\t3\tw\t%7\t\t/h\ttail\t\t\t\tfollow: a\t5\t1\t0\t0\t%4\t1\t\t\n\
+             $1\t@2\t3\tw\t%8\t\t/h\tzsh\t\t\t\tb\t5\t1\t0\t0\t\t1\t\t\n",
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].pane_pid, 0);
+        assert!(rows[0].dead);
+    }
+
+    #[test]
+    fn a_panel_is_never_inspected_as_an_agent() {
+        let row =
+            parse_pane_rows("$1\t@2\t3\tw\t%7\t1\t/h\tclaude\t\t\t\tt\t5\t1\t0\t0\t%4\t0\t\t\n")
+                .remove(0);
+        assert!(inspect_with_tree(&row, &HashMap::new()).is_none());
+    }
+
+    #[test]
+    fn panel_lines_drop_the_blank_tail_and_keep_colours() {
+        let got = visible_lines("\x1b[31mred\x1b[0m\n\nlast\n\x1b[0m  \n\n");
+        assert_eq!(got, ["\x1b[31mred\x1b[0m", "", "last"]);
+        assert!(visible_lines("\n\n").is_empty());
+    }
+
+    #[test]
+    fn panel_diff_lists_the_lines_that_changed() {
+        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let old = v(&["a", "b", "c"]);
+        assert_eq!(diff_lines(&old, &old), None);
+        assert_eq!(
+            diff_lines(&old, &v(&["a", "B", "c", "d"])),
+            Some((4, vec![(1, "B".into()), (3, "d".into())]))
+        );
+        // Shorter: no changed line, only the new count
+        assert_eq!(diff_lines(&old, &v(&["a", "b"])), Some((2, vec![])));
+        assert_eq!(
+            diff_lines(&[], &v(&["x"])),
+            Some((1, vec![(0, "x".into())]))
+        );
+        assert_eq!(diff_lines(&old, &[]), Some((0, vec![])));
     }
 
     #[test]
