@@ -764,7 +764,7 @@ fn publish(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub, tx: &watch::Send
             } else {
                 hook_dialog.or_else(|| snap.dialog.clone())
             },
-            pane_error: snap.pane_error.clone(),
+            pane_error: screen_pane_error(pane_id, snap, hub),
             draft: snap.draft.clone(),
             attachments: snap.attachments.clone(),
             queued: queue_size > 0,
@@ -782,6 +782,22 @@ fn publish(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub, tx: &watch::Send
 /// transcript's `queue-operation` records; the hooks' `PreToolUse` and `PostToolUse` of a
 /// foreground `Bash`), the screen's hints (`snap`) for what has none (agy, a session without
 /// hooks or transcript).
+/// The screen's error line, where no structured channel has it. Claude's API errors and usage
+/// limits come from its transcript and the `StopFailure` hook, Codex's from its rollout,
+/// OpenCode's from its database; for them only a retry line ("Retrying in 12s · attempt 3/10")
+/// is taken from the screen, the one thing none of them records. Everything else on their
+/// screen is the agent's prose, which may well talk about usage limits.
+fn screen_pane_error(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub) -> Option<String> {
+    let line = snap.pane_error.as_ref()?;
+    let structured = hub.find(pane_id).is_some_and(|s| {
+        s.agent != tmux_harness_core::model::AgentKind::Agy && !s.transcript_path.is_empty()
+    });
+    if structured && !tmux_harness_core::tmux::is_retry_line(line) {
+        return None;
+    }
+    Some(line.clone())
+}
+
 fn structured_flags(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub) -> (u32, bool) {
     let session = hub
         .find(pane_id)
@@ -1374,5 +1390,22 @@ mod tests {
         let mut other = tmux::PaneSnapshot::empty();
         other.queued = true;
         assert_eq!(structured_flags("%9", &other, &hub), (1, false));
+
+        // The agent's prose about a usage limit is no error: Claude's come from the transcript
+        // and its hooks; only a retry line is taken from its screen
+        let mut prose = tmux::PaneSnapshot::empty();
+        prose.pane_error = Some("Usage limit: an amber card".into());
+        assert_eq!(screen_pane_error("%1", &prose, &hub), None);
+        let mut retry = tmux::PaneSnapshot::empty();
+        retry.pane_error = Some("Retrying in 12s · attempt 3/10".into());
+        assert_eq!(
+            screen_pane_error("%1", &retry, &hub).as_deref(),
+            Some("Retrying in 12s · attempt 3/10")
+        );
+        // A pane without a structured source keeps the screen's error
+        assert_eq!(
+            screen_pane_error("%9", &prose, &hub).as_deref(),
+            Some("Usage limit: an amber card")
+        );
     }
 }

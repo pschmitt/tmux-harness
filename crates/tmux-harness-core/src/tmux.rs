@@ -1664,6 +1664,34 @@ pub fn detect_pane_error(pane_id: &str) -> Option<String> {
 
 // Screen fallback: typed errors come from the agents' structured records; this reads only the
 // agent's own retry and error lines that no channel carries (e.g. Claude's in-flight "Retrying").
+/// Whether an error line from [`detect_pane_error_from_capture`] is a retry the agent does by
+/// itself, not a final error.
+pub fn is_retry_line(line: &str) -> bool {
+    is_retry_head(&line_head(&line.to_lowercase()))
+}
+
+/// The lowercased line without the marker the TUI draws before it ("⎿ ", "● ", "• ", "┃ ").
+fn line_head(lower: &str) -> String {
+    lower
+        .trim_start_matches(|c: char| {
+            c.is_whitespace() || matches!(c, '⎿' | '●' | '•' | '·' | '┃' | '│' | '*' | '-' | ':')
+        })
+        .to_string()
+}
+
+/// OpenCode "Retry due · attempt 8 · …", Claude "Retrying in 12s · attempt 3/10", Codex
+/// "Reconnecting... 2/5"; "attempt" has to be followed by a number.
+fn is_retry_head(head: &str) -> bool {
+    let attempt_n = head
+        .split("attempt ")
+        .skip(1)
+        .any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    let reconnect_n = head.starts_with("reconnecting")
+        && head.contains('/')
+        && head.chars().any(|c| c.is_ascii_digit());
+    ((head.starts_with("retry due") || head.starts_with("retrying in")) && attempt_n) || reconnect_n
+}
+
 pub fn detect_pane_error_from_capture(text: &str) -> Option<String> {
     let lines: Vec<&str> = text
         .lines()
@@ -1682,12 +1710,7 @@ pub fn detect_pane_error_from_capture(text: &str) -> Option<String> {
         let lower = line.to_lowercase();
         // The line without the marker the TUI draws before it ("⎿ ", "● ", "• ", "┃ "): an error
         // line starts with the agent's own words, a mention in prose does not
-        let head = lower
-            .trim_start_matches(|c: char| {
-                c.is_whitespace()
-                    || matches!(c, '⎿' | '●' | '•' | '·' | '┃' | '│' | '*' | '-' | ':')
-            })
-            .to_string();
+        let head = line_head(&lower);
         // Generic words ("usage limit", "quota exceeded") only count at the start of the line
         let is_quota = lower.contains("you've hit your limit")
             || head.starts_with("usage limit")
@@ -1722,16 +1745,7 @@ pub fn detect_pane_error_from_capture(text: &str) -> Option<String> {
         // A provider error the agent retries by itself: OpenCode "Retry due · attempt 8 · Provider
         // request failed with HTTP 504 (…)", Claude "Retrying in 12s · attempt 3/10", Codex
         // "Reconnecting... 2/5"; "attempt" has to be followed by a number
-        let attempt_n = head
-            .split("attempt ")
-            .skip(1)
-            .any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
-        let reconnect_n = head.starts_with("reconnecting")
-            && head.contains('/')
-            && head.chars().any(|c| c.is_ascii_digit());
-        let is_retry = ((head.starts_with("retry due") || head.starts_with("retrying in"))
-            && attempt_n)
-            || reconnect_n;
+        let is_retry = is_retry_head(&head);
         if is_quota || is_api_err || is_retry {
             // The TUI wraps a long one: an open parenthesis continues on the next line
             let mut full = line.to_string();
@@ -2622,6 +2636,17 @@ fn extract_uuid(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retry_lines_are_told_apart_from_final_errors() {
+        assert!(is_retry_line("⎿  Retrying in 12s · attempt 3/10"));
+        assert!(is_retry_line(
+            "Retry due · attempt 8 · Provider request failed with HTTP 504"
+        ));
+        assert!(is_retry_line("Reconnecting... 2/5"));
+        assert!(!is_retry_line("⎿  API Error: 500 Internal Server Error"));
+        assert!(!is_retry_line("Usage limit: an amber card"));
+    }
+
     #[test]
     fn retry_warnings_are_pane_errors_with_their_wrapped_tail() {
         let screen = "  ┃  working on it\n\n  Retry due · attempt 8 · Provider request failed with HTTP 504 (POST\n     https://llm.example.com/v1/chat/completions)\n\n  ▣ Build · model\n";

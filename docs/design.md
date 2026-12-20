@@ -1722,7 +1722,11 @@ part of its message (a failed message often has none), with the id
 
 The screen's `paneError` (`detect_pane_error_from_capture`) stays the fallback:
 for agents without a structured error (agy), for retries Claude shows only on
-the screen, and for a session whose transcript is not followed. A connection
+the screen, and for a session whose transcript is not followed. For Claude,
+Codex and OpenCode sessions with a transcript, only a retry line
+(`is_retry_line`) is taken from the screen: anything else there is the agent's
+own text, which can quote an error or talk about usage limits (an agent
+describing the limit card once raised it). A connection
 that follows the transcript leaves `paneError` out of its `state` frames while
 the latest item of the transcript is an error or retry item, so the one error
 is not shown twice (as a card and as a notice); the next item of any other kind
