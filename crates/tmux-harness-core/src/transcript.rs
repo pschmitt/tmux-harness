@@ -27,6 +27,9 @@ pub struct TranscriptParser {
     sidechain: bool,
     pub byte_offset: u64,
     last_db_sig: Option<(u64, u64, u64, u64)>,
+    /// Background task notices already shown, by task id and status: Claude can record one both
+    /// as a queued attachment and as a user record.
+    task_notices: std::collections::HashSet<(String, String)>,
 }
 
 impl TranscriptParser {
@@ -43,6 +46,7 @@ impl TranscriptParser {
             sidechain: false,
             byte_offset: 0,
             last_db_sig: None,
+            task_notices: std::collections::HashSet::new(),
         }
     }
 
@@ -416,6 +420,35 @@ impl TranscriptParser {
         }
     }
 
+    /// Shows a `<task-notification>` as a system line with its summary, once per task and status.
+    fn push_task_notice(&mut self, text: &str, ts: Option<String>, changed: &mut Vec<ChatItem>) {
+        let Some(summary) = task_notice_summary(text) else {
+            return;
+        };
+        let key = (
+            tag_body(text, "task-id")
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+            tag_body(text, "status")
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+        );
+        if !key.0.is_empty() && !self.task_notices.insert(key) {
+            return;
+        }
+        let id = self.next_id("sys");
+        self.push_item(
+            ChatItem::System {
+                id,
+                timestamp: ts,
+                text: summary,
+            },
+            changed,
+        );
+    }
+
     fn next_id(&mut self, prefix: &str) -> String {
         let id = format!("{prefix}-{}", self.next_seq);
         self.next_seq += 1;
@@ -446,6 +479,19 @@ impl TranscriptParser {
         if kind == "attachment" {
             if let Some(user) = queued_prompt_as_user(v) {
                 self.ingest_claude(&user, changed);
+            } else if let Some(text) = v
+                .pointer("/attachment/prompt")
+                .and_then(Value::as_str)
+                .filter(|_| {
+                    v.pointer("/attachment/commandMode").and_then(Value::as_str)
+                        == Some("task-notification")
+                })
+            {
+                let ts = v
+                    .get("timestamp")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                self.push_task_notice(text, ts, changed);
             }
             return;
         }
@@ -493,6 +539,11 @@ impl TranscriptParser {
                     }
                     if self.apply_claude_shell(text, ts.clone(), changed) {
                         return;
+                    }
+                    // A background task's notice ("Background command … completed"): one quiet
+                    // line; text after it in the same record stays a user message
+                    if text.trim_start().starts_with("<task-notification") {
+                        self.push_task_notice(text, ts.clone(), changed);
                     }
                     let cleaned = strip_system_tags(text);
                     let text = cleaned.trim();
@@ -1108,6 +1159,19 @@ fn clean_agy_user_input(raw: &str) -> String {
 /// A human prompt delivered from Claude's queue (`attachment` of type
 /// `queued_command`, `commandMode` `prompt`) as the `user` record it stands for.
 /// Task notifications travel the same way and are not prompts.
+/// The one-line summary of a `<task-notification>`, e.g. `Background command "x" completed (exit code 0)`.
+fn task_notice_summary(text: &str) -> Option<String> {
+    let summary = tag_body(text, "summary")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            let status = tag_body(text, "status")?.trim();
+            (!status.is_empty()).then(|| format!("Background task {status}"))
+        })?;
+    Some(summary.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
 fn queued_prompt_as_user(v: &Value) -> Option<Value> {
     let a = v.get("attachment")?;
     if a.get("type").and_then(Value::as_str) != Some("queued_command")
@@ -1828,6 +1892,42 @@ mod tests {
             }
         ));
         assert!(matches!(parser.items[3], ChatItem::Assistant { .. }));
+    }
+
+    #[test]
+    fn task_notifications_are_one_system_line_each() {
+        let images = ImageStore::new(std::env::temp_dir().join("th-notice-test"));
+        let mut p = TranscriptParser::new(AgentKind::Claude, images);
+        let mut out = Vec::new();
+        let notice = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n\
+            <summary>Background command \"Wait for the app release\" completed (exit code 0)</summary>\n\
+            </task-notification>";
+        p.ingest_value(
+            &json!({"type": "attachment", "timestamp": "2026-12-20T09:50:00Z",
+                "attachment": {"type": "queued_command", "commandMode": "task-notification",
+                    "origin": {"kind": "task-notification"}, "prompt": notice}}),
+            &mut out,
+        );
+        p.ingest_value(
+            &json!({"type": "user", "timestamp": "2026-12-20T09:50:01Z",
+                "origin": {"kind": "task-notification"}, "message": {"content": notice}}),
+            &mut out,
+        );
+        let lines: Vec<_> = out
+            .iter()
+            .filter_map(|i| match i {
+                ChatItem::System { text, .. } => Some(text.clone()),
+                ChatItem::User { .. } => panic!("a notice is no user message"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            vec![
+                "Background command \"Wait for the app release\" completed (exit code 0)"
+                    .to_string()
+            ]
+        );
     }
 
     #[test]
