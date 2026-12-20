@@ -444,6 +444,7 @@ impl TranscriptParser {
                 id,
                 timestamp: ts,
                 text: summary,
+                status: Some(task_notice_status(text)),
             },
             changed,
         );
@@ -532,6 +533,7 @@ impl TranscriptParser {
                                 id,
                                 timestamp: ts,
                                 text: "Context compacted".into(),
+                                status: None,
                             },
                             changed,
                         );
@@ -577,6 +579,7 @@ impl TranscriptParser {
                                                 id,
                                                 timestamp: ts.clone(),
                                                 text: "Context compacted".into(),
+                                                status: None,
                                             },
                                             changed,
                                         );
@@ -854,6 +857,7 @@ impl TranscriptParser {
                                 id,
                                 timestamp: ts,
                                 text: "Context compacted".into(),
+                                status: None,
                             },
                             changed,
                         );
@@ -990,6 +994,7 @@ impl TranscriptParser {
                                 id,
                                 timestamp: ts,
                                 text: "Context compacted".into(),
+                                status: None,
                             },
                             changed,
                         );
@@ -1170,6 +1175,39 @@ fn task_notice_summary(text: &str) -> Option<String> {
             (!status.is_empty()).then(|| format!("Background task {status}"))
         })?;
     Some(summary.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// `ok` for a task that completed with exit code 0 (or none), `stopped` for one that was stopped,
+/// `failed` otherwise.
+fn task_notice_status(text: &str) -> String {
+    let status = tag_body(text, "status")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let summary = tag_body(text, "summary").unwrap_or_default();
+    let exit_ok = summary
+        .rfind("exit code ")
+        .map(|i| {
+            summary[i + "exit code ".len()..]
+                .trim_start()
+                .starts_with("0)")
+                || summary[i + "exit code ".len()..].trim() == "0"
+        })
+        .unwrap_or(true);
+    if matches!(
+        status.as_str(),
+        "completed" | "finished" | "done" | "success"
+    ) && exit_ok
+    {
+        "ok".into()
+    } else if matches!(
+        status.as_str(),
+        "killed" | "stopped" | "cancelled" | "canceled"
+    ) {
+        "stopped".into()
+    } else {
+        "failed".into()
+    }
 }
 
 fn queued_prompt_as_user(v: &Value) -> Option<Value> {

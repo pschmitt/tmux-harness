@@ -275,6 +275,9 @@ pub enum ChatItem {
         #[serde(skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
         text: String,
+        /// For a background task's notice: `ok`, `stopped` or `failed`, so the app can colour it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
     },
     /// A shell command the user ran themselves (Claude Code's `!` prompts):
     /// the command, and its output once it arrives.
