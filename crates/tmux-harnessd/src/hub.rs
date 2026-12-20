@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 
-use crate::model::{AgentKind, Dialog, Live, SessionInfo};
+use crate::model::{AgentKind, Dialog, LimitInfo, Live, SessionInfo};
 use crate::overlay::Overlay;
 use crate::permissions::Permissions;
 use crate::transcript::{TranscriptSummary, apply_summary};
@@ -118,6 +118,8 @@ pub struct Hub {
     /// What structured sources (the Codex app-server, OpenCode's server) say
     /// about the panes' sessions, by pane; applied over the summaries.
     facts: RwLock<HashMap<String, AgentFacts>>,
+    /// The usage limit an account-wide source (Codex's rate limits) says is reached, per agent.
+    limits: RwLock<HashMap<AgentKind, LimitInfo>>,
     /// Panes whose state and dialog a structured backend owns.
     backend_panes: RwLock<HashSet<String>>,
     events: broadcast::Sender<HubEvent>,
@@ -187,6 +189,7 @@ impl Hub {
             sessions: RwLock::new(Vec::new()),
             summaries: RwLock::new(HashMap::new()),
             facts: RwLock::new(HashMap::new()),
+            limits: RwLock::new(HashMap::new()),
             backend_panes: RwLock::new(HashSet::new()),
             events,
             rescan_tx,
@@ -518,6 +521,61 @@ impl Hub {
         if let Some(facts) = facts.get(&session.pane_id) {
             facts.apply(session);
         }
+        // Claude reports its limit per session (hooks); the others' is the account's
+        if session.agent != AgentKind::Claude {
+            session.live.limit_hit = self
+                .limits
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&session.agent)
+                .cloned();
+        }
+    }
+
+    /// Sets the usage limit the account of `agent` has reached (`None`: it has room) and
+    /// publishes the sessions of that agent whose `live.limitHit` changed.
+    pub fn set_agent_limit(&self, agent: AgentKind, limit: Option<LimitInfo>) {
+        {
+            let mut map = self.limits.write().unwrap_or_else(|e| e.into_inner());
+            let old = match &limit {
+                Some(l) => {
+                    // Keep the first `since` while the same limit holds
+                    let mut l = l.clone();
+                    if let Some(prev) = map.get(&agent) {
+                        l.since = prev.since;
+                    }
+                    map.insert(agent, l)
+                }
+                None => map.remove(&agent),
+            };
+            if old.as_ref() == map.get(&agent) {
+                return;
+            }
+        }
+        let panes: Vec<String> = self
+            .sessions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|s| s.agent == agent)
+            .map(|s| s.pane_id.clone())
+            .collect();
+        for pane in panes {
+            let updated = {
+                let mut current = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+                let Some(s) = current.iter_mut().find(|s| s.pane_id == pane) else {
+                    continue;
+                };
+                let mut next = s.clone();
+                self.decorate(&mut next);
+                if next == *s {
+                    continue;
+                }
+                *s = next.clone();
+                next
+            };
+            self.publish(HubEvent::SessionUpdated { session: updated });
+        }
     }
 
     /// What the pane's structured source says, `None` before it said anything
@@ -807,6 +865,34 @@ mod tests {
             }
         ));
         assert_eq!(hub.pane_facts("%9"), None);
+    }
+
+    #[test]
+    fn an_account_limit_reaches_every_session_of_the_agent() {
+        let hub = Hub::new();
+        let mut rx = hub.subscribe();
+        let mut codex = session("%1", Some("idle"));
+        codex.agent = AgentKind::Codex;
+        hub.upsert_session(codex);
+        hub.upsert_session(session("%2", Some("idle")));
+        drain(&mut rx);
+        let limit = LimitInfo {
+            since: 10,
+            detail: None,
+            auto_resume: None,
+            resets_at: Some(99),
+        };
+        hub.set_agent_limit(AgentKind::Codex, Some(limit.clone()));
+        assert_eq!(drain(&mut rx), ["updated %1"]);
+        assert_eq!(hub.find("%1").unwrap().live.limit_hit, Some(limit.clone()));
+        assert_eq!(hub.find("%2").unwrap().live.limit_hit, None);
+        // The same limit again with a later `since`: nothing new, the first one stays
+        hub.set_agent_limit(AgentKind::Codex, Some(LimitInfo { since: 20, ..limit }));
+        assert!(drain(&mut rx).is_empty());
+        assert_eq!(hub.find("%1").unwrap().live.limit_hit.unwrap().since, 10);
+        hub.set_agent_limit(AgentKind::Codex, None);
+        assert_eq!(drain(&mut rx), ["updated %1"]);
+        assert_eq!(hub.find("%1").unwrap().live.limit_hit, None);
     }
 
     #[test]

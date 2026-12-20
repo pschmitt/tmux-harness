@@ -85,7 +85,7 @@ empty besides Claude's own footer). A command that needs a shell can come from
 the environment instead, `TMUX_HARNESS_STATUSLINE_COMMAND='your | pipeline'`
 (run by `sh -c`) with `"command": "tmux-harness statusline"`. Keep the
 `padding` and `refreshInterval` you use now. The daemon takes the model,
-`contextPercent`, `costCents`, `effort` and the limits from it: they win for
+`tokens.contextPercent`, `tokens.cost`, `effort` and the limits from it: they win for
 the session's model and for `GET /v1/usage` and the pace. It runs on every
 redraw of Claude's status line, so it does one short connection to the local
 socket (dropped after 100 ms, free when the daemon is down) and starts no

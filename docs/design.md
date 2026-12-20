@@ -1407,13 +1407,18 @@ Custom usage commands and similar client concerns stay in the clients. The
 ## Facts from structured channels
 
 The daemon reads the pane only where no structured channel carries a fact (see
-`AGENTS.md`). Codex's app-server and OpenCode's server tell the daemon, per
-session, what a screen scrape used to: the size of the prompt queue, the
-permission mode, the model and effort, token counts, background commands and
-the account's usage limits. Each source folds its events into one
-agent-neutral `AgentFacts` per pane (`tmux_harness_core::facts`); the hub lays
-it over the session (`Hub::set_pane_facts`, applied after the transcript
-summary), so the wire is the same whichever agent a fact comes from. Facts
+`AGENTS.md`). Claude's hooks, transcript and status line, Codex's app-server and
+OpenCode's server tell the daemon, per session, what a screen scrape used to:
+the size of the prompt queue, the permission mode, the model and effort, token
+counts and context share, cost, background commands and the usage limits. Each
+source folds what it learns into one agent-neutral `AgentFacts` per pane
+(`tmux_harness_core::facts`); `AgentFacts::apply_live` is the one place the mode,
+queue, effort, agent and token numbers reach `live`, for every agent. Codex and
+OpenCode store theirs in the hub (`Hub::set_pane_facts`, applied after the
+transcript summary); Claude's `ClaudeFacts::agent_facts` produces the same shape
+from hooks and status line and is applied by `fill_live` (its model and limit
+have their own path, below). So the wire is the same whichever agent a fact comes from:
+one name per fact, no agent-specific duplicates. Facts
 that the source does not state stay as the transcript or the screen derived
 them; a source that goes away (connection lost, pane unbound) takes its facts
 with it.
@@ -1427,19 +1432,20 @@ unknown:
 | --- | --- |
 | `queueSize` | prompts waiting in the agent's queue, only when more than 0 |
 | `permissionMode` | the permission mode (`default`, `acceptEdits`, `plan`, `bypassPermissions`); Codex and OpenCode map onto Claude's names, see below |
-| `model` | the model, as before; the structured source wins over the transcript |
-| `effort` | reasoning effort (Codex `effort`) or the OpenCode model variant |
+| `model` | the model; the structured source wins over the transcript |
+| `effort` | reasoning effort: Claude's status line `effort.level`, Codex `effort`, the OpenCode model variant |
 | `agentName` | OpenCode's selected agent (`build`, `plan`, ...) |
-| `tokens` | `{total, context?, window?, cost?}`: Codex `total` is the thread's tokens, `context` what the last model call put into the window, `window` the model's context window; OpenCode `total` is the session total (input, output, reasoning, cache) and `cost` what the server computed |
-| `tasks` | the background commands (kind `shell`): Codex background terminals, OpenCode shells |
+| `tokens` | `{total?, context?, window?, contextPercent?, cost?}`: `contextPercent` is the share of the context window in use (Claude's status line; for Codex computed from `context` over `window`), `cost` what the session cost in US dollars (Claude's status line, OpenCode's server; Codex reports none), `total` the session's tokens (Codex thread, OpenCode input, output, reasoning and cache; Claude's status line carries none, so it is left out), `context` what the last Codex model call put into the window |
+| `limitHit` | `{since, detail?, autoResume?, resetsAt?}` while a usage limit holds (Unix seconds): Claude `StopFailure` with `rate_limit`, Codex a rate-limit window at 100 %; see the table below |
+| `tasks` | the background commands and agents (Claude's task items, kind `shell` for the Codex background terminals and OpenCode shells) |
 
 On the chat connection's `state` frame: `queued` (true when `queueSize` is
-above 0, else the screen's hint for agents without a source) and `queueSize`
-(only above 0); `canBackground` from OpenCode's tool events instead of the
-screen.
+above 0, else the screen's hint for agents without a source), `queueSize`
+(only above 0; the same count for every agent) and `canBackground` (Claude: a
+foreground `Bash` in flight, OpenCode: its tool events; both before the screen).
 
-`GET /v1/usage` and `usage.updated` list `codex` and `opencode` from their own
-servers (see "Usage" below).
+`GET /v1/usage` and `usage.updated` list `claude`, `codex` and `opencode` from
+their own sources (see "Usage" below).
 
 ### Codex (app-server, 0.179.0; schema generated with `generate-json-schema --experimental`)
 
@@ -1473,28 +1479,6 @@ mapping is an approximation for display; switching is not offered
 
 The output of a shell (`session.shell.ended`'s `output`) and the prompt texts
 of the inbox are never stored or logged.
-
-### Where each fact comes from, Codex and OpenCode
-
-`S` structured source, `F` screen fallback (marked `// Screen fallback:` in
-the code), `-` not applicable. The Claude and agy columns belong to their own
-change.
-
-| Fact | Codex | OpenCode |
-| --- | --- | --- |
-| approval and choice dialogs | S app-server requests; F `detect_dialog` for a pane without the socket | S `permission.asked`, `form.created`; F while the server is not followed |
-| open modal or picker | F no channel | F no channel |
-| pane error or retry | F until the typed error items (p29) | F until the typed error items (p29) |
-| composer draft, image chips | F no channel | F no channel |
-| queued prompts | S `thread/queue/*` | S `session.inbox.*` |
-| run in background hint | - (not possible) | S tool events, `POST .../background` |
-| permission mode | S `thread/settings/updated`, rollout | S `session.agent.selected` (plan only) |
-| model, effort, agent | S settings, rollout `turn_context` | S `session.model.selected`, `session.agent.selected`, `GET /api/session/{id}` |
-| working or idle state | S `thread/status/changed` | S `session.execution.*` |
-| tokens, cost | S `thread/tokenUsage/updated`, rollout | S `session.usage.updated` |
-| usage limits | S `account/rateLimits/*` | S `/api/experimental/usage/limits` |
-| background commands | S `thread/backgroundTerminals/list` | S `session.shell.*` |
-| send verification | F composer check before Enter (when the app-server does not take the prompt) | F same (when the server does not take it) |
 
 ## Usage pace
 
@@ -1844,34 +1828,39 @@ line), `state.rs` and `hub.rs` (hook mapping), `server.rs` (the frame),
 `tests/transcripts.rs` goldens `compact_boundary` (Claude), `compacted_records`
 (Codex) and `compaction` (OpenCode).
 
-## Screen reads per agent
+## Where each fact comes from, per agent
 
 Reading the pane is the last resort (see `AGENTS.md`). Every screen rule in
-the code carries a `Screen fallback: <why>` comment. The table says where each
-fact comes from; "screen (no channel)" marks what no agent offers. Codex and
-OpenCode entries are from the research of the structured channels (Codex
-0.179.0 app-server schema generated locally; OpenCode 2.6.5 binary strings);
-what is still on the screen for them is being moved in the parallel
-Codex/OpenCode work and may differ on that branch.
+the code carries a `Screen fallback: <why>` comment. One table for every agent:
+the wire field (or frame) in the first column, then each agent's source.
+"screen (no channel)" marks what no agent offers; "screen" for a column means
+the fallback while the structured source is missing. Codex rows are from the
+0.179.0 app-server schema, OpenCode rows from the 2.6.5 binary; details and
+verification status in the Codex and OpenCode sections above.
 
-| Fact | Claude (incl. Claude Work) | Codex | OpenCode | agy |
+| Fact (wire) | Claude (incl. Claude Work) | Codex | OpenCode | agy |
 | --- | --- | --- | --- | --- |
-| Approvals, questions | `PermissionRequest` hook (screen only for sessions without it) | app-server requests | `permission.asked`, `form.created` | screen (no channel) |
-| Startup dialogs (trust folder, resume, effort) | screen (no channel) | screen | screen | screen (no channel) |
-| Usage limit hit | `StopFailure` `rate_limit`, `quota_auto_resume_*` notifications, reset from the status line; the chooser's options stay on the screen (no channel) | `account/rateLimits/updated` | `session.retry.scheduled` | screen (no channel) |
+| Approvals, questions | `PermissionRequest` hook (screen only for sessions without it) | app-server requests (screen without the socket) | `permission.asked`, `form.created` (screen while the server is not followed) | screen (no channel) |
+| Startup dialogs (trust folder, resume, effort) | screen (no channel) | screen (no channel) | screen (no channel) | screen (no channel) |
+| `limitHit` | `StopFailure` `rate_limit`, `quota_auto_resume_*` notifications, reset from the status line; the chooser's options stay on the screen (no channel) | a window of `account/rateLimits/updated` at 100 % (account-wide, so every Codex session); a rate-limit `error` notification is an error item only, no limit | no push channel: the allowance's `limited` and `percent` are read only when a client asks for `/v1/usage`, and `session.retry.scheduled` is an error item; `limitHit` stays absent | screen (no channel) |
 | Open picker or modal | screen (no channel) | screen (no channel) | screen (no channel) | screen (no channel) |
-| Errors | typed records, `StopFailure` (p29); the in-flight retry line stays on the screen (no channel) | `error` notification | `session.error`, `session.retry.scheduled` | OSC 7501 `error` (experimental tap), text on the screen |
+| Errors | typed records, `StopFailure`; the in-flight retry line stays on the screen (no channel) | `error` notification | `session.error`, `session.retry.scheduled` | OSC 7501 `error` (experimental tap), text on the screen |
 | Composer draft, image chips | screen (no channel) | screen (no channel) | screen (no channel) | screen (no channel) |
-| Queued prompts | transcript `queue-operation` records (count); screen hint only without a readable transcript | `thread/queue/*` | `session.inbox.*` | screen (no channel) |
-| Run in background possible | `PreToolUse`/`PostToolUse` of a foreground `Bash` gate the screen hint; hint alone without tool hooks | none | `session.shell.*` (to verify) | screen hint (no channel) |
-| Background tasks | transcript tool results and `task_status` attachments | `thread/backgroundTerminals/list` | `session.shell.*` (to verify) | none |
-| Permission mode | hook `permission_mode`, transcript `permission-mode` record; footer only as fallback | `thread/settings/updated` | `session.agent.selected` | none |
-| Model | status line `model.id`, `PostModelSwitch`, then the transcript | `thread/settings/updated`, rollout `turn_context` | `session.model.selected` | transcript |
-| Usage, pace | status line `rate_limits` (preferred), then the fetched numbers | `account/rateLimits/updated` | `/api/experimental/usage/limits` | `agy usage --json` |
+| `queueSize`, `queued` | transcript `queue-operation` records (count); screen hint (counts as 1) only without a readable transcript | `thread/queue/*` | `session.inbox.*` | screen hint (no channel) |
+| `canBackground` | `PreToolUse`/`PostToolUse` of a foreground `Bash` gate the screen hint; hint alone without tool hooks | none (no key moves a running command) | tool events, `POST .../background` | screen hint (no channel) |
+| `tasks` | transcript tool results and `task_status` attachments | `thread/backgroundTerminals/list` | `session.shell.*` | none |
+| `permissionMode` | hook `permission_mode`, transcript `permission-mode` record; footer only as fallback | `thread/settings/updated`, rollout (mapped) | `session.agent.selected` (`plan` only) | none |
+| `model` | status line `model.id`, `PostModelSwitch`, then the transcript | `thread/settings/updated`, rollout `turn_context` | `session.model.selected`, `GET /api/session/{id}` | transcript |
+| `effort` | status line `effort.level` | `thread/settings/updated`, rollout | model variant of `session.model.selected` | none |
+| `agentName` | - | - | `session.agent.selected` | - |
+| `tokens.contextPercent`, `tokens.window` | status line `context_window` | `thread/tokenUsage/updated` (`last` over `modelContextWindow`), rollout `token_count` | none (the event carries no window) | none |
+| `tokens.cost` | status line `cost.total_cost_usd` | none | `session.usage.updated` | none |
+| `tokens.total`, `tokens.context` | none | `thread/tokenUsage/updated` | `session.usage.updated` (`total`) | none |
+| `/v1/usage`, pace | status line `rate_limits` (preferred), then the fetched numbers | `account/rateLimits/updated` | `/api/experimental/usage/limits` | `agy usage --json` |
 | Working spinner | hooks, transcript; screen only without hooks (canary) | app-server status | server events | hooks; OSC 7501 (experimental) |
 | Blocked on the user | hooks | app-server | server events | OSC 7501 `blocked` (experimental tap); else screen dialog |
-| Send verification (composer before and after Enter) | screen (no channel) | app-server `turn/start` | prompt API | screen (no channel) |
-| Compaction | `PreCompact`/`PostCompact` hooks; spinner line only without hooks | none of its own | none of its own | none (the summary input) |
+| Send verification (composer before and after Enter) | screen (no channel) | app-server `turn/start` (screen when not taken) | prompt API (screen when not taken) | screen (no channel) |
+| `compacting` | `PreCompact`/`PostCompact` hooks; spinner line only without hooks | none of its own | none of its own | none (the summary input) |
 
 ## Claude's structured channels
 
@@ -1892,15 +1881,17 @@ What the daemon learns about a Claude session without the screen
   whole lines only (a first look reads the last 256 KiB). It folds
   `queue-operation` (`enqueue` +1, `dequeue` and `remove` -1) into the queue
   size and `permission-mode` records into the mode. The queue size is
-  `queuedCount` next to `queued` on the pane `state` frame.
+  `queueSize` next to `queued` on the pane `state` frame, the same field every
+  agent uses.
 - **The status line** (`tmux-harness statusline`, see
   [claude-hooks.md](claude-hooks.md)): `model.id`, `context_window`,
   `rate_limits.five_hour|seven_day`, `cost`, `effort`, kept per pane. It wins
   for the model, and for `GET /v1/usage`: the status line's windows replace
   the fetched numbers of the agent entry (a window past its `resets_at` is
   dropped) and the pace is computed from them; a configured Home Assistant
-  override still wins over both. `live` carries `contextPercent`, `costCents`
-  and `effort`.
+  override still wins over both. The context share and the cost reach the wire
+  as `tokens.contextPercent` and `tokens.cost` (US dollars), the effort as
+  `effort`, the same fields Codex and OpenCode fill.
 
 Permission mode precedence: the newest of hook payload and transcript record;
 the footer only while neither has told. **Mode switching** reads back the mode

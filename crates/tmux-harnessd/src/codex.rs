@@ -350,6 +350,11 @@ impl Backend {
                     self.hub.set_pane_facts(&pane_id, *facts);
                 }
                 Effect::RateLimits { snapshot } => {
+                    // A window at 100 % is the usage limit: `live.limitHit` of every Codex session
+                    self.hub.set_agent_limit(
+                        tmux_harness_core::model::AgentKind::Codex,
+                        tmux_harness_core::facts::codex_limit(&snapshot, unix_now()),
+                    );
                     if let Some(usage) = codex_usage(&snapshot, utc_offset()) {
                         crate::server::push_usage(usage);
                     }

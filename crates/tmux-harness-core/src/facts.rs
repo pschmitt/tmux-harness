@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use crate::activity::{Task, TaskKind, TaskStatus};
 use crate::mode::PermissionMode;
-use crate::model::{AgentUsage, Live, SessionInfo};
+use crate::model::{AgentUsage, LimitInfo, Live, SessionInfo};
 use crate::pace;
 
 /// Token counts of a session, as the agent reports them.
@@ -339,6 +339,22 @@ pub fn codex_usage(snapshot: &Value, offset: Option<i64>) -> Option<AgentUsage> 
     })
 }
 
+/// The usage limit a Codex rate-limit snapshot says is reached: a window at 100 % (the fuller
+/// one, the 5 h window first). `since` is `now`, the moment the snapshot said so; the reset is
+/// the window's. `None` while both windows have room.
+pub fn codex_limit(snapshot: &Value, now: u64) -> Option<LimitInfo> {
+    let full = ["primary", "secondary"]
+        .into_iter()
+        .filter_map(|k| window(snapshot.get(k)))
+        .find(|w| w.0 >= 100.0)?;
+    Some(LimitInfo {
+        since: now,
+        detail: None,
+        auto_resume: None,
+        resets_at: full.2.and_then(|r| u64::try_from(r).ok()),
+    })
+}
+
 /// The number of queued prompts of a `thread/queue/list` result.
 pub fn codex_queue_len(result: &Value) -> u32 {
     result
@@ -444,6 +460,16 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_full_codex_window_is_a_limit_hit() {
+        let full = json!({"primary": {"usedPercent": 40, "windowDurationMins": 300, "resetsAt": 10},
+            "secondary": {"usedPercent": 100, "windowDurationMins": 10080, "resetsAt": 99}});
+        let l = codex_limit(&full, 5).unwrap();
+        assert_eq!((l.since, l.resets_at), (5, Some(99)));
+        let room = json!({"primary": {"usedPercent": 99.4, "resetsAt": 10}});
+        assert_eq!(codex_limit(&room, 5), None);
+    }
 
     #[test]
     fn app_server_settings_become_a_permission_mode() {
