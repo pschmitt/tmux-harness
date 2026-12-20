@@ -47,7 +47,7 @@ use tokio::net::TcpStream;
 use tmux_harness_core::model::{AgentKind, QuestionAnswer, SessionInfo};
 use tmux_harness_core::opencode::{
     ChunkDecoder, Event, FormRequest, PermissionRequest, Service, SessionTrack, SseParser, Tracker,
-    decision_for_key, parse_event, parse_response_head,
+    decision_for_key, parse_event, parse_inbox, parse_response_head, parse_session_info,
 };
 use tmux_harness_core::state::{Action, State};
 use tmux_harness_core::tmux;
@@ -124,6 +124,23 @@ pub async fn session_model(session: &str) -> Option<String> {
     model_string(v.get("data")?.get("model")?)
 }
 
+/// The OpenCode Go allowance (5 h, weekly and monthly meters) of the
+/// workspace the server is signed in to, as usage of the agent `opencode`
+/// (`GET /api/experimental/usage/limits`, which the console answers: asked
+/// only when a client wants usage). `None` without a server, a sign-in or a
+/// Go allowance.
+pub async fn usage_limits() -> Option<tmux_harness_core::model::AgentUsage> {
+    let service = Service::discover()?;
+    let (status, body) = http(&service, "GET", "/api/experimental/usage/limits", None)
+        .await
+        .ok()?;
+    if status != 200 {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(&body).ok()?;
+    tmux_harness_core::facts::opencode_usage(v.get("data").unwrap_or(&v))
+}
+
 /// `provider/model[#variant]` of a server `Model.Ref` (the inverse of
 /// [`model_ref`]); the variant `default` is no variant.
 pub fn model_string(model: &serde_json::Value) -> Option<String> {
@@ -191,6 +208,9 @@ struct Inner {
     tracker: Tracker,
     /// The panes whose state the server owns.
     attached: HashSet<String>,
+    /// Sessions whose agent and model were asked of the server this
+    /// connection.
+    info_tried: HashSet<String>,
 }
 
 pub struct Backend {
@@ -261,6 +281,7 @@ impl Backend {
             let mut inner = self.lock();
             inner.service = Some(service.clone());
             inner.tracker = Tracker::default();
+            inner.info_tried.clear();
         }
         if !std::mem::replace(announced, true) {
             tracing::info!(url = %service.url, "opencode: following the background server");
@@ -372,6 +393,7 @@ impl Backend {
                 .unwrap_or_default();
             self.lock().tracker.sync_forms(&session, &open);
         }
+        self.reconcile_sessions(service).await;
         let dirs: HashSet<String> = self
             .opencode_sessions()
             .into_iter()
@@ -398,6 +420,43 @@ impl Backend {
                 })
                 .unwrap_or_default();
             self.lock().tracker.sync_permissions(&dir, &open);
+        }
+    }
+
+    /// The inbox (the queue) and the agent and model of the sessions of the
+    /// panes: the inbox of those that run, hold prompts or were never read,
+    /// the rest once per connection.
+    async fn reconcile_sessions(&self, service: &Service) {
+        let ids: Vec<String> = self
+            .opencode_sessions()
+            .iter()
+            .filter_map(|s| raw_session_id(&s.id))
+            .collect();
+        for id in ids {
+            let (want_inbox, want_info) = {
+                let mut inner = self.lock();
+                let track = inner.tracker.get(&id);
+                let inbox =
+                    track.is_none_or(|t| !t.inbox_synced || t.running || !t.inbox.is_empty());
+                let info = track.is_none_or(|t| t.agent.is_none() || t.model.is_none())
+                    && inner.info_tried.insert(id.clone());
+                (inbox, info)
+            };
+            if want_inbox
+                && let Ok((200, body)) =
+                    http(service, "GET", &format!("/api/session/{id}/inbox"), None).await
+                && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body)
+            {
+                self.lock().tracker.sync_inbox(&id, parse_inbox(&v));
+            }
+            if want_info
+                && let Ok((200, body)) =
+                    http(service, "GET", &format!("/api/session/{id}"), None).await
+                && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body)
+            {
+                let (agent, model) = parse_session_info(&v);
+                self.lock().tracker.sync_info(&id, agent, model);
+            }
         }
     }
 
@@ -431,6 +490,7 @@ impl Backend {
         };
         for pane in gone {
             self.hub.set_backend(&pane, false);
+            self.hub.set_pane_facts(&pane, Default::default());
             if let Some(mut s) = self.hub.find(&pane) {
                 s.dialog = None;
                 self.hub.upsert_session(s);
@@ -579,6 +639,20 @@ impl Backend {
 
     pub async fn respond(&self, pane_id: &str, action: &str) -> Option<Result<(), String>> {
         let (service, session, track) = self.target(pane_id)?;
+        // Moves the foreground command of the running turn to the background
+        // (`POST /api/session/{id}/background`; the server does nothing when
+        // none runs)
+        if action == "background" {
+            if !track.running {
+                return Some(Err("no command is running".into()));
+            }
+            let path = format!("/api/session/{session}/background");
+            return Some(match http(&service, "POST", &path, None).await {
+                Ok((200..=299, _)) => Ok(()),
+                Ok((status, _)) => Err(format!("opencode answered {status}")),
+                Err(e) => Err(e),
+            });
+        }
         if action == "escape" {
             if !track.running {
                 return None;
@@ -712,6 +786,7 @@ fn apply_track(hub: &Hub, pane_id: &str, track: &SessionTrack) {
     }
     session.dialog = track.dialog();
     hub.upsert_session(session);
+    hub.set_pane_facts(pane_id, track.facts());
 }
 
 // ---------------------------------------------------------------------------

@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use serde_json::Value;
 
 use tmux_harness_core::claude_facts::{HookFacts, StatusLine, TranscriptTail};
+use tmux_harness_core::facts::{AgentFacts, TokenInfo};
 use tmux_harness_core::mode::PermissionMode;
 use tmux_harness_core::model::{AgentUsage, LimitInfo, Live};
 use tmux_harness_core::pace;
@@ -128,29 +129,47 @@ impl ClaudeFacts {
             .or_else(|| p.hook.model.clone())
     }
 
+    /// What the hooks and the status line say, in the agent-neutral shape Codex and OpenCode
+    /// use too (`AgentFacts`): mode, effort, context share and cost.
+    pub fn agent_facts(&self, pane: &str) -> AgentFacts {
+        let panes = self.lock();
+        let Some(p) = panes.get(pane) else {
+            return AgentFacts::default();
+        };
+        let mut facts = AgentFacts {
+            permission_mode: p.mode,
+            ..AgentFacts::default()
+        };
+        if let Some(s) = &p.status {
+            facts.effort = s.effort.clone();
+            if s.context_percent.is_some() || s.cost_usd.is_some() || s.context_size.is_some() {
+                facts.tokens = Some(TokenInfo {
+                    window: s.context_size,
+                    context_percent: s
+                        .context_percent
+                        .map(|c| c.round().clamp(0.0, 100.0) as u32),
+                    cost: s.cost_usd.filter(|c| c.is_finite()),
+                    ..TokenInfo::default()
+                });
+            }
+        }
+        facts
+    }
+
     /// Fills what the structured sources know into `live` (the permission mode only when one
     /// is known: the screen's reading stays otherwise).
     pub fn fill_live(&self, pane: &str, live: &mut Live) {
+        self.agent_facts(pane).apply_live(live);
         let panes = self.lock();
         let Some(p) = panes.get(pane) else {
             return;
         };
-        if p.mode.is_some() {
-            live.permission_mode = p.mode;
-        }
         live.limit_hit = p.hook.limit.as_ref().map(|l| LimitInfo {
             since: l.since,
             detail: l.detail.clone(),
             auto_resume: l.auto_resume.clone(),
             resets_at: p.status.as_ref().and_then(limit_reset),
         });
-        if let Some(s) = &p.status {
-            live.context_percent = s
-                .context_percent
-                .map(|c| c.round().clamp(0.0, 100.0) as u32);
-            live.cost_cents = s.cost_usd.map(|c| (c * 100.0).round().max(0.0) as u64);
-            live.effort = s.effort.clone();
-        }
     }
 
     /// Forgets the panes that are gone.
@@ -315,8 +334,8 @@ mod tests {
         );
         let mut live = Live::default();
         facts.fill_live("%1", &mut live);
-        assert_eq!(live.context_percent, Some(42));
-        assert_eq!(live.cost_cents, Some(123));
+        let t = live.tokens.clone().unwrap();
+        assert_eq!((t.context_percent, t.cost), (Some(42), Some(1.234)));
         assert_eq!(live.effort.as_deref(), Some("high"));
         assert_eq!(live.limit_hit.unwrap().resets_at, Some(2000));
         assert_eq!(facts.model("%1").as_deref(), Some("claude-x-1"));

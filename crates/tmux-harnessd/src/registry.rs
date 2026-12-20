@@ -464,6 +464,10 @@ impl Syncer {
             };
             // The structured sources win: the mode, the limit, the status line's numbers
             hub.claude.fill_live(&s.pane_id, &mut live);
+            // The transcript's queue-operation records (the state frame's `queueSize` too)
+            if let Some(n) = hub.claude.queued(&s.pane_id, &s.transcript_path) {
+                live.queue_size = (n > 0).then_some(n);
+            }
             hub.set_pane_live(&s.pane_id, live);
             hub.refresh_claude(&s.pane_id);
             if newly_missing {

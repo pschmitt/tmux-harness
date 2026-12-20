@@ -15,10 +15,11 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 
-use crate::model::{Dialog, Live, SessionInfo};
+use crate::model::{AgentKind, Dialog, Live, SessionInfo};
 use crate::overlay::Overlay;
 use crate::permissions::Permissions;
 use crate::transcript::{TranscriptSummary, apply_summary};
+use tmux_harness_core::facts::AgentFacts;
 
 /// One event on the bus. Serialized as `{"type": "...", ...}` for the event
 /// stream clients subscribe to.
@@ -114,6 +115,9 @@ pub struct Hub {
     /// `last_snippet` and `options`, by pane; kept current by the summary
     /// trackers. The sessions are stored with these applied.
     summaries: RwLock<HashMap<String, TranscriptSummary>>,
+    /// What structured sources (the Codex app-server, OpenCode's server) say
+    /// about the panes' sessions, by pane; applied over the summaries.
+    facts: RwLock<HashMap<String, AgentFacts>>,
     /// Panes whose state and dialog a structured backend owns.
     backend_panes: RwLock<HashSet<String>>,
     events: broadcast::Sender<HubEvent>,
@@ -182,6 +186,7 @@ impl Hub {
             overlay: Overlay::default(),
             sessions: RwLock::new(Vec::new()),
             summaries: RwLock::new(HashMap::new()),
+            facts: RwLock::new(HashMap::new()),
             backend_panes: RwLock::new(HashSet::new()),
             events,
             rescan_tx,
@@ -438,6 +443,10 @@ impl Hub {
                 .unwrap_or_else(|e| e.into_inner())
                 .retain(|pane, _| live.contains(pane));
             self.claude.retain(&live);
+            self.facts
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|pane, _| live.contains(pane));
         }
         for change in changes {
             self.publish(change);
@@ -482,6 +491,10 @@ impl Hub {
         };
         if let Some(s) = removed {
             self.forget_summary(&s.pane_id);
+            self.facts
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&s.pane_id);
             self.publish(HubEvent::SessionRemoved {
                 id: s.id,
                 pane_id: s.pane_id,
@@ -501,6 +514,66 @@ impl Hub {
         {
             session.model = Some(model);
         }
+        let facts = self.facts.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(facts) = facts.get(&session.pane_id) {
+            facts.apply(session);
+        }
+    }
+
+    /// What the pane's structured source says, `None` before it said anything
+    /// (or after it went away).
+    pub fn pane_facts(&self, pane_id: &str) -> Option<AgentFacts> {
+        self.facts
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(pane_id)
+            .cloned()
+    }
+
+    /// Sets what a structured source says about the pane's session (empty
+    /// facts: it went away) and publishes `session.updated` when the session
+    /// changed. False when the pane has no session.
+    pub fn set_pane_facts(&self, pane_id: &str, facts: AgentFacts) -> bool {
+        let cleared = facts.is_empty();
+        {
+            let mut map = self.facts.write().unwrap_or_else(|e| e.into_inner());
+            let old = if cleared {
+                map.remove(pane_id)
+            } else {
+                map.insert(pane_id.to_string(), facts.clone())
+            };
+            if old.as_ref() == Some(&facts) || (old.is_none() && cleared) {
+                return true;
+            }
+        }
+        let updated = {
+            let mut current = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            let Some(s) = current.iter_mut().find(|s| s.pane_id == pane_id) else {
+                self.facts
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(pane_id);
+                return false;
+            };
+            let mut next = s.clone();
+            if cleared && next.agent != AgentKind::Claude {
+                // The facts are not laid over it any more: back to what the
+                // rollout and the screen say
+                next.live.permission_mode = None;
+                next.live.queue_size = None;
+                next.live.agent_name = None;
+                next.live.effort = None;
+                next.live.tokens = None;
+            }
+            self.decorate(&mut next);
+            if next == *s {
+                return true;
+            }
+            *s = next.clone();
+            next
+        };
+        self.publish(HubEvent::SessionUpdated { session: updated });
+        true
     }
 
     /// Applies what Claude's structured channels know to the pane's session (model, limit,

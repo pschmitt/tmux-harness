@@ -29,6 +29,7 @@ use tmux_harness_core::codex_appserver::{
     ClientCore, Effect, PaneCand, Plan, codex_home_of_pane, hook_for_prompt, hook_for_status,
     socket_path,
 };
+use tmux_harness_core::facts::codex_usage;
 use tmux_harness_core::model::QuestionAnswer;
 use tmux_harness_core::state::summarize;
 
@@ -66,6 +67,13 @@ pub async fn respond(pane_id: &str, action: &str) -> Option<Result<(), String>> 
         return backend
             .rpc(pane_id, false, |core| core.interrupt(pane_id))
             .await;
+    }
+    // Codex has no call that moves a running command to the background; its
+    // background terminals are listed, not started from here
+    if action == "background" {
+        return backend
+            .with_slot(pane_id, |_, _| ())
+            .map(|()| Err("Codex cannot move a running command to the background".to_string()));
     }
     backend.with_slot(pane_id, |b, slot| {
         match slot.core.respond(pane_id, action) {
@@ -160,6 +168,21 @@ impl Slot {
             waiters: HashMap::new(),
         }
     }
+}
+
+/// The local UTC offset for the clock time of a limit's reset; asked of `date`
+/// at most every ten minutes.
+fn utc_offset() -> Option<i64> {
+    static CACHE: Mutex<Option<(Instant, Option<i64>)>> = Mutex::new(None);
+    let mut cache = lock(&CACHE);
+    if let Some((at, offset)) = *cache
+        && at.elapsed() < Duration::from_secs(600)
+    {
+        return offset;
+    }
+    let offset = crate::usage_pace::local_offset(crate::usage_pace::now_epoch());
+    *cache = Some((Instant::now(), offset));
+    offset
 }
 
 fn unix_now() -> u64 {
@@ -283,6 +306,7 @@ impl Backend {
                 }
                 Effect::Unbind { pane_id } => {
                     self.hub.overlay.unbind(&pane_id);
+                    self.hub.set_pane_facts(&pane_id, Default::default());
                     self.refresh(&pane_id, true);
                     // Back to what the process tree says
                     let hub = self.hub.clone();
@@ -321,6 +345,14 @@ impl Backend {
                 Effect::Dialog { pane_id, dialog } => {
                     self.hub.overlay.set_dialog(&pane_id, dialog);
                     self.refresh(&pane_id, true);
+                }
+                Effect::Facts { pane_id, facts } => {
+                    self.hub.set_pane_facts(&pane_id, *facts);
+                }
+                Effect::RateLimits { snapshot } => {
+                    if let Some(usage) = codex_usage(&snapshot, utc_offset()) {
+                        crate::server::push_usage(usage);
+                    }
                 }
             }
         }

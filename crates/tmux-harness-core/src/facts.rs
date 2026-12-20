@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use crate::activity::{Task, TaskKind, TaskStatus};
 use crate::mode::PermissionMode;
-use crate::model::{AgentUsage, SessionInfo};
+use crate::model::{AgentUsage, Live, SessionInfo};
 use crate::pace;
 
 /// Token counts of a session, as the agent reports them.
@@ -26,6 +26,8 @@ use crate::pace;
 pub struct TokenInfo {
     /// Tokens used by the whole session (Codex: input and output, cached
     /// input included; OpenCode: input, output, reasoning and cache).
+    /// Left out (0) when the agent does not say (Claude's status line carries none).
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub total: u64,
     /// What the last model call put into the context window (Codex only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -33,9 +35,28 @@ pub struct TokenInfo {
     /// The size of the model's context window, when the agent says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<u64>,
-    /// What the session cost so far (OpenCode only, as the server computes it).
+    /// The share of the context window in use, 0 to 100: what the agent says (Claude's status
+    /// line), else `context` over `window`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_percent: Option<u32>,
+    /// What the session cost so far in US dollars (Claude's status line, OpenCode's server;
+    /// Codex reports none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<f64>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+impl TokenInfo {
+    /// The share of the window in use: the agent's own figure, else computed.
+    pub fn percent(&self) -> Option<u32> {
+        self.context_percent.or_else(|| {
+            let (c, w) = (self.context?, self.window.filter(|w| *w > 0)?);
+            Some((c as f64 * 100.0 / w as f64).round().min(100.0) as u32)
+        })
+    }
 }
 
 /// What one pane's structured source knows. `None` and empty mean "the source
@@ -65,27 +86,35 @@ impl AgentFacts {
         *self == Self::default()
     }
 
+    /// Lays the `live` facts over `live`: the one place a source's mode, queue, effort, agent
+    /// and token numbers reach the wire, for every agent.
+    pub fn apply_live(&self, live: &mut Live) {
+        if self.permission_mode.is_some() {
+            live.permission_mode = self.permission_mode;
+        }
+        if let Some(queue) = self.queue {
+            live.queue_size = (queue > 0).then_some(queue);
+        }
+        if self.effort.is_some() {
+            live.effort = self.effort.clone();
+        }
+        if self.agent_name.is_some() {
+            live.agent_name = self.agent_name.clone();
+        }
+        if let Some(tokens) = &self.tokens {
+            let mut t = tokens.clone();
+            t.context_percent = t.percent();
+            live.tokens = Some(t);
+        }
+    }
+
     /// Lays the facts over `session`: what the source reports wins over what
     /// the transcript summary or the pane scan derived.
     pub fn apply(&self, session: &mut SessionInfo) {
         if let Some(model) = &self.model {
             session.model = Some(model.clone());
         }
-        if self.permission_mode.is_some() {
-            session.live.permission_mode = self.permission_mode;
-        }
-        if let Some(queue) = self.queue {
-            session.live.queue_size = (queue > 0).then_some(queue);
-        }
-        if self.effort.is_some() {
-            session.live.effort = self.effort.clone();
-        }
-        if self.agent_name.is_some() {
-            session.live.agent_name = self.agent_name.clone();
-        }
-        if self.tokens.is_some() {
-            session.live.tokens = self.tokens.clone();
-        }
+        self.apply_live(&mut session.live);
         for task in &self.tasks {
             if !session.tasks.iter().any(|t| t.id == task.id) {
                 session.tasks.push(task.clone());
@@ -226,6 +255,7 @@ pub fn codex_tokens(v: &Value) -> Option<TokenInfo> {
         window: first(v, &["modelContextWindow", "model_context_window"])
             .and_then(Value::as_u64)
             .filter(|w| *w > 0),
+        context_percent: None,
         cost: None,
     })
 }
@@ -374,6 +404,7 @@ pub fn opencode_tokens(tokens: &Value, cost: Option<f64>) -> Option<TokenInfo> {
         total,
         context: None,
         window: None,
+        context_percent: None,
         cost: cost.filter(|c| c.is_finite()),
     })
 }

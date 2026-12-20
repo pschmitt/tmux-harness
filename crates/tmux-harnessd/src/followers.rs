@@ -584,9 +584,9 @@ pub struct PaneView {
     pub attachments: Vec<PendingAttachment>,
     /// The agent holds queued prompts.
     pub queued: bool,
-    /// How many: Claude's transcript counts them; an agent without that channel only shows the
-    /// screen's hint, which counts as one.
-    pub queued_count: u32,
+    /// How many, when a structured source says (Codex, OpenCode); 0 when
+    /// none or unknown.
+    pub queue_size: u32,
     /// A foreground command can be moved to the background (Claude).
     pub can_background: bool,
     /// The agent compacts the conversation (Claude: the `PreCompact` hook; the spinner line only
@@ -750,7 +750,7 @@ fn snapshot_of(capture: Option<&Capture>, images: &ImageStore) -> tmux::PaneSnap
 /// what the hub knows (a pending hook request, a backend's dialog).
 fn publish(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub, tx: &watch::Sender<PaneView>) {
     let hook_dialog = hub.permissions.dialog(pane_id);
-    let (queued_count, can_background) = structured_flags(pane_id, snap, hub);
+    let (queue_size, can_background) = structured_flags(pane_id, snap, hub);
     tx.send_if_modified(|view| {
         let next = PaneView {
             polled: true,
@@ -767,8 +767,8 @@ fn publish(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub, tx: &watch::Send
             pane_error: snap.pane_error.clone(),
             draft: snap.draft.clone(),
             attachments: snap.attachments.clone(),
-            queued: queued_count > 0,
-            queued_count,
+            queued: queue_size > 0,
+            queue_size,
             can_background,
             compacting: hub.compaction.compacting(pane_id, snap.compacting),
         };
@@ -787,7 +787,13 @@ fn structured_flags(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub) -> (u32
         .find(pane_id)
         .filter(|s| s.agent == tmux_harness_core::model::AgentKind::Claude);
     let Some(session) = session else {
-        // Screen fallback: no channel for this agent
+        // Codex's queue and OpenCode's inbox and foreground tools, through the facts laid over
+        // the session (see `AgentFacts`)
+        if let Some(facts) = hub.pane_facts(pane_id) {
+            let queue = facts.queue.unwrap_or_else(|| u32::from(snap.queued));
+            return (queue, facts.can_background);
+        }
+        // Screen fallback: no channel for this agent (agy), or its backend is not attached
         return (u32::from(snap.queued), snap.can_background);
     };
     // Screen fallback while the transcript cannot be read
