@@ -1421,6 +1421,32 @@ fn strip_system_tags(input: &str) -> String {
         // Also strip any stray closing tag if the opening tag was truncated earlier.
         text = text.replace(&close, "");
     }
+    unwrap_pasted_content(&text)
+}
+
+/// Claude Code wraps a pasted block in `<pasted_content id="…">…</pasted_content id="…">`: the
+/// content is what the user sent, the tags (and the line breaks right inside them) are not.
+fn unwrap_pasted_content(input: &str) -> String {
+    let mut text = input.to_string();
+    for prefix in ["<pasted_content", "</pasted_content"] {
+        while let Some(start) = text.find(prefix) {
+            let Some(rel_end) = text[start..].find('>') else {
+                break;
+            };
+            let mut end = start + rel_end + 1;
+            let mut begin = start;
+            if prefix.starts_with("</") {
+                // The line break before the closing tag
+                if text[..begin].ends_with('\n') {
+                    begin -= 1;
+                }
+            } else if text[end..].starts_with('\n') {
+                // The line break after the opening tag
+                end += 1;
+            }
+            text.replace_range(begin..end, "");
+        }
+    }
     text
 }
 
@@ -1930,6 +1956,16 @@ mod tests {
             }
         ));
         assert!(matches!(parser.items[3], ChatItem::Assistant { .. }));
+    }
+
+    #[test]
+    fn pasted_content_tags_are_unwrapped() {
+        let text = "<pasted_content id=\"b4a1\">\nRetry due · attempt 8\n\nWe should surface these\n</pasted_content id=\"b4a1\">";
+        assert_eq!(
+            strip_system_tags(text),
+            "Retry due · attempt 8\n\nWe should surface these"
+        );
+        assert_eq!(strip_system_tags("plain"), "plain");
     }
 
     #[test]

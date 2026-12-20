@@ -1554,7 +1554,7 @@ pub fn detect_pane_error_from_capture(text: &str) -> Option<String> {
         return None;
     }
     let start = lines.len().saturating_sub(14);
-    for line in lines[start..].iter().rev() {
+    for (i, line) in lines.iter().enumerate().skip(start).rev() {
         // Skip user input prompt lines or normal status bars so discussing errors doesn't false-trigger.
         if line.starts_with('>') || line.starts_with('❯') || line.contains("/tasks") {
             continue;
@@ -1583,8 +1583,25 @@ pub fn detect_pane_error_from_capture(text: &str) -> Option<String> {
             || lower.contains("500 internal server error")
             || lower.contains("502 bad gateway")
             || lower.contains("503 service unavailable");
-        if is_quota || is_api_err {
-            let clean: String = line.chars().take(140).collect();
+        // A provider error the agent retries on its own: OpenCode "Retry due · attempt 8 · Provider
+        // request failed with HTTP 504 (…)", Claude "Retrying in 12s · attempt 3/10", Codex
+        // "Reconnecting... 2/5" or "stream disconnected - retrying"
+        let is_retry = lower.starts_with("retry due")
+            || lower.starts_with("retrying")
+            || lower.contains("· retrying")
+            || lower.contains("- retrying")
+            || lower.starts_with("reconnecting")
+            || (lower.contains("attempt ") && lower.contains("retr"));
+        if is_quota || is_api_err || is_retry {
+            // The TUI wraps a long one: an open parenthesis continues on the next line
+            let mut full = line.to_string();
+            let mut next = i + 1;
+            while full.matches('(').count() > full.matches(')').count() && next < lines.len() {
+                full.push(' ');
+                full.push_str(lines[next]);
+                next += 1;
+            }
+            let clean: String = full.chars().take(200).collect();
             return Some(clean);
         }
     }
@@ -2465,6 +2482,22 @@ fn extract_uuid(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retry_warnings_are_pane_errors_with_their_wrapped_tail() {
+        let screen = "  ┃  working on it\n\n  Retry due · attempt 8 · Provider request failed with HTTP 504 (POST\n     https://llm.example.com/v1/chat/completions)\n\n  ▣ Build · model\n";
+        assert_eq!(
+            detect_pane_error_from_capture(screen).as_deref(),
+            Some(
+                "Retry due · attempt 8 · Provider request failed with HTTP 504 (POST https://llm.example.com/v1/chat/completions)"
+            )
+        );
+        assert_eq!(
+            detect_pane_error_from_capture("⎿ Retrying in 12s · attempt 3/10\n").as_deref(),
+            Some("⎿ Retrying in 12s · attempt 3/10")
+        );
+        assert!(detect_pane_error_from_capture("all good\n").is_none());
+    }
+
     #[test]
     fn opencode_db_signature_changes_with_the_wal() {
         let dir = std::env::temp_dir().join(format!("th-ocsig-{}", std::process::id()));
