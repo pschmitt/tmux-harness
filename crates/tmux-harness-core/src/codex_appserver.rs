@@ -28,6 +28,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+use crate::activity::Task;
+use crate::facts::{
+    AgentFacts, CodexSettings, TokenInfo, codex_queue_len, codex_terminals, codex_tokens,
+    merge_rate_limits,
+};
 use crate::model::{Dialog, DialogOption, DialogQuestion, QuestionAnswer, QuestionOption};
 use crate::questions::{Picked, Rules, pick_all};
 
@@ -1074,6 +1079,17 @@ pub enum Effect {
         pane_id: String,
         dialog: Option<Dialog>,
     },
+    /// What the thread's settings, queue, token counts and background
+    /// terminals say about the pane's session, changed.
+    Facts {
+        pane_id: String,
+        facts: Box<AgentFacts>,
+    },
+    /// The account's rate limits (the merged `codex` bucket, as the app-server
+    /// spells it), changed. Not tied to a pane.
+    RateLimits {
+        snapshot: Value,
+    },
 }
 
 /// What to do with a prompt or an interrupt.
@@ -1093,6 +1109,9 @@ enum Pending {
     Loaded,
     Read(String),
     Resume(String),
+    Queue(String),
+    Terminals(String),
+    RateLimits,
 }
 
 #[derive(Debug)]
@@ -1107,6 +1126,23 @@ struct Thread {
     retry_read_at: u64,
     active_turn: Option<String>,
     last_prompt: Option<String>,
+    /// Model, effort, approval policy and sandbox, as the server last said.
+    settings: CodexSettings,
+    /// Prompts in the thread's queue; `None` until listed.
+    queue: Option<u32>,
+    queue_inflight: bool,
+    /// A `thread/queue/changed` came while a list was in flight.
+    queue_stale: bool,
+    tokens: Option<TokenInfo>,
+    /// The background terminals; `None` until listed.
+    terminals: Option<Vec<Task>>,
+    terminals_seen: HashMap<String, u64>,
+    terminals_inflight: bool,
+    /// Unix seconds: when the terminals are listed again (there is no
+    /// notification when one ends, so a command's end and the end of a turn
+    /// ask, and a thread that holds terminals asks every
+    /// [`TERMINALS_REFRESH`] seconds).
+    terminals_due: Option<u64>,
 }
 
 impl Thread {
@@ -1122,6 +1158,15 @@ impl Thread {
             retry_read_at: 0,
             active_turn: None,
             last_prompt: None,
+            settings: CodexSettings::default(),
+            queue: None,
+            queue_inflight: false,
+            queue_stale: false,
+            tokens: None,
+            terminals: None,
+            terminals_seen: HashMap::new(),
+            terminals_inflight: false,
+            terminals_due: None,
         }
     }
 }
@@ -1133,7 +1178,13 @@ struct Shown {
     status: Option<ThreadStatus>,
     dialog: Option<Dialog>,
     prompt: Option<String>,
+    facts: AgentFacts,
 }
+
+/// Seconds between lists of the background terminals of a thread that holds
+/// some, and the delay after a command ended or a turn completed.
+const TERMINALS_REFRESH: u64 = 30;
+const TERMINALS_SOON: u64 = 2;
 
 /// Seconds between attempts to resume a thread that has no rollout yet.
 const RESUME_RETRY: u64 = 30;
@@ -1151,6 +1202,11 @@ pub struct ClientCore {
     /// The model picked for a thread from the app: `turn/start` carries it
     /// (the protocol applies it to that turn and the ones after it).
     models: HashMap<String, String>,
+    /// The last complete `codex` rate-limit snapshot, and what was reported.
+    rate_limits: Value,
+    rate_limits_shown: Value,
+    initialized: bool,
+    rate_limits_asked: bool,
     /// Unix seconds; the caller sets it before every call.
     pub now: u64,
 }
@@ -1182,6 +1238,17 @@ impl ClientCore {
         vec![Effect::Send(init)]
     }
 
+    /// Asks for the account's rate limits; the answer and the notifications
+    /// that follow become [`Effect::RateLimits`].
+    fn read_rate_limits(&mut self, out: &mut Vec<Effect>) {
+        let (_, frame) = self.rpc(
+            "account/rateLimits/read",
+            json!({}),
+            Some(Pending::RateLimits),
+        );
+        out.push(Effect::Send(frame));
+    }
+
     /// The panes that run Codex against this server, changed.
     pub fn set_panes(&mut self, panes: Vec<PaneCand>) -> Vec<Effect> {
         self.panes = panes;
@@ -1189,17 +1256,28 @@ impl ClientCore {
     }
 
     /// The connection is gone: nothing is pending any more.
-    /// The dialogs go with it; the pane bindings stay with the daemon until
+    /// The dialogs and facts go with it; the pane bindings stay with the daemon until
     /// the next connection says otherwise.
     pub fn disconnected(&mut self) -> Vec<Effect> {
-        self.shown
-            .iter()
-            .filter(|(_, s)| s.dialog.is_some())
-            .map(|(pane, _)| Effect::Dialog {
-                pane_id: pane.clone(),
-                dialog: None,
-            })
-            .collect()
+        let mut out = Vec::new();
+        for (pane, shown) in &mut self.shown {
+            if shown.dialog.is_some() {
+                out.push(Effect::Dialog {
+                    pane_id: pane.clone(),
+                    dialog: None,
+                });
+            }
+            // What the server said is no longer current; the rollout's
+            // settings and the screen take over
+            if !shown.facts.is_empty() {
+                shown.facts = AgentFacts::default();
+                out.push(Effect::Facts {
+                    pane_id: pane.clone(),
+                    facts: Box::default(),
+                });
+            }
+        }
+        out
     }
 
     pub fn on_frame(&mut self, text: &str) -> Vec<Effect> {
@@ -1220,6 +1298,14 @@ impl ClientCore {
             Incoming::Notification { method, params } => self.on_notification(&method, &params),
         }
         out.extend(self.finish());
+        // Once per connection, after the thread reads that bind the panes
+        let listing = self
+            .pending
+            .values()
+            .any(|p| matches!(p, Pending::Initialize | Pending::Loaded));
+        if self.initialized && !listing && !std::mem::replace(&mut self.rate_limits_asked, true) {
+            self.read_rate_limits(&mut out);
+        }
         out
     }
 
@@ -1241,6 +1327,7 @@ impl ClientCore {
                 out.push(Effect::Send(json!({"method": "initialized"})));
                 let (_, list) = self.rpc("thread/loaded/list", json!({}), Some(Pending::Loaded));
                 out.push(Effect::Send(list));
+                self.initialized = true;
             }
             (Pending::Loaded, Ok(v)) => {
                 for id in v
@@ -1271,9 +1358,39 @@ impl ClientCore {
                 if let Some(t) = self.threads.get_mut(&id) {
                     t.resuming = false;
                     t.subscribed = true;
+                    t.settings.merge(CodexSettings::from_value(&v));
+                    // The queue and the terminals are listed once the
+                    // thread is ours to follow
+                    t.queue_stale = true;
+                    t.terminals_due = Some(self.now);
                 }
                 self.update_thread(v.get("thread"));
             }
+            (Pending::Queue(id), result) => {
+                if let Some(t) = self.threads.get_mut(&id) {
+                    t.queue_inflight = false;
+                    if let Ok(v) = result {
+                        t.queue = Some(codex_queue_len(&v));
+                    }
+                }
+            }
+            (Pending::Terminals(id), result) => {
+                let now_ms = self.now * 1000;
+                if let Some(t) = self.threads.get_mut(&id) {
+                    t.terminals_inflight = false;
+                    if let Ok(v) = result {
+                        let list = codex_terminals(&v, &mut t.terminals_seen, now_ms);
+                        t.terminals_due = (!list.is_empty()).then(|| self.now + TERMINALS_REFRESH);
+                        t.terminals = Some(list);
+                    }
+                }
+            }
+            (Pending::RateLimits, Ok(v)) => {
+                if let Some(snapshot) = v.get("rateLimits") {
+                    self.take_rate_limits(snapshot);
+                }
+            }
+            (Pending::RateLimits, Err(_)) => {}
             (Pending::Read(id), Err(_)) => {
                 if let Some(t) = self.threads.get_mut(&id) {
                     t.reading = false;
@@ -1289,6 +1406,10 @@ impl ClientCore {
             }
             (Pending::Initialize | Pending::Loaded, Err(_)) => {}
         }
+    }
+
+    fn take_rate_limits(&mut self, snapshot: &Value) {
+        merge_rate_limits(&mut self.rate_limits, snapshot);
     }
 
     /// Takes a `Thread` object from a response or notification.
@@ -1337,10 +1458,34 @@ impl ClientCore {
             }
             ("turn/completed", Some(id)) => {
                 let turn = p.pointer("/turn/id").and_then(Value::as_str);
+                let soon = self.now + TERMINALS_SOON;
                 let t = self.thread(id);
                 if t.active_turn.as_deref() == turn {
                     t.active_turn = None;
                 }
+                t.terminals_due.get_or_insert(soon);
+            }
+            ("thread/settings/updated", Some(id)) => {
+                if let Some(s) = p.get("threadSettings") {
+                    self.thread(id).settings.merge(CodexSettings::from_value(s));
+                }
+            }
+            ("thread/queue/changed", Some(id)) => self.thread(id).queue_stale = true,
+            ("thread/tokenUsage/updated", Some(id)) => {
+                if let Some(tokens) = p.get("tokenUsage").and_then(codex_tokens) {
+                    self.thread(id).tokens = Some(tokens);
+                }
+            }
+            ("account/rateLimits/updated", _) => {
+                if let Some(snapshot) = p.get("rateLimits") {
+                    self.take_rate_limits(snapshot);
+                }
+            }
+            ("item/completed", Some(id))
+                if p.pointer("/item/type") == Some(&json!("commandExecution")) =>
+            {
+                let soon = self.now + TERMINALS_SOON;
+                self.thread(id).terminals_due.get_or_insert(soon);
             }
             ("serverRequest/resolved", _) => {
                 if let Some(rid) = p.get("requestId") {
@@ -1438,6 +1583,41 @@ impl ClientCore {
             }
         }
 
+        // The queue and the background terminals of the bound threads
+        for (_, thread_id) in &bound {
+            let t = self.threads.get_mut(thread_id).expect("bound threads live");
+            if !t.subscribed {
+                continue;
+            }
+            let list_queue = t.queue_stale && !t.queue_inflight;
+            if list_queue {
+                t.queue_stale = false;
+                t.queue_inflight = true;
+            }
+            let list_terminals =
+                t.terminals_due.is_some_and(|d| d <= self.now) && !t.terminals_inflight;
+            if list_terminals {
+                t.terminals_due = None;
+                t.terminals_inflight = true;
+            }
+            if list_queue {
+                let (_, frame) = self.rpc(
+                    "thread/queue/list",
+                    json!({"threadId": thread_id}),
+                    Some(Pending::Queue(thread_id.clone())),
+                );
+                out.push(Effect::Send(frame));
+            }
+            if list_terminals {
+                let (_, frame) = self.rpc(
+                    "thread/backgroundTerminals/list",
+                    json!({"threadId": thread_id}),
+                    Some(Pending::Terminals(thread_id.clone())),
+                );
+                out.push(Effect::Send(frame));
+            }
+        }
+
         // What each pane shows
         for (pane, thread_id) in bound {
             let approval = self.approvals.iter().find(|a| a.thread_id == thread_id);
@@ -1456,6 +1636,15 @@ impl ClientCore {
             };
             let dialog = approval.map(|a| a.dialog.clone());
             let prompt = t.last_prompt.clone();
+            let facts = AgentFacts {
+                queue: t.queue,
+                permission_mode: t.settings.permission_mode(),
+                model: t.settings.model.clone(),
+                effort: t.settings.effort.clone(),
+                tokens: t.tokens.clone(),
+                tasks: t.terminals.clone().unwrap_or_default(),
+                ..AgentFacts::default()
+            };
             let shown = self.shown.entry(pane.clone()).or_default();
             if shown.bind.as_ref() != Some(&bind) {
                 out.push(Effect::Bind {
@@ -1494,6 +1683,19 @@ impl ClientCore {
                 });
                 shown.dialog = dialog;
             }
+            if shown.facts != facts && !facts.is_empty() {
+                out.push(Effect::Facts {
+                    pane_id: pane.clone(),
+                    facts: Box::new(facts.clone()),
+                });
+                shown.facts = facts;
+            }
+        }
+        if self.rate_limits != self.rate_limits_shown && self.rate_limits.is_object() {
+            self.rate_limits_shown = self.rate_limits.clone();
+            out.push(Effect::RateLimits {
+                snapshot: self.rate_limits.clone(),
+            });
         }
         out
     }
@@ -1971,6 +2173,7 @@ mod tests {
         ));
         assert_eq!(sent(&out)[0]["method"], "thread/read");
         assert_eq!(sent(&out)[0]["params"]["threadId"], "main");
+        assert_eq!(sent(&out)[1]["method"], "account/rateLimits/read");
         c
     }
 
@@ -2020,7 +2223,198 @@ mod tests {
             thread_id: "main".into(),
             path: Some("/home/user/.codex/sessions/rollout-main.jsonl".into())
         }));
-        assert!(sent(&out).is_empty(), "subscribed, nothing more to ask");
+        // Subscribed: the queue and the background terminals are listed once
+        let asked: Vec<&str> = sent(&out)
+            .iter()
+            .map(|f| f["method"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            asked,
+            ["thread/queue/list", "thread/backgroundTerminals/list"]
+        );
+    }
+
+    fn facts_of(out: &[Effect]) -> Option<AgentFacts> {
+        out.iter().rev().find_map(|e| match e {
+            Effect::Facts { facts, .. } => Some((**facts).clone()),
+            _ => None,
+        })
+    }
+
+    fn method_ids(out: &[Effect], method: &str) -> Vec<Value> {
+        sent(out)
+            .iter()
+            .filter(|f| f["method"] == method)
+            .map(|f| f["id"].clone())
+            .collect()
+    }
+
+    /// A subscribed main thread whose resume response carried settings.
+    fn subscribed() -> (ClientCore, Vec<Effect>) {
+        use crate::mode::PermissionMode;
+        let mut c = connected();
+        let out = read_main(&mut c, 3, json!("/r.jsonl"));
+        let resume = sent(&out)[0].clone();
+        let out = c.on_frame(&frame(json!({"id": resume["id"], "result": {
+            "thread": {"id": "main", "cwd": "/home/user/src/project", "path": "/r.jsonl",
+                       "status": {"type": "idle"}},
+            "model": "gpt-test", "reasoningEffort": "high", "approvalPolicy": "on-request",
+            "sandbox": {"type": "workspaceWrite", "networkAccess": false},
+            "collaborationMode": {"mode": "default", "settings": {"model": "gpt-test"}}}})));
+        let f = facts_of(&out).expect("settings are facts");
+        assert_eq!(f.permission_mode, Some(PermissionMode::AcceptEdits));
+        assert_eq!(f.model.as_deref(), Some("gpt-test"));
+        assert_eq!(f.effort.as_deref(), Some("high"));
+        assert_eq!(f.queue, None, "not listed yet");
+        (c, out)
+    }
+
+    #[test]
+    fn queue_and_terminals_are_listed_after_the_resume_and_follow_the_changes() {
+        let (mut c, out) = subscribed();
+        let q = method_ids(&out, "thread/queue/list")[0].clone();
+        let t = method_ids(&out, "thread/backgroundTerminals/list")[0].clone();
+
+        let out = c.on_frame(&frame(json!({"id": q, "result": {"data": [
+            {"id": "s1", "clientUserMessageId": "c1", "input": []},
+            {"id": "s2", "clientUserMessageId": "c2", "input": []}], "nextCursor": null}})));
+        assert_eq!(facts_of(&out).unwrap().queue, Some(2));
+        let out = c.on_frame(&frame(json!({"id": t, "result": {"data": [
+            {"processId": "p1", "itemId": "i", "command": "sleep 600", "cwd": "/home/user"}]}})));
+        let f = facts_of(&out).unwrap();
+        assert_eq!(f.tasks.len(), 1);
+        assert_eq!(f.tasks[0].label, "sleep 600");
+        assert_eq!(f.tasks[0].started_at, 100_000);
+
+        // The notification has no payload: the queue is listed again
+        let out = c.on_frame(&frame(
+            json!({"method": "thread/queue/changed", "params": {"threadId": "main"}}),
+        ));
+        let q = method_ids(&out, "thread/queue/list");
+        assert_eq!(q.len(), 1);
+        // Two changes while the list is in flight ask once more, not twice
+        let out = c.on_frame(&frame(
+            json!({"method": "thread/queue/changed", "params": {"threadId": "main"}}),
+        ));
+        assert!(method_ids(&out, "thread/queue/list").is_empty());
+        let out = c.on_frame(&frame(json!({"id": q[0], "result": {"data": []}})));
+        assert_eq!(facts_of(&out).unwrap().queue, Some(0));
+        assert_eq!(method_ids(&out, "thread/queue/list").len(), 1);
+
+        // A terminal that holds on is listed again after the refresh time only
+        c.now += 10;
+        let out = c.on_frame(&frame(json!({"method": "thread/name/updated", "params": {"threadId": "main", "threadName": "m"}})));
+        assert!(method_ids(&out, "thread/backgroundTerminals/list").is_empty());
+        c.now += 25;
+        let out = c.on_frame(&frame(json!({"method": "thread/name/updated", "params": {"threadId": "main", "threadName": "m"}})));
+        let t = method_ids(&out, "thread/backgroundTerminals/list");
+        assert_eq!(t.len(), 1);
+        let out = c.on_frame(&frame(json!({"id": t[0], "result": {"data": []}})));
+        assert!(facts_of(&out).unwrap().tasks.is_empty());
+
+        // A command that ended asks soon (once), and a finished turn too
+        c.now += 1;
+        let out = c.on_frame(&frame(json!({"method": "item/completed", "params": {
+            "threadId": "main", "turnId": "u", "item": {"type": "commandExecution", "id": "i9"}}})));
+        assert!(method_ids(&out, "thread/backgroundTerminals/list").is_empty());
+        c.now += 2;
+        let out = c.on_frame(&frame(json!({"method": "turn/completed", "params": {
+            "threadId": "main", "turn": {"id": "u"}}})));
+        assert_eq!(method_ids(&out, "thread/backgroundTerminals/list").len(), 1);
+    }
+
+    #[test]
+    fn settings_and_token_updates_change_the_facts() {
+        use crate::mode::PermissionMode;
+        let (mut c, _) = subscribed();
+        let out = c.on_frame(&frame(
+            json!({"method": "thread/settings/updated", "params": {
+            "threadId": "main", "threadSettings": {
+                "model": "gpt-next", "modelProvider": "openai", "approvalPolicy": "never",
+                "approvalsReviewer": "user", "cwd": "/home/user",
+                "sandboxPolicy": {"type": "dangerFullAccess"}, "effort": "low",
+                "collaborationMode": {"mode": "plan", "settings": {"model": "gpt-next"}}}}}),
+        ));
+        let f = facts_of(&out).unwrap();
+        assert_eq!(f.permission_mode, Some(PermissionMode::Plan));
+        assert_eq!(
+            (f.model.as_deref(), f.effort.as_deref()),
+            (Some("gpt-next"), Some("low"))
+        );
+        // The same again is no news
+        let out = c.on_frame(&frame(
+            json!({"method": "thread/settings/updated", "params": {
+            "threadId": "main", "threadSettings": {"model": "gpt-next"}}}),
+        ));
+        assert!(facts_of(&out).is_none());
+
+        let out = c.on_frame(&frame(
+            json!({"method": "thread/tokenUsage/updated", "params": {
+            "threadId": "main", "turnId": "u", "tokenUsage": {
+                "total": {"inputTokens": 9, "cachedInputTokens": 0, "outputTokens": 1,
+                          "reasoningOutputTokens": 0, "totalTokens": 10},
+                "last": {"inputTokens": 9, "cachedInputTokens": 0, "outputTokens": 1,
+                         "reasoningOutputTokens": 0, "totalTokens": 10},
+                "modelContextWindow": 1000}}}),
+        ));
+        let tokens = facts_of(&out).unwrap().tokens.unwrap();
+        assert_eq!(
+            (tokens.total, tokens.context, tokens.window),
+            (10, Some(10), Some(1000))
+        );
+
+        // Another thread's settings are not this pane's
+        let out = c.on_frame(&frame(
+            json!({"method": "thread/settings/updated", "params": {
+            "threadId": "other", "threadSettings": {"model": "x"}}}),
+        ));
+        assert!(facts_of(&out).is_none());
+    }
+
+    #[test]
+    fn rate_limits_are_read_once_and_merged_from_the_updates() {
+        let (mut c, _) = subscribed();
+        // Asked once, right after the thread list was read (ids: initialize 1,
+        // thread list 2, thread read 3)
+        let read_id = json!(4);
+        let out = c.on_frame(&frame(json!({"id": read_id, "result": {"rateLimits": {
+            "limitId": "codex",
+            "primary": {"usedPercent": 10, "windowDurationMins": 300, "resetsAt": 1_797_773_194},
+            "secondary": {"usedPercent": 20, "windowDurationMins": 10080, "resetsAt": 1_798_322_663}},
+            "rateLimitsByLimitId": null}})));
+        let snap = out.iter().find_map(|e| match e {
+            Effect::RateLimits { snapshot } => Some(snapshot.clone()),
+            _ => None,
+        });
+        assert_eq!(snap.unwrap()["secondary"]["usedPercent"], 20);
+        // A sparse update keeps the other window; another bucket is ignored
+        let out = c.on_frame(&frame(json!({"method": "account/rateLimits/updated", "params": {
+            "rateLimits": {"limitId": "codex", "primary": {"usedPercent": 11, "windowDurationMins": 300, "resetsAt": 1_797_773_194}}}})));
+        let snap = out.iter().find_map(|e| match e {
+            Effect::RateLimits { snapshot } => Some(snapshot.clone()),
+            _ => None,
+        });
+        let snap = snap.unwrap();
+        assert_eq!(
+            (
+                snap["primary"]["usedPercent"].clone(),
+                snap["secondary"]["usedPercent"].clone()
+            ),
+            (json!(11), json!(20))
+        );
+        let out = c.on_frame(&frame(
+            json!({"method": "account/rateLimits/updated", "params": {
+            "rateLimits": {"limitId": "codex_other", "primary": {"usedPercent": 99}}}}),
+        ));
+        assert!(!out.iter().any(|e| matches!(e, Effect::RateLimits { .. })));
+    }
+
+    #[test]
+    fn a_lost_connection_clears_the_facts() {
+        let (mut c, _) = subscribed();
+        let out = c.disconnected();
+        let f = facts_of(&out).expect("cleared");
+        assert!(f.is_empty());
     }
 
     #[test]
@@ -2048,7 +2442,10 @@ mod tests {
                     } => timeline.push(format!("dialog {}", d.detail[0])),
                     Effect::Dialog { dialog: None, .. } => timeline.push("dialog closed".into()),
                     Effect::Prompt { text, .. } => timeline.push(format!("prompt {text}")),
-                    Effect::Send(_) | Effect::Bind { .. } => {}
+                    Effect::Send(_)
+                    | Effect::Bind { .. }
+                    | Effect::Facts { .. }
+                    | Effect::RateLimits { .. } => {}
                     other => panic!("unexpected {other:?}"),
                 }
             }

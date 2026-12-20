@@ -107,7 +107,7 @@ pub struct SessionInfo {
 }
 
 /// What the daemon learns from the pane itself, left out while unknown.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Live {
     /// Whether the agent's hooks reach the daemon (Claude Code): `unknown`
@@ -115,23 +115,28 @@ pub struct Live {
     /// `missing` when the session runs turns without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks: Option<crate::canary::HooksStatus>,
-    /// Claude Code's permission mode: the hooks' `permission_mode` and the transcript's
-    /// `permission-mode` records, the status line on the screen only as a fallback.
+    /// The permission mode: Claude Code's (hooks, status line), Codex's
+    /// approval policy and sandbox (mapped, see `docs/design.md`, "Facts from
+    /// structured channels") or OpenCode's `plan` agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<crate::mode::PermissionMode>,
+    /// How many prompts wait in the agent's queue (Codex `thread/queue/*`,
+    /// OpenCode's inbox); left out when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_size: Option<u32>,
+    /// The reasoning effort (Codex `effort`, the OpenCode model variant).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// OpenCode's selected agent (`build`, `plan`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    /// Token counts and cost of the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<crate::facts::TokenInfo>,
     /// A usage limit Claude reported (`StopFailure` with `rate_limit`) that no later turn has
     /// ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_hit: Option<LimitInfo>,
-    /// The share of the context window in use, from Claude's status-line input.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_percent: Option<u32>,
-    /// What the session cost so far, in US cents, from the status-line input.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cost_cents: Option<u64>,
-    /// The reasoning effort level (`low` to `max`), from the status-line input.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
 }
 
 /// A usage limit Claude hit.

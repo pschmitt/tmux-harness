@@ -8,6 +8,7 @@ pub mod claude_facts;
 pub mod codex_appserver;
 pub mod config;
 pub mod dialog;
+pub mod facts;
 pub mod gate;
 pub mod images;
 pub mod mode;

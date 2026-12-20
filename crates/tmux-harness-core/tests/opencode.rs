@@ -98,3 +98,27 @@ fn unknown_events_are_ignored() {
         None
     );
 }
+
+/// The 2.5.1 recording has usage updates and prompts that were never
+/// delivered (that version sent no delivery event): the tracker folds the
+/// usage into the session's totals, and the queue stays unknown until the
+/// server's inbox was read.
+#[test]
+fn the_recording_gives_session_totals_and_an_unknown_queue() {
+    let mut tracker = Tracker::default();
+    for data in recorded() {
+        if let Some(event) = parse_event(&data) {
+            tracker.apply(&event);
+        }
+    }
+    let (_, track) = tracker
+        .sessions()
+        .find(|(_, t)| t.tokens.is_some())
+        .expect("a session with usage");
+    let facts = track.facts();
+    // The last `session.usage.updated` of the recording
+    let tokens = facts.tokens.unwrap();
+    assert!(tokens.total > 35_000, "{tokens:?}");
+    assert_eq!(facts.queue, None);
+    assert!(track.inbox.len() >= 3);
+}

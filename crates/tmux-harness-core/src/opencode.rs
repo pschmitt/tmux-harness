@@ -14,6 +14,9 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::activity::{Task, TaskKind, TaskStatus};
+use crate::facts::{AgentFacts, TokenInfo, opencode_tokens};
+use crate::mode::PermissionMode;
 use crate::model::{Dialog, DialogOption, DialogQuestion, QuestionAnswer, QuestionOption};
 use crate::permission::split_recommended;
 use crate::questions::{Picked, Rules, pick_all};
@@ -457,7 +460,7 @@ pub enum Outcome {
 }
 
 /// The server events that matter for the state of a session.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     SessionCreated {
         session: String,
@@ -470,6 +473,60 @@ pub enum Event {
     PromptQueued {
         session: String,
         text: String,
+        /// The inbox item (`inboxID`) and how it is delivered (`steer` or
+        /// `queue`), when the event says.
+        inbox: Option<String>,
+        delivery: Option<String>,
+    },
+    /// An inbox item reached the agent (`session.inbox.delivered`) or was
+    /// cancelled (`session.inbox.cancelled`).
+    InboxSettled {
+        session: String,
+        inbox: String,
+    },
+    /// A pending item changed its delivery (`session.inbox.delivery.changed`).
+    InboxDelivery {
+        session: String,
+        inbox: String,
+        delivery: String,
+    },
+    /// `session.agent.selected`.
+    AgentSelected {
+        session: String,
+        agent: String,
+    },
+    /// `session.model.selected`: the model id (without its provider) and the
+    /// variant.
+    ModelSelected {
+        session: String,
+        model: String,
+        variant: Option<String>,
+    },
+    /// `session.usage.updated`: the session's totals.
+    UsageUpdated {
+        session: String,
+        tokens: TokenInfo,
+    },
+    /// `session.shell.started` (`ended: false`) and `session.shell.ended`.
+    Shell {
+        session: String,
+        id: String,
+        command: String,
+        /// Milliseconds since the epoch: the event's time.
+        at: u64,
+        ended: bool,
+    },
+    /// A tool call began (`session.tool.called`) and whether it looks like a
+    /// shell command (its input has a `command`), or ended
+    /// (`session.tool.success`, `session.tool.failed`).
+    ToolCalled {
+        session: String,
+        id: String,
+        shell: bool,
+    },
+    ToolEnded {
+        session: String,
+        id: String,
     },
     ExecutionStarted {
         session: String,
@@ -489,6 +546,17 @@ pub enum Event {
         session: String,
         form: String,
     },
+}
+
+/// The model id and variant of a server `Model.Ref`
+/// (`{providerID, id, variant}`); the variant `default` is none.
+fn model_ref_parts(model: &Value) -> Option<(String, Option<String>)> {
+    let id = model.get("id")?.as_str().filter(|s| !s.is_empty())?;
+    let variant = model
+        .get("variant")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty() && *v != "default");
+    Some((id.to_string(), variant.map(str::to_string)))
 }
 
 /// Parses the JSON of one server-sent event; `None` for events that do not
@@ -515,11 +583,68 @@ pub fn parse_event(data: &str) -> Option<Event> {
             if item.get("type")?.as_str()? != "user" {
                 return None;
             }
+            let text_of = |p: &str| item.pointer(p).and_then(Value::as_str).map(str::to_string);
             Event::PromptQueued {
                 session: session()?,
-                text: item.pointer("/payload/text")?.as_str()?.to_string(),
+                text: text_of("/payload/text")?,
+                inbox: body
+                    .get("inboxID")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                delivery: text_of("/delivery"),
             }
         }
+        "session.inbox.delivered" | "session.inbox.cancelled" => Event::InboxSettled {
+            session: session()?,
+            inbox: body.get("inboxID")?.as_str()?.to_string(),
+        },
+        "session.inbox.delivery.changed" => Event::InboxDelivery {
+            session: session()?,
+            inbox: body.get("inboxID")?.as_str()?.to_string(),
+            delivery: body.get("delivery")?.as_str()?.to_string(),
+        },
+        "session.agent.selected" => Event::AgentSelected {
+            session: session()?,
+            agent: body.get("agent")?.as_str()?.to_string(),
+        },
+        "session.model.selected" => {
+            let (model, variant) = model_ref_parts(body.get("model")?)?;
+            Event::ModelSelected {
+                session: session()?,
+                model,
+                variant,
+            }
+        }
+        "session.usage.updated" => Event::UsageUpdated {
+            session: session()?,
+            tokens: opencode_tokens(
+                body.get("tokens")?,
+                body.get("cost").and_then(Value::as_f64),
+            )?,
+        },
+        "session.shell.started" | "session.shell.ended" => {
+            let shell = body.get("shell")?;
+            Event::Shell {
+                session: session()?,
+                id: shell.get("id")?.as_str()?.to_string(),
+                command: shell
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                at: v.get("created").and_then(Value::as_u64).unwrap_or(0),
+                ended: kind == "session.shell.ended",
+            }
+        }
+        "session.tool.called" => Event::ToolCalled {
+            session: session()?,
+            id: body.get("id")?.as_str()?.to_string(),
+            shell: body.pointer("/input/command").is_some_and(Value::is_string),
+        },
+        "session.tool.success" | "session.tool.failed" => Event::ToolEnded {
+            session: session()?,
+            id: body.get("id")?.as_str()?.to_string(),
+        },
         "session.execution.started" => Event::ExecutionStarted {
             session: session()?,
         },
@@ -554,11 +679,46 @@ pub fn parse_event(data: &str) -> Option<Event> {
     })
 }
 
+/// The user items of the body of `GET /api/session/{id}/inbox`
+/// (`{"data": [{id, type, payload, delivery, ...}]}`) as `(id, delivery)`.
+pub fn parse_inbox(body: &Value) -> Vec<(String, String)> {
+    body.get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|i| i.get("type").and_then(Value::as_str) == Some("user"))
+        .filter_map(|i| {
+            Some((
+                i.get("id")?.as_str()?.to_string(),
+                i.get("delivery")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            ))
+        })
+        .collect()
+}
+
+/// The agent and model (id and variant) in the body of
+/// `GET /api/session/{id}` (`{"data": {agent, model: {providerID, id,
+/// variant}, ...}}`).
+#[allow(clippy::type_complexity)]
+pub fn parse_session_info(body: &Value) -> (Option<String>, Option<(String, Option<String>)>) {
+    let data = body.get("data");
+    (
+        data.and_then(|d| d.get("agent"))
+            .and_then(Value::as_str)
+            .filter(|a| !a.is_empty())
+            .map(str::to_string),
+        data.and_then(|d| d.get("model")).and_then(model_ref_parts),
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Tracking
 
 /// What the tracker knows about one session.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SessionTrack {
     pub directory: Option<String>,
     /// The agent is running a turn.
@@ -572,9 +732,51 @@ pub struct SessionTrack {
     /// Open forms (questions), oldest first; shown when no permission
     /// request is open.
     pub forms: Vec<FormRequest>,
+    /// User prompts that wait in the inbox, oldest first: `(id, delivery)`.
+    pub inbox: Vec<(String, String)>,
+    /// Whether `inbox` was read from the server (`GET /api/session/{id}/inbox`):
+    /// until then the stream alone cannot tell that the queue is empty.
+    pub inbox_synced: bool,
+    /// The selected agent and the model (id and variant), when told.
+    pub agent: Option<String>,
+    pub model: Option<(String, Option<String>)>,
+    pub tokens: Option<TokenInfo>,
+    /// Shells the session started and did not see end: `(id, command, ms)`.
+    pub shells: Vec<(String, String, u64)>,
+    /// Shell-like tool calls in flight: a foreground command that
+    /// `POST /api/session/{id}/background` can move to the background.
+    pub foreground: Vec<String>,
 }
 
 impl SessionTrack {
+    /// What the track says in the agent-neutral shape.
+    pub fn facts(&self) -> AgentFacts {
+        AgentFacts {
+            queue: self.inbox_synced.then_some(self.inbox.len() as u32),
+            permission_mode: (self.agent.as_deref() == Some("plan"))
+                .then_some(PermissionMode::Plan),
+            model: self.model.as_ref().map(|m| m.0.clone()),
+            effort: self.model.as_ref().and_then(|m| m.1.clone()),
+            agent_name: self.agent.clone(),
+            tokens: self.tokens.clone(),
+            tasks: self
+                .shells
+                .iter()
+                .map(|(id, command, at)| Task {
+                    id: id.clone(),
+                    kind: TaskKind::Shell,
+                    label: command.split_whitespace().collect::<Vec<_>>().join(" "),
+                    detail: None,
+                    status: TaskStatus::Running,
+                    started_at: *at,
+                    ended_at: None,
+                    transcript: None,
+                })
+                .collect(),
+            can_background: self.running && !self.foreground.is_empty(),
+        }
+    }
+
     /// The dialog of the oldest open permission request, else of the oldest
     /// open form.
     pub fn dialog(&self) -> Option<Dialog> {
@@ -615,9 +817,98 @@ impl Tracker {
             Event::SessionDeleted { session } => {
                 self.sessions.remove(session).map(|_| session.clone())
             }
-            Event::PromptQueued { session, text } => {
-                self.entry(session).prompt = Some(text.clone());
+            Event::PromptQueued {
+                session,
+                text,
+                inbox,
+                delivery,
+            } => {
+                let track = self.entry(session);
+                track.prompt = Some(text.clone());
+                if let Some(id) = inbox
+                    && !track.inbox.iter().any(|(i, _)| i == id)
+                {
+                    track
+                        .inbox
+                        .push((id.clone(), delivery.clone().unwrap_or_default()));
+                }
                 Some(session.clone())
+            }
+            Event::InboxSettled { session, inbox } => {
+                let track = self.sessions.get_mut(session)?;
+                let before = track.inbox.len();
+                track.inbox.retain(|(i, _)| i != inbox);
+                (track.inbox.len() != before).then(|| session.clone())
+            }
+            Event::InboxDelivery {
+                session,
+                inbox,
+                delivery,
+            } => {
+                let track = self.sessions.get_mut(session)?;
+                let item = track.inbox.iter_mut().find(|(i, _)| i == inbox)?;
+                (item.1 != *delivery).then(|| {
+                    item.1 = delivery.clone();
+                    session.clone()
+                })
+            }
+            Event::AgentSelected { session, agent } => {
+                let track = self.entry(session);
+                (track.agent.as_deref() != Some(agent)).then(|| {
+                    track.agent = Some(agent.clone());
+                    session.clone()
+                })
+            }
+            Event::ModelSelected {
+                session,
+                model,
+                variant,
+            } => {
+                let track = self.entry(session);
+                let next = Some((model.clone(), variant.clone()));
+                (track.model != next).then(|| {
+                    track.model = next;
+                    session.clone()
+                })
+            }
+            Event::UsageUpdated { session, tokens } => {
+                let track = self.entry(session);
+                (track.tokens.as_ref() != Some(tokens)).then(|| {
+                    track.tokens = Some(tokens.clone());
+                    session.clone()
+                })
+            }
+            Event::Shell {
+                session,
+                id,
+                command,
+                at,
+                ended,
+            } => {
+                let track = self.entry(session);
+                let before = track.shells.len();
+                track.shells.retain(|(i, _, _)| i != id);
+                if !ended {
+                    track.shells.push((id.clone(), command.clone(), *at));
+                    return Some(session.clone());
+                }
+                (track.shells.len() != before).then(|| session.clone())
+            }
+            Event::ToolCalled { session, id, shell } => {
+                if !shell {
+                    return None;
+                }
+                let track = self.entry(session);
+                if !track.foreground.contains(id) {
+                    track.foreground.push(id.clone());
+                }
+                Some(session.clone())
+            }
+            Event::ToolEnded { session, id } => {
+                let track = self.sessions.get_mut(session)?;
+                let before = track.foreground.len();
+                track.foreground.retain(|i| i != id);
+                (track.foreground.len() != before).then(|| session.clone())
             }
             Event::ExecutionStarted { session } => {
                 let track = self.entry(session);
@@ -632,6 +923,7 @@ impl Tracker {
                 // Nothing can be answered once the turn is over.
                 track.pending.clear();
                 track.forms.clear();
+                track.foreground.clear();
                 Some(session.clone())
             }
             Event::PermissionAsked(request) => {
@@ -693,6 +985,39 @@ impl Tracker {
                 self.entry(id).running = true;
                 changed.push(id.clone());
             }
+        }
+        changed
+    }
+
+    /// Replaces the waiting prompts of `session` with `items`, the `(id,
+    /// delivery)` of the user items of `GET /api/session/{id}/inbox`; `true`
+    /// when that changed something. Also the first time, which makes the
+    /// queue known.
+    pub fn sync_inbox(&mut self, session: &str, items: Vec<(String, String)>) -> bool {
+        let track = self.entry(session);
+        let changed = track.inbox != items || !track.inbox_synced;
+        track.inbox = items;
+        track.inbox_synced = true;
+        changed
+    }
+
+    /// Sets the agent and model of `session` from `GET /api/session/{id}`
+    /// when no event told them yet; `true` when that changed something.
+    pub fn sync_info(
+        &mut self,
+        session: &str,
+        agent: Option<String>,
+        model: Option<(String, Option<String>)>,
+    ) -> bool {
+        let track = self.entry(session);
+        let mut changed = false;
+        if track.agent.is_none() && agent.is_some() {
+            track.agent = agent;
+            changed = true;
+        }
+        if track.model.is_none() && model.is_some() {
+            track.model = model;
+            changed = true;
         }
         changed
     }
@@ -821,6 +1146,189 @@ pub fn permission_dialog(request: &PermissionRequest) -> Dialog {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn event(kind: &str, data: serde_json::Value) -> Event {
+        let text =
+            serde_json::json!({"id": "evt_1", "created": 1_797_600_000_000_u64, "type": kind,
+            "location": {"directory": "/home/user/project"}, "data": data})
+            .to_string();
+        parse_event(&text).unwrap_or_else(|| panic!("{kind} was not parsed"))
+    }
+
+    fn enqueue(t: &mut Tracker, inbox: &str, delivery: &str) {
+        t.apply(&event(
+            "session.inbox.enqueued",
+            serde_json::json!({"sessionID": "s", "inboxID": inbox, "item": {
+                "type": "user", "payload": {"text": "hi", "files": [], "agents": []},
+                "delivery": delivery}}),
+        ));
+    }
+
+    #[test]
+    fn the_inbox_is_the_queue() {
+        let mut t = Tracker::default();
+        enqueue(&mut t, "i1", "queue");
+        enqueue(&mut t, "i2", "steer");
+        enqueue(&mut t, "i2", "steer");
+        // Until the server was asked, an empty inbox is not known to be empty
+        assert_eq!(t.get("s").unwrap().facts().queue, None);
+        assert!(t.sync_inbox(
+            "s",
+            vec![("i1".into(), "queue".into()), ("i2".into(), "steer".into())]
+        ));
+        assert!(!t.sync_inbox(
+            "s",
+            vec![("i1".into(), "queue".into()), ("i2".into(), "steer".into())]
+        ));
+        assert_eq!(t.get("s").unwrap().facts().queue, Some(2));
+
+        t.apply(&event(
+            "session.inbox.delivered",
+            serde_json::json!({"sessionID": "s", "inboxID": "i2"}),
+        ));
+        assert_eq!(t.get("s").unwrap().facts().queue, Some(1));
+        t.apply(&event(
+            "session.inbox.delivery.changed",
+            serde_json::json!({"sessionID": "s", "inboxID": "i1", "delivery": "steer"}),
+        ));
+        assert_eq!(
+            t.get("s").unwrap().inbox,
+            [("i1".to_string(), "steer".to_string())]
+        );
+        // A cancelled one leaves too; an unknown one changes nothing
+        assert_eq!(
+            t.apply(&event(
+                "session.inbox.cancelled",
+                serde_json::json!({"sessionID": "s", "inboxID": "nope"})
+            )),
+            None
+        );
+        t.apply(&event(
+            "session.inbox.cancelled",
+            serde_json::json!({"sessionID": "s", "inboxID": "i1"}),
+        ));
+        assert_eq!(t.get("s").unwrap().facts().queue, Some(0));
+
+        // Only the user's own prompts count; the server's list has others
+        let body = serde_json::json!({"data": [
+            {"id": "a", "sessionID": "s", "type": "user", "payload": {"text": "x"}, "delivery": "queue", "time": {"created": 1}},
+            {"id": "b", "sessionID": "s", "type": "synthetic", "payload": {"text": "y"}, "delivery": "steer", "time": {"created": 2}},
+            {"id": "c", "sessionID": "s", "type": "compaction", "payload": {}, "delivery": "queue", "time": {"created": 3}}]});
+        assert_eq!(parse_inbox(&body), [("a".to_string(), "queue".to_string())]);
+        assert!(parse_inbox(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn agent_model_and_usage_become_facts() {
+        let mut t = Tracker::default();
+        assert_eq!(
+            t.apply(&event(
+                "session.agent.selected",
+                serde_json::json!({"sessionID": "s", "agent": "plan", "previous": "build"})
+            )),
+            Some("s".to_string())
+        );
+        t.apply(&event(
+            "session.model.selected",
+            serde_json::json!({"sessionID": "s", "model": {"providerID": "anthropic", "id": "claude-test", "variant": "high"}}),
+        ));
+        t.apply(&event(
+            "session.usage.updated",
+            serde_json::json!({"sessionID": "s", "cost": 0.25,
+                "tokens": {"input": 10, "output": 2, "reasoning": 3, "cache": {"read": 5, "write": 1}}}),
+        ));
+        let f = t.get("s").unwrap().facts();
+        assert_eq!(f.agent_name.as_deref(), Some("plan"));
+        assert_eq!(f.permission_mode, Some(PermissionMode::Plan));
+        assert_eq!(
+            (f.model.as_deref(), f.effort.as_deref()),
+            (Some("claude-test"), Some("high"))
+        );
+        let tokens = f.tokens.unwrap();
+        assert_eq!((tokens.total, tokens.cost), (21, Some(0.25)));
+        // The same usage again is no change; the build agent is no mode
+        assert_eq!(
+            t.apply(&event(
+                "session.usage.updated",
+                serde_json::json!({"sessionID": "s", "cost": 0.25,
+                    "tokens": {"input": 10, "output": 2, "reasoning": 3, "cache": {"read": 5, "write": 1}}}),
+            )),
+            None
+        );
+        t.apply(&event(
+            "session.agent.selected",
+            serde_json::json!({"sessionID": "s", "agent": "build"}),
+        ));
+        assert_eq!(t.get("s").unwrap().facts().permission_mode, None);
+        // The default variant is none
+        t.apply(&event(
+            "session.model.selected",
+            serde_json::json!({"sessionID": "s", "model": {"providerID": "p", "id": "m", "variant": "default"}}),
+        ));
+        assert_eq!(t.get("s").unwrap().facts().effort, None);
+
+        // What the server says of a session fills in only what no event told
+        let body = serde_json::json!({"data": {"id": "s2", "agent": "build",
+            "model": {"providerID": "p", "id": "m2", "variant": "low"}}});
+        let (agent, model) = parse_session_info(&body);
+        assert!(t.sync_info("s2", agent.clone(), model.clone()));
+        assert!(!t.sync_info("s2", agent, model));
+        assert_eq!(t.get("s2").unwrap().facts().model.as_deref(), Some("m2"));
+    }
+
+    #[test]
+    fn shells_are_tasks_and_a_running_command_can_go_to_the_background() {
+        let mut t = Tracker::default();
+        t.apply(&Event::ExecutionStarted {
+            session: "s".into(),
+        });
+        assert!(!t.get("s").unwrap().facts().can_background);
+        // A tool call with a command: foreground; one without: not
+        t.apply(&event(
+            "session.tool.called",
+            serde_json::json!({
+            "sessionID": "s", "assistantMessageID": "msg_1", "id": "call1",
+            "input": {"command": "sleep 100"}, "executed": false}),
+        ));
+        t.apply(&event(
+            "session.tool.called",
+            serde_json::json!({
+            "sessionID": "s", "assistantMessageID": "msg_1", "id": "call2",
+            "input": {"filePath": "/home/user/a"}, "executed": false}),
+        ));
+        assert!(t.get("s").unwrap().facts().can_background);
+        t.apply(&event(
+            "session.tool.success",
+            serde_json::json!({"sessionID": "s", "id": "call1"}),
+        ));
+        assert!(!t.get("s").unwrap().facts().can_background);
+
+        t.apply(&event(
+            "session.shell.started",
+            serde_json::json!({
+            "sessionID": "s", "shell": {"id": "shl_1", "status": "running",
+                "command": "npm   run dev", "cwd": "/home/user/p", "shell": "bash", "file": "/x"}}),
+        ));
+        let f = t.get("s").unwrap().facts();
+        assert_eq!(f.tasks.len(), 1);
+        assert_eq!(
+            (f.tasks[0].label.as_str(), f.tasks[0].started_at),
+            ("npm run dev", 1_797_600_000_000)
+        );
+        t.apply(&event("session.shell.ended", serde_json::json!({
+            "sessionID": "s", "shell": {"id": "shl_1", "status": "exited", "command": "npm run dev"},
+            "output": {"output": "", "cursor": 0, "size": 0, "truncated": false}})));
+        assert!(t.get("s").unwrap().facts().tasks.is_empty());
+
+        // A turn that ends has nothing in the foreground any more
+        t.apply(&event("session.tool.called", serde_json::json!({
+            "sessionID": "s", "assistantMessageID": "msg_1", "id": "call3", "input": {"command": "x"}})));
+        t.apply(&Event::ExecutionEnded {
+            session: "s".into(),
+            outcome: Outcome::Succeeded,
+        });
+        assert!(t.get("s").unwrap().foreground.is_empty());
+    }
 
     #[test]
     fn chunked_bodies_decode_across_arbitrary_splits() {

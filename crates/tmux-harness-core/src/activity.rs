@@ -36,6 +36,8 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::facts::{CodexSettings, codex_tokens};
+
 const DETAIL_SEP: &str = " · ";
 
 /// How many finished tasks a session keeps; running ones are all kept.
@@ -105,9 +107,16 @@ pub struct Artifact {
 }
 
 /// The model, the tasks and the artifacts of a session.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Activity {
     pub model: Option<String>,
+    /// Codex: the permission mode its approval policy and sandbox amount to,
+    /// the effort and the token counts, from the rollout's `turn_context`,
+    /// `thread_settings_applied` and `token_count` records. The app-server's
+    /// facts replace them while it is attached.
+    pub permission_mode: Option<crate::mode::PermissionMode>,
+    pub effort: Option<String>,
+    pub tokens: Option<crate::facts::TokenInfo>,
     pub tasks: Vec<Task>,
     pub artifacts: Vec<Artifact>,
 }
@@ -150,6 +159,8 @@ pub struct ActivityFold {
     stops: HashMap<String, String>,
     /// Artifact tool calls in flight.
     artifact_calls: HashMap<String, ArtifactCall>,
+    /// Codex: the settings the rollout last stated, merged.
+    codex_settings: CodexSettings,
 }
 
 impl ActivityFold {
@@ -198,14 +209,29 @@ impl ActivityFold {
 
     /// Reads one record of a Codex rollout.
     pub fn observe_codex(&mut self, v: &Value) {
-        if v.get("type").and_then(Value::as_str) == Some("turn_context")
-            && let Some(model) = v
-                .pointer("/payload/model")
-                .and_then(Value::as_str)
-                .filter(|m| !m.is_empty())
-        {
+        let payload = v.get("payload").unwrap_or(&Value::Null);
+        let settings = match v.get("type").and_then(Value::as_str) {
+            Some("turn_context") => Some(payload),
+            Some("event_msg") => match payload.get("type").and_then(Value::as_str) {
+                Some("thread_settings_applied") => payload.get("thread_settings"),
+                Some("token_count") => {
+                    if let Some(tokens) = payload.get("info").and_then(codex_tokens) {
+                        self.activity.tokens = Some(tokens);
+                    }
+                    None
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(settings) = settings else { return };
+        let parsed = CodexSettings::from_value(settings);
+        if let Some(model) = parsed.model.as_deref().filter(|m| !m.is_empty()) {
             self.set_model(model);
         }
+        self.codex_settings.merge(parsed);
+        self.activity.permission_mode = self.codex_settings.permission_mode();
+        self.activity.effort = self.codex_settings.effort.clone();
     }
 
     /// Reads one message row of an OpenCode database.
@@ -976,6 +1002,45 @@ mod tests {
         rec["isSidechain"] = json!(true);
         f.observe_claude(&rec);
         assert_eq!(f.activity().model, None);
+    }
+
+    #[test]
+    fn codex_rollout_settings_and_tokens() {
+        use crate::mode::PermissionMode;
+        let mut f = ActivityFold::default();
+        f.observe_codex(&json!({"type": "turn_context", "payload": {
+            "model": "gpt-a", "approval_policy": "on-request", "effort": "high",
+            "sandbox_policy": {"type": "workspace-write", "writable_roots": []}}}));
+        let a = f.activity();
+        assert_eq!(a.permission_mode, Some(PermissionMode::AcceptEdits));
+        assert_eq!(a.effort.as_deref(), Some("high"));
+        assert_eq!(a.model.as_deref(), Some("gpt-a"));
+
+        // The settings event states the profile, not the sandbox; what
+        // was said before stands, the plan mode takes over
+        f.observe_codex(&json!({"type": "event_msg", "payload": {
+            "type": "thread_settings_applied", "thread_id": "t", "thread_settings": {
+                "model": "gpt-a", "approval_policy": "on-request", "reasoning_effort": "low",
+                "collaboration_mode": {"mode": "plan", "settings": {"model": "gpt-a"}}}}}));
+        assert_eq!(f.activity().permission_mode, Some(PermissionMode::Plan));
+        assert_eq!(f.activity().effort.as_deref(), Some("low"));
+
+        f.observe_codex(&json!({"type": "event_msg", "payload": {"type": "token_count",
+            "info": {"total_token_usage": {"total_tokens": 300}, "last_token_usage": {"total_tokens": 120},
+                     "model_context_window": 258400}, "rate_limits": {}}}));
+        let tokens = f.activity().tokens.clone().unwrap();
+        assert_eq!(
+            (tokens.total, tokens.context, tokens.window),
+            (300, Some(120), Some(258400))
+        );
+        // A token_count without info (before the first call) changes nothing
+        f.observe_codex(
+            &json!({"type": "event_msg", "payload": {"type": "token_count", "info": null}}),
+        );
+        assert_eq!(f.activity().tokens.as_ref().unwrap().total, 300);
+        // Other records change nothing
+        f.observe_codex(&json!({"type": "response_item", "payload": {"model": "ignored"}}));
+        assert_eq!(f.activity().model.as_deref(), Some("gpt-a"));
     }
 
     #[test]

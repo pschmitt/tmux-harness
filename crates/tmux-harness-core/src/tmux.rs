@@ -907,7 +907,7 @@ pub fn send_response(
         // Ctrl+B moves a foreground command to the background (Claude, agy)
         "background" => {
             if !matches!(agent, AgentKind::Claude | AgentKind::Agy) {
-                return Err("only Claude and agy can run a command in the background".into());
+                return Err("only Claude and agy can run a command in the background from the keys (OpenCode has an API call, Codex none)".into());
             }
             run_in_background(pane_id)
         }

@@ -1753,7 +1753,7 @@ fn truncate(text: &str, max_chars: usize) -> String {
 /// What the transcript contributes to a session summary. The rest (the
 /// waiting prompt, the open dialog, the state) is the live session's own and
 /// is added by [`apply_summary`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TranscriptSummary {
     /// The first user message, shortened.
     pub title: Option<String>,
@@ -1912,6 +1912,15 @@ pub fn apply_summary(session: &mut SessionInfo, summary: Option<&TranscriptSumma
 
     session.title = summary.and_then(|s| s.title.clone());
     session.model = summary.and_then(|s| s.activity.model.clone());
+    // What a Codex rollout states about the settings; the app-server's facts
+    // are laid over it afterwards
+    if let Some(a) = summary.map(|s| &s.activity) {
+        if a.permission_mode.is_some() {
+            session.live.permission_mode = a.permission_mode;
+        }
+        session.live.effort = a.effort.clone();
+        session.live.tokens = a.tokens.clone();
+    }
     session.tasks = summary
         .map(|s| s.activity.tasks.clone())
         .unwrap_or_default();
