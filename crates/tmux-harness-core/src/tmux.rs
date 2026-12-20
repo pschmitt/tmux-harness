@@ -1674,7 +1674,11 @@ pub fn is_retry_line(line: &str) -> bool {
 fn line_head(lower: &str) -> String {
     lower
         .trim_start_matches(|c: char| {
-            c.is_whitespace() || matches!(c, '⎿' | '●' | '•' | '·' | '┃' | '│' | '*' | '-' | ':')
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '⎿' | '●' | '•' | '·' | '┃' | '│' | '*' | '-' | ':' | '⚠' | '\u{fe0f}'
+                )
         })
         .to_string()
 }
@@ -1701,7 +1705,10 @@ pub fn detect_pane_error_from_capture(text: &str) -> Option<String> {
     if lines.is_empty() {
         return None;
     }
-    let start = lines.len().saturating_sub(14);
+    // agy's quota menu alone takes 13 lines below its error line; Claude, Codex and OpenCode take
+    // only retry lines from here (see the daemon's `screen_pane_error`), so a wider window costs
+    // no false alarms for them
+    let start = lines.len().saturating_sub(20);
     for (i, line) in lines.iter().enumerate().skip(start).rev() {
         // Skip user input prompt lines or normal status bars so discussing errors doesn't false-trigger.
         if line.starts_with('>') || line.starts_with('❯') || line.contains("/tasks") {
@@ -1723,7 +1730,10 @@ pub fn detect_pane_error_from_capture(text: &str) -> Option<String> {
             || lower.contains("rate_limit_error")
             || head.starts_with("weekly limit reached")
             || head.starts_with("5-hour limit reached")
-            || lower.contains("hit your usage limit");
+            || lower.contains("hit your usage limit")
+            // agy: "⚠ You've reached your Google AI Pro quota limit. Resets 10:43 PM." (its menu
+            // below says "Quota limit reached" without the reset time, so that line is not used)
+            || (head.starts_with("you've reached your") && head.contains("quota limit"));
         // An agent's own "Error: …" line (OpenCode, agy) with a provider cause anywhere in it
         let is_error_line = head.starts_with("error")
             && (lower.contains("invalid api key")
@@ -2636,6 +2646,34 @@ fn extract_uuid(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn agys_quota_screen_is_a_pane_error_with_its_reset_time() {
+        let screen = "\
+⚠ You've reached your Google AI Pro quota limit. Resets 10:43 PM.
+Upgrade to AI Ultra:
+https://antigravity.google/g1-upgrade?utm_campaign=argon_cli_limit
+Error ID: 0036ef67-a743-41b5-95c7-68ea187dddf4-73
+────────────────────────────────────────
+>
+────────────────────────────────────────
+Antigravity CLI  quota limit reached
+Quota limit reached  (Google AI Pro)
+
+> Upgrade to AI Ultra
+  Higher rate limits and faster quota refreshes
+  Add AI credits
+  Purchase top-up credits in your browser
+  Switch model
+  Continue with another available model (/model)
+  Not now
+  Wait until quota resets 10:43 PM
+
+Keyboard: ↑/↓ Navigate  enter Select  esc Close
+";
+        let err = detect_pane_error_from_capture(screen).expect("quota detected");
+        assert!(err.contains("Resets 10:43 PM"), "{err}");
+    }
+
     #[test]
     fn retry_lines_are_told_apart_from_final_errors() {
         assert!(is_retry_line("⎿  Retrying in 12s · attempt 3/10"));
