@@ -72,7 +72,7 @@ impl ClaudeFacts {
         let mut panes = self.lock();
         let p = panes.entry(pane.to_string()).or_default();
         let mut changed = p.tail.poll(path);
-        let facts = p.tail.facts();
+        let facts = p.tail.facts().clone();
         if facts.mode_records != p.mode_records {
             p.mode_records = facts.mode_records;
             if facts.permission_mode.is_some() && p.mode != facts.permission_mode {

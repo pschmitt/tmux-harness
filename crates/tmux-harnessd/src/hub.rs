@@ -64,7 +64,9 @@ pub type RescanRequest = oneshot::Sender<()>;
 #[derive(Default)]
 pub struct Compaction {
     panes: Mutex<HashMap<String, Instant>>,
-    /// Panes whose session delivers hooks: for them the screen is not asked.
+    /// Panes whose session delivered a compaction hook (`PreCompact` or `PostCompact`): for
+    /// them the screen is not asked. A session started before those hooks were configured, or
+    /// one that compacts across a daemon restart, still gets the screen.
     hooked: Mutex<HashSet<String>>,
 }
 
@@ -73,13 +75,19 @@ impl Compaction {
 
     /// A hook event happened in `pane`: starts or ends its compaction when the event says so.
     pub fn on_hook(&self, pane: &str, event: &serde_json::Value) {
-        self.hooked
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(pane.to_string());
         let Some(on) = tmux_harness_core::state::compaction_of(event) else {
             return;
         };
+        let name = event
+            .get("hook_event_name")
+            .or_else(|| event.get("hookEventName"))
+            .and_then(serde_json::Value::as_str);
+        if matches!(name, Some("PreCompact" | "PostCompact")) {
+            self.hooked
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(pane.to_string());
+        }
         let mut panes = self.panes.lock().unwrap_or_else(|e| e.into_inner());
         if on {
             panes.insert(pane.to_string(), Instant::now());
@@ -89,8 +97,8 @@ impl Compaction {
     }
 
     /// Whether the pane compacts: what the hooks say, and only for a pane that never delivered a
-    /// hook (an agent started without them) the screen's spinner line, `on_screen`. That is the
-    /// fallback; the hooks and the transcript are the sources.
+    /// compaction hook the screen's spinner line, `on_screen`. That is the fallback; the hooks
+    /// and the transcript are the sources.
     pub fn compacting(&self, pane: &str, on_screen: bool) -> bool {
         self.is_active(pane)
             || (on_screen
@@ -1031,10 +1039,14 @@ mod compaction_tests {
         let c = Compaction::default();
         assert!(c.compacting("%1", true));
         assert!(!c.compacting("%1", false));
-        // Once a hook arrived the screen is not asked
+        // Other hooks say nothing about compaction hooks: a session started before PreCompact
+        // was configured still shows the screen's spinner
         c.on_hook("%1", &serde_json::json!({"hook_event_name": "PreToolUse"}));
-        assert!(!c.compacting("%1", true));
+        assert!(c.compacting("%1", true));
+        // Once a compaction hook arrived the screen is not asked
         c.on_hook("%1", &serde_json::json!({"hook_event_name": "PreCompact"}));
         assert!(c.compacting("%1", false));
+        c.on_hook("%1", &serde_json::json!({"hook_event_name": "PostCompact"}));
+        assert!(!c.compacting("%1", true));
     }
 }

@@ -23,15 +23,23 @@ const MAX_READ: u64 = 256 * 1024;
 // Transcript
 
 /// What the transcript records say so far.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TranscriptFacts {
-    /// Prompts that wait in Claude's queue: `enqueue` minus `dequeue` and `remove` records.
+    /// Prompts of the user's that wait in Claude's queue (the length of `queue`).
     pub queued: u32,
+    /// What waits in the queue, oldest first, as the `queue-operation` records leave it: the
+    /// user's prompts and background-task notices (only the prompts are counted).
+    queue: Vec<String>,
     /// The mode of the last `permission-mode` record.
     pub permission_mode: Option<PermissionMode>,
     /// Counts the `permission-mode` records seen (lets a reader notice a record that repeats
     /// the same mode).
     pub mode_records: u64,
+}
+
+/// A queued background-task notice (Claude queues them like prompts), not the user's prompt.
+fn is_task_notice(content: &str) -> bool {
+    content.trim_start().starts_with("<task-notification>")
 }
 
 impl TranscriptFacts {
@@ -49,11 +57,29 @@ impl TranscriptFacts {
             return;
         };
         match v.get("type").and_then(Value::as_str) {
-            Some("queue-operation") => match v.get("operation").and_then(Value::as_str) {
-                Some("enqueue") => self.queued += 1,
-                Some("dequeue" | "remove") => self.queued = self.queued.saturating_sub(1),
-                _ => {}
-            },
+            // The queue is kept by content: Claude also queues background-task notices (not
+            // prompts of the user's), `remove` takes out one entry by its content, `dequeue`
+            // the oldest and `popAll` sends everything at once.
+            Some("queue-operation") => {
+                let content = v.get("content").and_then(Value::as_str).unwrap_or("");
+                match v.get("operation").and_then(Value::as_str) {
+                    Some("enqueue") => self.queue.push(content.to_string()),
+                    Some("dequeue") => {
+                        if !self.queue.is_empty() {
+                            self.queue.remove(0);
+                        }
+                    }
+                    Some("remove") => {
+                        if let Some(i) = self.queue.iter().position(|q| q == content) {
+                            self.queue.remove(i);
+                        }
+                    }
+                    Some("popAll") => self.queue.clear(),
+                    _ => {}
+                }
+                let prompts = self.queue.iter().filter(|q| !is_task_notice(q)).count();
+                self.queued = u32::try_from(prompts).unwrap_or(u32::MAX);
+            }
             Some("permission-mode") => {
                 if let Some(mode) = v
                     .get("permissionMode")
@@ -80,20 +106,21 @@ pub struct TranscriptTail {
 }
 
 impl TranscriptTail {
-    pub fn facts(&self) -> TranscriptFacts {
-        self.facts
+    pub fn facts(&self) -> &TranscriptFacts {
+        &self.facts
     }
 
     /// Reads what was appended to `path`; true when the facts changed.
     pub fn poll(&mut self, path: &str) -> bool {
-        let before = self.facts;
+        let seen = |f: &TranscriptFacts| (f.queued, f.permission_mode, f.mode_records);
+        let before = seen(&self.facts);
         if self.path != path {
             self.path = path.to_string();
             self.offset = None;
             self.facts = TranscriptFacts::default();
         }
         self.read();
-        self.facts != before
+        seen(&self.facts) != before
     }
 
     fn read(&mut self) {
@@ -327,9 +354,13 @@ mod tests {
     use super::*;
 
     fn op(name: &str) -> String {
+        op_with(name, "")
+    }
+
+    fn op_with(name: &str, content: &str) -> String {
         format!(
             "{}\n",
-            json!({"type": "queue-operation", "operation": name, "sessionId": "s"})
+            json!({"type": "queue-operation", "operation": name, "content": content, "sessionId": "s"})
         )
     }
 
@@ -360,6 +391,32 @@ mod tests {
         // Other records and broken lines are skipped
         f.fold_line(b"{\"type\":\"assistant\"}");
         f.fold_line(b"not json \"queue-operation\"");
+        assert_eq!(f.queued, 0);
+    }
+
+    #[test]
+    fn the_queue_is_kept_by_content() {
+        let mut f = TranscriptFacts::default();
+        for line in [
+            op_with("enqueue", "first"),
+            op_with("enqueue", "<task-notification>\n<task-id>x</task-id>"),
+            op_with("enqueue", "second"),
+            // A task notice taken out does not touch the prompts
+            op_with("remove", "<task-notification>\n<task-id>x</task-id>"),
+            // A notice sent on its own: its dequeue carries no content and takes the oldest
+            op_with("enqueue", "<task-notification>\n<task-id>y</task-id>"),
+        ] {
+            f.fold_line(line.trim().as_bytes());
+        }
+        assert_eq!(f.queued, 2);
+        f.fold_line(op_with("remove", "second").trim().as_bytes());
+        assert_eq!(f.queued, 1);
+        // A remove of something never seen (the tail started later) changes nothing
+        f.fold_line(op_with("remove", "older").trim().as_bytes());
+        assert_eq!(f.queued, 1);
+        f.fold_line(op_with("enqueue", "third").trim().as_bytes());
+        // popAll sends everything at once
+        f.fold_line(op("popAll").trim().as_bytes());
         assert_eq!(f.queued, 0);
     }
 
@@ -413,7 +470,7 @@ mod tests {
         assert_eq!(tail.facts().permission_mode, Some(PermissionMode::Plan));
         // Another file starts over; a vanished one costs nothing
         assert!(tail.poll(dir.path().join("none").to_str().unwrap()));
-        assert_eq!(tail.facts(), TranscriptFacts::default());
+        assert_eq!(tail.facts(), &TranscriptFacts::default());
     }
 
     fn pre(id: &str, background: bool) -> Value {
