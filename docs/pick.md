@@ -23,7 +23,7 @@ filter line (always there, with a cursor) and a key bar. Both panels have rounde
 
 Each row shows a state glyph in colour (bell `needs you`, cross `error`,
 check `done`, spinner `working`, circle `idle`), the agent's icon in its
-colour, `session:window` (the session name, not its id), the title (else the last two parts of the working
+colour, the window name (prefixed with its tmux session, in its own colour, when that is not `main`), the title (else the last two parts of the working
 directory) and the time since the last state change. Sessions that need you
 come first (`needs you`, `error`, `done`, `working`, `idle`), the most recently
 changed first within a state. The list follows the daemon's event stream, and
@@ -33,7 +33,7 @@ The right panel is the selected pane's actual screen, with its colours:
 `tmux capture-pane -p -e -N` (`-N` keeps trailing spaces, which matter when a
 TUI paints panels with a background colour), refreshed every 500 ms and at once when the
 selection moves, cropped to the bottom of the panel. Its border takes the
-agent's colour; the title shows the agent and `session:window`, the bottom
+agent's colour; the title shows the agent and the window name, the bottom
 edge the state, age and directory. When tmux cannot capture the pane, the
 panel shows the tail of the session's last reply instead.
 

@@ -109,9 +109,19 @@ impl Session {
         }
     }
 
-    /// `session:window`, as shown in a row.
+    /// The tmux session's name when it is not "main" (where nearly every
+    /// agent runs), shown in front of the window name; else None.
+    pub fn session_prefix(&self) -> Option<&str> {
+        let label = self.session_label();
+        (!label.is_empty() && label != "main").then_some(label)
+    }
+
+    /// The window name, as shown in a row; `session:window` outside "main".
     pub fn display_name(&self) -> String {
-        format!("{}:{}", self.session_label(), self.window_name)
+        match self.session_prefix() {
+            Some(p) => format!("{p}:{}", self.window_name),
+            None => self.window_name.clone(),
+        }
     }
 }
 
@@ -817,19 +827,24 @@ mod tests {
     }
 
     #[test]
-    fn rows_show_the_session_name_and_fall_back_to_the_id() {
+    fn rows_name_the_session_only_outside_main() {
         let mut x = s("%1", "idle", 1);
         x.tmux_session = "$0".into();
         x.window_name = "tmux-harness".into();
+        // An older daemon sends only the id: shown, it is not "main"
         assert_eq!(x.display_name(), "$0:tmux-harness");
         x.tmux_session_name = "main".into();
-        assert_eq!(x.display_name(), "main:tmux-harness");
+        assert_eq!(x.display_name(), "tmux-harness");
+        assert_eq!(x.session_prefix(), None);
+        x.tmux_session_name = "work".into();
+        assert_eq!(x.display_name(), "work:tmux-harness");
+        assert_eq!(x.session_prefix(), Some("work"));
         assert_eq!(x.tmux_session, "$0");
-        assert!(matches_filter(&x, "main"));
+        assert!(matches_filter(&x, "work"));
         assert!(matches_filter(&x, "$0"));
         let json = r#"{"tmuxSession":"$0","tmuxSessionName":"main","windowName":"w"}"#;
         let parsed: Session = serde_json::from_str(json).unwrap();
-        assert_eq!(parsed.display_name(), "main:w");
+        assert_eq!(parsed.display_name(), "w");
     }
 
     #[test]
@@ -869,7 +884,7 @@ mod tests {
             [
                 "needs you",
                 "claude",
-                "main:work",
+                "work",
                 "src/proj",
                 "10s",
                 "do the thing"

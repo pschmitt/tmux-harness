@@ -175,7 +175,17 @@ fn row<'a>(
         accent(badge.icon, badge.color),
         Span::raw("  "),
         accent(host, BLUE),
-        Span::styled(name, Style::default().fg(TEXT)),
+        // A session other than "main" is named in its own colour in front of the window
+        match s.session_prefix().map(|p| format!("{p}:")) {
+            Some(p) if name.starts_with(&p) => Span::styled(p, Style::default().fg(GOLD)),
+            _ => Span::raw(""),
+        },
+        match s.session_prefix().map(|p| format!("{p}:")) {
+            Some(p) if name.starts_with(&p) => {
+                Span::styled(name[p.len()..].to_string(), Style::default().fg(TEXT))
+            }
+            _ => Span::styled(name, Style::default().fg(TEXT)),
+        },
         dim(format!("  {title}")),
         Span::raw(" ".repeat(pad)),
         dim(age),
