@@ -1023,7 +1023,7 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
     most every 5 s. The configuration directory is taken from the session's
     transcript path (`<dir>/projects/...` for Claude, so Claude Work's own
     directory counts; `<dir>/sessions/...` for Codex), not from the process
-    environment. The first of a name wins: project, user, plugins, built-ins.
+    environment. The first entry with a given `insert` wins: project, user, plugins, built-ins (so Codex's `$review` skill and `/review` command both stay).
     Skills with `user-invocable: false` are left out. Project directories are
     the working directory and its parents up to the repository root.
 

@@ -149,11 +149,12 @@ impl Scan {
             .all(|(path, then)| fs::metadata(path).and_then(|m| m.modified()).ok() == *then)
     }
 
-    /// First entry of a name wins: project before user before plugins before
-    /// the built-ins.
+    /// The first entry with the same `insert` text wins (project before user
+    /// before plugins before the built-ins). Codex's `$review` skill and its
+    /// `/review` command are different things and both stay.
     fn dedup(mut self) -> Self {
         let mut seen = HashSet::new();
-        self.entries.retain(|e| seen.insert(e.name.clone()));
+        self.entries.retain(|e| seen.insert(e.insert.clone()));
         self
     }
 }
@@ -995,6 +996,17 @@ mod tests {
         assert_eq!(find(&all, "wf").kind, "command");
         assert_eq!(find(&all, "sw:boost").insert, "/sw:boost");
         assert_eq!(find(&all, "compact").kind, "builtin");
+    }
+
+    #[test]
+    fn a_codex_skill_and_a_command_of_one_name_both_stay() {
+        let home = TempDir::new().unwrap();
+        skill(&home.path().join(".codex/skills"), "review", "My review");
+        let all = scan(AgentKind::Codex, &env(&home, home.path())).entries;
+        let hits: Vec<_> = all.iter().filter(|e| e.name == "review").collect();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].insert, "$review");
+        assert_eq!(hits[1].insert, "/review");
     }
 
     #[test]
