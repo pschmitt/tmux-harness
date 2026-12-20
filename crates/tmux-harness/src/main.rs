@@ -6,7 +6,9 @@
 
 mod cli;
 mod hook;
+mod osc_tap;
 mod pick;
+mod statusline;
 
 use clap::{Parser, Subcommand};
 
@@ -31,6 +33,27 @@ enum Command {
         /// hook's configured `timeout`.
         #[arg(long, default_value_t = 540)]
         timeout: u64,
+    },
+    /// Claude Code's status-line command: hands the JSON on stdin (model, context window, rate
+    /// limits, cost) to the daemon, then runs your own status-line command on the same input and
+    /// prints its output unchanged: `tmux-harness statusline -- your-command args`, or the
+    /// command line in `$TMUX_HARNESS_STATUSLINE_COMMAND`. Never fails; a daemon that is down
+    /// costs nothing.
+    Statusline {
+        /// Your own status-line command and its arguments.
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
+    /// Reads a pane's output on stdin (`tmux pipe-pane -O`) for agy's OSC 7501 status reports and
+    /// tells the daemon when the status changes. Started by the daemon with `[osc] tap = true`;
+    /// experimental.
+    OscTap {
+        /// The pane the output belongs to.
+        #[arg(long)]
+        pane: String,
+        /// The daemon's socket (default: the hook's rules, `$TMUX_HARNESS_SOCKET`).
+        #[arg(long, env = "TMUX_HARNESS_SOCKET")]
+        socket: Option<std::path::PathBuf>,
     },
     /// Full-screen picker of the agent sessions: preview, filter, send a line
     /// of text, switch the tmux client to a session. Runs in a plain terminal,
@@ -61,6 +84,8 @@ enum Command {
 fn main() {
     match Cli::parse().command {
         Command::Hook { wait, timeout } => hook::run(hook::Options { wait, timeout }),
+        Command::Statusline { command } => std::process::exit(statusline::run(command)),
+        Command::OscTap { pane, socket } => osc_tap::run(&pane, socket),
         Command::Pick(args) => std::process::exit(pick::run(args)),
         Command::Sessions(args) => std::process::exit(cli::sessions(args)),
         Command::Send(args) => std::process::exit(cli::send(args)),

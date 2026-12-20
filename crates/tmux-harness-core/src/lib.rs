@@ -4,6 +4,7 @@
 
 pub mod activity;
 pub mod canary;
+pub mod claude_facts;
 pub mod codex_appserver;
 pub mod config;
 pub mod dialog;
@@ -13,6 +14,7 @@ pub mod mode;
 pub mod model;
 pub mod model_lists;
 pub mod opencode;
+pub mod osc7501;
 pub mod pace;
 pub mod permission;
 pub mod questions;

@@ -65,6 +65,9 @@ impl PermissionMode {
     }
 }
 
+// Screen fallback: the hooks' `permission_mode` and the transcript's `permission-mode` records are
+// the sources (`claude_facts`); the footer is read only while neither has told, and to start a
+// Shift-Tab cycle. A custom status line hides the `? for shortcuts` marker of the default mode.
 /// The mode the status line of a plain pane capture shows; `None` when the
 /// footer is not visible (a short pane clips it, or a dialog covers it).
 /// Only the segments of the last footer lines count, and a segment must
@@ -109,6 +112,8 @@ fn segment_mode(segment: &str) -> Option<PermissionMode> {
     }
 }
 
+// Screen fallback: hooks and the transcript give the state; this is read for a session whose
+// hooks are missing (the canary) and to refuse a mode switch while a turn runs.
 /// Whether the screen shows a turn in progress: Claude's spinner line ends in
 /// `esc to interrupt`. Only the bottom of the capture counts, and not the
 /// composer line, so a draft that quotes the words does not match.
@@ -135,6 +140,19 @@ pub trait ModePort {
     fn press(&mut self) -> Result<(), String>;
     /// Waits `ms` milliseconds between two captures after a press.
     fn wait(&mut self, ms: u64);
+    /// Whether the port has a structured source for the mode (the transcript's
+    /// `permission-mode` records): then a footer that is not visible is not an error.
+    fn structured(&self) -> bool {
+        false
+    }
+    /// The mode the structured source knows now (before any press).
+    fn known_mode(&mut self) -> Option<PermissionMode> {
+        None
+    }
+    /// The mode of a record that appeared since the last press, if one did.
+    fn recorded_mode(&mut self) -> Option<PermissionMode> {
+        None
+    }
 }
 
 /// Why a switch stopped, with the last mode the status line showed.
@@ -167,12 +185,16 @@ pub fn cycle_to(
     target: PermissionMode,
 ) -> Result<PermissionMode, CycleError> {
     let first = port.capture().map_err(|e| fail(None, e))?;
-    let mut current = parse_permission_mode(&first).ok_or_else(|| {
-        fail(
-            None,
-            "the permission mode is not visible in the status line",
-        )
-    })?;
+    // The starting point is what the footer shows now (a switch the user made at the keyboard
+    // may not be recorded anywhere yet); a hidden footer leaves the structured mode
+    let mut current = parse_permission_mode(&first)
+        .or_else(|| port.known_mode())
+        .ok_or_else(|| {
+            fail(
+                None,
+                "the permission mode is not visible in the status line",
+            )
+        })?;
     if current == target {
         return Ok(current);
     }
@@ -183,6 +205,14 @@ pub fn cycle_to(
         let mut next = None;
         for _ in 0..REDRAW_STEPS {
             port.wait(REDRAW_STEP_MS);
+            // The transcript records a switch within moments (when it does; see
+            // `docs/design.md`): the record is read before the screen
+            if let Some(mode) = port.recorded_mode()
+                && mode != current
+            {
+                next = Some(mode);
+                break;
+            }
             let text = port.capture().map_err(|e| fail(Some(current), e))?;
             match parse_permission_mode(&text) {
                 Some(mode) if mode != current => {
@@ -190,6 +220,7 @@ pub fn cycle_to(
                     break;
                 }
                 Some(_) => {}
+                None if port.structured() => {}
                 None => {
                     return Err(fail(
                         Some(current),
@@ -326,6 +357,43 @@ mod tests {
         fn wait(&mut self, _ms: u64) {
             self.waits += 1;
         }
+    }
+
+    /// A pane whose footer never shows the mode (a custom status line hides it) but whose
+    /// transcript records every switch.
+    struct Recorded {
+        modes: Vec<PermissionMode>,
+        presses: usize,
+    }
+
+    impl ModePort for Recorded {
+        fn capture(&mut self) -> Result<String, String> {
+            Ok("────\n❯ \n────".into())
+        }
+        fn press(&mut self) -> Result<(), String> {
+            self.presses += 1;
+            Ok(())
+        }
+        fn wait(&mut self, _ms: u64) {}
+        fn structured(&self) -> bool {
+            true
+        }
+        fn known_mode(&mut self) -> Option<PermissionMode> {
+            Some(self.modes[self.presses.min(self.modes.len() - 1)])
+        }
+        fn recorded_mode(&mut self) -> Option<PermissionMode> {
+            (self.presses > 0).then(|| self.modes[self.presses.min(self.modes.len() - 1)])
+        }
+    }
+
+    #[test]
+    fn the_transcript_record_is_read_before_the_screen() {
+        let mut port = Recorded {
+            modes: vec![Default, AcceptEdits, Plan],
+            presses: 0,
+        };
+        assert_eq!(cycle_to(&mut port, Plan), Ok(Plan));
+        assert_eq!(port.presses, 2);
     }
 
     #[test]

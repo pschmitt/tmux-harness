@@ -177,6 +177,9 @@ impl ActivityFold {
             // A notification that arrives while a turn runs is absorbed into it and kept
             // as an attachment (`queued_command`), not as a `user` record.
             Some("attachment") => {
+                if v.pointer("/attachment/type").and_then(Value::as_str) == Some("task_status") {
+                    self.task_status(&v["attachment"], ts);
+                }
                 if let Some(prompt) = v.pointer("/attachment/prompt") {
                     if let Some(text) = prompt.as_str() {
                         self.notification(text, ts);
@@ -307,6 +310,36 @@ impl ActivityFold {
                     );
                 }
             }
+        }
+    }
+
+    /// A `task_status` attachment: Claude's own report of a background task (`taskId`,
+    /// `taskType` `local_bash`, `status`). It ends the task it names; a running one that the
+    /// activity did not see start (the call is outside what was read) is added. Status words
+    /// other than `running` are matched loosely, an unknown one changes nothing.
+    fn task_status(&mut self, a: &Value, ts: u64) {
+        let text = |k: &str| a.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+        let (Some(task), Some(status)) = (text("taskId"), text("status")) else {
+            return;
+        };
+        let id = self.resolve(task);
+        match status {
+            "running" => {
+                let kind = match text("taskType") {
+                    Some("local_bash") => TaskKind::Shell,
+                    Some("local_agent") => TaskKind::Agent,
+                    Some("monitor" | "local_monitor") => TaskKind::Monitor,
+                    _ => return,
+                };
+                let label = shorten(text("description").unwrap_or("Background task"));
+                self.start(&id, kind, label, None, ts);
+            }
+            "completed" | "done" => self.end(&id, TaskStatus::Completed, ts),
+            "failed" | "error" => self.end(&id, TaskStatus::Failed, ts),
+            "killed" | "stopped" | "cancelled" | "canceled" => {
+                self.end(&id, TaskStatus::Killed, ts)
+            }
+            _ => {}
         }
     }
 
@@ -834,6 +867,30 @@ mod tests {
             "attachment": {"type": "queued_command", "prompt":
                 "<task-notification>\n<task-id>bg1</task-id>\n<tool-use-id>tu_bg</tool-use-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>"}}));
         assert_eq!(f.activity().tasks[0].status, TaskStatus::Completed);
+    }
+
+    #[test]
+    fn task_status_attachments_start_and_end_background_tasks() {
+        let status = |task: &str, status: &str, ts: &str| {
+            json!({"type": "attachment", "timestamp": ts, "attachment": {
+                "type": "task_status", "taskId": task, "taskType": "local_bash",
+                "description": "Wait for CI", "status": status}})
+        };
+        let mut f = ActivityFold::default();
+        // A task whose start is outside what was read shows up while it runs
+        f.observe_claude(&status("bx1", "running", "2026-01-01T00:00:00Z"));
+        assert_eq!(f.activity().tasks.len(), 1);
+        assert_eq!(f.activity().tasks[0].label, "Wait for CI");
+        assert_eq!(f.activity().tasks[0].status, TaskStatus::Running);
+        // It does not start twice, and its end is the status
+        f.observe_claude(&status("bx1", "running", "2026-01-01T00:00:10Z"));
+        assert_eq!(f.activity().tasks.len(), 1);
+        f.observe_claude(&status("bx1", "completed", "2026-01-01T00:01:00Z"));
+        assert_eq!(f.activity().tasks[0].status, TaskStatus::Completed);
+        // A status that is not known changes nothing
+        f.observe_claude(&status("bx2", "running", "2026-01-01T00:02:00Z"));
+        f.observe_claude(&status("bx2", "paused", "2026-01-01T00:03:00Z"));
+        assert_eq!(f.activity().tasks[1].status, TaskStatus::Running);
     }
 
     #[test]

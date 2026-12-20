@@ -79,7 +79,7 @@ fn exit_quietly_on_term() {
 
 /// `$TMUX_HARNESS_SOCKET`, else `$XDG_RUNTIME_DIR/tmux-harness/<name>.sock`
 /// with the tmux socket's basename (first field of `$TMUX`) as the name.
-fn socket_path(
+pub(crate) fn socket_path(
     explicit: Option<&str>,
     runtime: Option<&str>,
     tmux: Option<&str>,
@@ -114,7 +114,7 @@ fn http_request(pane: &str, event: &Value, wait: bool) -> Vec<u8> {
     req
 }
 
-fn report(socket: &Path, pane: &str, event: &Value) -> std::io::Result<()> {
+pub(crate) fn report(socket: &Path, pane: &str, event: &Value) -> std::io::Result<()> {
     let mut stream = UnixStream::connect(socket)?;
     stream.set_write_timeout(Some(SOCKET_TIMEOUT))?;
     stream.set_read_timeout(Some(SOCKET_TIMEOUT))?;

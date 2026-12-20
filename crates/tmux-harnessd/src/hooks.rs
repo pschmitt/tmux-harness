@@ -28,11 +28,38 @@ struct HookRequest {
 }
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route(
-        "/v1/hook",
-        // The hook command forwards up to 4 MiB of payload
-        post(post_hook).layer(DefaultBodyLimit::max(8 << 20)),
-    )
+    Router::new()
+        .route(
+            "/v1/hook",
+            // The hook command forwards up to 4 MiB of payload
+            post(post_hook).layer(DefaultBodyLimit::max(8 << 20)),
+        )
+        .route(
+            "/v1/statusline",
+            // `tmux-harness statusline` forwards Claude's status-line JSON, a few KiB
+            post(post_statusline).layer(DefaultBodyLimit::max(1 << 20)),
+        )
+}
+
+#[derive(Deserialize)]
+struct StatusLineRequest {
+    pane_id: String,
+    status: Value,
+}
+
+/// Claude's status-line input of a pane (see `tmux-harness statusline`): model, context,
+/// rate limits and cost, stored per pane. Always 204; the command does not wait for more.
+async fn post_statusline(State(state): State<AppState>, body: axum::body::Bytes) -> Response {
+    let Ok(StatusLineRequest { pane_id, status }) = serde_json::from_slice(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if !pane_id.starts_with('%') {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if state.hub.claude.on_statusline(&pane_id, &status) {
+        state.hub.refresh_claude(&pane_id);
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
 async fn post_hook(State(state): State<AppState>, body: axum::body::Bytes) -> Response {
@@ -46,6 +73,10 @@ async fn post_hook(State(state): State<AppState>, body: axum::body::Bytes) -> Re
     };
     if !pane_id.starts_with('%') {
         return StatusCode::BAD_REQUEST.into_response();
+    }
+    // What the payload says about the session, before anybody reads the facts
+    if state.hub.claude.on_hook(&pane_id, &event) {
+        state.hub.refresh_claude(&pane_id);
     }
     if wait && permissions::is_permission_request(&event) {
         return match permissions::wait(&state.hub, &pane_id, &event).await {
@@ -210,6 +241,41 @@ mod tests {
         assert_eq!(status, 204);
         assert!(hub.permissions.dialog("%1").is_none());
         assert!(matches!(events.try_recv(), Ok(HubEvent::Hook { .. })));
+    }
+
+    #[tokio::test]
+    async fn hook_payloads_and_the_status_line_reach_the_facts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, sock) = serve(dir.path());
+        let pre = json!({"pane_id": "%1", "event": {
+            "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "t1",
+            "permission_mode": "plan", "tool_input": {"command": "sleep 3"}}});
+        let (status, _) = finish(send(&sock, &pre).await).await;
+        assert_eq!(status, 204);
+        assert_eq!(hub.claude.foreground_bash("%1"), Some(true));
+        assert_eq!(
+            hub.claude.permission_mode("%1"),
+            Some(tmux_harness_core::mode::PermissionMode::Plan)
+        );
+        let post = json!({"pane_id": "%1", "event": {
+            "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "t1"}});
+        finish(send(&sock, &post).await).await;
+        assert_eq!(hub.claude.foreground_bash("%1"), Some(false));
+
+        let line = json!({"pane_id": "%1", "status": {"model": {"id": "claude-x-1"}}});
+        let mut s = UnixStream::connect(&sock).await.unwrap();
+        let body = line.to_string();
+        s.write_all(
+            format!(
+                "POST /v1/statusline HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(finish(s).await.0, 204);
+        assert_eq!(hub.claude.model("%1").as_deref(), Some("claude-x-1"));
     }
 
     #[tokio::test]

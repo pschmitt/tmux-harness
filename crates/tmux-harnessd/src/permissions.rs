@@ -53,6 +53,8 @@ pub fn ends_request(event: &Value) -> bool {
             "PreToolUse"
                 | "PostToolUse"
                 | "PostToolUseFailure"
+                | "PermissionDenied"
+                | "Interrupt"
                 | "Stop"
                 | "StopFailure"
                 | "UserPromptSubmit"

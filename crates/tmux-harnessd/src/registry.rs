@@ -192,6 +192,8 @@ struct Syncer {
     screens: HashMap<String, Screen>,
     /// Which panes need a capture (see `tmux_harness_core::gate`).
     gate: ScreenGate,
+    /// agy panes whose output is tapped for OSC 7501 (see `tap_osc`).
+    tapped: HashSet<String>,
     /// When the capture of each pane in `screens` was taken.
     consumed: HashMap<String, Instant>,
     /// The stamps of the last pass, to see whether anything changed.
@@ -268,6 +270,32 @@ impl Syncer {
         self.apply_canary(hub);
         self.apply_fallback(hub);
         self.scan_dialogs(hub);
+        self.tap_osc(hub);
+    }
+
+    /// EXPERIMENTAL, `[osc] tap = true` (default off): one `pipe-pane -O` per agy pane, read by
+    /// `tmux-harness osc-tap`, which reports agy's OSC 7501 status. `-o` leaves a pipe the user
+    /// opened alone. The tap costs a blocked process per pane and nothing while the pane is quiet.
+    fn tap_osc(&mut self, hub: &Hub) {
+        let enabled = tmux_harness_core::config::current().osc().tap;
+        let panes: HashSet<String> = hub
+            .sessions()
+            .into_iter()
+            .filter(|s| s.agent == AgentKind::Agy && !hub.is_backend(&s.pane_id))
+            .map(|s| s.pane_id)
+            .collect();
+        self.tapped.retain(|p| enabled && panes.contains(p));
+        if !enabled || cfg!(test) {
+            return;
+        }
+        let Some(socket) = hub.socket.get() else {
+            return;
+        };
+        for pane in panes {
+            if self.tapped.insert(pane.clone()) {
+                tmux::tap_pane_output(&pane, &osc_tap_command(&pane, socket));
+            }
+        }
     }
 
     /// Publishes the panes' stamps and notes whether anything changed since
@@ -422,12 +450,22 @@ impl Syncer {
             pane.canary
                 .screen_working(screen.is_some_and(|x| x.working), now);
             let newly_missing = pane.canary.tick(now);
-            let live = tmux_harness_core::model::Live {
+            // The transcript's `permission-mode` records (a stat when nothing was appended)
+            if !s.transcript_path.is_empty() {
+                hub.claude.poll_transcript(&s.pane_id, &s.transcript_path);
+            }
+            let mut live = tmux_harness_core::model::Live {
                 hooks: Some(pane.canary.status()),
-                // A footer that is hidden for a moment keeps the last mode
+                // Screen fallback: the footer says the mode only while no hook payload or
+                // transcript record has (an agent started without hooks); a footer that is
+                // hidden for a moment keeps the last mode
                 permission_mode: screen.and_then(|x| x.mode).or(s.live.permission_mode),
+                ..s.live.clone()
             };
+            // The structured sources win: the mode, the limit, the status line's numbers
+            hub.claude.fill_live(&s.pane_id, &mut live);
             hub.set_pane_live(&s.pane_id, live);
+            hub.refresh_claude(&s.pane_id);
             if newly_missing {
                 tracing::warn!(
                     pane = %s.pane_id,
@@ -678,6 +716,16 @@ fn session_key(s: &SessionInfo) -> (String, bool) {
     (sid.to_string(), sid.starts_with("pane-"))
 }
 
+/// The command `pipe-pane` runs for a tap (run by `sh`, so everything is quoted).
+fn osc_tap_command(pane: &str, socket: &std::path::Path) -> String {
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    format!(
+        "exec tmux-harness osc-tap --pane {} --socket {}",
+        quote(pane),
+        quote(&socket.to_string_lossy())
+    )
+}
+
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -876,6 +924,14 @@ mod tests {
             look: Default::default(),
             live: Default::default(),
         }
+    }
+
+    #[test]
+    fn the_tap_command_is_quoted() {
+        assert_eq!(
+            osc_tap_command("%3", std::path::Path::new("/run/u 1/it's.sock")),
+            "exec tmux-harness osc-tap --pane '%3' --socket '/run/u 1/it'\\''s.sock'"
+        );
     }
 
     #[test]

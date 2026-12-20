@@ -584,6 +584,9 @@ pub struct PaneView {
     pub attachments: Vec<PendingAttachment>,
     /// The agent holds queued prompts.
     pub queued: bool,
+    /// How many: Claude's transcript counts them; an agent without that channel only shows the
+    /// screen's hint, which counts as one.
+    pub queued_count: u32,
     /// A foreground command can be moved to the background (Claude).
     pub can_background: bool,
     /// The agent compacts the conversation (Claude: the `PreCompact` hook; the spinner line only
@@ -747,6 +750,7 @@ fn snapshot_of(capture: Option<&Capture>, images: &ImageStore) -> tmux::PaneSnap
 /// what the hub knows (a pending hook request, a backend's dialog).
 fn publish(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub, tx: &watch::Sender<PaneView>) {
     let hook_dialog = hub.permissions.dialog(pane_id);
+    let (queued_count, can_background) = structured_flags(pane_id, snap, hub);
     tx.send_if_modified(|view| {
         let next = PaneView {
             polled: true,
@@ -763,14 +767,41 @@ fn publish(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub, tx: &watch::Send
             pane_error: snap.pane_error.clone(),
             draft: snap.draft.clone(),
             attachments: snap.attachments.clone(),
-            queued: snap.queued,
-            can_background: snap.can_background,
+            queued: queued_count > 0,
+            queued_count,
+            can_background,
             compacting: hub.compaction.compacting(pane_id, snap.compacting),
         };
         let changed = *view != next;
         *view = next;
         changed
     });
+}
+
+/// The queue size and `canBackground` of a pane: Claude's structured channels first (the
+/// transcript's `queue-operation` records; the hooks' `PreToolUse` and `PostToolUse` of a
+/// foreground `Bash`), the screen's hints (`snap`) for what has none (agy, a session without
+/// hooks or transcript).
+fn structured_flags(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub) -> (u32, bool) {
+    let session = hub
+        .find(pane_id)
+        .filter(|s| s.agent == tmux_harness_core::model::AgentKind::Claude);
+    let Some(session) = session else {
+        // Screen fallback: no channel for this agent
+        return (u32::from(snap.queued), snap.can_background);
+    };
+    // Screen fallback while the transcript cannot be read
+    let queued = hub
+        .claude
+        .queued(pane_id, &session.transcript_path)
+        .unwrap_or_else(|| u32::from(snap.queued));
+    // The hint on the screen only counts while a foreground command runs; without tool hooks
+    // (`None`) the screen alone decides
+    let can_background = match hub.claude.foreground_bash(pane_id) {
+        Some(false) => false,
+        _ => snap.can_background,
+    };
+    (queued, can_background)
 }
 
 fn unix_now() -> u64 {
@@ -909,6 +940,9 @@ async fn poll_pane(
             }
             event = hub_events.recv() => {
                 match event {
+                    // A hook may have changed what the view combines (a foreground command
+                    // started or ended): look again, the screen's capture is cached
+                    Ok(HubEvent::Hook { pane_id: p, .. }) if p == pane_id => look = true,
                     Ok(HubEvent::SessionAdded { session } | HubEvent::SessionUpdated { session })
                         if session.pane_id == pane_id =>
                     {
@@ -1283,5 +1317,56 @@ mod tests {
             look: Default::default(),
             live: Default::default(),
         }
+    }
+
+    #[test]
+    fn claude_flags_come_from_the_transcript_and_the_hooks() {
+        use tmux_harness_core::model::AgentKind;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let op = |o: &str| format!("{{\"type\":\"queue-operation\",\"operation\":\"{o}\"}}\n");
+        std::fs::write(&path, format!("{}{}", op("enqueue"), op("enqueue"))).unwrap();
+        let hub = Hub::new();
+        hub.upsert_session(tmux_harness_core::model::SessionInfo {
+            id: "claude:s".into(),
+            agent: AgentKind::Claude,
+            tmux_session: "$1".into(),
+            window_id: "@1".into(),
+            window_index: 0,
+            window_name: "w".into(),
+            pane_id: "%1".into(),
+            cwd: "/".into(),
+            state: None,
+            since: None,
+            prompt: None,
+            transcript_path: path.to_str().unwrap().into(),
+            title: None,
+            last_snippet: None,
+            options: Vec::new(),
+            dialog: None,
+            model: None,
+            tasks: Vec::new(),
+            artifacts: Vec::new(),
+            look: Default::default(),
+            live: Default::default(),
+        });
+        let mut snap = tmux::PaneSnapshot::empty();
+        snap.can_background = true;
+        // The transcript counts the queue although the screen shows no hint; no tool hooks
+        // yet, so the screen's hint decides
+        assert_eq!(structured_flags("%1", &snap, &hub), (2, true));
+        // A foreground Bash is in flight: the hint counts
+        let pre = serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+            "tool_use_id": "t1", "tool_input": {"command": "sleep 9"}});
+        hub.claude.on_hook("%1", &pre);
+        assert!(structured_flags("%1", &snap, &hub).1);
+        // It ended: a hint left on the screen is stale
+        let post = serde_json::json!({"hook_event_name": "PostToolUse", "tool_use_id": "t1"});
+        hub.claude.on_hook("%1", &post);
+        assert!(!structured_flags("%1", &snap, &hub).1);
+        // An agent without these channels keeps the screen's reading
+        let mut other = tmux::PaneSnapshot::empty();
+        other.queued = true;
+        assert_eq!(structured_flags("%9", &other, &hub), (1, false));
     }
 }

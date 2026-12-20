@@ -109,6 +109,24 @@ pub fn action_for(event: &Value) -> Action {
         }
         "PreToolUse" | "PostToolUse" | "PostToolUseFailure" => Action::Resume,
         "PermissionRequest" => Action::Set(State::Waiting),
+        // agy's OSC 7501 status, reported by `tmux-harness osc-tap` (see `osc7501`)
+        "OscState" => match crate::osc7501::OscStatus::parse(field("state")) {
+            Some(crate::osc7501::OscStatus::Working) => Action::Resume,
+            Some(crate::osc7501::OscStatus::Done) => Action::Finished,
+            Some(status) => Action::Set(status.state()),
+            None => Action::Ignore,
+        },
+        // The tool was refused (the auto-mode classifier, a rule): the dialog, if any, is over
+        // and the model goes on
+        "PermissionDenied" => Action::Resume,
+        // An MCP server asks the user for input: a wait, like a permission prompt; the
+        // answer is given in the TUI
+        "Elicitation" => Action::Set(State::Waiting),
+        "ElicitationResult" => Action::Resume,
+        // Esc or Ctrl+C ended the turn; Claude fires no `Stop` for it
+        "Interrupt" => Action::Finished,
+        // A subagent finished; the main turn goes on (its own `Stop` ends it)
+        "SubagentStop" | "SubagentStart" => Action::Ignore,
         "Notification" => match field("notification_type") {
             "permission_prompt" | "elicitation_dialog" => Action::Set(State::Waiting),
             "" if field("message").contains("permission") => Action::Set(State::Waiting),
@@ -216,6 +234,23 @@ mod tests {
             action_for(&json!({"hookEventName": "Stop"})),
             Action::Finished
         );
+    }
+
+    #[test]
+    fn newer_claude_events_map_to_states() {
+        let on = |name: &str| action_for(&json!({"hook_event_name": name}));
+        assert_eq!(on("PermissionDenied"), Action::Resume);
+        assert_eq!(on("Elicitation"), Action::Set(State::Waiting));
+        assert_eq!(on("ElicitationResult"), Action::Resume);
+        assert_eq!(on("Interrupt"), Action::Finished);
+        // A subagent's end does not end the main turn
+        assert_eq!(on("SubagentStop"), Action::Ignore);
+        assert_eq!(on("PostModelSwitch"), Action::Ignore);
+        let osc = |state: &str| action_for(&json!({"hook_event_name": "OscState", "state": state}));
+        assert_eq!(osc("blocked"), Action::Set(State::Waiting));
+        assert_eq!(osc("working"), Action::Resume);
+        assert_eq!(osc("done"), Action::Finished);
+        assert_eq!(osc("nonsense"), Action::Ignore);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+mod claude;
 mod codex;
 mod complete_commands;
 mod complete_files;
@@ -99,6 +100,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         hub,
     };
 
+    let _ = state.hub.socket.set(socket_path.clone());
     registry::spawn(state.hub.clone());
     summaries::spawn(state.hub.clone(), state.followers.clone());
     codex::spawn(state.hub.clone());

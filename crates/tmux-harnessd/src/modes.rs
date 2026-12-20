@@ -16,9 +16,10 @@ use serde::Deserialize;
 use serde_json::json;
 
 use tmux_harness_core::dialog::detect_dialog;
-use tmux_harness_core::mode::{PermissionMode, cycle_to, screen_shows_working};
+use tmux_harness_core::mode::{ModePort, PermissionMode, cycle_to, screen_shows_working};
 use tmux_harness_core::model::{AgentKind, Live, SessionInfo};
 
+use crate::hub::Hub;
 use crate::server::AppState;
 use crate::tmux;
 
@@ -29,6 +30,48 @@ pub fn routes() -> Router<AppState> {
 #[derive(Deserialize)]
 struct ModeRequest {
     mode: String,
+}
+
+/// The pane's port with the structured mode on top: the footer is read after each press as
+/// before, but the mode the transcript's `permission-mode` record names comes first (when
+/// Claude writes one after a Shift-Tab; if it does not, the screen's footer decides), and a
+/// footer that is hidden (a custom status line) is no obstacle.
+struct StructuredPort<'a> {
+    inner: tmux::PaneModePort<'a>,
+    hub: std::sync::Arc<Hub>,
+    pane: String,
+    path: String,
+    mark: u64,
+}
+
+impl ModePort for StructuredPort<'_> {
+    fn capture(&mut self) -> Result<String, String> {
+        self.inner.capture()
+    }
+    fn press(&mut self) -> Result<(), String> {
+        self.mark = self.hub.claude.mode_records(&self.pane);
+        self.inner.press()
+    }
+    fn wait(&mut self, ms: u64) {
+        self.inner.wait(ms)
+    }
+    fn structured(&self) -> bool {
+        !self.path.is_empty()
+    }
+    fn known_mode(&mut self) -> Option<PermissionMode> {
+        if !self.path.is_empty() {
+            self.hub.claude.poll_transcript(&self.pane, &self.path);
+        }
+        self.hub.claude.permission_mode(&self.pane)
+    }
+    fn recorded_mode(&mut self) -> Option<PermissionMode> {
+        if self.path.is_empty() {
+            return None;
+        }
+        self.hub
+            .claude
+            .mode_record_since(&self.pane, &self.path, self.mark)
+    }
 }
 
 /// The panes with a switch under way: two cycles must not interleave.
@@ -118,14 +161,23 @@ async fn set_mode(
         return refuse(StatusCode::CONFLICT, "a mode switch is already running");
     };
     let pane = session.pane_id.clone();
+    let (hub, path) = (state.hub.clone(), session.transcript_path.clone());
     let outcome = tokio::task::spawn_blocking(move || {
         let _guard = guard;
         match tmux::capture_plain(&pane, 60) {
             None => Err(("tmux capture-pane failed".to_string(), None, true)),
             Some(text) => match screen_reason(&text) {
                 Some(why) => Err((why, None, false)),
-                None => cycle_to(&mut tmux::PaneModePort(&pane), target)
-                    .map_err(|e| (e.reason, e.reached, false)),
+                None => {
+                    let mut port = StructuredPort {
+                        inner: tmux::PaneModePort(&pane),
+                        mark: hub.claude.mode_records(&pane),
+                        hub,
+                        pane: pane.clone(),
+                        path,
+                    };
+                    cycle_to(&mut port, target).map_err(|e| (e.reason, e.reached, false))
+                }
             },
         }
     })

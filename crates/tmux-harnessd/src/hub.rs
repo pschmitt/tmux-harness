@@ -123,6 +123,10 @@ pub struct Hub {
     pub permissions: Permissions,
     /// Panes whose Claude announced a compaction (`PreCompact`) and has not ended it yet.
     pub compaction: Compaction,
+    /// The daemon's socket path, for what the daemon starts (the OSC tap).
+    pub socket: std::sync::OnceLock<std::path::PathBuf>,
+    /// What Claude's structured channels say per pane (see `claude`).
+    pub claude: crate::claude::ClaudeFacts,
     /// Ids that were replaced, with their successor and the time.
     replaced: Mutex<HashMap<String, (String, Instant)>>,
     pulse: Pulse,
@@ -184,6 +188,8 @@ impl Hub {
             rescan_rx: Mutex::new(Some(rescan_rx)),
             permissions: Permissions::default(),
             compaction: Compaction::default(),
+            socket: std::sync::OnceLock::new(),
+            claude: crate::claude::ClaudeFacts::default(),
             replaced: Mutex::new(HashMap::new()),
             pulse: Pulse::default(),
             screens: ScreenCache::default(),
@@ -431,6 +437,7 @@ impl Hub {
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
                 .retain(|pane, _| live.contains(pane));
+            self.claude.retain(&live);
         }
         for change in changes {
             self.publish(change);
@@ -487,6 +494,41 @@ impl Hub {
     fn decorate(&self, session: &mut SessionInfo) {
         let summaries = self.summaries.read().unwrap_or_else(|e| e.into_inner());
         apply_summary(session, summaries.get(&session.pane_id));
+        // The status line or a model switch names the model first; the transcript's is the
+        // fallback
+        if session.agent == tmux_harness_core::model::AgentKind::Claude
+            && let Some(model) = self.claude.model(&session.pane_id)
+        {
+            session.model = Some(model);
+        }
+    }
+
+    /// Applies what Claude's structured channels know to the pane's session (model, limit,
+    /// context, cost, mode) and publishes `session.updated` when it changed.
+    pub fn refresh_claude(&self, pane_id: &str) {
+        let Some(session) = self.find(pane_id) else {
+            return;
+        };
+        if session.agent != tmux_harness_core::model::AgentKind::Claude {
+            return;
+        }
+        let mut live = session.live.clone();
+        self.claude.fill_live(pane_id, &mut live);
+        let updated = {
+            let mut current = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            let Some(s) = current.iter_mut().find(|s| s.pane_id == pane_id) else {
+                return;
+            };
+            let mut next = s.clone();
+            next.live = live;
+            self.decorate(&mut next);
+            if next == *s {
+                return;
+            }
+            *s = next.clone();
+            next
+        };
+        self.publish(HubEvent::SessionUpdated { session: updated });
     }
 
     fn forget_summary(&self, pane_id: &str) {

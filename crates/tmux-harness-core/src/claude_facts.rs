@@ -1,0 +1,556 @@
+//! What Claude Code tells without the screen: facts folded from its transcript, its hook
+//! payloads and its status-line input.
+//!
+//! - [`TranscriptTail`] reads the appended part of a transcript and folds the `queue-operation`
+//!   records (the queued prompts) and the `permission-mode` records.
+//! - [`HookFacts`] folds hook payloads: the permission mode, the foreground `Bash` calls in
+//!   flight, a hit usage limit and a model switch.
+//! - [`StatusLine`] parses the JSON Claude pipes into its status-line command.
+//!
+//! All of it is pure (files aside) and tested with small made-up fixtures.
+
+use std::collections::HashSet;
+use std::io::{Read, Seek, SeekFrom};
+
+use serde_json::Value;
+
+use crate::mode::PermissionMode;
+
+/// The most a first look at a transcript reads (its tail), and the most one poll reads.
+const MAX_READ: u64 = 256 * 1024;
+
+// ---------------------------------------------------------------------------
+// Transcript
+
+/// What the transcript records say so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TranscriptFacts {
+    /// Prompts that wait in Claude's queue: `enqueue` minus `dequeue` and `remove` records.
+    pub queued: u32,
+    /// The mode of the last `permission-mode` record.
+    pub permission_mode: Option<PermissionMode>,
+    /// Counts the `permission-mode` records seen (lets a reader notice a record that repeats
+    /// the same mode).
+    pub mode_records: u64,
+}
+
+impl TranscriptFacts {
+    /// Folds one transcript line (JSON, without the newline).
+    pub fn fold_line(&mut self, line: &[u8]) {
+        // Cheap filter before the parse: Claude writes compact JSON, the records of interest
+        // are rare among the transcript's lines.
+        let has = |needle: &[u8]| line.windows(needle.len()).any(|w| w == needle);
+        let queue = has(b"\"queue-operation\"");
+        let mode = has(b"\"permission-mode\"");
+        if !(queue || mode) {
+            return;
+        }
+        let Ok(v) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        match v.get("type").and_then(Value::as_str) {
+            Some("queue-operation") => match v.get("operation").and_then(Value::as_str) {
+                Some("enqueue") => self.queued += 1,
+                Some("dequeue" | "remove") => self.queued = self.queued.saturating_sub(1),
+                _ => {}
+            },
+            Some("permission-mode") => {
+                if let Some(mode) = v
+                    .get("permissionMode")
+                    .and_then(Value::as_str)
+                    .and_then(PermissionMode::parse)
+                {
+                    self.permission_mode = Some(mode);
+                    self.mode_records += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Follows one transcript file and keeps its [`TranscriptFacts`]. A poll costs one `stat` when
+/// nothing was appended; otherwise it reads only the new whole lines. The first look reads the
+/// file's tail (at most 256 KiB).
+#[derive(Default)]
+pub struct TranscriptTail {
+    path: String,
+    offset: Option<u64>,
+    facts: TranscriptFacts,
+}
+
+impl TranscriptTail {
+    pub fn facts(&self) -> TranscriptFacts {
+        self.facts
+    }
+
+    /// Reads what was appended to `path`; true when the facts changed.
+    pub fn poll(&mut self, path: &str) -> bool {
+        let before = self.facts;
+        if self.path != path {
+            self.path = path.to_string();
+            self.offset = None;
+            self.facts = TranscriptFacts::default();
+        }
+        self.read();
+        self.facts != before
+    }
+
+    fn read(&mut self) {
+        let path = self.path.as_str();
+        if path.is_empty() {
+            return;
+        }
+        let Ok(len) = std::fs::metadata(path).map(|m| m.len()) else {
+            self.offset = None;
+            return;
+        };
+        let (start, first) = match self.offset {
+            Some(o) if len < o => {
+                // Rewritten: start over
+                self.facts = TranscriptFacts::default();
+                (len.saturating_sub(MAX_READ), true)
+            }
+            Some(o) if len == o => return,
+            Some(o) => (o, false),
+            None => (len.saturating_sub(MAX_READ), true),
+        };
+        let skipped = len - start > MAX_READ;
+        let start = if skipped { len - MAX_READ } else { start };
+        let Ok(mut file) = std::fs::File::open(path) else {
+            self.offset = None;
+            return;
+        };
+        let mut buf = Vec::new();
+        if file.seek(SeekFrom::Start(start)).is_err()
+            || file.take(len - start).read_to_end(&mut buf).is_err()
+        {
+            return;
+        }
+        // Only whole lines: the writer may be in the middle of one
+        let Some(end) = buf.iter().rposition(|b| *b == b'\n') else {
+            if skipped {
+                self.offset = Some(len);
+            }
+            return;
+        };
+        self.offset = Some(start + end as u64 + 1);
+        let mut lines = buf[..end].split(|b| *b == b'\n');
+        if (first && start > 0) || skipped {
+            // The first line is cut in the middle
+            lines.next();
+        }
+        for line in lines {
+            self.facts.fold_line(line);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Hooks
+
+/// A usage limit Claude reported.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LimitHit {
+    /// Unix seconds the hook arrived.
+    pub since: u64,
+    /// Claude's text about it (`StopFailure.error_details`), when it sent one.
+    pub detail: Option<String>,
+    /// What the `quota_auto_resume_*` notification said: `stale` or `disabled` (Claude will not
+    /// resume by itself); `None` while no such notification came.
+    pub auto_resume: Option<String>,
+}
+
+/// What a pane's hook payloads add up to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HookFacts {
+    /// The `permission_mode` of the latest payload that had one.
+    pub permission_mode: Option<PermissionMode>,
+    /// The model a `PostModelSwitch` switched to.
+    pub model: Option<String>,
+    pub limit: Option<LimitHit>,
+    /// `tool_use_id`s of the `Bash` calls that run in the foreground: `PreToolUse` seen, no
+    /// `PostToolUse` or `PostToolUseFailure` yet.
+    foreground_bash: HashSet<String>,
+    /// A `PreToolUse` of the main agent arrived: the session's tool hooks work, so an empty
+    /// `foreground_bash` means no command runs.
+    tool_hooks: bool,
+}
+
+fn field<'a>(event: &'a Value, key: &str) -> &'a str {
+    event.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+impl HookFacts {
+    /// Whether a foreground `Bash` call is in flight; `None` when this session's tool hooks
+    /// were never seen (an unhooked session: the screen decides).
+    pub fn foreground_bash_in_flight(&self) -> Option<bool> {
+        self.tool_hooks.then_some(!self.foreground_bash.is_empty())
+    }
+
+    /// Folds one hook payload; true when a fact changed.
+    pub fn apply(&mut self, event: &Value, now: u64) -> bool {
+        let before = self.clone();
+        let name = field(event, "hook_event_name");
+        if let Some(mode) = event
+            .get("permission_mode")
+            .and_then(Value::as_str)
+            .and_then(PermissionMode::parse)
+        {
+            self.permission_mode = Some(mode);
+        }
+        // Subagents run in the same session and tag their events with `agent_id`
+        let main_agent = field(event, "agent_id").is_empty();
+        let id = field(event, "tool_use_id");
+        match name {
+            "PreToolUse" if main_agent => {
+                self.tool_hooks = true;
+                let background = event
+                    .pointer("/tool_input/run_in_background")
+                    .and_then(Value::as_bool)
+                    == Some(true);
+                if field(event, "tool_name") == "Bash" && !background && !id.is_empty() {
+                    self.foreground_bash.insert(id.to_string());
+                }
+            }
+            "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" if main_agent => {
+                self.foreground_bash.remove(id);
+            }
+            // The turn ended or the session began again: nothing runs
+            "Stop" | "StopFailure" | "Interrupt" | "UserPromptSubmit" | "SessionStart"
+            | "SessionEnd"
+                if main_agent =>
+            {
+                self.foreground_bash.clear();
+            }
+            "PostModelSwitch" => {
+                let to = field(event, "to_model");
+                if !to.is_empty() {
+                    self.model = Some(to.to_string());
+                }
+            }
+            _ => {}
+        }
+        match name {
+            "StopFailure" if field(event, "error") == "rate_limit" => {
+                let detail = Some(field(event, "error_details"))
+                    .filter(|d| !d.is_empty())
+                    .map(str::to_string);
+                let auto_resume = self.limit.as_ref().and_then(|l| l.auto_resume.clone());
+                self.limit = Some(LimitHit {
+                    since: now,
+                    detail,
+                    auto_resume,
+                });
+            }
+            "Notification" => match field(event, "notification_type") {
+                // Claude resumed by itself
+                "quota_auto_resume_fired" => self.limit = None,
+                kind @ ("quota_auto_resume_stale" | "quota_auto_resume_disabled") => {
+                    let kind = kind.trim_start_matches("quota_auto_resume_");
+                    let limit = self.limit.get_or_insert(LimitHit {
+                        since: now,
+                        detail: None,
+                        auto_resume: None,
+                    });
+                    limit.auto_resume = Some(kind.to_string());
+                }
+                _ => {}
+            },
+            // A new turn or a finished one: the limit is over
+            "UserPromptSubmit" | "Stop" | "SessionEnd" => self.limit = None,
+            _ => {}
+        }
+        *self != before
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Status line
+
+/// A window of Claude's rate limit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LimitWindow {
+    pub used_percentage: f64,
+    /// Unix seconds.
+    pub resets_at: Option<i64>,
+}
+
+/// The parts of Claude's status-line JSON the daemon uses.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StatusLine {
+    pub session_id: Option<String>,
+    pub model_id: Option<String>,
+    pub context_percent: Option<f64>,
+    pub context_size: Option<u64>,
+    pub cost_usd: Option<f64>,
+    pub effort: Option<String>,
+    pub five_hour: Option<LimitWindow>,
+    pub seven_day: Option<LimitWindow>,
+}
+
+impl StatusLine {
+    pub fn parse(v: &Value) -> Self {
+        let text = |p: &str| v.pointer(p).and_then(Value::as_str).map(str::to_string);
+        let num = |p: &str| v.pointer(p).and_then(Value::as_f64);
+        let window = |p: &str| {
+            let used = num(&format!("{p}/used_percentage"))?;
+            Some(LimitWindow {
+                used_percentage: used,
+                resets_at: v
+                    .pointer(&format!("{p}/resets_at"))
+                    .and_then(Value::as_f64)
+                    .map(|r| r as i64),
+            })
+        };
+        Self {
+            session_id: text("/session_id"),
+            model_id: text("/model/id"),
+            context_percent: num("/context_window/used_percentage"),
+            context_size: v
+                .pointer("/context_window/context_window_size")
+                .and_then(Value::as_u64),
+            cost_usd: num("/cost/total_cost_usd"),
+            effort: text("/effort/level"),
+            five_hour: window("/rate_limits/five_hour"),
+            seven_day: window("/rate_limits/seven_day"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use serde_json::json;
+
+    use super::*;
+
+    fn op(name: &str) -> String {
+        format!(
+            "{}\n",
+            json!({"type": "queue-operation", "operation": name, "sessionId": "s"})
+        )
+    }
+
+    fn mode(name: &str) -> String {
+        format!(
+            "{}\n",
+            json!({"type": "permission-mode", "permissionMode": name})
+        )
+    }
+
+    #[test]
+    fn queue_operations_make_the_queue_size() {
+        let mut f = TranscriptFacts::default();
+        for line in [
+            op("enqueue"),
+            op("enqueue"),
+            op("enqueue"),
+            op("dequeue"),
+            op("remove"),
+        ] {
+            f.fold_line(line.trim().as_bytes());
+        }
+        assert_eq!(f.queued, 1);
+        // A dequeue with nothing queued (the tail started in the middle) stays at 0
+        f.fold_line(op("dequeue").trim().as_bytes());
+        f.fold_line(op("dequeue").trim().as_bytes());
+        assert_eq!(f.queued, 0);
+        // Other records and broken lines are skipped
+        f.fold_line(b"{\"type\":\"assistant\"}");
+        f.fold_line(b"not json \"queue-operation\"");
+        assert_eq!(f.queued, 0);
+    }
+
+    #[test]
+    fn permission_mode_records_set_the_mode() {
+        let mut f = TranscriptFacts::default();
+        f.fold_line(mode("plan").trim().as_bytes());
+        assert_eq!(f.permission_mode, Some(PermissionMode::Plan));
+        f.fold_line(mode("bypassPermissions").trim().as_bytes());
+        assert_eq!(f.permission_mode, Some(PermissionMode::BypassPermissions));
+        // A mode this crate does not know leaves the last one
+        f.fold_line(mode("dontAsk").trim().as_bytes());
+        assert_eq!(f.permission_mode, Some(PermissionMode::BypassPermissions));
+        assert_eq!(f.mode_records, 2);
+    }
+
+    #[test]
+    fn the_tail_reads_only_what_is_appended() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let p = path.to_str().unwrap();
+        let append = |s: &str| {
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .unwrap();
+            f.write_all(s.as_bytes()).unwrap();
+        };
+        append(&format!(
+            "{}{}{}",
+            mode("default"),
+            op("enqueue"),
+            op("enqueue")
+        ));
+        let mut tail = TranscriptTail::default();
+        // The first look folds the file's history
+        assert!(tail.poll(p));
+        assert_eq!(tail.facts().queued, 2);
+        assert_eq!(tail.facts().permission_mode, Some(PermissionMode::Default));
+        assert!(!tail.poll(p));
+        append(&op("dequeue"));
+        assert!(tail.poll(p));
+        assert_eq!(tail.facts().queued, 1);
+        // A half-written line waits for its end
+        let line = mode("plan");
+        append(&line[..12]);
+        assert!(!tail.poll(p));
+        append(&line[12..]);
+        assert!(tail.poll(p));
+        assert_eq!(tail.facts().permission_mode, Some(PermissionMode::Plan));
+        // Another file starts over; a vanished one costs nothing
+        assert!(tail.poll(dir.path().join("none").to_str().unwrap()));
+        assert_eq!(tail.facts(), TranscriptFacts::default());
+    }
+
+    fn pre(id: &str, background: bool) -> Value {
+        json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": id,
+            "permission_mode": "acceptEdits",
+            "tool_input": {"command": "sleep 5", "run_in_background": background}})
+    }
+
+    fn post(name: &str, id: &str) -> Value {
+        json!({"hook_event_name": name, "tool_name": "Bash", "tool_use_id": id})
+    }
+
+    #[test]
+    fn a_foreground_bash_is_in_flight_between_pre_and_post() {
+        let mut h = HookFacts::default();
+        // No tool hook yet: unknown, the screen decides
+        assert_eq!(h.foreground_bash_in_flight(), None);
+        h.apply(&pre("t1", false), 1);
+        assert_eq!(h.foreground_bash_in_flight(), Some(true));
+        h.apply(&post("PostToolUse", "other"), 2);
+        assert_eq!(h.foreground_bash_in_flight(), Some(true));
+        h.apply(&post("PostToolUse", "t1"), 3);
+        assert_eq!(h.foreground_bash_in_flight(), Some(false));
+        // Background calls and subagents' calls do not count
+        h.apply(&pre("t2", true), 4);
+        let mut sub = pre("t3", false);
+        sub["agent_id"] = json!("a1");
+        h.apply(&sub, 5);
+        assert_eq!(h.foreground_bash_in_flight(), Some(false));
+        // A failure and the end of the turn end a call too
+        h.apply(&pre("t4", false), 6);
+        h.apply(&post("PostToolUseFailure", "t4"), 7);
+        assert_eq!(h.foreground_bash_in_flight(), Some(false));
+        h.apply(&pre("t5", false), 8);
+        h.apply(
+            &json!({"hook_event_name": "Interrupt", "source": "user"}),
+            9,
+        );
+        assert_eq!(h.foreground_bash_in_flight(), Some(false));
+    }
+
+    #[test]
+    fn the_hook_payload_carries_the_permission_mode() {
+        let mut h = HookFacts::default();
+        assert!(h.apply(&pre("t1", false), 1));
+        assert_eq!(h.permission_mode, Some(PermissionMode::AcceptEdits));
+        // A mode we do not model changes nothing
+        h.apply(
+            &json!({"hook_event_name": "Stop", "permission_mode": "dontAsk"}),
+            2,
+        );
+        assert_eq!(h.permission_mode, Some(PermissionMode::AcceptEdits));
+        h.apply(
+            &json!({"hook_event_name": "Stop", "permission_mode": "plan"}),
+            3,
+        );
+        assert_eq!(h.permission_mode, Some(PermissionMode::Plan));
+    }
+
+    #[test]
+    fn a_rate_limit_stop_failure_sets_the_limit_until_the_next_turn() {
+        let mut h = HookFacts::default();
+        h.apply(
+            &json!({"hook_event_name": "StopFailure", "error": "server_error"}),
+            1,
+        );
+        assert_eq!(h.limit, None);
+        h.apply(
+            &json!({"hook_event_name": "StopFailure", "error": "rate_limit",
+                "error_details": "429 Too Many Requests"}),
+            5,
+        );
+        let limit = h.limit.clone().unwrap();
+        assert_eq!(
+            (limit.since, limit.detail.as_deref()),
+            (5, Some("429 Too Many Requests"))
+        );
+        h.apply(
+            &json!({"hook_event_name": "Notification",
+                "notification_type": "quota_auto_resume_disabled"}),
+            6,
+        );
+        assert_eq!(
+            h.limit.as_ref().unwrap().auto_resume.as_deref(),
+            Some("disabled")
+        );
+        h.apply(&json!({"hook_event_name": "UserPromptSubmit"}), 7);
+        assert_eq!(h.limit, None);
+        // Claude resumed by itself
+        h.apply(
+            &json!({"hook_event_name": "StopFailure", "error": "rate_limit"}),
+            8,
+        );
+        h.apply(
+            &json!({"hook_event_name": "Notification",
+                "notification_type": "quota_auto_resume_fired"}),
+            9,
+        );
+        assert_eq!(h.limit, None);
+    }
+
+    #[test]
+    fn a_model_switch_names_the_model() {
+        let mut h = HookFacts::default();
+        assert!(h.apply(
+            &json!({"hook_event_name": "PostModelSwitch", "from_model": "a", "to_model": "b",
+                "source": "user"}),
+            1
+        ));
+        assert_eq!(h.model.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn the_status_line_json_is_read() {
+        let v = json!({
+            "session_id": "abc", "model": {"id": "claude-x-1", "display_name": "X"},
+            "cost": {"total_cost_usd": 0.5},
+            "context_window": {"context_window_size": 200000, "used_percentage": 8},
+            "effort": {"level": "high"},
+            "rate_limits": {
+                "five_hour": {"used_percentage": 23.5, "resets_at": 1738425600},
+                "seven_day": {"used_percentage": 41.2}}});
+        let s = StatusLine::parse(&v);
+        assert_eq!(s.model_id.as_deref(), Some("claude-x-1"));
+        assert_eq!(s.context_percent, Some(8.0));
+        assert_eq!(s.context_size, Some(200000));
+        assert_eq!(s.cost_usd, Some(0.5));
+        assert_eq!(s.effort.as_deref(), Some("high"));
+        assert_eq!(
+            s.five_hour,
+            Some(LimitWindow {
+                used_percentage: 23.5,
+                resets_at: Some(1738425600)
+            })
+        );
+        assert_eq!(s.seven_day.unwrap().resets_at, None);
+        // Early in a session most of it is missing
+        assert_eq!(StatusLine::parse(&json!({})), StatusLine::default());
+    }
+}

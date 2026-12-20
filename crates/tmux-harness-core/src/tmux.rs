@@ -294,6 +294,8 @@ pub fn snapshot_from_capture_at(
     }
 }
 
+// Screen fallback: only for a pane that never delivered a hook (see `Compaction`); agy has no
+// compaction channel.
 /// FALLBACK, for a session that delivers no hooks (the hooks are the source, see
 /// `Compaction` in the daemon's hub). Whether Claude compacts the conversation: its status line "✶ Compacting conversation… (6m 20s
 /// · ↓ 5.2k tokens)", the spinner's glyph first, within the last rows of the screen. Only a line
@@ -318,6 +320,9 @@ pub(crate) fn detect_compacting(plain_pane: &str) -> bool {
     })
 }
 
+// Screen fallback: Claude has no event for "a foreground command can be moved to the background";
+// the rule is read only while the hooks say a foreground Bash runs (`HookFacts`), or without tool hooks.
+// agy has no channel at all.
 /// Whether a foreground command can be moved to the background: Claude Code
 /// shows "ctrl+b to run in background" on the tool's line (inside tmux:
 /// "ctrl+b ctrl+b (twice) to run in background", after the first press
@@ -373,9 +378,21 @@ pub fn run_in_background(pane_id: &str) -> Result<(), String> {
     Err("the command is still in the foreground".into())
 }
 
+/// Opens a `pipe-pane -O` of the pane's output to `command` unless the pane has a pipe already
+/// (`-o`: a pipe the user opened stays). Failures are ignored: the pane may be gone.
+pub fn tap_pane_output(pane_id: &str, command: &str) {
+    let _ = Command::new("tmux")
+        .args(["pipe-pane", "-o", "-O", "-t", pane_id, command])
+        .stdin(Stdio::null())
+        .output();
+}
+
 /// Placeholders an agent shows in its empty input line; never a draft.
 const INPUT_HINTS: &[&str] = &["Press up to edit queued messages"];
 
+// Screen fallback: Claude's transcript counts the queue (`queue-operation` records, see
+// `claude_facts`); this hint is read only for a session whose transcript cannot be read, and for
+// agents that have no queue channel here.
 /// Whether the agent shows queued prompts: its input line's hint says so.
 pub(crate) fn detect_queued(plain_pane: &str) -> bool {
     // The pane's last lines that show something: below a short screen are empty rows.
@@ -499,6 +516,7 @@ fn trailing_spaces(plain_line: &str, cursor_x: usize) -> usize {
     cursor_x - end
 }
 
+// Screen fallback: no channel (image chips of the composer exist only on the screen).
 fn extract_pending_attachments(
     raw: &str,
     prompt_text: Option<&str>,
@@ -624,6 +642,7 @@ impl Composer {
 /// Rows of the pane the draft extraction accepts between the two rules of the composer.
 const DRAFT_MAX_ROWS: usize = 12;
 
+// Screen fallback: no channel (no agent exposes the unsent text of its composer).
 fn extract_pending_prompt(raw: &str, cursor: Option<PaneCursor>) -> Option<String> {
     let c = read_composer(raw, cursor, DRAFT_MAX_ROWS)?;
     (c.has_text() && !c.placeholder).then(|| c.typed())
@@ -727,6 +746,8 @@ impl SgrState {
     }
 }
 
+// Screen fallback: no channel (send verification: whether the composer holds the prompt before
+// Enter and empties after it).
 /// The composer in an ANSI pane capture: the block between the last two rules whose first line
 /// starts with a prompt character, at most `max_rows` rows high. Dim text (a placeholder, a
 /// suggestion) is told from typed text by its SGR style and never part of `text`.
@@ -1567,6 +1588,7 @@ fn is_composer_line(line: &str) -> bool {
     !(chars.next().is_some_and(|c| c.is_ascii_digit()) && matches!(chars.next(), Some('.' | ')')))
 }
 
+// Screen fallback: no channel (the pickers and settings menus are TUI-local state in every agent).
 pub fn detect_open_modal_from_capture(text: &str) -> Option<String> {
     let lines: Vec<&str> = text
         .lines()
@@ -1640,6 +1662,8 @@ pub fn detect_pane_error(pane_id: &str) -> Option<String> {
     detect_pane_error_from_capture(&text)
 }
 
+// Screen fallback: typed errors come from the agents' structured records; this reads only the
+// agent's own retry and error lines that no channel carries (e.g. Claude's in-flight "Retrying").
 pub fn detect_pane_error_from_capture(text: &str) -> Option<String> {
     let lines: Vec<&str> = text
         .lines()

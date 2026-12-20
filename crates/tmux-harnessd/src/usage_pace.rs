@@ -7,6 +7,7 @@
 //! client wants usage: on a request, and every minute while an event-stream
 //! client is connected, never in the background otherwise.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -55,6 +56,30 @@ pub fn parse_utc_offset(s: &str) -> Option<i64> {
     let h: i64 = s[1..3].parse().ok()?;
     let m: i64 = s[3..5].parse().ok()?;
     Some(sign * (h * 3600 + m * 60))
+}
+
+/// `items` with the numbers of Claude's status line (see `claude::apply_statusline_usage`):
+/// they come from the agent itself and win over the fetched ones.
+pub fn with_statusline(hub: &crate::hub::Hub, mut items: Vec<AgentUsage>) -> Vec<AgentUsage> {
+    let agents: HashMap<String, String> = hub
+        .sessions()
+        .into_iter()
+        .filter(|s| s.agent == tmux_harness_core::model::AgentKind::Claude)
+        .map(|s| {
+            let id = s
+                .look
+                .agent_id
+                .unwrap_or_else(|| s.agent.as_str().to_string());
+            (s.pane_id, id)
+        })
+        .collect();
+    crate::claude::apply_statusline_usage(
+        &hub.claude,
+        |pane| agents.get(pane).cloned(),
+        &mut items,
+        now_epoch(),
+    );
+    items
 }
 
 /// A reset time from a JSON value: an epoch (seconds or milliseconds) or a
@@ -250,7 +275,10 @@ async fn watch(state: AppState) {
                 return;
             }
         }
-        let raw = raw_usage(&state.usage_cache, WATCH_BUILTIN_MAX_AGE);
+        let raw = with_statusline(
+            &state.hub,
+            raw_usage(&state.usage_cache, WATCH_BUILTIN_MAX_AGE),
+        );
         let items = enrich(&state.usage_cache, raw).await;
         let key = change_key(&items);
         if last.as_ref() != Some(&key) {

@@ -19,6 +19,10 @@ struct OptionLine {
     label: String,
 }
 
+// Screen fallback: Claude's PermissionRequest hook, Codex's app-server and OpenCode's events
+// carry approvals and questions; this is the fallback for sessions without them. No channel: the
+// startup dialogs (trust-folder, resume-choice, effort-change), the options of the usage-limit
+// chooser, and every agy dialog.
 /// The dialog open at the bottom of a plain (ANSI-free) pane capture.
 ///
 /// A dialog is a question line, numbered options directly below it (a

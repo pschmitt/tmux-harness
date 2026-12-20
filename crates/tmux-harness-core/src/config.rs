@@ -249,6 +249,16 @@ impl Probe {
 struct File {
     agents: Vec<AgentEntry>,
     homeassistant: HomeAssistantConfig,
+    osc: OscConfig,
+}
+
+/// The `[osc]` table: the experimental tap of agy's OSC 7501 status.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct OscConfig {
+    /// Tap the output of agy panes with `pipe-pane -O` and read agy's OSC 7501 status
+    /// (`tmux-harness osc-tap`). Default: `false`.
+    pub tap: bool,
 }
 
 /// One `[[hosts]]` entry: another machine whose agent sessions `pick` lists
@@ -373,6 +383,7 @@ pub fn load_pick_and_hosts() -> (PickConfig, Vec<HostEntry>, Option<String>) {
 pub struct AgentConfig {
     entries: Vec<AgentEntry>,
     homeassistant: HomeAssistantConfig,
+    osc: OscConfig,
 }
 
 fn entry(id: &str, kind: &str, label: &str, icon: &str, color: Option<&str>) -> AgentEntry {
@@ -446,6 +457,7 @@ impl Default for AgentConfig {
         Self {
             entries: builtin(),
             homeassistant: HomeAssistantConfig::default(),
+            osc: OscConfig::default(),
         }
     }
 }
@@ -489,6 +501,7 @@ impl AgentConfig {
         Ok(Self {
             entries,
             homeassistant: file.homeassistant,
+            osc: file.osc,
         })
     }
 
@@ -539,6 +552,11 @@ impl AgentConfig {
 
     pub fn entries(&self) -> &[AgentEntry] {
         &self.entries
+    }
+
+    /// The `[osc]` table.
+    pub fn osc(&self) -> OscConfig {
+        self.osc
     }
 
     /// The `[homeassistant]` table.
@@ -761,6 +779,18 @@ impl AgentConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_osc_tap_is_off_unless_the_config_asks() {
+        assert!(!AgentConfig::default().osc().tap);
+        assert!(!AgentConfig::from_toml("[osc]\n").unwrap().osc().tap);
+        assert!(
+            AgentConfig::from_toml("[osc]\ntap = true\n")
+                .unwrap()
+                .osc()
+                .tap
+        );
+    }
 
     const FILE: &str = r##"
 [[agents]]

@@ -574,7 +574,10 @@ pub fn raw_usage(cache: &Arc<Mutex<UsageCache>>, max_age: Duration) -> Vec<Agent
 }
 
 async fn get_usage(State(state): State<AppState>) -> Json<UsageResponse> {
-    let raw = raw_usage(&state.usage_cache, Duration::from_secs(180));
+    let raw = crate::usage_pace::with_statusline(
+        &state.hub,
+        raw_usage(&state.usage_cache, Duration::from_secs(180)),
+    );
     Json(UsageResponse {
         usage: crate::usage_pace::enrich(&state.usage_cache, raw).await,
     })
@@ -590,7 +593,10 @@ async fn post_usage(
     State(state): State<AppState>,
     Json(req): Json<UsageRequest>,
 ) -> Json<UsageResponse> {
-    let base = raw_usage(&state.usage_cache, Duration::from_secs(180));
+    let base = crate::usage_pace::with_statusline(
+        &state.hub,
+        raw_usage(&state.usage_cache, Duration::from_secs(180)),
+    );
     if req.commands.is_empty() {
         return Json(UsageResponse {
             usage: crate::usage_pace::enrich(&state.usage_cache, base).await,
@@ -1313,6 +1319,7 @@ struct PaneSent {
     dialog: Option<Dialog>,
     pane_error: Option<String>,
     queued: bool,
+    queued_count: u32,
     can_background: bool,
     compacting: bool,
     draft: Option<String>,
@@ -1336,6 +1343,7 @@ impl PaneSent {
             || view.dialog != self.dialog
             || view.pane_error != self.pane_error
             || view.queued != self.queued
+            || view.queued_count != self.queued_count
             || view.can_background != self.can_background
             || view.compacting != self.compacting
         {
@@ -1344,6 +1352,7 @@ impl PaneSent {
             self.dialog = view.dialog.clone();
             self.pane_error = view.pane_error.clone();
             self.queued = view.queued;
+            self.queued_count = view.queued_count;
             self.can_background = view.can_background;
             self.compacting = view.compacting;
             let mut frame = serde_json::json!({
@@ -1355,6 +1364,10 @@ impl PaneSent {
                 "paneError": view.pane_error,
                 "queued": view.queued,
             });
+            // Omitted when 0: how many prompts wait (`queued` is the flag)
+            if view.queued_count > 0 {
+                frame["queuedCount"] = view.queued_count.into();
+            }
             // Omitted when false
             if view.can_background {
                 frame["canBackground"] = true.into();

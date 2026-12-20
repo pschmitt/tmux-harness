@@ -115,9 +115,41 @@ pub struct Live {
     /// `missing` when the session runs turns without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks: Option<crate::canary::HooksStatus>,
-    /// Claude Code's permission mode, from the status line.
+    /// Claude Code's permission mode: the hooks' `permission_mode` and the transcript's
+    /// `permission-mode` records, the status line on the screen only as a fallback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<crate::mode::PermissionMode>,
+    /// A usage limit Claude reported (`StopFailure` with `rate_limit`) that no later turn has
+    /// ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_hit: Option<LimitInfo>,
+    /// The share of the context window in use, from Claude's status-line input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_percent: Option<u32>,
+    /// What the session cost so far, in US cents, from the status-line input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_cents: Option<u64>,
+    /// The reasoning effort level (`low` to `max`), from the status-line input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// A usage limit Claude hit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitInfo {
+    /// Unix seconds the hook reported it.
+    pub since: u64,
+    /// Claude's own words (`error_details`), when it sent some.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// `stale` or `disabled` when a `quota_auto_resume_*` notification said Claude will not
+    /// resume by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_resume: Option<String>,
+    /// When the window resets (Unix seconds), from the status line's `rate_limits`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<u64>,
 }
 
 /// An approval or choice dialog read from the pane: Claude's "Do you want to
