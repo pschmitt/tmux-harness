@@ -1404,6 +1404,98 @@ Custom usage commands and similar client concerns stay in the clients. The
 `[homeassistant]` table and `[agents.usage]` are described in
 [Usage pace](#usage-pace).
 
+## Facts from structured channels
+
+The daemon reads the pane only where no structured channel carries a fact (see
+`AGENTS.md`). Codex's app-server and OpenCode's server tell the daemon, per
+session, what a screen scrape used to: the size of the prompt queue, the
+permission mode, the model and effort, token counts, background commands and
+the account's usage limits. Each source folds its events into one
+agent-neutral `AgentFacts` per pane (`tmux_harness_core::facts`); the hub lays
+it over the session (`Hub::set_pane_facts`, applied after the transcript
+summary), so the wire is the same whichever agent a fact comes from. Facts
+that the source does not state stay as the transcript or the screen derived
+them; a source that goes away (connection lost, pane unbound) takes its facts
+with it.
+
+### Wire
+
+On the session (`GET /v1/sessions`, `session.updated`), all left out while
+unknown:
+
+| Field | Meaning |
+| --- | --- |
+| `queueSize` | prompts waiting in the agent's queue, only when more than 0 |
+| `permissionMode` | the permission mode (`default`, `acceptEdits`, `plan`, `bypassPermissions`); Codex and OpenCode map onto Claude's names, see below |
+| `model` | the model, as before; the structured source wins over the transcript |
+| `effort` | reasoning effort (Codex `effort`) or the OpenCode model variant |
+| `agentName` | OpenCode's selected agent (`build`, `plan`, ...) |
+| `tokens` | `{total, context?, window?, cost?}`: Codex `total` is the thread's tokens, `context` what the last model call put into the window, `window` the model's context window; OpenCode `total` is the session total (input, output, reasoning, cache) and `cost` what the server computed |
+| `tasks` | the background commands (kind `shell`): Codex background terminals, OpenCode shells |
+
+On the chat connection's `state` frame: `queued` (true when `queueSize` is
+above 0, else the screen's hint for agents without a source) and `queueSize`
+(only above 0); `canBackground` from OpenCode's tool events instead of the
+screen.
+
+`GET /v1/usage` and `usage.updated` list `codex` and `opencode` from their own
+servers (see "Usage" below).
+
+### Codex (app-server, 0.179.0; schema generated with `generate-json-schema --experimental`)
+
+| Fact | Source | Status |
+| --- | --- | --- |
+| queue size | `thread/queue/changed` carries only the thread id, so the daemon calls `thread/queue/list` after each notification (one call at a time, another one if a change came meanwhile) and after `thread/resume`; the size is the number of `data` entries | schema verified, not run against a live server |
+| settings | `thread/resume` response (`model`, `reasoningEffort`, `approvalPolicy`, `sandbox`, `collaborationMode`) and `thread/settings/updated` (`threadSettings`: `model`, `effort`, `approvalPolicy`, `sandboxPolicy`, `collaborationMode`); without the app-server the rollout's `turn_context` and `thread_settings_applied` give the same (snake_case, kebab-case sandbox types; a `permission_profile` of `disabled` is no sandbox) | schema verified; the rollout records seen in a real 0.179.0 rollout |
+| usage limits | `account/rateLimits/read` once per connection, then `account/rateLimits/updated` (sparse: windows that are null keep their old value; only limit id `codex`); the 300 minute window is the first meter, the 10080 minute window the week (`weeklyPercent`, `weeklyResetAt`, pace); newer than the codexbar numbers wins | schema verified; the rollout `token_count.rate_limits` has the same fields |
+| tokens | `thread/tokenUsage/updated` (`total`, `last`, `modelContextWindow`); rollout `token_count.info` | schema verified; `last.totalTokens` as the context size is an approximation |
+| background terminals | `thread/backgroundTerminals/list` once subscribed, again 2 s after a command execution item or a turn completed, and every 30 s while some are held (there is no notification when one ends); each is a `shell` task, its start is the time the daemon first saw it (the protocol gives none) | schema verified; the trigger set is inferred |
+| move to background | none: `thread/backgroundTerminals/*` lists, cleans and terminates; no call moves a running command. `respond background` answers that | verified in the schema |
+
+**Permission mode.** Codex has no Shift-Tab mode. The approval policy and the
+sandbox are shown as the Claude mode they amount to: collaboration mode `plan`
+is `plan`; no sandbox and never asking is `bypassPermissions`; a read-only
+sandbox, `untrusted`, or no sandbox with asking is `default`; a workspace-write
+sandbox is `acceptEdits`. Unknown sandbox (a partial update) gives no mode. The
+mapping is an approximation for display; switching is not offered
+(`POST /v1/sessions/{id}/mode` stays Claude-only).
+
+### OpenCode (server 2.6.5; event schemas read from the binary, shapes of the 2.5.1 recording)
+
+| Fact | Source | Status |
+| --- | --- | --- |
+| queue size | the user items of the inbox: `session.inbox.enqueued` (`inboxID`, `item.delivery` `steer` or `queue`) adds, `.delivered`, `.cancelled` remove, `.delivery.changed` updates; `GET /api/session/{id}/inbox` (`data`: items with `type`, `delivery`) is read at attach, then every 20 s only for sessions that run or hold prompts, because the stream is lossy; the queue is unknown, not 0, until that first read | events verified in the binary and (enqueued) in the 2.5.1 recording; the list envelope is assumed to be `{data: [...]}` like `/form`; 2.5.1 sent no delivery events |
+| agent, model, variant | `session.agent.selected` (`agent`), `session.model.selected` (`model`: `providerID`, `id`, `variant`); at attach `GET /api/session/{id}` (`data.agent`, `data.model`), once per connection | event schemas verified in the binary; the `agent` field of the session body is inferred from `session.created` |
+| permission mode | agent `plan` is `plan`; other agents give none (they are not a Shift-Tab mode and `build` allows or asks by configuration) | decision |
+| tokens, cost | `session.usage.updated` (`tokens`: `input`, `output`, `reasoning`, `cache.read`, `cache.write`; `cost`): the session's totals, they grow monotonically in the 2.5.1 recording; the context window is not reported on this event (`/api/session/{id}/context` returns the messages, `/api/experimental/session/{id}/context/usage` is experimental with an unverified payload, neither is read) | verified in the binary and the recording |
+| usage limits | `GET /api/experimental/usage/limits` (the Go allowance of the signed-in console workspace: `go.rolling`, `go.weekly`, `go.monthly` with `percent`, `limited`, `resetsAt` in ms; `null` without a sign-in) as agent `opencode`: rolling is the first meter, weekly the week; asked only when a client wants usage (every 3 min at most) | schema verified in the binary, not run against a live server |
+| background | `session.shell.started` / `.ended` (`shell`: `id`, `command`, ...) are `shell` tasks; `session.tool.called` with a string `input.command` marks a foreground command until `session.tool.success` / `.failed` or the end of the turn, and while one is in flight and the turn runs the state frame says `canBackground`; `respond background` does `POST /api/session/{id}/background` ("moves the active foreground backgroundable tools into background observation; idle requests are a no-op") | endpoint and events verified in the binary; that every tool with a `command` is backgroundable is inferred, a wrong guess is a no-op |
+
+The output of a shell (`session.shell.ended`'s `output`) and the prompt texts
+of the inbox are never stored or logged.
+
+### Where each fact comes from, Codex and OpenCode
+
+`S` structured source, `F` screen fallback (marked `// Screen fallback:` in
+the code), `-` not applicable. The Claude and agy columns belong to their own
+change.
+
+| Fact | Codex | OpenCode |
+| --- | --- | --- |
+| approval and choice dialogs | S app-server requests; F `detect_dialog` for a pane without the socket | S `permission.asked`, `form.created`; F while the server is not followed |
+| open modal or picker | F no channel | F no channel |
+| pane error or retry | F until the typed error items (p29) | F until the typed error items (p29) |
+| composer draft, image chips | F no channel | F no channel |
+| queued prompts | S `thread/queue/*` | S `session.inbox.*` |
+| run in background hint | - (not possible) | S tool events, `POST .../background` |
+| permission mode | S `thread/settings/updated`, rollout | S `session.agent.selected` (plan only) |
+| model, effort, agent | S settings, rollout `turn_context` | S `session.model.selected`, `session.agent.selected`, `GET /api/session/{id}` |
+| working or idle state | S `thread/status/changed` | S `session.execution.*` |
+| tokens, cost | S `thread/tokenUsage/updated`, rollout | S `session.usage.updated` |
+| usage limits | S `account/rateLimits/*` | S `/api/experimental/usage/limits` |
+| background commands | S `thread/backgroundTerminals/list` | S `session.shell.*` |
+| send verification | F composer check before Enter (when the app-server does not take the prompt) | F same (when the server does not take it) |
+
 ## Usage pace
 
 `GET /v1/usage` lists the usage meters per agent id (`claude`,
@@ -1415,6 +1507,11 @@ Custom usage commands and similar client concerns stay in the clients. The
             "weeklyResetAt": "2026-12-23T00:00:00Z",
             "pace": 10.0, "paceSource": "builtin"}]}
 ```
+
+Codex and OpenCode report their own numbers (see
+[Facts from structured channels](#facts-from-structured-channels)): they are
+served instead of codexbar's for `codex` and added as `opencode`, whichever is
+newer.
 
 `primaryPercent` and `reset` are the 5 h window (its reset is a time of day),
 `secondaryPercent` the second window. The new fields are the week:
@@ -1658,6 +1755,11 @@ back to the screen alone. The pane snapshot already taken for the `state`
 frame says when: `canBackground: true` while one of the last 15 non-empty
 lines of the screen holds the hint. No extra tmux call, no polling: it is one
 more field of the existing screen analysis (`detect_can_background`).
+
+OpenCode does not use the hint: its server says (tool events) and takes the
+action (`POST /api/session/{id}/background`); Codex cannot move a running
+command, `respond background` refuses with that reason. Both are described in
+[Facts from structured channels](#facts-from-structured-channels).
 
 The hint, lowercased, whitespace collapsed (so a hint wrapped over two lines
 matches), `ctrl-b` read as `ctrl+b`:
