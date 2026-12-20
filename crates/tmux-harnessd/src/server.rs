@@ -2479,6 +2479,37 @@ mod session_path_tests {
     use super::session_id_in_path;
 
     #[test]
+    fn pushed_usage_beats_older_fetched_numbers_and_loses_to_newer_ones() {
+        use super::*;
+        let at = |agent: &str, p: u32| AgentUsage {
+            agent_id: agent.into(),
+            primary_percent: Some(p),
+            ..AgentUsage::default()
+        };
+        let mut items = vec![at("test-push-a", 1), at("test-push-b", 1)];
+        let before = Instant::now();
+        std::thread::sleep(Duration::from_millis(5));
+        push_usage(at("test-push-a", 50));
+        push_usage(at("test-push-c", 7));
+        std::thread::sleep(Duration::from_millis(5));
+        let after = Instant::now();
+        // Fetched before the push: the push wins, and an agent only the push knows is added
+        let mut merged = items.clone();
+        merge_pushed(&mut merged, Some(before));
+        let pct = |v: &[AgentUsage], id: &str| {
+            v.iter()
+                .find(|u| u.agent_id == id)
+                .and_then(|u| u.primary_percent)
+        };
+        assert_eq!(pct(&merged, "test-push-a"), Some(50));
+        assert_eq!(pct(&merged, "test-push-b"), Some(1));
+        assert_eq!(pct(&merged, "test-push-c"), Some(7));
+        // Fetched after the push: the fetched numbers stand
+        merge_pushed(&mut items, Some(after));
+        assert_eq!(pct(&items, "test-push-a"), Some(1));
+    }
+
+    #[test]
     fn the_session_id_of_a_path_is_decoded() {
         let id = |p| session_id_in_path(p);
         assert_eq!(

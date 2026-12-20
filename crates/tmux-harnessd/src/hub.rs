@@ -759,6 +759,57 @@ mod tests {
     }
 
     #[test]
+    fn facts_lay_over_the_session_and_leave_with_the_source() {
+        use tmux_harness_core::mode::PermissionMode;
+        let hub = Hub::new();
+        let mut rx = hub.subscribe();
+        let mut s = session("%1", Some("idle"));
+        s.agent = AgentKind::Codex;
+        s.model = None;
+        hub.upsert_session(s);
+        drain(&mut rx);
+
+        let facts = AgentFacts {
+            queue: Some(2),
+            permission_mode: Some(PermissionMode::Plan),
+            model: Some("gpt-test".into()),
+            ..Default::default()
+        };
+        assert!(hub.set_pane_facts("%1", facts.clone()));
+        assert_eq!(drain(&mut rx), ["updated %1"]);
+        let s = hub.find("%1").unwrap();
+        assert_eq!(s.live.queue_size, Some(2));
+        assert_eq!(s.live.permission_mode, Some(PermissionMode::Plan));
+        assert_eq!(s.model.as_deref(), Some("gpt-test"));
+        assert_eq!(hub.pane_facts("%1"), Some(facts.clone()));
+
+        // The same facts again: no event. A rebuilt session keeps them.
+        hub.set_pane_facts("%1", facts);
+        assert!(drain(&mut rx).is_empty());
+        let mut rebuilt = session("%1", Some("idle"));
+        rebuilt.agent = AgentKind::Codex;
+        hub.replace_sessions(vec![rebuilt]);
+        assert_eq!(hub.find("%1").unwrap().live.queue_size, Some(2));
+
+        // The source goes away: the session is as without it
+        hub.set_pane_facts("%1", AgentFacts::default());
+        let s = hub.find("%1").unwrap();
+        assert_eq!(
+            (s.live.queue_size, s.live.permission_mode, s.model.clone()),
+            (None, None, None)
+        );
+        assert_eq!(hub.pane_facts("%1"), None);
+        assert!(!hub.set_pane_facts(
+            "%9",
+            AgentFacts {
+                queue: Some(1),
+                ..Default::default()
+            }
+        ));
+        assert_eq!(hub.pane_facts("%9"), None);
+    }
+
+    #[test]
     fn replace_sessions_diffs_by_pane() {
         let hub = Hub::new();
         let mut rx = hub.subscribe();
