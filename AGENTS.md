@@ -19,9 +19,20 @@ before changing anything; update it when a decision changes.
   the daemon offers for one agent (state, structured questions and approvals,
   model and mode switching, activity, artifacts, completions, resume, ...) is
   built for all of them in the same change, through each agent's own
-  mechanism (hooks, app-server, server API, screen). Where an agent cannot do
+  mechanism (hooks, app-server, server API; the screen only as a last
+  resort, see below). Where an agent cannot do
   it, document why in docs/design.md and degrade cleanly; never leave it out
   silently.
+- Reading the pane is the last resort. Every piece of information (state,
+  dialogs and questions, drafts, errors and retries, compaction, background
+  jobs, model, usage) comes first from the agent's structured channels: its
+  hooks and their payloads, its transcript or rollout files, its server or
+  app-server API and event stream, its status-line input, its own state
+  files. A screen rule is allowed only where no such channel carries the
+  fact, or as a fallback while the structured source is missing (an agent
+  started without hooks); then say so in the code and in the per-agent table
+  of docs/design.md, match only the agent's own UI lines (never prose the
+  agent wrote), and replace it as soon as the agent offers a channel.
 - Agent formats change often: every parser and screen rule gets golden
   fixtures (transcripts, backend event logs, pane captures) per agent version.
 - Never query OpenCode's `/api/provider`, `/config` or `/config/providers`
