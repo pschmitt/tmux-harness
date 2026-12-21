@@ -1829,8 +1829,8 @@ press, two presses, a command that stays, other agents).
 **Status: built (host side; the Chat View side is the app's).** A panel is a pane an agent opened next to
 its own to show the user something live, typically a log (the `follow`
 pattern: build, deploy, `rworker logs -f`, `journalctl -f`). On the laptop
-it is the tmux pane itself; in the Chat View it is a floating button that
-opens a read-only view of that pane.
+it is the tmux pane itself; in the Chat View it is a chip in the composer that
+opens a read-only drawer of that pane.
 
 Decisions (2026-12-20):
 
@@ -1840,8 +1840,8 @@ Decisions (2026-12-20):
 - **Read-only**, with one action: **Stop** (Ctrl-C, after a confirmation, as
   the composer's stop button). No typing into a panel; that is what the
   terminal is for.
-- **Floating by default**: a new panel appears as a floating button; one tap
-  opens it, docked under the header, resizable.
+- **Closed by default**: a new panel appears as a chip in the composer; one tap
+  opens it as a drawer under the chip row, resizable.
 
 ### Host
 
@@ -1936,13 +1936,21 @@ Decisions (2026-12-20):
 
 ### App (Chat View)
 
-- A floating button per panel, over the conversation at the side (stacked
-  when there are several), with the panel's icon and a status dot: pulsing
-  while running, green after exit status 0, red otherwise. Long-press for
-  Stop and Close.
-- Tap: the panel docks under the header as a split, in the terminal font,
-  showing the stream; drag its edge to resize, swipe it up or tap minimise to
-  float it again. Only a docked panel holds a stream open.
+- The panels live in the composer. While the session has panels, a chip row
+  sits at the top of the composer, one chip per panel in `panels[]` order:
+  the kind's icon (a progress panel shows its `3/4` instead), the title cut
+  at about 12 characters and, for a log, a status dot: pulsing while running,
+  green after exit status 0, red otherwise. Without panels the row is gone.
+- Tap a chip: the panel opens as a drawer in the composer, under the chip row
+  and above the input, showing the stream in the terminal font (or the diff,
+  image, file or steps of its kind); drag the handle at its bottom edge to
+  resize it. Tapping the open chip again or the chevron at the end of the row
+  closes it; another chip swaps the body, so one panel is open at a time.
+  Only an open drawer holds a stream open or fetches content; with the soft
+  keyboard up the drawer shrinks (and hides when there is no room) so the
+  input stays on screen.
+- Long-press a running log's chip for Stop: the chip asks for a second tap,
+  which sends Ctrl-C to that pane only.
 - The panel disappears when its pane closes. A finished panel keeps its exit
   status until the agent or the user closes it.
 
@@ -2032,13 +2040,13 @@ included) to a file under the panel directory, else 403; a file or image `src`
 is what its agent named, as for `GET /v1/panes/{pane}/file`, which confines
 nothing either. Stop (`POST /v1/panels/{pane}/stop`) is for logs.
 
-**App:** the floating button shows the kind's icon (a log keeps its status
-dot), progress a ring of the finished steps with `3/4`. Docked: the diff as a
-colored unified diff per file (title bar: `+N -M`), the image with pinch to
-zoom, the file highlighted with the named line tinted (title bar: `line N`),
+**App:** the chip shows the kind's icon (a log keeps its status
+dot), progress the finished steps as `3/4`. In the drawer: the diff as a
+colored unified diff per file (bar: `+N -M`), the image with pinch to
+zoom, the file highlighted with the named line tinted (bar: `line N`),
 progress with a bar, "Step 3 of 4 · label", the time left and the steps with
-their durations (title bar: `3/4`). A diff, image or file is fetched when
-docked and when its `src` changes; progress is drawn from `panels[]`. Stop is
+their durations (bar: `3/4`). A diff, image or file is fetched when
+the drawer opens and when its `src` changes; progress is drawn from `panels[]`. Stop is
 for a running log only.
 
 **Order of deployment:** the daemon first (it adds fields and the route; an
