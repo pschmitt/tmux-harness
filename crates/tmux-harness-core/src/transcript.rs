@@ -1056,8 +1056,8 @@ impl TranscriptParser {
                     for part in arr {
                         let kind = part.get("type").and_then(Value::as_str).unwrap_or("");
                         if let Some(t) = part.get("text").and_then(Value::as_str) {
-                            if !t.trim().is_empty() {
-                                text_parts.push(t.trim().to_string());
+                            if let Some(t) = codex_user_part(t, role) {
+                                text_parts.push(t);
                             }
                         } else if kind == "input_image"
                             && let Some(url) = part.get("image_url").and_then(Value::as_str)
@@ -1723,6 +1723,55 @@ fn compaction_text(trigger: Option<&str>, pre_tokens: Option<u64>) -> String {
         _ => {}
     }
     text
+}
+
+/// One text part of a Codex message, as the chat shows it. Codex writes context of its own
+/// as user parts (the AGENTS.md instructions, `<environment_context>`, the `<image>` tags
+/// around an attached image): those are dropped. Answers to a question card come as
+/// `<send_user_message_question_reply> [JSON]` and read as "question → answer" lines.
+fn codex_user_part(text: &str, role: &str) -> Option<String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if role != "user" {
+        return Some(t.to_string());
+    }
+    const INJECTED: [&str; 5] = [
+        "# AGENTS.md instructions",
+        "<environment_context>",
+        "<user_instructions>",
+        "<INSTRUCTIONS>",
+        "</image>",
+    ];
+    if INJECTED.iter().any(|p| t.starts_with(p))
+        || (t.starts_with("<image name=") && t.ends_with('>'))
+    {
+        return None;
+    }
+    if let Some(rest) = t.strip_prefix("<send_user_message_question_reply>") {
+        let rest = rest.trim();
+        let rest = rest
+            .strip_suffix("</send_user_message_question_reply>")
+            .unwrap_or(rest)
+            .trim();
+        if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(rest) {
+            let lines: Vec<String> = items
+                .iter()
+                .filter_map(|i| {
+                    let a = i.get("answer").and_then(Value::as_str)?.trim();
+                    match i.get("question").and_then(Value::as_str).map(str::trim) {
+                        Some(q) if !q.is_empty() => Some(format!("{q} → {a}")),
+                        _ => Some(a.to_string()),
+                    }
+                })
+                .collect();
+            if !lines.is_empty() {
+                return Some(lines.join("\n"));
+            }
+        }
+    }
+    Some(t.to_string())
 }
 
 fn is_compaction_summary_text(text: &str) -> bool {
@@ -2447,6 +2496,40 @@ mod tests {
             ChatItem::Shell { output: Some(out), status: ToolStatus::Error, .. }
                 if out.contains("command not found")
         ));
+    }
+
+    #[test]
+    fn codex_context_parts_are_not_prompts() {
+        assert_eq!(
+            codex_user_part(
+                "# AGENTS.md instructions for /x\n\n<INSTRUCTIONS>\nrules",
+                "user"
+            ),
+            None
+        );
+        assert_eq!(
+            codex_user_part("<environment_context>\n  <cwd>/x</cwd>", "user"),
+            None
+        );
+        assert_eq!(
+            codex_user_part("<image name=[Image #1] path=/tmp/a.png>", "user"),
+            None
+        );
+        assert_eq!(codex_user_part("</image>", "user"), None);
+        assert_eq!(
+            codex_user_part("  fix the test ", "user").as_deref(),
+            Some("fix the test")
+        );
+        // An assistant's text is never filtered
+        assert_eq!(
+            codex_user_part("<environment_context> is what Codex sends", "assistant").as_deref(),
+            Some("<environment_context> is what Codex sends")
+        );
+        let reply = r#"<send_user_message_question_reply> [{"answer":"4 and 6","question":"Which pages?","questionItemId":"q1"}]"#;
+        assert_eq!(
+            codex_user_part(reply, "user").as_deref(),
+            Some("Which pages? → 4 and 6")
+        );
     }
 
     #[test]
