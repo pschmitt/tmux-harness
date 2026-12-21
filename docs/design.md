@@ -478,8 +478,9 @@ started before the hooks were installed.
 #### `tmux-harness hook`
 
 It only forwards the event; the daemon owns the state. Every failure is
-ignored, the command always exits 0, prints nothing (some agents interpret a
-hook's stdout) and does not touch tmux:
+ignored and the command always exits 0. It prints nothing (some agents
+interpret a hook's stdout), except for the [panel nudge](#panel-nudge) below,
+and touches tmux only for that:
 
 1. Read the event JSON from stdin (at most 4 MiB). Without `$TMUX_PANE` the
    command exits at once.
@@ -501,6 +502,47 @@ when its own deadline passes (`--timeout`, default 540 s, under the hook's
 configured `timeout`) and on SIGTERM or SIGINT. Hanging up is also how the
 daemon learns that the hook is gone. See [Claude hooks](claude-hooks.md) for
 the settings entry.
+
+#### Panel nudge
+
+Agents are told to open a panel (`tmux-harness panel open ...`) for work that
+runs for minutes and forget. After reporting the event, `tmux-harness hook`
+handles two events itself, in the agent's pane (`$TMUX_PANE`), with no daemon:
+
+- A `PostToolUse` of the main agent (no `agent_id`) whose `Bash` call starts
+  long-running work prints a reminder as `hookSpecificOutput.additionalContext`
+  (under 300 characters: open a panel with `panel open --title ... -- <live log
+  command>`, or `panel progress --steps ...`, and skip it if the user closed
+  the panel). Detection reads the tool input only: `run_in_background: true`
+  (Claude), or a command (split at `;`, `&`, `|`, newlines, after `sudo`, `env`,
+  `time`, `nohup` and `VAR=x`) of the table in `nudge.rs`:
+
+  | Program | First argument | Then |
+  | --- | --- | --- |
+  | `rworker` | `start`, `wait`, `exec`, `up` | |
+  | `rworker` | `logs` | `-f` or `--follow` |
+  | `nixpp` | `upgrade` | |
+  | `systemctl` | `restart`, `start` | an argument starting `nixos-upgrade` |
+  | `gh` | `run` | `watch` |
+  | `nix` | `build` | |
+  | `deploy-input.sh`, `nixos-rebuild` | any | |
+
+- Only when the pane has no panel: no pane (any kind, dead or running) has
+  `@follow_owner` equal to it. One `tmux list-panes -a` gives that and the
+  once-per-turn flag together.
+- **Once per user turn:** the nudge sets the pane option
+  `@harness_panel_nudged`; a `UserPromptSubmit` unsets it. So a turn gets at
+  most one reminder, a closed panel is not nagged about again, and a new turn
+  starts fresh. Without `$TMUX_PANE` nothing happens; every error prints
+  nothing. `TMUX_HARNESS_NO_PANEL_NUDGE=1` turns it off (an environment
+  switch, not a config key: the hook runs on every tool call and does not read
+  the config file).
+
+Per agent: Claude Code and Codex (the hook payloads share `tool_name: "Bash"`,
+`tool_input.command` and the `additionalContext` output of `PostToolUse`) get
+the nudge. agy does not: its hook results can only allow or deny a tool (see
+[agy](#agy-hooks-note)) and its shell tool is not named `Bash`, so the hook
+prints nothing for it. OpenCode has no hook command.
 
 #### Hook activation
 
@@ -734,7 +776,7 @@ everywhere.
 | OpenCode | `form.created` (the `question` tool) | where the field is `custom` (or plain text) | `multiselect` fields | interrupts the turn |
 | agy | screen dialog only (below) | no | no | `escape` types Escape |
 
-**agy.** agy's hooks are `PreInvocation`, `PostInvocation`, `PreToolUse`,
+<a id="agy-hooks-note"></a>**agy.** agy's hooks are `PreInvocation`, `PostInvocation`, `PreToolUse`,
 `PostToolUse` and the session events; their results can only allow or deny a
 tool (`allowTool`, `denyReason`, permission overrides). There is no hook for
 its `ask_question` tool or its permission prompt and no channel to answer
@@ -1834,6 +1876,8 @@ Decisions (2026-12-20):
   `split-window` lines. An MCP tool would only wrap the same command; every
   agent runs shell commands, so the CLI gives parity without a per-agent MCP
   configuration.
+- **Nudge:** an agent that starts long-running work without a panel gets a
+  one-per-turn reminder from `tmux-harness hook` (see [Panel nudge](#panel-nudge)).
 
 ### As built (host)
 

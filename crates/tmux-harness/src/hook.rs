@@ -8,6 +8,9 @@
 //! daemon is not running, the request was cancelled, the deadline passed, a
 //! SIGTERM) the command exits 0 with no output, and the agent's own dialog
 //! decides.
+//!
+//! A `PostToolUse` that starts long-running work in a pane without a panel
+//! also prints a reminder to open one (see `nudge`).
 
 use std::env;
 use std::io::{Read, Write};
@@ -53,6 +56,10 @@ pub fn run(opts: Options) {
         } else {
             let _ = report(&socket, &pane, &event);
         }
+    }
+    // After the report, so the nudge's tmux calls never delay the daemon
+    if let Some(output) = crate::nudge::handle(&pane, &event) {
+        println!("{output}");
     }
 }
 

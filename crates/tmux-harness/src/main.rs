@@ -6,6 +6,7 @@
 
 mod cli;
 mod hook;
+mod nudge;
 mod osc_tap;
 mod panel;
 mod pick;

@@ -51,7 +51,7 @@ What each event gives the daemon:
 | --- | --- |
 | `SessionStart`, `SessionEnd` | state; the pane is inspected again |
 | `UserPromptSubmit`, `Stop`, `StopFailure` | state, the prompt, errors; `StopFailure` with `error: rate_limit` is a hit usage limit (`live.limitHit`) |
-| `PreToolUse`, `PostToolUse`, `PostToolUseFailure` | state; a foreground `Bash` call in flight (by `tool_use_id`), which gates `canBackground` |
+| `PreToolUse`, `PostToolUse`, `PostToolUseFailure` | state; `PostToolUse` of a long-running `Bash` call also prints a reminder to open a panel when the pane has none (once per turn, see design.md "Panel nudge"); a foreground `Bash` call in flight (by `tool_use_id`), which gates `canBackground` |
 | `PermissionRequest` | the dialog (blocking with `--wait`) |
 | `PermissionDenied` | the tool was refused: the turn goes on, a pending request is withdrawn |
 | `Interrupt` | Esc or Ctrl+C ended the turn (Claude fires no `Stop`): idle or done |

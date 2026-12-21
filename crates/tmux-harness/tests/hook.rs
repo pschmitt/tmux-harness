@@ -275,3 +275,91 @@ fn wait_only_holds_permission_requests() {
     assert!(!req.contains("\"wait\""), "{req}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// --- panel nudge ------------------------------------------------------------
+
+fn tmux(sock: &str, args: &[&str]) -> String {
+    let out = Command::new("tmux")
+        .args(["-L", sock])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "tmux {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+const LONG: &str = r#"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"nix build .#apk"}}"#;
+
+#[test]
+fn nudges_once_per_turn_and_not_with_a_panel() {
+    if Command::new("tmux").arg("-V").output().is_err() {
+        eprintln!("no tmux, skipped");
+        return;
+    }
+    let dir = scratch("nudge");
+    let name = format!("tmuxh-nudge-{}", std::process::id());
+    tmux(
+        &name,
+        &[
+            "-f",
+            "/dev/null",
+            "new-session",
+            "-d",
+            "-s",
+            "t",
+            "sleep 600",
+        ],
+    );
+    let tmux_env = format!("{},1,0", tmux(&name, &["display", "-p", "#{socket_path}"]));
+    let pane = tmux(&name, &["display", "-p", "#{pane_id}"]);
+    let none = dir.join("none.sock");
+    let envs = [
+        ("TMUX", tmux_env.as_str()),
+        ("TMUX_PANE", pane.as_str()),
+        ("TMUX_HARNESS_SOCKET", none.to_str().unwrap()),
+    ];
+    let hook = |input: &str| String::from_utf8(run_hook(&envs, input).stdout).unwrap();
+
+    let first = hook(LONG);
+    let v: serde_json::Value = serde_json::from_str(&first).unwrap();
+    assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PostToolUse");
+    assert!(
+        v["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("panel open")
+    );
+    // once per turn
+    assert_eq!(hook(LONG), "");
+    // a short command never nudges
+    assert_eq!(
+        hook(
+            r#"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}"#
+        ),
+        ""
+    );
+    // a new turn clears it
+    assert_eq!(hook(r#"{"hook_event_name":"UserPromptSubmit"}"#), "");
+    assert!(hook(LONG).contains("additionalContext"));
+    // with a panel (any kind), no nudge
+    assert_eq!(hook(r#"{"hook_event_name":"UserPromptSubmit"}"#), "");
+    let panel = tmux(
+        &name,
+        &["split-window", "-d", "-P", "-F", "#{pane_id}", "sleep 600"],
+    );
+    tmux(
+        &name,
+        &["set-option", "-p", "-t", &panel, "@follow_owner", &pane],
+    );
+    assert_eq!(hook(LONG), "");
+    // the switch turns it off
+    tmux(&name, &["kill-pane", "-t", &panel]);
+    let mut off = envs.to_vec();
+    off.push(("TMUX_HARNESS_NO_PANEL_NUDGE", "1"));
+    let out = run_hook(&off, LONG);
+    assert!(out.status.success() && out.stdout.is_empty());
+    let _ = Command::new("tmux")
+        .args(["-L", &name, "kill-server"])
+        .output();
+    let _ = std::fs::remove_dir_all(dir);
+}
