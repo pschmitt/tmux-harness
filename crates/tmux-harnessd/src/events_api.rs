@@ -132,7 +132,7 @@ mod tests {
                 title: Some("Fix it".into()),
                 snippet: Some("Done.".into()),
                 last_assistant: None,
-                activity: Default::default(),
+                ..Default::default()
             }),
         );
         let Message::Text(text) = snapshot(&state) else {

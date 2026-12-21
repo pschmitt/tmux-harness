@@ -1051,7 +1051,7 @@ mod tests {
             title: Some("Fix it".into()),
             snippet: Some("Done.".into()),
             last_assistant: Some("Done. Proceed?\n1. Yes please\n2. Not now".into()),
-            activity: Default::default(),
+            ..Default::default()
         };
         assert!(hub.set_pane_summary("%1", Some(summary.clone())));
         // Same summary again: no event.

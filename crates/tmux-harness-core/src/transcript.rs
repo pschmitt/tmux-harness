@@ -1869,6 +1869,10 @@ pub struct TranscriptSummary {
     pub snippet: Option<String>,
     /// The last assistant text, for the quick options it offers.
     pub last_assistant: Option<String>,
+    /// The last user message, so the hook's copy of it is not shown as what the agent waits for.
+    pub last_user: Option<String>,
+    /// The agent's last API or provider error, while no newer text followed it.
+    pub last_error: Option<String>,
     /// The session's model and tasks.
     pub activity: Activity,
 }
@@ -1886,6 +1890,8 @@ pub struct SummaryFold {
     last_text_id: Option<String>,
     seen_text: HashSet<String>,
     last_assistant: Option<String>,
+    last_user: Option<String>,
+    last_error: Option<String>,
     /// Tool calls still running after the last text, in order, with their
     /// snippets; the last one is the snippet while it runs.
     running: Vec<(String, String)>,
@@ -1941,6 +1947,8 @@ impl SummaryFold {
                 }
                 if !matches!(self.text_kind(id), TextKind::Older) {
                     self.text_snippet = Some(format!("You: {}", single_line_excerpt(text, 140)));
+                    self.last_user = Some(text.trim().to_string());
+                    self.last_error = None;
                 }
             }
             ChatItem::Assistant { id, markdown, .. } => {
@@ -1952,6 +1960,7 @@ impl SummaryFold {
                     return;
                 }
                 self.last_assistant = Some(trimmed.to_string());
+                self.last_error = None;
                 let excerpt = single_line_excerpt(trimmed, 160);
                 if !excerpt.is_empty() {
                     self.text_snippet = Some(excerpt);
@@ -1979,6 +1988,17 @@ impl SummaryFold {
                     self.running.remove(i);
                 }
             }
+            // An API or provider error the agent stopped on (or retries) is the latest news
+            ChatItem::System {
+                id, text, status, ..
+            } if matches!(status.as_deref(), Some("error" | "retrying")) => {
+                let excerpt = single_line_excerpt(text, 160);
+                if excerpt.is_empty() || matches!(self.text_kind(id), TextKind::Older) {
+                    return;
+                }
+                self.text_snippet = Some(excerpt.clone());
+                self.last_error = Some(excerpt);
+            }
             _ => {}
         }
     }
@@ -1992,6 +2012,8 @@ impl SummaryFold {
                 .map(|(_, s)| s.clone())
                 .or_else(|| self.text_snippet.clone()),
             last_assistant: self.last_assistant.clone(),
+            last_user: self.last_user.clone(),
+            last_error: self.last_error.clone(),
             activity: self.activity.clone(),
         }
     }
@@ -2003,8 +2025,18 @@ impl SummaryFold {
 pub fn apply_summary(session: &mut SessionInfo, summary: Option<&TranscriptSummary>) {
     let mut snippet = summary.and_then(|s| s.snippet.clone());
     let last_assistant = summary.and_then(|s| s.last_assistant.as_deref());
+    let last_user = summary.and_then(|s| s.last_user.as_deref()).map(str::trim);
+    let last_error = summary.and_then(|s| s.last_error.clone());
 
-    if let Some(prompt) = session.prompt.as_deref() {
+    if session.state.as_deref() == Some("error")
+        && let Some(e) = last_error
+    {
+        // What went wrong, not the prompt it went wrong on
+        snippet = Some(e);
+    } else if let Some(prompt) = session.prompt.as_deref()
+        // The hook keeps the user's last prompt: that is not what the agent waits for
+        && last_user != Some(prompt.trim())
+    {
         let trimmed = prompt.trim();
         let is_internal_xml = trimmed.starts_with("<task-notification")
             || trimmed.starts_with("<system-reminder")
@@ -2012,7 +2044,7 @@ pub fn apply_summary(session: &mut SessionInfo, summary: Option<&TranscriptSumma
             || trimmed.starts_with("<local-command");
         if !is_internal_xml {
             let p = single_line_excerpt(trimmed, 160);
-            if !p.is_empty() && matches!(session.state.as_deref(), Some("waiting" | "error")) {
+            if !p.is_empty() && session.state.as_deref() == Some("waiting") {
                 snippet = Some(p);
             }
         }
@@ -2871,5 +2903,37 @@ mod summary_tests {
         apply_summary(&mut session, None);
         assert_eq!(session.title, None);
         assert_eq!(session.last_snippet.as_deref(), Some("Allow this command?"));
+
+        // The hook's copy of the user's own prompt is never shown as the news; an error the
+        // agent stopped on is
+        let mut fold = SummaryFold::default();
+        fold.ingest(&[
+            user("u1", "add the netbox devices"),
+            ChatItem::System {
+                id: "e1".into(),
+                timestamp: None,
+                text: "API Error: 400 At most 4 image(s) may be provided".into(),
+                status: Some("error".into()),
+                code: None,
+                http_status: Some(400),
+            },
+        ]);
+        let summary = fold.summary();
+        session.state = Some("error".into());
+        session.prompt = Some("add the netbox devices".into());
+        apply_summary(&mut session, Some(&summary));
+        assert_eq!(
+            session.last_snippet.as_deref(),
+            Some("API Error: 400 At most 4 image(s) may be provided")
+        );
+        session.state = Some("waiting".into());
+        apply_summary(&mut session, Some(&summary));
+        assert_ne!(
+            session.last_snippet.as_deref(),
+            Some("add the netbox devices")
+        );
+        // A reply after the error clears it
+        fold.ingest(&[assistant("a2", "Retried with fewer images.")]);
+        assert_eq!(fold.summary().last_error, None);
     }
 }
