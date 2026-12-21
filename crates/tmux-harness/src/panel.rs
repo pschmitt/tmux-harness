@@ -814,6 +814,22 @@ mod tests {
             "sleep 60",
         ])
         .unwrap();
+        // tmux reads the pane's directory from its process: wait until the respawned one is
+        // there (on a loaded CI runner it lags, and git diff ran in the old directory)
+        let want = std::fs::canonicalize(&dir).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while cwd_of(&t, &agent)
+            .ok()
+            .and_then(|p| std::fs::canonicalize(p).ok())
+            .as_deref()
+            != Some(want.as_path())
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "pane never reached {want:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         let state = dir.join("state");
 
         let d1 = diff(&t, &agent, &state, None, &[]).unwrap();
