@@ -64,8 +64,9 @@ The phone-facing parts of `tpp-chatd` (image uploads, the directory picker,
 file viewing, usage meters) become part of the daemon
 instead of a separate process in front of it: fewer moving parts, one
 process to run and debug. They stay a separate module, so the agent layer does
-not depend on them. tmux-agentbar stays as it is, with its own hook and its
-own `@agb_*` pane options; tmux-harness neither reads nor writes them.
+not depend on them. tmux-agentbar keeps its look but no state of its own: it
+reads the daemon's `GET /v1/sessions` when `@harness-on-state-change` pokes it
+(see step 6 of the [Plan](#plan)).
 
 ### What tpp-chatd serves today
 
@@ -2220,8 +2221,13 @@ A successful `POST /sessions/{id}/send` answers 200 with `{"delivered":B,
    SSE `/sessions/{id}/events` and `/sessions/{id}/messages`, so they stay;
    they can go once no app older than the move is in use, together with
    `summarize_session` (the full-parse summary, kept for the golden tests).
-6. **Later.** tmux-agentbar reads the event stream instead of the pane
-   options.
+6. **tmux-agentbar on the daemon (done).** agentbar dropped its own hook
+   state (`@agb_state` and friends) and agent detection. Its sidebars read
+   `GET /v1/sessions` over the socket at start, when `@harness-on-state-change`
+   pokes them and at most every 30 s; a hidden sidebar only marks its copy
+   stale. A WebSocket per sidebar was not worth it: one connection and thread
+   in every window, mostly asleep, while the poke costs nothing when nothing
+   changes.
 
 ## Open questions
 
