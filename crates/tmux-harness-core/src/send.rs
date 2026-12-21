@@ -363,6 +363,8 @@ pub enum Verdict {
     Missing,
     /// The composer shows text that is not the expected one.
     Foreign,
+    /// The composer shows the start of the expected text: the paste is still being drawn.
+    Arriving,
 }
 
 /// Whether `composer` holds `expected`. In Claude's bash mode the `!` is the prefix of the
@@ -381,9 +383,19 @@ pub fn judge(composer: Option<&Composer>, expected: &str) -> Verdict {
     };
     if consistent(&c.text, expected) {
         Verdict::Exact
+    } else if arriving(&c.text, expected) {
+        Verdict::Arriving
     } else {
         Verdict::Foreign
     }
+}
+
+/// Whether `shown` is a proper beginning of `expected`: a paste the agent has only partly
+/// redrawn (on a busy machine the composer can lag the paste by a few hundred ms).
+fn arriving(shown: &str, expected: &str) -> bool {
+    let c = squash(shown);
+    let e = squash(expected);
+    !c.is_empty() && c.len() < e.len() && e.starts_with(&c)
 }
 
 /// Who typed the text in the composer.
@@ -951,6 +963,19 @@ mod tests {
         let c = composer("fix the\nfailing test");
         assert_eq!(judge(Some(&c), "fix the failing test"), Verdict::Exact);
         assert_eq!(judge(Some(&c), "fix the other test"), Verdict::Foreign);
+        // A paste the agent has only partly drawn yet is not someone else's text
+        assert_eq!(
+            judge(Some(&composer("part one,")), "part one, part two"),
+            Verdict::Arriving
+        );
+        assert_eq!(
+            judge(Some(&composer("part one, part t")), "part one, part two"),
+            Verdict::Arriving
+        );
+        assert_eq!(
+            judge(Some(&composer("part three")), "part one, part two"),
+            Verdict::Foreign
+        );
         assert_eq!(judge(Some(&composer("")), "x"), Verdict::Missing);
         assert_eq!(judge(None, "x"), Verdict::Missing);
         let bash = Composer {
