@@ -1733,6 +1733,35 @@ processes a minute.
 scripts/bench-idle.sh` (`DURATION`, `IDLE_AGENTS`, `BUSY_AGENTS` and `WARMUP`
 tune it). A regression shows as captures in the idle phase.
 
+### Background clients
+
+A phone in the background should not receive tmux redraws (a spinner alone
+is about 17 KB/s of output to its tmux client, all day). Two routes let a
+client stop and restart the tmux clients of its own SSH connection:
+
+- `POST /v1/clients/suspend` answers `{"suspended":["/dev/pts/9",...]}`: for
+  each tmux client of the caller (`tmux list-clients`) that is not suspended
+  yet, `tmux suspend-client -t TTY`. The tmux server then sends it nothing.
+- `POST /v1/clients/resume` answers `{"resumed":["/dev/pts/9",...]}`: SIGCONT
+  to each suspended client of the caller, which wakes it; the server clears
+  its flag and redraws it. Idempotent: with nothing suspended it answers `[]`.
+
+Whose clients are these: the daemon takes the peer credentials
+(`SO_PEERCRED`) of the Unix connection (a custom axum `Connected` impl). A
+phone reaches the daemon through an SSH `LocalForward` of the same connection
+that runs its tmux client, and the forwarded connection is made by that
+connection's sshd process (`sshd-session`), which is an ancestor of the login
+shell and of the tmux client. A client is the caller's when the peer pid is
+one of its ancestors (`/proc/PID/stat`, parent by parent). Verified against a
+real sshd: the forwarded call suspended and resumed exactly the clients of
+that connection, and a call over the socket from outside ssh touched nothing.
+No peer credentials, a peer that is no ancestor of a client, or a connection
+that is not a Unix stream: an empty list, and no other client is touched.
+
+tmux leaves a suspended client out of `list-clients`, so resume finds them in
+`/proc`: processes named `tmux: client` below the peer that the server does
+not list. Both walks happen only on these two calls; nothing polls.
+
 ## Errors
 
 An API or provider error of the agent is a conversation item, read from the

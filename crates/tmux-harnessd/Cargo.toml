@@ -12,6 +12,7 @@ tmux-harness-core = { path = "../tmux-harness-core" }
 axum = { version = "0.8", features = ["ws"] }
 clap = { version = "4", features = ["derive", "env"] }
 futures-core = "0.3"
+libc = "0.2"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 notify = { version = "9", default-features = false, features = ["macos_kqueue"] }
 serde = { version = "1", features = ["derive"] }

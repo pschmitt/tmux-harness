@@ -36,6 +36,7 @@
             # tests build git repositories
             nativeCheckInputs = [
               pkgs.tmux
+              pkgs.util-linux
               pkgs.git
             ];
 

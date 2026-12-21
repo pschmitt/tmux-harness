@@ -40,6 +40,9 @@ the [design](docs/design.md).
 - **Usage pace.** `GET /v1/usage` tells per agent how far the weekly usage is
   ahead of a linear burn, from the daemon's own numbers or a Home Assistant
   entity, and `usage.updated` pushes changes.
+- **Background clients.** `POST /v1/clients/suspend` and `/resume` stop and
+  restart the tmux clients of the caller's own SSH connection, so a phone in the
+  background gets no redraws (see the design doc).
 - **Panels.** `tmux-harness panel open -- CMD` opens a live pane (a log, a
   build) next to the agent's own; clients list it on the session and stream
   its screen read-only, with a Stop that sends Ctrl-C. `panel diff`, `image`,

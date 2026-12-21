@@ -1,5 +1,6 @@
 mod agy_log;
 mod claude;
+mod clients;
 mod codex;
 mod complete_commands;
 mod complete_files;
@@ -117,6 +118,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::UnixListener::bind(&socket_path)?;
     fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600))?;
     tracing::info!(%host, socket = %socket_path.display(), "tmux-harnessd listening");
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<clients::PeerPid>(),
+    )
+    .await?;
     Ok(())
 }
