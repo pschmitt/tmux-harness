@@ -246,7 +246,7 @@ fn verified_send_scenarios() {
     // The daemon's own leftover is cleared by clearFirst, once, and replaced.
     let o = srv.stub(&[], false);
     send(&o, "first version of the draft", false, false).unwrap();
-    assert!(srv.capture(&o.pane).contains("first version"));
+    srv.wait_for(&o, "first version");
     send(&o, "second version", false, true).unwrap();
     let screen = srv.capture(&o.pane);
     assert!(
@@ -257,8 +257,11 @@ fn verified_send_scenarios() {
     assert!(r.verified);
     assert_eq!(submitted(&o), ["final prompt"]);
 
-    // Without clearFirst an own draft stays and the prompt follows it.
+    // Without clearFirst an own draft stays and the prompt follows it. The stub must
+    // show the draft first: on a loaded builder the next send could otherwise read a
+    // composer that had not caught up yet and take the draft for someone else's
     send(&o, "part one, ", false, false).unwrap();
+    srv.wait_for(&o, "part one,");
     send(&o, "part two", true, false).unwrap();
     assert_eq!(submitted(&o)[1], "part one, part two");
 
