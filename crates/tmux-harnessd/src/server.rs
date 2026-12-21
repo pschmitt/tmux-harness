@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -8,14 +7,12 @@ use axum::body::Bytes;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
-use tokio_stream::wrappers::ReceiverStream;
 
 use crate::followers::{
     BACKLOG, FollowKey, Followers, PaneView, PaneWatchers, Replay, Subscription, Update,
@@ -83,9 +80,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/agents", get(list_agents))
         .route("/v1/dirs", get(list_dirs))
         .route("/v1/usage", get(get_usage).post(post_usage))
-        .route("/v1/locate", get(locate_session))
         .route("/v1/sessions/{id}/messages", get(get_messages))
-        .route("/v1/sessions/{id}/events", get(stream_events))
         .route("/v1/sessions/{id}/ws", get(ws_session))
         .route("/v1/sessions/{id}/send", post(send_message))
         .route("/v1/sessions/{id}/upload", upload_route())
@@ -1029,30 +1024,6 @@ fn fetch_codexbar_usage() -> Vec<AgentUsage> {
 }
 
 #[derive(Deserialize)]
-struct LocateQuery {
-    window: Option<String>,
-    session: Option<String>,
-}
-
-async fn locate_session(
-    State(state): State<AppState>,
-    Query(query): Query<LocateQuery>,
-) -> Result<Json<SessionInfo>, StatusCode> {
-    let found = state.hub.sessions().into_iter().find(|s| {
-        let win_ok = query
-            .window
-            .as_deref()
-            .is_none_or(|w| s.window_id == w || s.window_index.to_string() == w);
-        let sess_ok = query
-            .session
-            .as_deref()
-            .is_none_or(|ts| s.tmux_session == ts);
-        win_ok && sess_ok
-    });
-    found.map(Json).ok_or(StatusCode::NOT_FOUND)
-}
-
-#[derive(Deserialize)]
 struct MessagesQuery {
     limit: Option<usize>,
     before: Option<usize>,
@@ -1195,109 +1166,6 @@ impl TranscriptFeed {
             Some(sub) => sub.recv().await,
             None => std::future::pending().await,
         }
-    }
-}
-
-async fn stream_events(
-    State(state): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    Query(query): Query<EventsQuery>,
-) -> Result<Sse<impl futures_core::Stream<Item = Result<Event, Infallible>>>, StatusCode> {
-    let session = find_session(&id).await.ok_or(StatusCode::NOT_FOUND)?;
-    let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(64);
-    // Send the last 50 items if the caller didn't pre-load with /messages;
-    // with an offset only what is appended from now on.
-    let replay = if query.offset.unwrap_or(0) == 0 {
-        Replay::Last(BACKLOG)
-    } else {
-        Replay::Nothing
-    };
-    let (mut feed, backlog, _) = TranscriptFeed::open(
-        state.followers.clone(),
-        session.agent,
-        PathBuf::from(&session.transcript_path),
-        session.id.clone(),
-        replay,
-    )
-    .await;
-    let mut pane = state.panes.watch(&session.pane_id).await;
-    let pane_id = session.pane_id.clone();
-    let images = state.images.clone();
-
-    tokio::spawn(async move {
-        for item in &backlog {
-            if !send_sse(&tx, "item", item).await {
-                return;
-            }
-        }
-        let mut last_state: (Option<String>, Option<String>, Option<Dialog>) = (None, None, None);
-        let mut last_draft = pane.rx.borrow().draft.clone();
-        loop {
-            let view = pane.rx.borrow_and_update().clone();
-            let state = (
-                view.effective_state(),
-                view.prompt.clone(),
-                view.dialog.clone(),
-            );
-            if state != last_state {
-                last_state = state;
-                let payload = serde_json::json!({
-                    "state": view.effective_state(),
-                    "prompt": view.prompt,
-                    "dialog": view.dialog,
-                });
-                if !send_sse(&tx, "state", &payload).await {
-                    return;
-                }
-            }
-            if view.draft != last_draft {
-                last_draft = view.draft.clone();
-                let text = view.draft.unwrap_or_default();
-                let payload = serde_json::json!({
-                    "chips": draft_chips(&pane_id, &text, &images),
-                    "text": text,
-                });
-                if !send_sse(&tx, "draft", &payload).await {
-                    return;
-                }
-            }
-            tokio::select! {
-                update = feed.recv() => {
-                    for item in &update.items {
-                        if !send_sse(&tx, "item", item).await {
-                            return;
-                        }
-                    }
-                }
-                changed = pane.rx.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                }
-                _ = tx.closed() => return,
-            }
-        }
-    });
-
-    Ok(Sse::new(ReceiverStream::new(rx)).keep_alive(
-        KeepAlive::new()
-            .interval(Duration::from_secs(15))
-            .text("ping"),
-    ))
-}
-
-/// Sends one SSE event with `data` as JSON; false once the client is gone.
-async fn send_sse(
-    tx: &mpsc::Sender<Result<Event, Infallible>>,
-    event: &str,
-    data: &impl serde::Serialize,
-) -> bool {
-    match serde_json::to_string(data) {
-        Ok(data) => tx
-            .send(Ok(Event::default().event(event).data(data)))
-            .await
-            .is_ok(),
-        Err(_) => true,
     }
 }
 

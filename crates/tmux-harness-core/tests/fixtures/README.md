@@ -17,13 +17,13 @@ the bug is fixed (`#[ignore = "bug: ..."]` meanwhile), with its input under `reg
 
 | Path | Parsed by | Test |
 | --- | --- | --- |
-| `transcripts/<agent>/<case>.jsonl` and `.expected.json` | `TranscriptParser` and `summarize_session` | `tests/transcripts.rs` |
+| `transcripts/<agent>/<case>.jsonl` and `.expected.json` | `TranscriptParser` | `tests/transcripts.rs` |
 | `screens/<agent>/<case>.txt` and `.expected.json` | `snapshot_from_capture` | `tests/screens.rs` |
 | `quick_options/cases.json` and `cases.expected.json` | `detect_quick_options` | `tests/screens.rs` |
 
 A transcript golden holds the final `items`, everything emitted by one read from offset 0,
 a replay from the middle line boundary (`read_new_after`), the byte offsets, and the
-`summarize_session` result (title, last snippet, quick options) for four session states.
+summary (`SummaryFold` and `apply_summary`; title, last snippet, quick options) for four session states.
 Two more tests run over every Claude, Codex and agy fixture: replay after every line boundary
 must equal the items of the later lines, and a file that grows in 13, 64 or 1000 byte steps
 must end with the items of a single read.

@@ -11,7 +11,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use tmux_harness_core::images::ImageStore;
 use tmux_harness_core::model::{AgentKind, ChatItem, SessionInfo};
-use tmux_harness_core::transcript::{SummaryFold, TranscriptParser, summarize_session};
+use tmux_harness_core::transcript::{SummaryFold, TranscriptParser, apply_summary};
 
 use common::{assert_no_failures, check_golden, fixture_files, fixtures_dir, golden_path};
 
@@ -81,6 +81,23 @@ fn session_for(kind: AgentKind, path: &Path, state: &str, prompt: Option<&str>) 
         live: Default::default(),
         panels: Vec::new(),
     }
+}
+
+/// The title, snippet and options of a session from one full parse of its transcript (the daemon
+/// keeps them current incrementally; the goldens pin the same fold and `apply_summary`).
+fn summarize_session(session: &mut SessionInfo, images: &ImageStore) {
+    let mut summary = None;
+    if !session.transcript_path.is_empty() {
+        let mut parser =
+            TranscriptParser::new(session.agent, images.clone()).with_session_id(&session.id);
+        if parser.read_new(Path::new(&session.transcript_path)).is_ok() {
+            let mut fold = SummaryFold::default();
+            fold.ingest(&parser.items);
+            fold.set_activity(parser.activity.snapshot());
+            summary = Some(fold.summary());
+        }
+    }
+    apply_summary(session, summary.as_ref());
 }
 
 fn summaries_json(kind: AgentKind, path: &Path) -> Value {

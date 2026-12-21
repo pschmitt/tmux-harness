@@ -86,8 +86,7 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | Endpoint | Used for |
 | --- | --- |
 | `GET /health` | host name and version |
-| `GET /sessions[?summary=1]` | session list; with `summary=1` titles, last snippet and quick options for the session sheet and the Live Update notification, from the cache the event stream maintains (no transcript is parsed per request) |
-| `GET /locate?window=` | the session of a tmux window, when the chat opens from the terminal |
+| `GET /sessions[?summary=1]` | session list, the app's answer for a host without a live event stream (a TCP endpoint, or before the stream is up); with `summary=1` titles, last snippet and quick options for the session sheet and the Live Update notification, from the cache the event stream maintains (no transcript is parsed per request) |
 | `POST /sessions/new` | start an agent in a new tmux window (bootstraps a tmux session if none runs) |
 | `POST /sessions/{id}/close` | close an agent: kill its pane (its window when it is the only pane) and return a token to reopen it (see [Closing and resuming](#closing-and-resuming)) |
 | `POST /sessions/{id}/move` | reorder: move the session's tmux window within its tmux session (see [Moving a window](#moving-a-window)) |
@@ -97,7 +96,6 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | `GET`, `POST /usage` | usage meters (built-in agy, codexbar, custom commands) and the weekly pace, see [Usage pace](#usage-pace) |
 | `GET /sessions/{id}/messages` | paged history with byte offset, pending draft and attachments |
 | `GET /sessions/{id}/ws` | live items after an offset, drafts and errors; draft and send from the phone |
-| `GET /sessions/{id}/events` | the older SSE variant of `ws` |
 | `POST /sessions/{id}/send` | send a prompt (with uploaded images); 200 with the delivery (below), or the error JSON of [Sending a prompt](#sending-a-prompt) |
 | `POST /sessions/{id}/upload` | upload an image or file from the phone: the raw body, `Content-Type` and `X-Filename`; limited to 250 MiB (axum's default of 2 MB refused photos), over it 413 `upload exceeds the 250 MiB limit`. The body is read once into one buffer, hashed and written from the blocking pool |
 | `POST /sessions/{id}/respond` | approvals and quick options as keys |
@@ -168,12 +166,6 @@ turn of a Codex thread attached through the app-server, else Escape), `keys`
 dialog selects the option at once. With a numbered dialog open, `approve`
 means its first option and `deny` its "No" option (else the last one) instead
 of typing `y` or `n`.
-
-`GET /sessions/{id}/events?offset=N`, SSE. `event: item`, `data` the bare item
-(no offset): with `offset=0` first the last 50 items, with `offset>0` no
-replay, then every appended item. `event: state` with
-`{"state","prompt","dialog"}` on change (the first one right away if non-null),
-`event: draft` with `{"text","chips"}` on change. Comment `ping` every 15 s.
 
 `GET /sessions/{id}/messages?limit=L&before=C`: `items` is the slice
 `[max(0,min(C,total)-L), min(C,total))` of all parsed items (L defaults to 50,
@@ -2217,10 +2209,11 @@ A successful `POST /sessions/{id}/send` answers 200 with `{"delivered":B,
 5. **Chat view on events.** The TermuxPP app moves to the event stream;
    the old endpoints go. Done for the lists: the stream carries the
    summaries and the app no longer polls a daemon that announces them. Older
-   apps (other phones) still use `GET /sessions[?summary=1]`, `/locate`, the
-   SSE `/sessions/{id}/events` and `/sessions/{id}/messages`, so they stay;
-   they can go once no app older than the move is in use, together with
-   `summarize_session` (the full-parse summary, kept for the golden tests).
+   apps used `/locate`, the SSE `/sessions/{id}/events` and the full-parse
+   `summarize_session`; they are gone (the app's notification actions find a
+   window's session in `GET /sessions`). `GET /sessions[?summary=1]` and
+   `/sessions/{id}/messages` stay: the app asks them for a host without a
+   live event stream and for the history page behind the WebSocket's replay.
 6. **tmux-agentbar on the daemon (done).** agentbar dropped its own hook
    state (`@agb_state` and friends) and agent detection. Its sidebars read
    `GET /v1/sessions` over the socket at start, when `@harness-on-state-change`

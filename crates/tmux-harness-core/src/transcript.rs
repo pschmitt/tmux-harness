@@ -1997,24 +1997,6 @@ pub fn apply_summary(session: &mut SessionInfo, summary: Option<&TranscriptSumma
     };
 }
 
-/// Populate `title`, `last_snippet`, and `options` on a `SessionInfo` from its
-/// transcript and state, with one full parse. The daemon keeps these current
-/// incrementally instead ([`SummaryFold`], [`apply_summary`]).
-pub fn summarize_session(session: &mut SessionInfo, images: &ImageStore) {
-    let mut summary = None;
-    if !session.transcript_path.is_empty() {
-        let mut parser =
-            TranscriptParser::new(session.agent, images.clone()).with_session_id(&session.id);
-        if parser.read_new(Path::new(&session.transcript_path)).is_ok() {
-            let mut fold = SummaryFold::default();
-            fold.ingest(&parser.items);
-            fold.set_activity(parser.activity.snapshot());
-            summary = Some(fold.summary());
-        }
-    }
-    apply_summary(session, summary.as_ref());
-}
-
 /// The quick options of an open dialog: its first option (the approval) and
 /// its "No" option, each answered with `option:N`.
 fn dialog_quick_options(dialog: &Dialog) -> Vec<QuickOption> {
