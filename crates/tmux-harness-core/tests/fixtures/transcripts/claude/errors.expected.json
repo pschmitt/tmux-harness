@@ -75,7 +75,7 @@
   },
   "summary": {
     "idle": {
-      "lastSnippet": "You: Run the tests",
+      "lastSnippet": "The tests fail with a compile error.",
       "options": [],
       "title": "Run the tests"
     },
@@ -112,7 +112,7 @@
       "title": "Run the tests"
     },
     "working": {
-      "lastSnippet": "You: Run the tests",
+      "lastSnippet": "The tests fail with a compile error.",
       "options": [],
       "title": "Run the tests"
     }
