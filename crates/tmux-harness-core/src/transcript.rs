@@ -1210,6 +1210,25 @@ impl TranscriptParser {
         self.push_error(id, ts, text, status, code, http_status, changed);
     }
 
+    /// agy's `ERROR_MESSAGE` steps (source `SYSTEM`): `API error (attempt 3): RESOURCE_EXHAUSTED
+    /// (code 429): ...` is one try of eight that agy makes (a retry; the eighth is the last, the
+    /// turn failed), anything else (`Error: model output error: ...`) an error the model is told
+    /// to recover from. The run of attempts is one item, as Codex's reconnects.
+    fn ingest_agy_error(&mut self, v: &Value, ts: Option<String>, changed: &mut Vec<ChatItem>) {
+        let Some(text) = v
+            .get("error")
+            .or_else(|| v.get("content"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        else {
+            return;
+        };
+        let (status, code, http_status) = agy_error_parts(text);
+        let id = self.next_id("err");
+        self.push_error(id, ts, text.to_string(), status, code, http_status, changed);
+    }
+
     fn ingest_agy(&mut self, v: &Value, changed: &mut Vec<ChatItem>) {
         let step_type = v.get("type").and_then(Value::as_str).unwrap_or("");
         let ts = v
@@ -1246,6 +1265,7 @@ impl TranscriptParser {
                     }
                 }
             }
+            "ERROR_MESSAGE" => self.ingest_agy_error(v, ts, changed),
             "PLANNER_RESPONSE" => {
                 let step_status = match v.get("status").and_then(Value::as_str) {
                     Some("DONE") => Some(ToolStatus::Ok),
@@ -1309,6 +1329,44 @@ impl TranscriptParser {
             _ => {}
         }
     }
+}
+
+/// agy tries an API call this many times before the turn fails (its `attempt N` counter).
+const AGY_MAX_ATTEMPTS: u32 = 8;
+
+/// The status, classification and HTTP status of an agy error text.
+/// `API error (attempt 2): RESOURCE_EXHAUSTED (code 429): Individual quota reached.` is a retry
+/// (`resource_exhausted`, 429) until the last attempt; `UNAVAILABLE (code 503)` likewise. Other
+/// texts are errors (`model_output_error` for `Error: model output error: ...`).
+fn agy_error_parts(text: &str) -> (&'static str, Option<String>, Option<u16>) {
+    let Some(rest) = text.strip_prefix("API error (attempt ") else {
+        let code = text
+            .strip_prefix("Error: ")
+            .and_then(|r| r.split(':').next())
+            .map(|w| w.trim().to_lowercase().replace(' ', "_"))
+            .filter(|w| !w.is_empty() && w.len() <= 40);
+        return ("error", code, None);
+    };
+    let attempt: u32 = rest
+        .split(')')
+        .next()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(1);
+    let status = if attempt >= AGY_MAX_ATTEMPTS {
+        "error"
+    } else {
+        "retrying"
+    };
+    let after = rest.split("): ").nth(1).unwrap_or("");
+    let word = after.split(" (code ").next().unwrap_or("");
+    let code = (!word.is_empty() && word.chars().all(|c| c.is_ascii_uppercase() || c == '_'))
+        .then(|| word.to_lowercase());
+    let http = after
+        .split(" (code ")
+        .nth(1)
+        .and_then(|r| r.split(')').next())
+        .and_then(|n| n.parse().ok());
+    (status, code, http)
 }
 
 /// The classification and HTTP status of a Codex `CodexErrorInfo`: a bare word
@@ -2588,6 +2646,42 @@ mod tests {
         ));
         // Same id each time, so a client updates the item in place
         assert!(out.windows(2).all(|w| w[0].id() == w[1].id()));
+    }
+
+    #[test]
+    fn agy_error_steps_are_retries_that_end_as_the_error() {
+        let mut p = TranscriptParser::new(AgentKind::Agy, ImageStore::new(std::env::temp_dir()));
+        let mut out = Vec::new();
+        let step = |n: u32| {
+            json!({
+                "type": "ERROR_MESSAGE", "source": "SYSTEM", "status": "DONE",
+                "created_at": "2026-01-01T10:00:00Z",
+                "error": format!("API error (attempt {n}): RESOURCE_EXHAUSTED (code 429): Quota reached. Resets in 2h")
+            })
+        };
+        p.ingest_value(&step(1), &mut out);
+        p.ingest_value(&step(2), &mut out);
+        assert_eq!(p.items.len(), 1);
+        assert!(matches!(
+            &p.items[0],
+            ChatItem::System { status: Some(s), code: Some(c), http_status: Some(429), .. }
+                if s == "retrying" && c == "resource_exhausted"
+        ));
+        p.ingest_value(&step(8), &mut out);
+        assert_eq!(p.items.len(), 1);
+        assert!(matches!(&p.items[0], ChatItem::System { status: Some(s), .. } if s == "error"));
+        assert!(out.windows(2).all(|w| w[0].id() == w[1].id()));
+        // An error the model recovers from is an error item of its own
+        p.ingest_value(
+            &json!({"type": "ERROR_MESSAGE", "error": "Error: model output error: output was empty, try again"}),
+            &mut out,
+        );
+        assert_eq!(p.items.len(), 2);
+        assert!(matches!(
+            &p.items[1],
+            ChatItem::System { status: Some(s), code: Some(c), http_status: None, .. }
+                if s == "error" && c == "model_output_error"
+        ));
     }
 }
 

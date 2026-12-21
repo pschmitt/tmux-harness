@@ -247,8 +247,10 @@ impl ActivityFold {
         }
     }
 
-    /// Reads one step of an agy transcript: a `PLANNER_RESPONSE` names the
-    /// model that answered.
+    /// Reads one step of an agy transcript: a `PLANNER_RESPONSE` names the model that answered
+    /// (the id `agy models` lists; its last word is the effort, `gemini-4-neon-high`) and counts
+    /// the tokens of that call. What the call put into the context is its fresh input plus the
+    /// cached prefix it read; agy states no window size, so there is no percentage, and no cost.
     pub fn observe_agy(&mut self, v: &Value) {
         if v.get("type").and_then(Value::as_str) != Some("PLANNER_RESPONSE") {
             return;
@@ -259,6 +261,16 @@ impl ActivityFold {
             .filter(|m| !m.is_empty())
         {
             self.set_model(model);
+            self.activity.effort = agy_effort(model).map(str::to_string);
+        }
+        if v.get("status").and_then(Value::as_str) == Some("DONE") {
+            let count = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+            let context = count("input_tokens") + count("cache_read_tokens");
+            if context > 0 {
+                let mut tokens = self.activity.tokens.take().unwrap_or_default();
+                tokens.context = Some(context);
+                self.activity.tokens = Some(tokens);
+            }
         }
     }
 
@@ -744,6 +756,16 @@ pub fn parse_rfc3339_ms(s: &str) -> Option<u64> {
     u64::try_from(secs * 1000 + millis).ok()
 }
 
+/// The effort of an agy model id: its last `-` word when it is one of agy's levels
+/// (`gemini-4-neon-high`, `claude-opus-5-5-medium`); `None` for an id without one
+/// (`gemini-pro-orchestrator`).
+pub fn agy_effort(model: &str) -> Option<&str> {
+    let (_, last) = model.rsplit_once('-')?;
+    ["minimal", "low", "medium", "high", "xhigh", "max"]
+        .contains(&last)
+        .then_some(last)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1082,6 +1104,35 @@ mod tests {
             h.activity().model.as_deref(),
             Some("claude-opus-5-5-medium")
         );
+    }
+
+    #[test]
+    fn agy_effort_and_context_come_from_the_planner_step() {
+        assert_eq!(agy_effort("gemini-4-neon-xhigh"), Some("xhigh"));
+        assert_eq!(agy_effort("claude-opus-5-5-medium"), Some("medium"));
+        assert_eq!(agy_effort("gemini-pro-orchestrator"), None);
+        assert_eq!(agy_effort("plain"), None);
+        let mut f = ActivityFold::default();
+        f.observe_agy(&json!({
+            "type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-neon-high",
+            "input_tokens": 2000, "cache_read_tokens": 100000, "output_tokens": 50
+        }));
+        let a = f.activity();
+        assert_eq!(a.effort.as_deref(), Some("high"));
+        let t = a.tokens.as_ref().unwrap();
+        // fresh input plus the cached prefix; no window, no percentage, no cost
+        assert_eq!(t.context, Some(102000));
+        assert_eq!(
+            (t.window, t.percent(), t.cost, t.total),
+            (None, None, None, 0)
+        );
+        // A failed call counts nothing; a model without a level clears the effort
+        f.observe_agy(&json!({
+            "type": "PLANNER_RESPONSE", "status": "ERROR", "model": "gemini-pro-orchestrator",
+            "input_tokens": 5, "cache_read_tokens": 5
+        }));
+        assert_eq!(f.activity().effort, None);
+        assert_eq!(f.activity().tokens.as_ref().unwrap().context, Some(102000));
     }
 
     fn art_call(id: &str, name: &str, input: Value, ts: &str) -> Value {

@@ -784,14 +784,15 @@ fn publish(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub, tx: &watch::Send
 /// hooks or transcript).
 /// The screen's error line, where no structured channel has it. Claude's API errors and usage
 /// limits come from its transcript and the `StopFailure` hook, Codex's from its rollout,
-/// OpenCode's from its database; for them only a retry line ("Retrying in 12s · attempt 3/10")
+/// OpenCode's from its database, agy's from the `ERROR_MESSAGE` steps of its transcript (the
+/// usage limit also from its log); for them only a retry line ("Retrying in 12s · attempt 3/10")
 /// is taken from the screen, the one thing none of them records. Everything else on their
 /// screen is the agent's prose, which may well talk about usage limits.
 fn screen_pane_error(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub) -> Option<String> {
     let line = snap.pane_error.as_ref()?;
-    let structured = hub.find(pane_id).is_some_and(|s| {
-        s.agent != tmux_harness_core::model::AgentKind::Agy && !s.transcript_path.is_empty()
-    });
+    let structured = hub
+        .find(pane_id)
+        .is_some_and(|s| !s.transcript_path.is_empty());
     if structured && !tmux_harness_core::tmux::is_retry_line(line) {
         return None;
     }
@@ -1404,6 +1405,18 @@ mod tests {
         retry.pane_error = Some("Retrying in 12s · attempt 3/10".into());
         assert_eq!(
             screen_pane_error("%1", &retry, &hub).as_deref(),
+            Some("Retrying in 12s · attempt 3/10")
+        );
+        // agy's errors come from its transcript too: only a retry line is taken from its screen
+        let mut agy = hub.find("%1").unwrap();
+        agy.id = "agy:s".into();
+        agy.pane_id = "%7".into();
+        agy.agent = AgentKind::Agy;
+        agy.transcript_path = "/x/transcript_full.jsonl".into();
+        hub.upsert_session(agy);
+        assert_eq!(screen_pane_error("%7", &prose, &hub), None);
+        assert_eq!(
+            screen_pane_error("%7", &retry, &hub).as_deref(),
             Some("Retrying in 12s · attempt 3/10")
         );
         // A pane without a structured source keeps the screen's error
