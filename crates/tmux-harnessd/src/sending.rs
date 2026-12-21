@@ -74,10 +74,53 @@ fn squash(s: &str) -> String {
 }
 
 /// Whether `seen` (a user item or hook prompt) is the `sent` prompt: the transcript may
-/// add or strip wrappers around it, so either may contain the other.
+/// add or strip wrappers around it, so either may contain the other. Images do not
+/// count: the app sends their paths, and Claude records them as `[Image #N]`.
 fn same_prompt(seen: &str, sent: &str) -> bool {
-    let (a, b) = (squash(seen), squash(sent));
-    !a.is_empty() && !b.is_empty() && (a == b || a.contains(&b) || b.contains(&a))
+    let (seen_text, seen_images) = without_images(seen);
+    let (sent_text, sent_images) = without_images(sent);
+    let (a, b) = (squash(&seen_text), squash(&sent_text));
+    if a.is_empty() || b.is_empty() {
+        // An image-only prompt
+        return a.is_empty() && b.is_empty() && seen_images && sent_images;
+    }
+    a == b || a.contains(&b) || b.contains(&a)
+}
+
+/// `text` without its image paths and `[Image #N]` placeholders, and whether it had any.
+fn without_images(text: &str) -> (String, bool) {
+    const EXTS: [&str; 6] = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic"];
+    let mut had = false;
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    // `[Image #N]`
+    while let Some(i) = rest.find("[Image #") {
+        let after = &rest[i + 8..];
+        let digits = after.chars().take_while(char::is_ascii_digit).count();
+        if digits > 0 && after[digits..].starts_with(']') {
+            out.push_str(&rest[..i]);
+            out.push(' ');
+            rest = &after[digits + 1..];
+            had = true;
+        } else {
+            out.push_str(&rest[..i + 8]);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    // Image paths, bare or quoted
+    let words: Vec<&str> = out
+        .split_whitespace()
+        .filter(|w| {
+            let w = w.trim_matches(|c| c == '\'' || c == '"');
+            let lower = w.to_ascii_lowercase();
+            let image = (w.starts_with('/') || w.starts_with("~/"))
+                && EXTS.iter().any(|e| lower.ends_with(e));
+            had |= image;
+            !image
+        })
+        .collect();
+    (words.join(" "), had)
 }
 
 /// Watches for the agent taking a prompt. Created before the prompt is sent, so that
@@ -292,6 +335,21 @@ mod tests {
         assert!(same_prompt("/tmp/a.png\nlook", "look"));
         assert!(!same_prompt("something else", "fix the failing test"));
         assert!(!same_prompt("", "x"));
+        // Claude records an image the app sent by path as a placeholder
+        assert!(same_prompt(
+            "[Image #40] Here's an interesting bug",
+            "/home/u/.cache/tmux-harness/uploads/e4c8_pasted.jpg Here's an interesting bug"
+        ));
+        assert!(same_prompt(
+            "[Image #3]\n[Image #4] two shots",
+            "'/u/a.png' /u/b.JPEG two shots"
+        ));
+        assert!(same_prompt("[Image #7]", "/u/only.png"));
+        assert!(!same_prompt("[Image #7]", "look at this"));
+        assert!(!same_prompt(
+            "[Image #7] other text",
+            "/u/a.png look at this"
+        ));
     }
 
     #[test]

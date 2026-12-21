@@ -76,6 +76,73 @@ pub fn codex_home_of_pane(pane_pid: u32) -> Option<PathBuf> {
     None
 }
 
+/// The thread whose rollout a Codex process under `pane_pid` has open: the
+/// TUI writes its conversation there, so this is the pane's thread for sure
+/// (`rollout-<time>-<thread id>.jsonl`). With several open, the one written
+/// last. `None` when no Codex process or rollout is found.
+pub fn codex_thread_of_pane(pane_pid: u32) -> Option<String> {
+    let mut stack = vec![pane_pid];
+    let mut seen = HashSet::new();
+    let mut best: Option<(std::time::SystemTime, String)> = None;
+    while let Some(pid) = stack.pop() {
+        if !seen.insert(pid) {
+            continue;
+        }
+        let comm = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+        if matches!(comm.trim(), "codex" | ".codex-wrapped") {
+            for fd in fs::read_dir(format!("/proc/{pid}/fd"))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let Ok(target) = fs::read_link(fd.path()) else {
+                    continue;
+                };
+                let Some(id) = target
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(thread_of_rollout_name)
+                else {
+                    continue;
+                };
+                let at = fs::metadata(&target)
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                if best.as_ref().is_none_or(|(b, _)| at > *b) {
+                    best = Some((at, id));
+                }
+            }
+        }
+        for task in fs::read_dir(format!("/proc/{pid}/task"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let children = fs::read_to_string(task.path().join("children")).unwrap_or_default();
+            stack.extend(
+                children
+                    .split_whitespace()
+                    .filter_map(|c| c.parse::<u32>().ok()),
+            );
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+/// The thread id in a rollout file name (`rollout-<time>-<uuid>.jsonl`).
+fn thread_of_rollout_name(name: &str) -> Option<String> {
+    let stem = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+    let id = stem.get(stem.len().checked_sub(36)?..)?;
+    let ok = id.chars().enumerate().all(|(i, c)| {
+        if matches!(i, 8 | 13 | 18 | 23) {
+            c == '-'
+        } else {
+            c.is_ascii_hexdigit()
+        }
+    });
+    ok.then(|| id.to_ascii_lowercase())
+}
+
 /// `CODEX_HOME` (else `$HOME/.codex`) from the bytes of a `/proc/PID/environ`.
 fn home_from_environ(environ: &[u8]) -> Option<PathBuf> {
     let var = |name: &str| {
@@ -255,6 +322,9 @@ impl ThreadMeta {
 pub struct PaneCand {
     pub pane_id: String,
     pub cwd: String,
+    /// The thread whose rollout the pane's Codex process has open, when
+    /// known ([`codex_thread_of_pane`]): it decides, the directory does not.
+    pub thread: Option<String>,
 }
 
 fn same_dir(a: &str, b: &str) -> bool {
@@ -274,11 +344,17 @@ pub struct ThreadRef<'a> {
 }
 
 /// The pane of every thread, given the current assignment `current` (pane to
-/// thread). A thread goes to the pane with its working directory, when that
-/// is unambiguous: exactly one pane of that directory has no thread. A pane
+/// thread).
+///
+/// A pane whose Codex process has a thread's rollout open
+/// ([`PaneCand::thread`]) gets that thread, whatever else shares its
+/// directory: the shared app-server keeps old threads of the same directory
+/// loaded. Only the other panes are guessed by directory, when that is
+/// unambiguous: exactly one such pane of that directory has no thread. A pane
 /// keeps its thread while the thread lives; a newer thread of the same
 /// directory replaces it only when it is the only pane there and the thread
-/// is [`REBIND_GRACE`] old (the user ran `/new`, or the old one is gone).
+/// is [`REBIND_GRACE`] old (the user ran `/new`, or the old one is gone). An
+/// older thread never takes a pane back from a newer one.
 pub fn assign_threads(
     threads: &[ThreadRef],
     panes: &[PaneCand],
@@ -286,27 +362,50 @@ pub fn assign_threads(
     now: u64,
 ) -> HashMap<String, String> {
     let alive: HashSet<&str> = threads.iter().map(|t| t.id).collect();
-    let mut map: HashMap<String, String> = current
+    let seen_at = |id: &str| threads.iter().find(|t| t.id == id).map(|t| t.seen_at);
+    // Panes that say which thread they run
+    let known: HashMap<&str, &str> = panes
         .iter()
-        .filter(|(pane, thread)| {
-            panes.iter().any(|p| p.pane_id == **pane) && alive.contains(thread.as_str())
-        })
-        .map(|(p, t)| (p.clone(), t.clone()))
+        .filter_map(|p| Some((p.pane_id.as_str(), p.thread.as_deref()?)))
         .collect();
+    let pinned: HashSet<&str> = known.values().copied().collect();
+    let mut map: HashMap<String, String> = known
+        .iter()
+        .filter(|(_, t)| alive.contains(**t))
+        .map(|(p, t)| (p.to_string(), t.to_string()))
+        .collect();
+    for (pane, thread) in current {
+        if !known.contains_key(pane.as_str())
+            && !pinned.contains(thread.as_str())
+            && panes.iter().any(|p| p.pane_id == *pane)
+            && alive.contains(thread.as_str())
+        {
+            map.insert(pane.clone(), thread.clone());
+        }
+    }
     let mut unbound: Vec<&ThreadRef> = threads
         .iter()
-        .filter(|t| !map.values().any(|b| b == t.id))
+        .filter(|t| !pinned.contains(t.id) && !map.values().any(|b| b == t.id))
         .collect();
     unbound.sort_by_key(|t| (t.seen_at, t.id));
     for t in unbound {
-        let same: Vec<&PaneCand> = panes.iter().filter(|p| same_dir(&p.cwd, t.cwd)).collect();
+        let same: Vec<&PaneCand> = panes
+            .iter()
+            .filter(|p| p.thread.is_none() && same_dir(&p.cwd, t.cwd))
+            .collect();
         let free: Vec<&&PaneCand> = same
             .iter()
             .filter(|p| !map.contains_key(&p.pane_id))
             .collect();
         let target = match (free.as_slice(), same.as_slice()) {
             ([one], _) => Some(one.pane_id.clone()),
-            ([], [only]) if now.saturating_sub(t.seen_at) >= REBIND_GRACE => {
+            ([], [only])
+                if now.saturating_sub(t.seen_at) >= REBIND_GRACE
+                    && map
+                        .get(&only.pane_id)
+                        .and_then(|cur| seen_at(cur))
+                        .is_none_or(|cur| cur < t.seen_at) =>
+            {
                 Some(only.pane_id.clone())
             }
             _ => None,
@@ -1975,7 +2074,57 @@ mod tests {
         PaneCand {
             pane_id: id.into(),
             cwd: cwd.into(),
+            thread: None,
         }
+    }
+
+    fn running(id: &str, cwd: &str, thread: &str) -> PaneCand {
+        PaneCand {
+            thread: Some(thread.into()),
+            ..pane(id, cwd)
+        }
+    }
+
+    #[test]
+    fn the_open_rollout_decides_over_the_directory() {
+        // An old thread of the same directory is still loaded in the server
+        let threads = [tref("old", "/p", 1), tref("new", "/p", 100)];
+        let cur = HashMap::from([("%1".to_string(), "old".to_string())]);
+        let panes = [running("%1", "/p", "new")];
+        for now in [100, 101, 200, 300] {
+            assert_eq!(assign_threads(&threads, &panes, &cur, now)["%1"], "new");
+        }
+        // A pane whose process is not seen yet is left to the directory
+        let panes = [running("%1", "/p", "new"), pane("%2", "/p")];
+        let a = assign_threads(&threads, &panes, &HashMap::new(), 200);
+        assert_eq!((a["%1"].as_str(), a["%2"].as_str()), ("new", "old"));
+        // A thread the server does not list yet binds nothing
+        let a = assign_threads(&threads[..1], &[running("%1", "/p", "new")], &cur, 200);
+        assert!(a.is_empty());
+    }
+
+    #[test]
+    fn an_older_thread_never_takes_the_pane_back() {
+        let threads = [tref("old", "/p", 1), tref("new", "/p", 100)];
+        let panes = [pane("%1", "/p")];
+        let mut cur = HashMap::from([("%1".to_string(), "old".to_string())]);
+        for now in 104..120 {
+            cur = assign_threads(&threads, &panes, &cur, now);
+            assert_eq!(cur["%1"], "new", "at {now}");
+        }
+    }
+
+    #[test]
+    fn rollout_names_give_the_thread() {
+        assert_eq!(
+            thread_of_rollout_name(
+                "rollout-2026-12-21T23-13-55-01a29aab-1df6-73e0-a743-0b9b22b106c8.jsonl"
+            )
+            .as_deref(),
+            Some("01a29aab-1df6-73e0-a743-0b9b22b106c8")
+        );
+        assert_eq!(thread_of_rollout_name("rollout-x.jsonl"), None);
+        assert_eq!(thread_of_rollout_name("history.jsonl"), None);
     }
 
     fn tref<'a>(id: &'a str, cwd: &'a str, seen_at: u64) -> ThreadRef<'a> {

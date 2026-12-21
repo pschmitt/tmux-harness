@@ -26,8 +26,8 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
 use tmux_harness_core::codex_appserver::{
-    ClientCore, Effect, PaneCand, Plan, codex_home_of_pane, hook_for_prompt, hook_for_status,
-    socket_path,
+    ClientCore, Effect, PaneCand, Plan, codex_home_of_pane, codex_thread_of_pane, hook_for_prompt,
+    hook_for_status, socket_path,
 };
 use tmux_harness_core::facts::codex_usage;
 use tmux_harness_core::model::QuestionAnswer;
@@ -406,14 +406,28 @@ impl Backend {
             .into_iter()
             .filter(|s| s.agent == AgentKind::Codex)
             .collect();
+        // The pane processes, for the rollout each Codex has open
+        let pane_pids: HashMap<String, u32> = if sessions.is_empty() {
+            HashMap::new()
+        } else {
+            tmux::list_pane_rows(None)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| (r.pane_id, r.pane_pid))
+                .collect()
+        };
         let mut by_sock: HashMap<PathBuf, Vec<PaneCand>> = HashMap::new();
         let mut pane_sock = HashMap::new();
         for s in &sessions {
             if let Some(sock) = self.socket_of(&s.pane_id) {
                 pane_sock.insert(s.pane_id.clone(), sock.clone());
+                let thread = pane_pids
+                    .get(&s.pane_id)
+                    .and_then(|pid| codex_thread_of_pane(*pid));
                 by_sock.entry(sock).or_default().push(PaneCand {
                     pane_id: s.pane_id.clone(),
                     cwd: s.cwd.clone(),
+                    thread,
                 });
             }
         }
@@ -737,6 +751,7 @@ mod tests {
             slot.panes = vec![PaneCand {
                 pane_id: "%1".into(),
                 cwd: "/home/user/p".into(),
+                thread: None,
             }];
             slot.running = true;
             inner.clients.insert(sock.clone(), slot);
