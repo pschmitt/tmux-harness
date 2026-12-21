@@ -1411,9 +1411,13 @@ their model names depend on the provider and the account:
 | OpenCode | `opencode models` | `provider/model` |
 | Antigravity | `agy models` | the id before the tab (the label after it) |
 
-The answer is cached for ten minutes (one minute when the CLI is missing,
-fails or lists nothing), so `GET /v1/agents` does not start a process each
-time; the CLI runs without a session, so it costs no tokens. An entry's own
+The daemon runs the three CLIs in parallel at startup and answers
+`GET /v1/agents` from that cache, so no request waits for a CLI (OpenCode's
+takes seconds, and one after another they could outlast a client's timeout).
+A list older than ten minutes (one minute when the CLI is missing, fails or
+lists nothing) is still served, and the request that found it starts one
+refresh in the background; nothing runs while nobody asks. The CLI runs
+without a session, so it costs no tokens. An entry's own
 `models` always win. Entries of one kind share the list (the CLI of the kind
 is run, not the entry's `command`). `pick` ignores `models`.
 `POST /v1/sessions/new` takes an optional `model`, a plain id (letters,

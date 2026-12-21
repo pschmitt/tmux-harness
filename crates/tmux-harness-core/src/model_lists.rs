@@ -9,12 +9,15 @@
 //! | OpenCode | `opencode models` | `provider/model` |
 //! | Antigravity | `agy models` | `gemini-4-neon-high` |
 //!
-//! Running a CLI costs a process, so the answer is kept for ten minutes (a
-//! minute when it failed or was empty).
+//! Running a CLI costs a process (OpenCode's takes seconds), so the daemon
+//! loads the lists once at startup ([`prefetch`]) and answers from its cache:
+//! a list older than ten minutes (a minute when it failed or was empty) is
+//! still served, and refreshed in the background. Nothing runs while nobody
+//! asks.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -126,9 +129,65 @@ fn run(argv: &[&str]) -> Option<String> {
 #[derive(Default)]
 pub struct Cache {
     lists: Mutex<HashMap<AgentKind, (Instant, Vec<ModelOption>)>>,
+    /// Kinds whose CLI runs right now, so a second caller does not start it again.
+    loading: Mutex<HashSet<AgentKind>>,
+    /// Signalled when a load ends.
+    loaded: Condvar,
+}
+
+/// What [`Cache::peek`] found.
+#[derive(Debug, PartialEq)]
+pub enum Cached {
+    Fresh(Vec<ModelOption>),
+    /// Past its time: still the best answer there is, while a refresh runs.
+    Stale(Vec<ModelOption>),
+    Missing,
 }
 
 impl Cache {
+    /// The cached list of `kind`, without loading anything.
+    pub fn peek(&self, kind: AgentKind, now: Instant) -> Cached {
+        let lists = self.lists.lock().unwrap_or_else(|e| e.into_inner());
+        match lists.get(&kind) {
+            Some((until, models)) if now < *until => Cached::Fresh(models.clone()),
+            Some((_, models)) => Cached::Stale(models.clone()),
+            None => Cached::Missing,
+        }
+    }
+
+    /// Runs `load` and stores its answer, unless a load of `kind` already runs.
+    /// Returns whether it ran.
+    pub fn load(&self, kind: AgentKind, load: impl FnOnce() -> Vec<ModelOption>) -> bool {
+        if !self
+            .loading
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(kind)
+        {
+            return false;
+        }
+        let models = load();
+        let ttl = if models.is_empty() { RETRY } else { TTL };
+        self.lists
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(kind, (Instant::now() + ttl, models));
+        self.loading
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&kind);
+        self.loaded.notify_all();
+        true
+    }
+
+    /// Waits while a load of `kind` runs (one started by [`prefetch`], say).
+    pub fn wait_loaded(&self, kind: AgentKind) {
+        let mut loading = self.loading.lock().unwrap_or_else(|e| e.into_inner());
+        while loading.contains(&kind) {
+            loading = self.loaded.wait(loading).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
     /// The cached list of `kind`, else `load()`'s, which is then cached.
     pub fn get(
         &self,
@@ -149,19 +208,73 @@ impl Cache {
     }
 }
 
-/// The models `kind`'s CLI lists, cached. Blocking while the CLI runs;
-/// empty for Claude Code (its aliases are built in) and when the CLI is
-/// missing or fails.
-pub fn discovered(kind: AgentKind) -> Vec<ModelOption> {
+fn cache() -> &'static Cache {
     static CACHE: OnceLock<Cache> = OnceLock::new();
-    let Some((argv, parse)) = source(kind) else {
-        return Vec::new();
-    };
-    CACHE
-        .get_or_init(Cache::default)
-        .get(kind, Instant::now(), || {
+    CACHE.get_or_init(Cache::default)
+}
+
+/// Asks `kind`'s CLI now and caches the answer (blocking while it runs).
+fn load(kind: AgentKind) {
+    if let Some((argv, parse)) = source(kind) {
+        cache().load(kind, || {
             run(argv).map(|out| parse(&out)).unwrap_or_default()
-        })
+        });
+    }
+}
+
+/// The kinds whose models come from a CLI.
+const SOURCED: [AgentKind; 3] = [AgentKind::Codex, AgentKind::Opencode, AgentKind::Agy];
+
+/// Loads every list in the background, in parallel: the daemon calls it at
+/// startup so the first `GET /v1/agents` needs no CLI.
+pub fn prefetch() {
+    for kind in SOURCED {
+        std::thread::spawn(move || load(kind));
+    }
+}
+
+/// The models `kind`'s CLI lists, from the cache; empty for Claude Code (its
+/// aliases are built in) and when the CLI is missing or fails. A stale list is
+/// returned as it is and refreshed in the background; only a list never
+/// loaded is waited for (all such kinds of one request load in parallel, see
+/// [`discovered_all`]).
+pub fn discovered(kind: AgentKind) -> Vec<ModelOption> {
+    if source(kind).is_none() {
+        return Vec::new();
+    }
+    match cache().peek(kind, Instant::now()) {
+        Cached::Fresh(models) => models,
+        Cached::Stale(models) => {
+            std::thread::spawn(move || load(kind));
+            models
+        }
+        Cached::Missing => {
+            load(kind);
+            cache().wait_loaded(kind);
+            match cache().peek(kind, Instant::now()) {
+                Cached::Fresh(m) | Cached::Stale(m) => m,
+                Cached::Missing => Vec::new(),
+            }
+        }
+    }
+}
+
+/// Loads the lists of `kinds` that were never loaded, in parallel, so that a
+/// following [`discovered`] for each answers at once.
+pub fn discovered_all(kinds: &[AgentKind]) {
+    let missing: Vec<AgentKind> = kinds
+        .iter()
+        .copied()
+        .filter(|k| source(*k).is_some() && cache().peek(*k, Instant::now()) == Cached::Missing)
+        .collect();
+    std::thread::scope(|s| {
+        for kind in missing {
+            s.spawn(move || {
+                load(kind);
+                cache().wait_loaded(kind);
+            });
+        }
+    });
 }
 
 #[cfg(test)]
@@ -247,6 +360,30 @@ mod tests {
         assert_eq!(cache.get(AgentKind::Codex, soon, one).len(), 1);
         // kinds are independent
         assert!(cache.get(AgentKind::Agy, soon, Vec::new).is_empty());
+    }
+
+    #[test]
+    fn a_stale_list_is_served_while_one_load_runs() {
+        let cache = Cache::default();
+        let one = || {
+            vec![ModelOption {
+                id: "a".into(),
+                label: "A".into(),
+            }]
+        };
+        assert_eq!(
+            cache.peek(AgentKind::Codex, Instant::now()),
+            Cached::Missing
+        );
+        assert!(cache.load(AgentKind::Codex, one));
+        assert!(
+            matches!(cache.peek(AgentKind::Codex, Instant::now()), Cached::Fresh(m) if m.len() == 1)
+        );
+        let later = Instant::now() + TTL + Duration::from_secs(1);
+        assert!(matches!(cache.peek(AgentKind::Codex, later), Cached::Stale(m) if m.len() == 1));
+        // A second load while one runs is skipped
+        cache.loading.lock().unwrap().insert(AgentKind::Agy);
+        assert!(!cache.load(AgentKind::Agy, || panic!("runs once")));
     }
 
     #[test]

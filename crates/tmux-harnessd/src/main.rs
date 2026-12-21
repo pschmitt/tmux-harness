@@ -64,6 +64,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let args = Args::parse();
+    // The agents' model lists, so the first client asking need not wait for their CLIs
+    tmux_harness_core::model_lists::prefetch();
     let socket_path = match args.socket {
         Some(path) => path,
         None => {

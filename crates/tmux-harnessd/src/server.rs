@@ -199,8 +199,16 @@ async fn list_agents() -> Json<AgentsResponse> {
     // One stat; the registry's poll normally keeps the copy current.
     tmux_harness_core::config::refresh(false);
     // The model lists of Codex, OpenCode and Antigravity come from their
-    // CLIs (cached for ten minutes), which blocks.
+    // CLIs: loaded at startup and served from the cache, a stale one is
+    // refreshed in the background. Only lists never loaded are waited for,
+    // all at once.
     let agents = tokio::task::spawn_blocking(|| {
+        use tmux_harness_core::model::AgentKind;
+        tmux_harness_core::model_lists::discovered_all(&[
+            AgentKind::Codex,
+            AgentKind::Opencode,
+            AgentKind::Agy,
+        ]);
         tmux_harness_core::config::current().launchable_with(&|kind| {
             let builtin = tmux_harness_core::config::builtin_models(kind);
             if builtin.is_empty() {
