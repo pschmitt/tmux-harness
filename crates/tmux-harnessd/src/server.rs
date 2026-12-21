@@ -2061,12 +2061,12 @@ struct ImageQuery {
 }
 
 #[derive(Deserialize)]
-struct FileQuery {
-    path: String,
+pub(crate) struct FileQuery {
+    pub(crate) path: String,
     #[serde(default)]
-    raw: bool,
+    pub(crate) raw: bool,
     /// `dark` or `light`: ask for syntax highlighting of text files.
-    highlight: Option<String>,
+    pub(crate) highlight: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2205,7 +2205,7 @@ fn resolve_file_path(raw: &str, base: &str) -> PathBuf {
 
 /// Read a file for the preview (or the raw download), with the limits and
 /// the response shape shared by the session and pane endpoints.
-fn serve_file(
+pub(crate) fn serve_file(
     state: &AppState,
     base: &str,
     query: FileQuery,

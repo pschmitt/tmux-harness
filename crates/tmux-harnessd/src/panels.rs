@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{get, post};
@@ -22,12 +22,13 @@ use serde_json::{Value, json};
 use tokio::time::MissedTickBehavior;
 
 use tmux_harness_core::gate::CaptureGate;
-use tmux_harness_core::model::Panel;
+use tmux_harness_core::model::{Panel, PanelKind};
+use tmux_harness_core::resume;
 use tmux_harness_core::tmux::PanelScreen;
 
 use crate::hub::Hub;
 use crate::registry::SAFETY_REFRESH;
-use crate::server::{AppState, is_pane_id};
+use crate::server::{AppState, FileQuery, is_pane_id, serve_file};
 use crate::tmux;
 
 /// A panel is captured no more often than this, however fast it scrolls.
@@ -37,6 +38,69 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/panels/{pane}/stream", get(stream))
         .route("/v1/panels/{pane}/stop", post(stop))
+        .route("/v1/panels/{pane}/content", get(content))
+}
+
+#[derive(serde::Deserialize)]
+struct ContentQuery {
+    /// `dark` or `light`: highlight a file panel's text.
+    highlight: Option<String>,
+}
+
+/// What a diff, image or file panel shows, in the shape of the file endpoints
+/// (`GET /v1/panes/{pane}/file`): the text (a diff's unified diff included) or
+/// an `imageUrl`. Only the panel's own `src` is read, never a path the client
+/// names; a diff must live in the harness's panel directory, since a diff
+/// panel is the one whose source the CLI wrote itself. (A file or image panel
+/// shows what its agent named, as the file endpoints do for any path.) A log
+/// or progress panel has no content (400): its stream and `progress` are the
+/// content.
+async fn content(
+    State(state): State<AppState>,
+    AxumPath(pane): AxumPath<String>,
+    Query(query): Query<ContentQuery>,
+) -> Result<Response, (StatusCode, String)> {
+    if !is_pane_id(&pane) {
+        return Err((StatusCode::BAD_REQUEST, "invalid pane id".into()));
+    }
+    let panel = find_panel(&state.hub, &pane)
+        .await
+        .ok_or((StatusCode::NOT_FOUND, "panel not found".into()))?;
+    let src = panel
+        .src
+        .clone()
+        .ok_or((StatusCode::BAD_REQUEST, "panel has no source".into()))?;
+    let path = match panel.kind {
+        PanelKind::Diff => confined_diff(&resume::state_dir().join("panels"), &src)?,
+        PanelKind::Image | PanelKind::File => src,
+        PanelKind::Log | PanelKind::Progress => {
+            return Err((StatusCode::BAD_REQUEST, "panel has no content".into()));
+        }
+    };
+    serve_file(
+        &state,
+        "/",
+        FileQuery {
+            path,
+            raw: false,
+            highlight: query.highlight,
+        },
+    )
+}
+
+/// `src` as a path under the panel directory (symlinks and `..` resolved).
+fn confined_diff(dir: &std::path::Path, src: &str) -> Result<String, (StatusCode, String)> {
+    let dir = std::fs::canonicalize(dir)
+        .map_err(|_| (StatusCode::NOT_FOUND, "no panel directory".into()))?;
+    let file = std::fs::canonicalize(src)
+        .map_err(|_| (StatusCode::NOT_FOUND, "diff file not found".into()))?;
+    if !file.starts_with(&dir) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "diff outside the panel directory".into(),
+        ));
+    }
+    Ok(file.to_string_lossy().into_owned())
 }
 
 /// The panel on `pane`: the registry's last listing, else (a panel opened a
@@ -350,6 +414,31 @@ async fn serve(mut socket: WebSocket, hub: Arc<Hub>, first: Panel) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_diff_must_live_in_the_panel_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("panels");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("a.diff"), "x").unwrap();
+        std::fs::write(tmp.path().join("secret"), "x").unwrap();
+        let ok = |p: &std::path::Path| confined_diff(&dir, &p.to_string_lossy());
+        assert!(ok(&dir.join("a.diff")).is_ok());
+        assert_eq!(
+            ok(&tmp.path().join("secret")).unwrap_err().0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            ok(&dir.join("../secret")).unwrap_err().0,
+            StatusCode::FORBIDDEN
+        );
+        std::os::unix::fs::symlink(tmp.path().join("secret"), dir.join("l.diff")).unwrap();
+        assert_eq!(
+            ok(&dir.join("l.diff")).unwrap_err().0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(ok(&dir.join("nope")).unwrap_err().0, StatusCode::NOT_FOUND);
+    }
+
     fn lines(l: &[&str]) -> Vec<String> {
         l.iter().map(|s| s.to_string()).collect()
     }
@@ -360,6 +449,7 @@ mod tests {
             title: "t".into(),
             running,
             exit_status: status,
+            ..Default::default()
         }
     }
 

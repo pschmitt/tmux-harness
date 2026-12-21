@@ -944,6 +944,9 @@ mod tests {
             follow_owner: None,
             dead: false,
             dead_status: None,
+            panel_kind: None,
+            panel_src: None,
+            panel_progress: None,
         }
     }
 

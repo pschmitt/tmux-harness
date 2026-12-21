@@ -42,7 +42,9 @@ the [design](docs/design.md).
   entity, and `usage.updated` pushes changes.
 - **Panels.** `tmux-harness panel open -- CMD` opens a live pane (a log, a
   build) next to the agent's own; clients list it on the session and stream
-  its screen read-only, with a Stop that sends Ctrl-C.
+  its screen read-only, with a Stop that sends Ctrl-C. `panel diff`, `image`,
+  `file` and `progress` open a diff, an image, a file or a step-by-step
+  progress view the same way (one panel per kind).
 - **Events, not polling.** One daemon per tmux server follows tmux through
   control mode and hooks, and serves an event stream on a Unix socket.
 

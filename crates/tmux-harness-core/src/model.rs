@@ -114,9 +114,49 @@ pub struct SessionInfo {
     pub panels: Vec<Panel>,
 }
 
-/// A tmux pane tagged `@follow_owner` with an agent's pane: a live view the
-/// agent opened for the user, typically a log.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What a panel shows (`@harness_panel_kind`; absent means a log).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PanelKind {
+    /// A command's live output.
+    #[default]
+    Log,
+    /// A unified diff, in `src`.
+    Diff,
+    /// An image file, in `src`.
+    Image,
+    /// A file, in `src` (`path` or `path:line`).
+    File,
+    /// Steps and their progress, in `progress`.
+    Progress,
+}
+
+impl PanelKind {
+    /// The kind a pane option names; unknown or empty names are a log.
+    pub fn parse(s: &str) -> Self {
+        match s.trim() {
+            "diff" => Self::Diff,
+            "image" => Self::Image,
+            "file" => Self::File,
+            "progress" => Self::Progress,
+            _ => Self::Log,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Log => "log",
+            Self::Diff => "diff",
+            Self::Image => "image",
+            Self::File => "file",
+            Self::Progress => "progress",
+        }
+    }
+}
+
+/// A tmux pane tagged `@follow_owner` with an agent's pane: a view the agent
+/// opened for the user, a log by default (see [`PanelKind`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Panel {
     pub pane_id: String,
@@ -126,6 +166,105 @@ pub struct Panel {
     pub running: bool,
     /// The command's exit status once it ended; null while running.
     pub exit_status: Option<i32>,
+    /// `@harness_panel_kind`.
+    #[serde(default)]
+    pub kind: PanelKind,
+    /// `@harness_panel_src`: the file of a diff, image or file panel (`path`
+    /// or `path:line`, absolute).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src: Option<String>,
+    /// `@harness_panel_progress`: the state of a progress panel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<PanelProgress>,
+}
+
+/// The steps of a progress panel, as `@harness_panel_progress` holds them
+/// (JSON, camelCase) and `panels[].progress` shows them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelProgress {
+    pub steps: Vec<ProgressStep>,
+    /// Index of the running step; null once all steps are done.
+    pub current: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressStep {
+    pub label: String,
+    /// Unix seconds the step started; null while pending.
+    #[serde(default)]
+    pub started_at: Option<u64>,
+    /// Unix seconds the step finished; null until then.
+    #[serde(default)]
+    pub ended_at: Option<u64>,
+}
+
+impl PanelProgress {
+    pub fn new(labels: &[String], now: u64) -> Self {
+        let mut p = Self {
+            steps: labels
+                .iter()
+                .map(|l| ProgressStep {
+                    label: l.clone(),
+                    ..Default::default()
+                })
+                .collect(),
+            current: None,
+        };
+        p.set(0, now);
+        p
+    }
+
+    /// Steps that ended.
+    pub fn finished(&self) -> usize {
+        self.steps.iter().filter(|s| s.ended_at.is_some()).count()
+    }
+
+    /// Makes step `index` (0-based) the running one: the steps before it end
+    /// (an unstarted one starts and ends now), the ones after it are pending
+    /// again. An index past the end completes every step.
+    pub fn set(&mut self, index: usize, now: u64) {
+        for (i, s) in self.steps.iter_mut().enumerate() {
+            if i < index {
+                s.started_at.get_or_insert(now);
+                s.ended_at.get_or_insert(now);
+            } else if i == index {
+                s.started_at.get_or_insert(now);
+                s.ended_at = None;
+            } else {
+                s.started_at = None;
+                s.ended_at = None;
+            }
+        }
+        self.current = (index < self.steps.len()).then_some(index);
+    }
+
+    /// Ends the running step and starts the next.
+    pub fn next(&mut self, now: u64) {
+        let index = self.current.map_or(self.steps.len(), |c| c + 1);
+        self.set(index, now);
+    }
+
+    /// Seconds left, estimated from the average duration of the finished
+    /// steps; `None` while no step has finished (or all are).
+    pub fn eta_secs(&self, now: u64) -> Option<u64> {
+        let current = self.current?;
+        let done: Vec<u64> = self
+            .steps
+            .iter()
+            .filter_map(|s| Some(s.ended_at?.saturating_sub(s.started_at?)))
+            .collect();
+        if done.is_empty() {
+            return None;
+        }
+        let avg = done.iter().sum::<u64>() / done.len() as u64;
+        let elapsed = self.steps[current]
+            .started_at
+            .map_or(0, |t| now.saturating_sub(t));
+        let rest = (self.steps.len() - current - 1) as u64;
+        Some(avg.saturating_sub(elapsed) + avg * rest)
+    }
 }
 
 /// What the daemon learns from the pane itself, left out while unknown.
@@ -637,23 +776,49 @@ mod tests {
                 title: "gradle tests+build".into(),
                 running: true,
                 exit_status: None,
+                kind: PanelKind::Log,
+                src: None,
+                progress: None,
             },
             Panel {
                 pane_id: "%32".into(),
                 title: "x".into(),
                 running: false,
                 exit_status: Some(1),
+                kind: PanelKind::Diff,
+                src: Some("/s/x.diff".into()),
+                progress: None,
             },
         ];
         let json = serde_json::to_value(&s).unwrap();
         assert_eq!(
             json["panels"],
             serde_json::json!([
-                {"paneId":"%31","title":"gradle tests+build","running":true,"exitStatus":null},
-                {"paneId":"%32","title":"x","running":false,"exitStatus":1}
+                {"paneId":"%31","title":"gradle tests+build","running":true,"exitStatus":null,"kind":"log"},
+                {"paneId":"%32","title":"x","running":false,"exitStatus":1,"kind":"diff","src":"/s/x.diff"}
             ])
         );
         let back: SessionInfo = serde_json::from_value(json).unwrap();
         assert_eq!(back.panels, s.panels);
+    }
+
+    #[test]
+    fn progress_steps_and_time_left() {
+        let labels: Vec<String> = ["a", "b", "c", "d"].map(String::from).to_vec();
+        let mut p = PanelProgress::new(&labels, 100);
+        assert_eq!(p.current, Some(0));
+        assert_eq!(p.eta_secs(100), None);
+        p.next(110);
+        assert_eq!((p.finished(), p.current), (1, Some(1)));
+        // Average 10 s per finished step: 2 steps after the running one (4 s in)
+        assert_eq!(p.eta_secs(114), Some(6 + 20));
+        p.set(3, 120);
+        assert_eq!(p.finished(), 3);
+        p.next(125);
+        assert_eq!((p.finished(), p.current), (4, None));
+        // Going back makes later steps pending again
+        p.set(1, 130);
+        assert_eq!((p.finished(), p.current), (1, Some(1)));
+        assert_eq!(p.steps[2].started_at, None);
     }
 }

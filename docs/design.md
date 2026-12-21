@@ -1888,8 +1888,7 @@ Decisions (2026-12-20):
   as `_` and every row was lost.
 - Stop sends `C-c` only to a running panel; a finished one answers 204 and
   does nothing.
-- Not done here: the `--icon` of `panel open`, the follow skill's change to
-  call the CLI.
+- Not done here: the `--icon` of `panel open`.
 
 ### App (Chat View)
 
@@ -1903,11 +1902,108 @@ Decisions (2026-12-20):
 - The panel disappears when its pane closes. A finished panel keeps its exit
   status until the agent or the user closes it.
 
-### Not in the first version
+### Kinds
 
-Panels that show something other than a pane (a diff, an image, a file, a
-progress bar), panels of panes outside the agent's window, and input into a
-panel.
+A panel shows a log by default. The agent gives it another kind with the pane
+option `@harness_panel_kind` (`log`, `diff`, `image`, `file` or `progress`;
+absent or unknown is a log). Every kind is still a tmux pane tagged
+`@follow_owner`, so the laptop sees the same thing as the phone: a pager, an
+image, a file, a progress view. An agent has **at most one panel per kind**:
+opening a kind again respawns its pane (`respawn-pane -k`) instead of stacking
+(`panel open` keeps reusing the log panel, as before). The first panel of an
+agent splits below the agent's pane (35 %); another kind splits beside the
+agent's existing panel (50 %), so the agent's own pane does not shrink twice.
+
+Pane options a panel carries:
+
+| Option | Meaning |
+| --- | --- |
+| `@follow_owner` | the agent pane (`%12`); what makes a pane a panel |
+| `@harness_panel_kind` | `diff`, `image`, `file`, `progress`; unset for a log |
+| `@harness_panel_src` | `diff`: the diff file the CLI wrote; `image`: the absolute path; `file`: the absolute path, with `:LINE` when a line was given |
+| `@harness_panel_progress` | `progress`: the state as one line of JSON (below) |
+
+`panels[]` of the session gains, next to `paneId`, `title`, `running` and
+`exitStatus`: `kind` (always present, `log` by default), `src` (left out when
+unset) and `progress` (left out when unset):
+
+```json
+{"paneId":"%31","title":"deploy","running":true,"exitStatus":null,
+ "kind":"progress",
+ "progress":{"current":1,"steps":[
+   {"label":"fetch","startedAt":1766300000,"endedAt":1766300012},
+   {"label":"build","startedAt":1766300012,"endedAt":null},
+   {"label":"test","startedAt":null,"endedAt":null}]}}
+```
+
+`current` is the index of the running step, null once all are done;
+`startedAt` and `endedAt` are Unix seconds. There is no percentage: the
+measure is the count of finished steps. The time left is the average duration
+of the finished steps times the steps to go (less what the running step has
+used), and is the client's to work out
+(`PanelProgress::eta_secs` in the core crate is the reference).
+
+Discovery costs nothing extra: `@harness_panel_kind`, `@harness_panel_src` and
+`@harness_panel_progress` are fields 20 to 22 of `LIST_FORMAT` (the prompt
+stays last, now field 23), `PaneRow` carries them and `panel_of` turns them
+into the `Panel`. A changed source or step publishes a `SessionUpdated` through
+the usual diff. A `progress` option that does not parse is ignored.
+
+**CLI** (all talk to tmux only, run in the agent's pane, print the panel's pane
+id):
+
+- `tmux-harness panel open [--title T] -- CMD`: the log panel, as before.
+- `tmux-harness panel diff [--title T] [-- GIT-DIFF-ARGS]`: runs `git diff` in
+  the agent's working directory (`pane_current_path`) with the extra
+  arguments (`-- --staged`, `-- main...`; plain `git diff`, untracked files
+  are not included), writes the plain diff (`.diff`, what `src` names) and a
+  coloured copy (`.ansi`, what the pane pages with `less -R`, else `cat`)
+  under `$XDG_STATE_HOME/tmux-harness/panels/` (`$TMUX_HARNESS_STATE_DIR`
+  moves it), named `<agent pane number>-<unix time>`. Each run uses new names so
+  that `src` changes, and removes the agent's earlier ones. An empty diff shows
+  "(no changes)".
+- `tmux-harness panel image PATH [--title T]`: the pane runs `timg`, else
+  `chafa`, else prints the path.
+- `tmux-harness panel file PATH[:LINE] [--title T]`: the pane runs `bat`
+  (highlighting the line) else `less +LINE`. A file that really is named
+  `x:12` wins over the line.
+- `tmux-harness panel progress --title T --steps A B C` creates (or resets)
+  the panel, the first step starts running. `panel progress next` ends the
+  running step and starts the next, `set N [--label X]` makes step N (1-based)
+  the running one (earlier steps done, later ones pending, optionally renamed),
+  `done` finishes every step. The state is rewritten in the option and the
+  pane's view is woken with `tmux wait-for -S tmux-harness-progress-<pane>`.
+  The view (`panel progress-view`, hidden) redraws on that wake-up and, while a
+  step runs, every 5 s from the state it already has for the elapsed times; it
+  never polls tmux.
+- `tmux-harness panel close [--kind K]`: closes the panel of that kind (default
+  `log`); `--kind all` closes the agent's panels.
+
+**Daemon:** `GET /v1/panels/{pane}/content[?highlight=dark|light]` answers for
+a diff, image or file panel in the shape of the file endpoints (`isText` and
+`content`, or `imageUrl` for the image store, `highlight` for a file); it reads
+only the panel's own `src`, never a path the client names, and answers 400 for
+a log or progress panel. A diff's `src` must resolve (symlinks and `..`
+included) to a file under the panel directory, else 403; a file or image `src`
+is what its agent named, as for `GET /v1/panes/{pane}/file`, which confines
+nothing either. Stop (`POST /v1/panels/{pane}/stop`) is for logs.
+
+**App:** the floating button shows the kind's icon (a log keeps its status
+dot), progress a ring of the finished steps with `3/4`. Docked: the diff as a
+colored unified diff per file (title bar: `+N -M`), the image with pinch to
+zoom, the file highlighted with the named line tinted (title bar: `line N`),
+progress with a bar, "Step 3 of 4 · label", the time left and the steps with
+their durations (title bar: `3/4`). A diff, image or file is fetched when
+docked and when its `src` changes; progress is drawn from `panels[]`. Stop is
+for a running log only.
+
+**Order of deployment:** the daemon first (it adds fields and the route; an
+older app ignores both and shows every panel as a log), the CLI with it, the
+app after. A new app with an old daemon shows all panels as logs.
+
+### Not done
+
+Panels of panes outside the agent's window, and input into a panel.
 
 ## Compaction
 

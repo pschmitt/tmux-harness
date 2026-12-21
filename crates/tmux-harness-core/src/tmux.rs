@@ -10,7 +10,9 @@ use crate::config::{self, Probe};
 use crate::dialog::detect_dialog;
 pub use crate::gate::PaneStamp;
 use crate::images::ImageStore;
-use crate::model::{AgentKind, AgentLook, Dialog, Panel, PendingAttachment, SessionInfo};
+use crate::model::{
+    AgentKind, AgentLook, Dialog, Panel, PanelKind, PendingAttachment, SessionInfo,
+};
 
 /// One tmux pane as `list-panes` reports it, before any agent detection.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +47,10 @@ pub struct PaneRow {
     pub dead: bool,
     /// `#{pane_dead_status}` of a dead pane.
     pub dead_status: Option<i32>,
+    /// `@harness_panel_kind`, `@harness_panel_src` and `@harness_panel_progress` of a panel.
+    pub panel_kind: Option<String>,
+    pub panel_src: Option<String>,
+    pub panel_progress: Option<String>,
 }
 
 /// The title prefix the `follow` pattern puts on a panel's pane.
@@ -63,6 +69,16 @@ pub fn panel_of(row: &PaneRow) -> Option<(&str, Panel)> {
             title: title.trim().to_string(),
             running: !row.dead,
             exit_status: row.dead.then_some(row.dead_status).flatten(),
+            kind: row
+                .panel_kind
+                .as_deref()
+                .map(PanelKind::parse)
+                .unwrap_or_default(),
+            src: row.panel_src.clone(),
+            progress: row
+                .panel_progress
+                .as_deref()
+                .and_then(|j| serde_json::from_str(j).ok()),
         },
     ))
 }
@@ -1030,8 +1046,9 @@ fn send_keys(pane_id: &str, keys: &[&str]) -> Result<(), String> {
 }
 
 /// Fields 12 to 15 are [`PaneStamp::parse`]'s, 16 to 18 the panel's (`@follow_owner`, `pane_dead`,
-/// `pane_dead_status`), 19 is the session name; the prompt comes last because it may hold tabs.
-const LIST_FORMAT: &str = "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{pane_current_command}\t#{@harness_state}\t#{@harness_since}\t#{@agent}\t#{pane_title}\t#{window_activity}\t#{history_size}\t#{cursor_x}\t#{cursor_y}\t#{@follow_owner}\t#{pane_dead}\t#{pane_dead_status}\t#{session_name}\t#{@harness_prompt}";
+/// `pane_dead_status`), 19 is the session name, 20 to 22 the panel's kind, source and progress
+/// (`@harness_panel_*`); the prompt comes last because it may hold tabs.
+const LIST_FORMAT: &str = "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{pane_current_command}\t#{@harness_state}\t#{@harness_since}\t#{@agent}\t#{pane_title}\t#{window_activity}\t#{history_size}\t#{cursor_x}\t#{cursor_y}\t#{@follow_owner}\t#{pane_dead}\t#{pane_dead_status}\t#{session_name}\t#{@harness_panel_kind}\t#{@harness_panel_src}\t#{@harness_panel_progress}\t#{@harness_prompt}";
 
 fn list_panes() -> Vec<PaneRow> {
     list_pane_rows(None).unwrap_or_default()
@@ -1040,7 +1057,7 @@ fn list_panes() -> Vec<PaneRow> {
 fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
     let mut panes = Vec::new();
     for line in text.lines() {
-        let fields: Vec<&str> = line.splitn(21, '\t').collect();
+        let fields: Vec<&str> = line.splitn(24, '\t').collect();
         if fields.len() < 8 {
             continue;
         }
@@ -1064,10 +1081,17 @@ fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
             .map(str::to_string);
         let since = fields.get(9).and_then(|s| s.trim().parse().ok());
         let prompt = fields
-            .get(20)
+            .get(23)
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let opt = |i: usize| {
+            fields
+                .get(i)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
         let agent_option = fields
             .get(10)
             .map(|s| s.trim())
@@ -1103,6 +1127,9 @@ fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
             follow_owner,
             dead,
             dead_status,
+            panel_kind: opt(20),
+            panel_src: opt(21),
+            panel_progress: opt(22),
         });
     }
     panes
@@ -3051,7 +3078,7 @@ mod tests {
 
     #[test]
     fn parses_pane_rows() {
-        let text = "$1\t@2\t3\tname\t%4\t1234\t/home/u\tclaude\tworking\t1766063000\t\tOC | t\t1766063100\t7\t4\t2\t\t0\t\tmain\tfix it\tand more\n\
+        let text = "$1\t@2\t3\tname\t%4\t1234\t/home/u\tclaude\tworking\t1766063000\t\tOC | t\t1766063100\t7\t4\t2\t\t0\t\tmain\t\t\t\tfix it\tand more\n\
                     $1\t@2\t3\tname\t%5\t1235\t/home/u\tzsh\t\t\t\t\t\t\t\t\t\t\n\
                     broken line\n";
         let rows = parse_pane_rows(text);
@@ -3083,11 +3110,28 @@ mod tests {
         assert_eq!(rows[1].prompt, None);
 
         let with_option = parse_pane_rows(
-            "$1\t@2\t3\tn\t%6\t1\t/h\tclaude\tidle\t5\tclaude-work\tt\t1\t2\t3\t4\t\t0\t\tn2\tp\tq\n",
+            "$1\t@2\t3\tn\t%6\t1\t/h\tclaude\tidle\t5\tclaude-work\tt\t1\t2\t3\t4\t\t0\t\tn2\t\t\t\tp\tq\n",
         );
         assert_eq!(with_option[0].agent_option.as_deref(), Some("claude-work"));
         assert_eq!(with_option[0].prompt.as_deref(), Some("p\tq"));
         assert_eq!(with_option[0].tmux_session_name, "n2");
+    }
+
+    #[test]
+    fn panel_rows_carry_kind_source_and_progress() {
+        let json = r#"{"steps":[{"label":"a","startedAt":5,"endedAt":9},{"label":"b","startedAt":9,"endedAt":null}],"current":1}"#;
+        let text = format!(
+            "$1\t@2\t3\tw\t%7\t99\t/h\tless\t\t\t\tfollow: d\t5\t1\t0\t0\t%4\t0\t\tn\tdiff\t/s/x.diff\t\tp\n\
+             $1\t@2\t3\tw\t%8\t98\t/h\tx\t\t\t\tfollow: p\t5\t1\t0\t0\t%4\t0\t\tn\tprogress\t\t{json}\tp\n"
+        );
+        let panels = panels_by_owner(&parse_pane_rows(&text));
+        let p = &panels["%4"];
+        assert_eq!(p[0].kind, PanelKind::Diff);
+        assert_eq!(p[0].src.as_deref(), Some("/s/x.diff"));
+        assert_eq!(p[0].progress, None);
+        assert_eq!(p[1].kind, PanelKind::Progress);
+        assert_eq!(p[1].progress.as_ref().unwrap().current, Some(1));
+        assert_eq!(p[1].progress.as_ref().unwrap().steps[0].ended_at, Some(9));
     }
 
     #[test]
@@ -3112,13 +3156,15 @@ mod tests {
                     pane_id: "%7".into(),
                     title: "gradle tests".into(),
                     running: true,
-                    exit_status: None
+                    exit_status: None,
+                    ..Default::default()
                 },
                 Panel {
                     pane_id: "%8".into(),
                     title: "build".into(),
                     running: false,
-                    exit_status: Some(2)
+                    exit_status: Some(2),
+                    ..Default::default()
                 },
             ]
         );
