@@ -1866,6 +1866,9 @@ Decisions (2026-12-20):
   reads a pane for its content rather than for a fact; it is the content the
   user asked to see, not a rule.
 - **Stop:** `POST /v1/panels/{pane}/stop` sends `C-c` to that pane only.
+- **Close:** `POST /v1/panels/{pane}/close` kills the panel's pane, running or not (what
+  `panel close` does for the agent), so the user can get rid of a finished panel from the
+  phone. Only a pane the registry knows as a panel of a known agent; anything else is 404.
 - **Opening one:** `tmux-harness panel open [--title T] -- CMD` splits
   below the agent's pane (`$TMUX_PANE`, 35 % high) without taking the focus,
   tags it, sets `remain-on-exit` and the title `follow: T` (default: the

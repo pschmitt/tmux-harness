@@ -38,6 +38,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/panels/{pane}/stream", get(stream))
         .route("/v1/panels/{pane}/stop", post(stop))
+        .route("/v1/panels/{pane}/close", post(close))
         .route("/v1/panels/{pane}/content", get(content))
 }
 
@@ -156,6 +157,30 @@ async fn stop(
             })?
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Kills a panel's pane (running or not), the agent's `panel close` from the phone. Only a
+/// pane the registry knows as a panel of a known agent; anything else is 404.
+async fn close(
+    State(state): State<AppState>,
+    AxumPath(pane): AxumPath<String>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    if !is_pane_id(&pane) {
+        return Err((StatusCode::BAD_REQUEST, "invalid pane id".into()));
+    }
+    let panel = find_panel(&state.hub, &pane)
+        .await
+        .ok_or((StatusCode::NOT_FOUND, "panel not found".into()))?;
+    tokio::task::spawn_blocking(move || tmux::kill_pane(&panel.pane_id))
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "worker join error".into(),
+            )
+        })?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
