@@ -210,23 +210,32 @@ fn ensure(tmux: &Tmux, owner: &str, spec: &Spec) -> Result<String, String> {
                 Some(other) => ("-h", "50%", other.pane.as_str()),
                 None => ("-v", "35%", owner),
             };
-            let mut args = vec![
-                "split-window",
-                flag,
-                "-d",
-                "-l",
-                size,
-                "-t",
-                target,
-                "-P",
-                "-F",
-                "#{pane_id}",
-                "--",
-            ];
-            args.extend(&cmd);
-            let pane = tmux.run(&args)?.trim().to_string();
+            // The pane starts with a placeholder that stays alive, so the options are set
+            // before the command runs: one that ends at once (a missing pager, `true`)
+            // would otherwise take its pane with it before `remain-on-exit` is on
+            let pane = tmux
+                .run(&[
+                    "split-window",
+                    flag,
+                    "-d",
+                    "-l",
+                    size,
+                    "-t",
+                    target,
+                    "-P",
+                    "-F",
+                    "#{pane_id}",
+                    "--",
+                    "sleep",
+                    "86400",
+                ])?
+                .trim()
+                .to_string();
             tmux.run(&["set-option", "-p", "-t", &pane, "remain-on-exit", "on"])?;
             set_options(tmux, &pane, owner, spec)?;
+            let mut args = vec!["respawn-pane", "-k", "-t", &pane, "--"];
+            args.extend(&cmd);
+            tmux.run(&args)?;
             pane
         }
     };
@@ -746,6 +755,24 @@ mod tests {
         close(&t, &agent, "log").unwrap();
         assert!(find_panel(&t, &agent, "log").unwrap().is_none());
         close(&t, &agent, "log").unwrap();
+    }
+
+    #[test]
+    fn a_new_panel_whose_command_ends_at_once_stays() {
+        let (srv, agent) = Server::start();
+        let t = srv.tmux();
+        let panel = open(&t, &agent, Some("quick"), &argv(&["sh", "-c", "exit 4"])).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let dead = t
+            .run(&[
+                "display-message",
+                "-p",
+                "-t",
+                &panel,
+                "#{pane_dead} #{pane_dead_status} #{@follow_owner}",
+            ])
+            .unwrap();
+        assert_eq!(dead.trim(), format!("1 4 {agent}"));
     }
 
     fn opt(t: &Tmux, pane: &str, name: &str) -> String {
