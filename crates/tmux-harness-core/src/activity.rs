@@ -28,8 +28,9 @@
 //! with `slug`, `url`, `title`, `version`, `updated_at`. The list is deduped by
 //! slug, keeps the latest title and timestamp, and drops deleted artifacts.
 //!
-//! Codex names its model in the `turn_context` records and OpenCode in the
-//! message data; neither has tasks here.
+//! Codex names its model in the `turn_context` records, OpenCode in the
+//! message data and agy in each `PLANNER_RESPONSE` step (`model`, the id
+//! `agy models` lists, e.g. `gemini-4-neon-high`); none has tasks here.
 
 use std::collections::HashMap;
 
@@ -242,6 +243,21 @@ impl ActivityFold {
             .and_then(Value::as_str)
             .filter(|m| !m.is_empty());
         if let Some(model) = model {
+            self.set_model(model);
+        }
+    }
+
+    /// Reads one step of an agy transcript: a `PLANNER_RESPONSE` names the
+    /// model that answered.
+    pub fn observe_agy(&mut self, v: &Value) {
+        if v.get("type").and_then(Value::as_str) != Some("PLANNER_RESPONSE") {
+            return;
+        }
+        if let Some(model) = v
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|m| !m.is_empty())
+        {
             self.set_model(model);
         }
     }
@@ -1054,6 +1070,18 @@ mod tests {
         let mut g = ActivityFold::default();
         g.observe_opencode(&json!({"role": "assistant", "modelID": "m1", "providerID": "p"}));
         assert_eq!(g.activity().model.as_deref(), Some("m1"));
+        let mut h = ActivityFold::default();
+        h.observe_agy(&json!({"type": "USER_INPUT", "model": "ignored"}));
+        assert_eq!(h.activity().model, None);
+        h.observe_agy(
+            &json!({"type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-neon-high"}),
+        );
+        assert_eq!(h.activity().model.as_deref(), Some("gemini-4-neon-high"));
+        h.observe_agy(&json!({"type": "PLANNER_RESPONSE", "model": "claude-opus-5-5-medium"}));
+        assert_eq!(
+            h.activity().model.as_deref(),
+            Some("claude-opus-5-5-medium")
+        );
     }
 
     fn art_call(id: &str, name: &str, input: Value, ts: &str) -> Value {

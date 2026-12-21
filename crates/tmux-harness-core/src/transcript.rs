@@ -155,7 +155,8 @@ impl TranscriptParser {
         match self.kind {
             AgentKind::Claude => self.activity.observe_claude(value),
             AgentKind::Codex => self.activity.observe_codex(value),
-            AgentKind::Agy | AgentKind::Opencode => {}
+            AgentKind::Agy => self.activity.observe_agy(value),
+            AgentKind::Opencode => {}
         }
         match self.kind {
             AgentKind::Claude => self.ingest_claude(value, changed),

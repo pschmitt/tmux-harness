@@ -1985,7 +1985,7 @@ verification status in the Codex and OpenCode sections above.
 | `canBackground` | `PreToolUse`/`PostToolUse` of a foreground `Bash` gate the screen hint; hint alone without tool hooks | none (no key moves a running command) | tool events, `POST .../background` | screen hint (no channel) |
 | `tasks` | transcript tool results and `task_status` attachments | `thread/backgroundTerminals/list` | `session.shell.*` | none |
 | `permissionMode` | hook `permission_mode`, transcript `permission-mode` record; footer only as fallback | `thread/settings/updated`, rollout (mapped) | `session.agent.selected` (`plan` only) | none |
-| `model` | status line `model.id`, `PostModelSwitch`, then the transcript | `thread/settings/updated`, rollout `turn_context` | `session.model.selected`, `GET /api/session/{id}` | transcript |
+| `model` | status line `model.id`, `PostModelSwitch`, then the transcript | `thread/settings/updated`, rollout `turn_context` | `session.model.selected`, `GET /api/session/{id}` | transcript (`model` of each `PLANNER_RESPONSE` step) |
 | `effort` | status line `effort.level` | `thread/settings/updated`, rollout | model variant of `session.model.selected` | none |
 | `agentName` | - | - | `session.agent.selected` | - |
 | `tokens.contextPercent`, `tokens.window` | status line `context_window` | `thread/tokenUsage/updated` (`last` over `modelContextWindow`), rollout `token_count` | none (the event carries no window) | none |
