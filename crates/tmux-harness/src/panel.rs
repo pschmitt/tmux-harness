@@ -551,9 +551,128 @@ fn duration(secs: u64) -> String {
     }
 }
 
-/// The text a progress panel shows: title, a bar of the finished steps
-/// (`3/4`, no percentage), the running step, the time left and every step.
-fn render_progress(title: &str, p: &PanelProgress, now: u64) -> String {
+/// How a progress panel is drawn: the pane width, whether to use colour
+/// (`NO_COLOR` off) and the spinner frame.
+#[derive(Clone, Copy)]
+struct Look {
+    width: usize,
+    color: bool,
+    frame: usize,
+}
+
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// The spinner and the redraw while a step runs: 8 frames per second.
+const FRAME: Duration = Duration::from_millis(125);
+const RESET: &str = "\x1b[0m";
+const BOLD: &str = "\x1b[1m";
+const DIM: &str = "\x1b[2m";
+const GREEN: &str = "\x1b[32m";
+const ACCENT: &str = "\x1b[96m";
+
+/// Wraps `text` in the style `code`, or leaves it alone without colour.
+fn paint(look: &Look, code: &str, text: &str) -> String {
+    if look.color && !text.is_empty() {
+        format!("{code}{text}{RESET}")
+    } else {
+        text.to_string()
+    }
+}
+
+/// Cuts `text` to `max` characters, ending in `…` when it was longer.
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// The text a progress panel shows. With colour: a bold title, a dim line
+/// (`step 3/5 · ~5m 14s left`), a bar of the finished steps and a row per
+/// step (`✓` done, a spinner running, `○` pending) with its time right-aligned.
+/// Without (`NO_COLOR`): the plain text (`[x] label  10s`).
+fn render_progress(title: &str, p: &PanelProgress, now: u64, look: &Look) -> String {
+    if look.color {
+        render_fancy(title, p, now, look)
+    } else {
+        render_plain(title, p, now)
+    }
+}
+
+fn render_fancy(title: &str, p: &PanelProgress, now: u64, look: &Look) -> String {
+    let total = p.steps.len();
+    let done = p.finished();
+    let cw = look.width.clamp(24, 80);
+    let mut lines = vec![paint(look, BOLD, &clip(title, cw))];
+    let sub = match p.current {
+        Some(c) => {
+            let mut sub = format!("step {}/{total}", c + 1);
+            if let Some(eta) = p.eta_secs(now) {
+                sub += &format!(" · ~{} left", duration(eta));
+            }
+            sub
+        }
+        None => {
+            let start = p.steps.iter().filter_map(|s| s.started_at).min();
+            let end = p.steps.iter().filter_map(|s| s.ended_at).max();
+            match (start, end) {
+                (Some(s), Some(e)) => format!("done · {}", duration(e.saturating_sub(s))),
+                _ => "done".to_string(),
+            }
+        }
+    };
+    lines.push(paint(look, DIM, &sub));
+    lines.push(String::new());
+    // The bar: filled `━` in the accent (green once done), the rest dim `─`
+    let counter = format!("{done}/{total}");
+    let bar = cw.saturating_sub(counter.len() + 1).clamp(8, 60);
+    let fill = (bar * done).checked_div(total).unwrap_or(0);
+    let tint = if p.current.is_none() { GREEN } else { ACCENT };
+    lines.push(format!(
+        "{}{} {}",
+        paint(look, tint, &"━".repeat(fill)),
+        paint(look, DIM, &"─".repeat(bar - fill)),
+        paint(look, BOLD, &counter)
+    ));
+    lines.push(String::new());
+    for (i, s) in p.steps.iter().enumerate() {
+        let (glyph, time) = match (s.started_at, s.ended_at) {
+            (_, Some(e)) => (
+                paint(look, GREEN, "✓"),
+                duration(e - s.started_at.unwrap_or(e)),
+            ),
+            (Some(st), None) => (
+                paint(look, ACCENT, SPINNER[look.frame % SPINNER.len()]),
+                duration(now.saturating_sub(st)),
+            ),
+            _ => (paint(look, DIM, "○"), String::new()),
+        };
+        let time_w = time.chars().count();
+        // "  G label  time": two spaces, the glyph, a space, the label, a gap
+        let room = cw.saturating_sub(4 + if time_w > 0 { time_w + 2 } else { 0 });
+        let label = clip(&s.label, room.max(1));
+        let pad = cw.saturating_sub(4 + label.chars().count() + time_w);
+        let label = if p.current == Some(i) {
+            paint(look, BOLD, &label)
+        } else if s.ended_at.is_some() {
+            label
+        } else {
+            paint(look, DIM, &label)
+        };
+        lines.push(format!(
+            "  {glyph} {label}{}{}",
+            " ".repeat(pad),
+            paint(look, DIM, &time)
+        ));
+    }
+    lines.join("\n") + "\n"
+}
+
+/// The text a progress panel shows without colour: title, a bar of the
+/// finished steps (`3/4`, no percentage), the running step, the time left and
+/// every step.
+fn render_plain(title: &str, p: &PanelProgress, now: u64) -> String {
     use std::fmt::Write;
     let total = p.steps.len();
     let done = p.finished();
@@ -589,16 +708,47 @@ fn render_progress(title: &str, p: &PanelProgress, now: u64) -> String {
     out
 }
 
+/// The pane width: the terminal's, else `$COLUMNS`, else 80.
+fn pane_width() -> usize {
+    ratatui::crossterm::terminal::size()
+        .ok()
+        .map(|(c, _)| usize::from(c))
+        .or_else(|| std::env::var("COLUMNS").ok()?.parse().ok())
+        .filter(|&c| c > 0)
+        .unwrap_or(80)
+}
+
+/// What the view's threads tell its loop.
+enum Msg {
+    /// The title and state read after a wake-up.
+    State(String, Option<PanelProgress>),
+    /// The pane was resized.
+    Resize,
+}
+
+/// One frame: the cursor hidden and homed, every line cleared to its end
+/// (no full clear, so nothing flickers), the rest of the screen cleared.
+fn frame_bytes(text: &str) -> String {
+    let body: String = text.lines().map(|l| format!("{l}\x1b[K\r\n")).collect();
+    format!("\x1b[?25l\x1b[H{body}\x1b[J")
+}
+
 /// The program of a progress panel's pane: draws the state in
 /// `@harness_panel_progress` of its own pane and redraws when
-/// `tmux wait-for` says the state changed (no polling), plus every 5 s while a
-/// step runs, from the state it has, for the elapsed times.
+/// `tmux wait-for` says the state changed or the pane was resized (no
+/// polling). While a step runs it also redraws from the state it has: every
+/// 125 ms (8 fps) for the spinner and the elapsed times, or every 5 s without
+/// colour (`NO_COLOR`), where nothing animates. With nothing running it blocks
+/// and does not wake up.
 fn progress_view(tmux: &Tmux) -> Result<(), String> {
+    use std::io::Write;
     let pane = std::env::var("TMUX_PANE").map_err(|_| "$TMUX_PANE is not set")?;
-    let (tx, rx) = mpsc::channel::<(String, Option<PanelProgress>)>();
+    let color = std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
+    let (tx, rx) = mpsc::channel::<Msg>();
     let reader = tmux.clone();
     let chan = channel(&pane);
     let own = pane.clone();
+    let resizes = tx.clone();
     std::thread::spawn(move || {
         loop {
             let title = reader
@@ -609,7 +759,7 @@ fn progress_view(tmux: &Tmux) -> Result<(), String> {
                 .strip_prefix("follow: ")
                 .unwrap_or(title.trim());
             let state = read_progress(&reader, &own);
-            if tx.send((title.to_string(), state)).is_err() {
+            if tx.send(Msg::State(title.to_string(), state)).is_err() {
                 return;
             }
             // Blocks until the next `wait-for -S`; a signal sent meanwhile is kept
@@ -618,34 +768,56 @@ fn progress_view(tmux: &Tmux) -> Result<(), String> {
             }
         }
     });
+    // Blocks until the terminal says it was resized (SIGWINCH); no polling
+    std::thread::spawn(move || {
+        use ratatui::crossterm::event::{Event, read};
+        while let Ok(event) = read() {
+            if matches!(event, Event::Resize(..)) && resizes.send(Msg::Resize).is_err() {
+                return;
+            }
+        }
+    });
     let (mut title, mut state) = (String::new(), None);
+    let mut frame = 0;
+    let mut out = std::io::stdout();
     loop {
         let running = state
             .as_ref()
             .is_some_and(|s: &PanelProgress| s.current.is_some());
+        let tick = if color { FRAME } else { Duration::from_secs(5) };
         let msg = if running {
-            match rx.recv_timeout(Duration::from_secs(5)) {
+            match rx.recv_timeout(tick) {
                 Ok(m) => Some(m),
-                Err(mpsc::RecvTimeoutError::Timeout) => None,
-                Err(_) => return Ok(()),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    frame += 1;
+                    None
+                }
+                Err(_) => break,
             }
         } else {
             match rx.recv() {
                 Ok(m) => Some(m),
-                Err(_) => return Ok(()),
+                Err(_) => break,
             }
         };
-        if let Some((t, s)) = msg {
+        if let Some(Msg::State(t, s)) = msg {
             (title, state) = (t, s);
         }
+        let look = Look {
+            width: pane_width(),
+            color,
+            frame,
+        };
         let text = match &state {
-            Some(s) => render_progress(&title, s, now()),
+            Some(s) => render_progress(&title, s, now(), &look),
             None => format!("{title}\n(waiting for the steps)\n"),
         };
-        print!("\x1b[H\x1b[2J{}", text.replace('\n', "\r\n"));
-        use std::io::Write;
-        let _ = std::io::stdout().flush();
+        let _ = out.write_all(frame_bytes(&text).as_bytes());
+        let _ = out.flush();
     }
+    // Give the cursor back
+    let _ = write!(out, "\x1b[?25h");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -910,12 +1082,45 @@ mod tests {
         assert_eq!(state(&t).finished(), 0);
     }
 
+    fn strip_ansi(text: &str) -> String {
+        let mut out = String::new();
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    fn sample() -> PanelProgress {
+        let labels: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        let mut p = PanelProgress::new(&labels, 0);
+        p.next(10);
+        p
+    }
+
+    fn look(color: bool) -> Look {
+        Look {
+            width: 40,
+            color,
+            frame: 0,
+        }
+    }
+
     #[test]
-    fn the_progress_text_has_no_percentage() {
+    fn the_plain_progress_text_has_no_percentage() {
         let labels: Vec<String> = ["a", "b"].map(String::from).to_vec();
         let mut p = PanelProgress::new(&labels, 0);
         p.next(10);
-        let text = render_progress("t", &p, 14);
+        let text = render_progress("t", &p, 14, &look(false));
+        assert!(!text.contains('\x1b'), "{text:?}");
         assert!(
             text.contains("1/2") && text.contains("Step 2 of 2: b"),
             "{text}"
@@ -928,6 +1133,73 @@ mod tests {
             text.contains("[x] a  10s") && text.contains("[>] b  4s"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn the_coloured_progress_text() {
+        let p = sample();
+        let raw = render_progress("Hermes", &p, 14, &look(true));
+        // Bold title, green check, accent spinner, dim pending circle
+        assert!(raw.contains("\x1b[1mHermes\x1b[0m"), "{raw:?}");
+        assert!(raw.contains("\x1b[32m✓\x1b[0m"), "{raw:?}");
+        assert!(raw.contains("\x1b[96m⠋\x1b[0m"), "{raw:?}");
+        assert!(raw.contains("\x1b[2m○\x1b[0m"), "{raw:?}");
+        assert!(raw.contains("\x1b[1mb\x1b[0m"), "the running label is bold");
+        let lines: Vec<String> = strip_ansi(&raw).lines().map(String::from).collect();
+        assert_eq!(lines[0], "Hermes");
+        assert!(lines[1].starts_with("step 2/3"), "{lines:?}");
+        assert!(
+            lines[3].starts_with("━") && lines[3].ends_with("1/3"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[5].starts_with("  ✓ a") && lines[5].ends_with("10s"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[6].starts_with("  ⠋ b") && lines[6].ends_with("4s"),
+            "{lines:?}"
+        );
+        assert!(lines[7].starts_with("  ○ c"), "{lines:?}");
+        assert!(!raw.contains('%'));
+        // Times are right-aligned to the same column
+        assert_eq!(lines[5].chars().count(), lines[6].chars().count());
+    }
+
+    #[test]
+    fn the_spinner_advances_and_a_finished_panel_is_green() {
+        let mut p = sample();
+        let mut l = look(true);
+        l.frame = 3;
+        assert!(strip_ansi(&render_progress("t", &p, 14, &l)).contains("⠸ b"));
+        p.set(3, 20);
+        let raw = render_progress("t", &p, 20, &l);
+        let plain = strip_ansi(&raw);
+        assert!(
+            plain.contains("done · 20s") && plain.contains("3/3"),
+            "{plain}"
+        );
+        assert!(raw.contains("\x1b[32m━"), "{raw:?}");
+        assert!(!plain.contains('⠸'));
+    }
+
+    #[test]
+    fn long_labels_are_cut_to_the_width() {
+        let labels = vec!["x".repeat(100)];
+        let p = PanelProgress::new(&labels, 0);
+        let text = strip_ansi(&render_progress("t", &p, 5, &look(true)));
+        assert!(text.lines().all(|l| l.chars().count() <= 40), "{text}");
+        assert!(text.contains('…'), "{text}");
+    }
+
+    #[test]
+    fn a_frame_homes_and_clears_without_a_full_clear() {
+        let f = frame_bytes("a\nb\n");
+        assert!(
+            f.starts_with("\x1b[?25l\x1b[H") && f.ends_with("\x1b[J"),
+            "{f:?}"
+        );
+        assert!(!f.contains("\x1b[2J") && f.contains("a\x1b[K\r\nb\x1b[K\r\n"));
     }
 
     #[test]

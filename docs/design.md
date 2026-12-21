@@ -2061,9 +2061,17 @@ id):
   the running one (earlier steps done, later ones pending, optionally renamed),
   `done` finishes every step. The state is rewritten in the option and the
   pane's view is woken with `tmux wait-for -S tmux-harness-progress-<pane>`.
-  The view (`panel progress-view`, hidden) redraws on that wake-up and, while a
-  step runs, every 5 s from the state it already has for the elapsed times; it
-  never polls tmux.
+  The view (`panel progress-view`, hidden) redraws on that wake-up and on a
+  resize (it blocks on the terminal's resize event) and, while a step runs,
+  from the state it already has for the spinner and the elapsed times: every
+  125 ms (8 fps); with nothing running it blocks and does not wake up. It
+  never polls tmux. It draws a bold title, a dim `step 3/5 · ~5m 14s left`
+  line, a `━`/`─` bar sized to the pane (green once done) and a row per step:
+  a green `✓` done, a braille spinner in bright cyan running (label bold), a
+  dim `○` pending, the time dim and right-aligned. A frame homes the cursor,
+  clears each line to its end and the rest of the screen (no full clear, the
+  cursor hidden), so it does not flicker. With `NO_COLOR` set it draws plain
+  ASCII (`[x] label  10s`, `[#####---] 2/5`) and redraws every 5 s only.
 - `tmux-harness panel close [--kind K]`: closes the panel of that kind (default
   `log`); `--kind all` closes the agent's panels.
 
