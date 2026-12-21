@@ -59,6 +59,7 @@
             rustfmt
             clippy
             tmux
+            util-linux
             git
             nixfmt
             statix

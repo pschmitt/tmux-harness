@@ -19,10 +19,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+      # The tests drive tmux, ssh and util-linux: take them, and the Rust
+      # toolchain, from the flake's dev shell, the versions the hosts run
+      # (Ubuntu's tmux behaves differently with suspended clients)
+      - uses: pschmitt/ci-workflows/.github/actions/nix-setup@main
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace --all-targets
+      - run: nix develop --accept-flake-config -c cargo fmt --all --check
+      - run: nix develop --accept-flake-config -c cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: nix develop --accept-flake-config -c cargo test --locked --workspace --all-targets
