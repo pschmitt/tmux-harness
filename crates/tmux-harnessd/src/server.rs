@@ -1726,7 +1726,18 @@ async fn send_message(
         // A draft has nothing to report.
         Ok(_) if !req.submit => StatusCode::NO_CONTENT.into_response(),
         Ok(delivery) => Json(delivery).into_response(),
-        Err(e) => send_error_response(&e),
+        Err(e) => {
+            // The phone only shows the message; the log keeps which pane it was, to find the cause.
+            tracing::warn!(
+                session = %id,
+                pane = %session.pane_id,
+                code = %e.code,
+                phase = ?e.phase,
+                "send failed: {}",
+                e.message
+            );
+            send_error_response(&e)
+        }
     }
 }
 
