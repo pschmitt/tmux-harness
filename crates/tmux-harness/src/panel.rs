@@ -603,12 +603,14 @@ fn render_progress(title: &str, p: &PanelProgress, now: u64, look: &Look) -> Str
 fn render_fancy(title: &str, p: &PanelProgress, now: u64, look: &Look) -> String {
     let total = p.steps.len();
     let done = p.finished();
-    let cw = look.width.clamp(24, 80);
+    // One column for everything, inside a two-space margin on each side: the
+    // bar's counter and the steps' times end at its right edge
+    let cw = look.width.saturating_sub(2 * MARGIN.len()).clamp(24, 76);
     let mut lines = vec![paint(look, BOLD, &clip(title, cw))];
     let sub = match p.current {
         Some(c) => {
             let mut sub = format!("step {}/{total}", c + 1);
-            if let Some(eta) = p.eta_secs(now) {
+            if let Some(eta) = p.eta_secs(now).filter(|e| *e >= MIN_ETA) {
                 sub += &format!(" · ~{} left", duration(eta));
             }
             sub
@@ -626,7 +628,7 @@ fn render_fancy(title: &str, p: &PanelProgress, now: u64, look: &Look) -> String
     lines.push(String::new());
     // The bar: filled `━` in the accent (green once done), the rest dim `─`
     let counter = format!("{done}/{total}");
-    let bar = cw.saturating_sub(counter.len() + 1).clamp(8, 60);
+    let bar = cw.saturating_sub(counter.len() + 1).max(8);
     let fill = (bar * done).checked_div(total).unwrap_or(0);
     let tint = if p.current.is_none() { GREEN } else { ACCENT };
     lines.push(format!(
@@ -649,10 +651,15 @@ fn render_fancy(title: &str, p: &PanelProgress, now: u64, look: &Look) -> String
             _ => (paint(look, DIM, "○"), String::new()),
         };
         let time_w = time.chars().count();
-        // "  G label  time": two spaces, the glyph, a space, the label, a gap
-        let room = cw.saturating_sub(4 + if time_w > 0 { time_w + 2 } else { 0 });
+        // "G label  time": the glyph, a space, the label, a gap, the time
+        let room = cw.saturating_sub(2 + if time_w > 0 { time_w + 2 } else { 0 });
         let label = clip(&s.label, room.max(1));
-        let pad = cw.saturating_sub(4 + label.chars().count() + time_w);
+        // No time, no padding: nothing trails a pending step
+        let pad = if time_w == 0 {
+            0
+        } else {
+            cw.saturating_sub(2 + label.chars().count() + time_w)
+        };
         let label = if p.current == Some(i) {
             paint(look, BOLD, &label)
         } else if s.ended_at.is_some() {
@@ -661,13 +668,30 @@ fn render_fancy(title: &str, p: &PanelProgress, now: u64, look: &Look) -> String
             paint(look, DIM, &label)
         };
         lines.push(format!(
-            "  {glyph} {label}{}{}",
+            "{glyph} {label}{}{}",
             " ".repeat(pad),
             paint(look, DIM, &time)
         ));
     }
-    lines.join("\n") + "\n"
+    lines
+        .iter()
+        .map(|l| {
+            if l.is_empty() {
+                String::new()
+            } else {
+                format!("{MARGIN}{l}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
 }
+
+/// The left margin of every line of the coloured view (and its width on the
+/// right).
+const MARGIN: &str = "  ";
+/// Below this many seconds the time left is not worth showing (`~0s left`).
+const MIN_ETA: u64 = 5;
 
 /// The text a progress panel shows without colour: title, a bar of the
 /// finished steps (`3/4`, no percentage), the running step, the time left and
@@ -686,7 +710,7 @@ fn render_plain(title: &str, p: &PanelProgress, now: u64) -> String {
     match p.current {
         Some(c) => {
             let _ = write!(out, "Step {} of {total}: {}", c + 1, p.steps[c].label);
-            if let Some(eta) = p.eta_secs(now) {
+            if let Some(eta) = p.eta_secs(now).filter(|e| *e >= MIN_ETA) {
                 let _ = write!(out, "  (about {} left)", duration(eta));
             }
             out.push('\n');
@@ -1146,10 +1170,10 @@ mod tests {
         assert!(raw.contains("\x1b[2m○\x1b[0m"), "{raw:?}");
         assert!(raw.contains("\x1b[1mb\x1b[0m"), "the running label is bold");
         let lines: Vec<String> = strip_ansi(&raw).lines().map(String::from).collect();
-        assert_eq!(lines[0], "Hermes");
-        assert!(lines[1].starts_with("step 2/3"), "{lines:?}");
+        assert_eq!(lines[0], "  Hermes");
+        assert!(lines[1].starts_with("  step 2/3 · ~16s left"), "{lines:?}");
         assert!(
-            lines[3].starts_with("━") && lines[3].ends_with("1/3"),
+            lines[3].starts_with("  ━") && lines[3].ends_with("1/3"),
             "{lines:?}"
         );
         assert!(
@@ -1160,10 +1184,23 @@ mod tests {
             lines[6].starts_with("  ⠋ b") && lines[6].ends_with("4s"),
             "{lines:?}"
         );
-        assert!(lines[7].starts_with("  ○ c"), "{lines:?}");
+        assert_eq!(lines[7], "  ○ c", "{lines:?}");
         assert!(!raw.contains('%'));
-        // Times are right-aligned to the same column
-        assert_eq!(lines[5].chars().count(), lines[6].chars().count());
+        // The bar's counter and the times end in the same column, inside the
+        // margin
+        assert_eq!(lines[3].chars().count(), 2 + 36);
+        assert_eq!(lines[5].chars().count(), lines[3].chars().count());
+        assert_eq!(lines[6].chars().count(), lines[3].chars().count());
+    }
+
+    #[test]
+    fn a_time_left_under_a_few_seconds_is_not_shown() {
+        let labels: Vec<String> = ["a", "b"].map(String::from).to_vec();
+        let mut p = PanelProgress::new(&labels, 0);
+        p.next(0);
+        let fancy = strip_ansi(&render_progress("t", &p, 1, &look(true)));
+        assert!(!fancy.contains("left"), "{fancy}");
+        assert!(!render_progress("t", &p, 1, &look(false)).contains("left"));
     }
 
     #[test]
