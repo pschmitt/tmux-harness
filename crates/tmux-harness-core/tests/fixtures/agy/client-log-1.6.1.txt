@@ -1,0 +1,5 @@
+I1222 19:50:18.864392      28 server.go:3993] Starting language server process with pid 1583901
+I1222 19:50:18.925351       1 shared_server.go:107] Attaching CLI conversation backend to shared server at 127.0.0.1:35783 (pid=1578847, mode="local")
+I1222 19:50:18.949846     276 server.go:1609] Starting conversation update stream for 5c1e147f-ba35-4628-b0f7-f26d14c57213
+I1222 19:55:27.360487    1249 conversation_manager.go:1865] Stopping conversation stream
+I1222 19:55:27.361866    1249 server.go:1609] Starting conversation update stream for 02611c6c-ef16-40fa-89a3-0e853cbf1619

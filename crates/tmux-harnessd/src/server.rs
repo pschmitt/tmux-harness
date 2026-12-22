@@ -751,8 +751,10 @@ fn fetch_builtin_usage() -> Vec<AgentUsage> {
 }
 
 fn fetch_agy_usage() -> Option<AgentUsage> {
+    // Not into agy's own log directory: a log is named by the second and truncated at the
+    // start, so this call would wipe the log of a window that started in the same second
     let output = std::process::Command::new("agy")
-        .args(["usage", "--json"])
+        .args(["--log-file", "/dev/null", "usage", "--json"])
         .output()
         .ok()?;
     if !output.status.success() {
@@ -1922,8 +1924,8 @@ async fn upload_image(
     }))
 }
 
-/// Answers the pane's open request, wherever it lives: a Claude hook request, agy's question
-/// form, the Codex app-server, OpenCode's server, or the dialog on the screen. An answer that
+/// Answers the pane's open request, wherever it lives: a Claude hook request, agy's shared
+/// server or its question form, the Codex app-server, OpenCode's server, or the dialog on the screen. An answer that
 /// names a dialog (`dialogId`) goes to that dialog or nowhere, and none is typed into a pane
 /// that shows no dialog.
 async fn respond_any(
@@ -1950,6 +1952,10 @@ async fn respond_any(
     };
     if first != Respond::NoRequest {
         return first;
+    }
+    let agy = crate::agy_server::respond(pane_id, action, text, answers, seen).await;
+    if agy != Respond::NoRequest {
+        return agy;
     }
     let agy = match answers {
         Some(a) => crate::agy::respond_answers(hub, pane_id, a, seen).await,

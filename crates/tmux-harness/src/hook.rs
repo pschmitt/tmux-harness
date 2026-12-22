@@ -22,6 +22,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use tmux_harness_core::agy_server::Descriptor;
 
 use serde_json::{Value, json};
 
@@ -53,7 +54,10 @@ pub fn run(opts: Options) {
         env::var("XDG_RUNTIME_DIR").ok().as_deref(),
         env::var("TMUX").ok().as_deref(),
     ) {
-        let nested = is_nested(&ancestors());
+        let above = ancestors();
+        let nested = is_nested(&above)
+            || above.iter().any(|p| agent_of(p) == Some("agy"))
+                && runs_in_agy_server(&above, Descriptor::discover().map(|d| d.pid));
         let asks = matches!(
             event["hook_event_name"].as_str(),
             Some("PermissionRequest" | "Elicitation")
@@ -234,6 +238,7 @@ fn read_response(mut stream: UnixStream, request: &[u8], deadline: Instant) -> O
 /// A process above this one: its pid's parent, name and executable's file name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Ancestor {
+    pid: u32,
     comm: String,
     exe: String,
 }
@@ -254,6 +259,7 @@ fn ancestors() -> Vec<Ancestor> {
             .and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
             .unwrap_or_default();
         out.push(Ancestor {
+            pid,
             comm: stat[open + 1..close].to_string(),
             exe,
         });
@@ -305,6 +311,13 @@ fn is_nested(above: &[Ancestor]) -> bool {
         below = agent;
     }
     agents > 1
+}
+
+/// Whether agy's shared server runs this hook. It runs the hooks of all windows attached to it,
+/// and `TMUX_PANE` is the pane it happened to be started from: only an event that names that
+/// pane's own conversation counts.
+fn runs_in_agy_server(above: &[Ancestor], server: Option<u32>) -> bool {
+    server.is_some_and(|server| above.iter().any(|p| p.pid == server))
 }
 
 /// The hook output in a `200` response; `None` for any other response.
@@ -377,10 +390,26 @@ mod tests {
         names
             .iter()
             .map(|(comm, exe)| Ancestor {
+                pid: 0,
                 comm: (*comm).into(),
                 exe: (*exe).into(),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_hook_of_the_shared_server_is_told_by_its_pid() {
+        let above = |pid| {
+            vec![Ancestor {
+                pid,
+                comm: "agy".into(),
+                exe: "agy".into(),
+            }]
+        };
+        assert!(runs_in_agy_server(&above(7), Some(7)));
+        // A window's own hook while a server runs, and without one
+        assert!(!runs_in_agy_server(&above(8), Some(7)));
+        assert!(!runs_in_agy_server(&above(8), None));
     }
 
     #[test]

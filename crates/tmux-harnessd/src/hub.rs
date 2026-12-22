@@ -401,6 +401,11 @@ impl Hub {
         }
     }
 
+    /// Asks for a rescan without waiting for it.
+    pub fn request_rescan(&self) {
+        let _ = self.rescan_tx.send(oneshot::channel().0);
+    }
+
     /// The registry's end of [`Hub::rescan`]; only the first caller gets it.
     pub fn take_rescan_requests(&self) -> Option<mpsc::UnboundedReceiver<RescanRequest>> {
         self.rescan_rx

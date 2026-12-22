@@ -765,7 +765,7 @@ offer.
 | Claude Code | hooks, transcript growth when there are none | transcript JSONL (path from the hook) | paste into the pane | blocking `PermissionRequest` hook (`tmux-harness hook --wait`, implemented); AskUserQuestion through `updatedInput.answers`; screen rules plus keys for sessions without the hook | Escape |
 | Codex | app-server status (implemented), hooks | rollout JSONL (path from the thread); app-server items later | `turn/start`, `turn/steer`; keys as fallback | `item/*/requestApproval`, `item/tool/requestUserInput`, `mcpServer/elicitation/request` server requests (implemented); keys as fallback | `turn/interrupt` (`interrupt` action; Escape as fallback) |
 | OpenCode | server events (implemented) | database (server messages later) | `POST /api/session/{id}/prompt` (implemented; paste as fallback) | `POST .../permission/{id}/reply`, forms (`question` tool) through `POST .../form/{id}/reply` (implemented) | `POST .../interrupt` (implemented, as `escape` while a turn runs) |
-| agy | hooks | brain transcript JSONL | paste into the pane | `ask_question`: the `PreToolUse` hook has the questions, the answer is typed into the form and checked key by key; permission prompts: screen rules plus keys (see below) | Escape |
+| agy | hooks | brain transcript JSONL | paste into the pane | `ask_question`: the `PreToolUse` hook has the questions, the answer is typed into the form and checked key by key; permission prompts: screen rules plus keys (see below). Windows on agy's shared server: `HandleCascadeUserInteraction` for both (implemented) | Escape; `CancelCascadeInvocation` on the shared server |
 | others (gemini, ...) | hooks or screen rules | none at first | paste into the pane | screen rules plus keys | Escape |
 
 ### Structured questions for every agent
@@ -797,7 +797,7 @@ after the last answer refuses it: that is a double tap on the dialog before.
 | Claude Code | `AskUserQuestion` in the `PermissionRequest` hook | yes ("Other") | yes | `escape` cancels the hook request and types Escape |
 | Codex | `item/tool/requestUserInput`, MCP elicitation forms | where `isOther` or no options; JSON object for forms that are not simple | MCP multi-select arrays only | `{"answers":{}}` or `{"action":"decline"/"cancel"}` |
 | OpenCode | `form.created` (the `question` tool) | where the field is `custom` (or plain text) | `multiselect` fields | interrupts the turn |
-| agy | `ask_question` in the `PreToolUse` hook; its permission prompt from the screen | yes ("Write-in...") | yes | `escape` types Escape (skips the question) |
+| agy | `ask_question` in the `PreToolUse` hook, its permission prompt from the screen; both from the shared server where the window uses it | yes ("Write-in...") | yes | `escape` types Escape (skips the question) |
 
 <a id="agy-hooks-note"></a>**agy.** agy's hooks are `PreInvocation`, `PostInvocation`, `PreToolUse`,
 `PostToolUse`, `Stop` and the session events; their results can only allow or
@@ -827,7 +827,43 @@ deny a tool. That gives (recorded with agy 1.6.1, fixtures in
 
 `agy remote-control` is Google's WebRTC relay to their web and mobile apps (it
 registers the machine with the account), and `agy --hub` replaces the TUI;
-neither is used. For `agy server` see [Channels considered](#channels-considered-and-not-used).
+neither is used.
+
+<a id="agy-shared-server"></a>**agy's shared server.** A window started with `agy --server`, or with the
+setting "Shared Server", is a client of `agy server`. For such a window the daemon follows
+that server (`agy_server.rs`, recorded with 1.6.1) and needs neither screen, hooks nor OSC:
+
+- **Connection.** Connect-JSON on a loopback port; port and token are in
+  `~/.gemini/antigravity-cli/daemon/cli-server.json` (the token is never logged).
+  **The daemon never starts the server**: at its start the server resumes every old
+  conversation that had a background task, each with a model turn. It connects only
+  while an attached window exists, and waits for events, not on a timer.
+- **State and dialogs** come from one stream, `JetboxSubscribeToSummaries`, which sends
+  a conversation's whole summary on a change (about once a second): running or idle,
+  why the last turn ended, and the waiting step with its questions and options, or
+  with what a permission is for.
+- **Answers** go through `HandleCascadeUserInteraction`, which names the step: a late
+  one is refused by the server and reported as stale (409). `escape` skips a question,
+  refuses a permission and cancels a running turn (`CancelCascadeInvocation`).
+- **Permissions** offer "Yes", "always in this conversation" and "No". agy's fourth
+  choice, which writes the rule to its settings, only works in the window: over the API
+  it stores nothing, so it is not offered.
+- **Prompts are still typed into the window.** `SendUserCascadeMessage` works, but a
+  prompt sent without the window's own per-turn settings runs without them: 1.6.1 then
+  drops the mode and the rule to ask before writing files. For the same reason
+  `session.prompt` stays empty for these windows: their hooks run in the server.
+- **Which window shows what.** The server holds the conversation's files, so open file
+  descriptors do not tell. The window's own log does: "Attaching CLI conversation backend
+  to shared server" and "Starting conversation update stream for ID" (`agy_log.rs`, new
+  bytes only). agy names a log by the second and truncates it at the start, so two
+  processes started in the same second share one. A log that does not name exactly the
+  window's process is not used, and the pane is then handled like a window without
+  a known conversation (OSC 7501 and the screen).
+- **Hooks** of all its windows run in the server, with the `TMUX_PANE` of the pane it was
+  started from, if any. `tmux-harness hook` recognises the server by its pid and marks them
+  like those of a nested agent: they count only for a pane that shows their conversation.
+- A request of a kind the daemon does not know, and the end of the server, give the pane
+  back to the screen.
 
 ## State
 
@@ -2256,7 +2292,7 @@ verification status in the Codex and OpenCode sections above.
 
 | Fact (wire) | Claude (incl. Claude Work) | Codex | OpenCode | agy |
 | --- | --- | --- | --- | --- |
-| Approvals, questions | `PermissionRequest` and `Elicitation` hooks (screen only for sessions without them) | app-server requests (screen without the socket) | `permission.asked`, `form.created` (screen while the server is not followed) | questions: `PreToolUse` of `ask_question`; permission prompts: OSC 7501 says that and why, the options are on the screen (no channel) |
+| Approvals, questions | `PermissionRequest` and `Elicitation` hooks (screen only for sessions without them) | app-server requests (screen without the socket) | `permission.asked`, `form.created` (screen while the server is not followed) | questions: `PreToolUse` of `ask_question`; permission prompts: OSC 7501 says that and why, the options are on the screen (no channel). On the shared server: its stream has both |
 | Startup dialogs (trust folder, resume, effort) | screen (no channel) | screen (no channel) | screen (no channel) | screen (no channel) |
 | `limitHit` | `StopFailure` `rate_limit`, `quota_auto_resume_*` notifications, reset from the status line; the chooser's options stay on the screen (no channel) | a window of `account/rateLimits/updated` at 100 % (account-wide, so every Codex session); a rate-limit `error` notification is an error item only, no limit | no push channel: the allowance's `limited` and `percent` are read only when a client asks for `/v1/usage`, and `session.retry.scheduled` is an error item; `limitHit` stays absent | agy's log (`~/.gemini/antigravity-cli/log/cli-*.log`, watched, only new bytes read): an `errorreport.go` line with `ResourceExhausted` and "Resets in 4h45m9s" sets it account-wide (`since` is the line's time, `resetsAt` that plus the duration, `detail` agy's words); it ends when agy works again or that time has passed |
 | Open picker or modal | screen (no channel) | screen (no channel) | screen (no channel) | screen (no channel) |
@@ -2273,8 +2309,8 @@ verification status in the Codex and OpenCode sections above.
 | `tokens.cost` | status line `cost.total_cost_usd` | none | `session.usage.updated` | none (agy reports no cost) |
 | `tokens.total`, `tokens.context` | none | `thread/tokenUsage/updated` | `session.usage.updated` (`total`) | `context` only: the latest successful `PLANNER_RESPONSE`'s `input_tokens` plus `cache_read_tokens` (the prompt that call sent; `input_tokens` alone is only the uncached part). `output_tokens` is not summed into a `total` (the cached prefix would be counted on every call) |
 | `/v1/usage`, pace | status line `rate_limits` (preferred), then the fetched numbers | `account/rateLimits/updated` | `/api/experimental/usage/limits` | `agy usage --json` |
-| Working | hooks, registry file; transcript and screen only without both | app-server status | server events | hooks; OSC 7501 without them |
-| Blocked on the user | hooks | app-server | server events | `PreToolUse` of `ask_question`, OSC 7501 `blocked`; else screen dialog |
+| Working | hooks, registry file; transcript and screen only without both | app-server status | server events | hooks; OSC 7501 without them; the shared server's stream for its windows |
+| Blocked on the user | hooks | app-server | server events | `PreToolUse` of `ask_question`, OSC 7501 `blocked`; else screen dialog; the shared server's stream for its windows |
 | Send verification (composer before and after Enter) | screen (no channel) | app-server `turn/start` (screen when not taken) | prompt API (screen when not taken) | screen (no channel) |
 | `compacting` | `PreCompact`/`PostCompact` hooks; spinner line only without hooks | `contextCompaction` item | none of its own | none (the summary input) |
 
@@ -2359,7 +2395,7 @@ them (yet). Check here before evaluating one again.
 | agy **log** (`~/.gemini/antigravity-cli/log/cli-*.log`, glog) | `errorreport.go` lines with the gRPC status, e.g. a `ResourceExhausted` usage limit with "Resets in 4h45m9s" | **Used** for agy's `limitHit` (watched, new bytes only). Other errors in it are not used: they are not per conversation (a log line names no conversation), the transcript's `ERROR_MESSAGE` steps are; the format is agy's internal log and may change between versions |
 
 | Claude Code **messaging sockets** (`messagingSocketPath` in the registry) | Text into a session without its composer | It arrives as a message of another session, not as the user's prompt. Not for sending prompts |
-| agy **shared server** (`agy server`, also `--server` or the setting "Shared Server"; Connect-JSON on a loopback port, address and token in `~/.gemini/antigravity-cli/daemon/cli-server.json`) | Everything: `StreamAgentStateUpdates`, typed answers to questions and permissions (`HandleCascadeUserInteraction`), prompts, cancel, models | Best lead for agy, not used. **The daemon must never start it**: at its start the server resumes every old conversation that had a background task, each with a model turn (seen with 1.6.1). A TUI without it has the same API on a port whose token never leaves the process. Following one the user already runs would be possible; revisit when agy starts it by default |
+| agy **shared server** (`agy server`, also `--server` or the setting "Shared Server"; Connect-JSON on a loopback port, address and token in `~/.gemini/antigravity-cli/daemon/cli-server.json`) | Everything: `StreamAgentStateUpdates`, typed answers to questions and permissions (`HandleCascadeUserInteraction`), prompts, cancel, models | **Used** for windows attached to it, except for prompts (see [agy's shared server](#agy-shared-server)). A window without it has the same API on a port whose token never leaves the process |
 
 ### OSC 7501 tap
 
@@ -2540,4 +2576,4 @@ A successful `POST /sessions/{id}/send` answers 200 with `{"delivered":B,
 ## Open questions
 
 - Does agy start its shared server by default some day? Then its API replaces the
-  typed answers (see [Channels considered](#channels-considered-and-not-used)).
+  typed answers for every window (see [agy's shared server](#agy-shared-server)).

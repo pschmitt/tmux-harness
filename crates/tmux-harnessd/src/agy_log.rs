@@ -1,6 +1,7 @@
 //! agy's usage limit from its own log (`~/.gemini/antigravity-cli/log`), the structured
 //! source agy has for it (see `tmux_harness_core::agy_log`). The directory is watched; on a
 //! change only the new bytes of the changed log are read. Nothing runs while agy is quiet.
+//! A window also logs which conversation it shows; a new one is looked up at once.
 
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -9,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use notify::{EventKind, RecursiveMode, Watcher};
-use tmux_harness_core::agy_log::{limit_from_line, year_of};
+use tmux_harness_core::agy_log::{limit_from_line, shown_conversation, year_of};
 use tmux_harness_core::model::{AgentKind, LimitInfo};
 
 use crate::hub::Hub;
@@ -111,6 +112,9 @@ fn read_new(hub: &Hub, path: &Path, offsets: &mut HashMap<PathBuf, u64>) {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    if text.lines().any(|line| shown_conversation(line).is_some()) {
+        hub.request_rescan();
+    }
     let latest = text
         .lines()
         .filter_map(|line| limit_from_line(line, file))

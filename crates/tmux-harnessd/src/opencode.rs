@@ -54,7 +54,7 @@ use tmux_harness_core::tmux;
 
 use crate::followers::raw_session_id;
 use crate::hub::Hub;
-use crate::registry::{AgentState, next_state};
+use crate::registry::apply_backend_state;
 use crate::sending::ApiFailure;
 
 /// How often the derived state is applied again, which also repairs races
@@ -756,55 +756,16 @@ fn action_for_track(track: &SessionTrack, current: Option<&str>) -> Action {
     }
 }
 
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
 /// Writes the state and the dialog of `track` into the registry and the pane
 /// options of `pane_id`. Blocking.
 fn apply_track(hub: &Hub, pane_id: &str, track: &SessionTrack) {
-    let Some(mut session) = hub.find(pane_id) else {
-        return;
-    };
     // The prompt is the last user message, however it was sent.
-    let before = session.prompt.clone();
-    if track.prompt.is_some() {
-        session.prompt = track.prompt.clone();
-    }
-    let current = AgentState {
-        state: session.state.clone(),
-        since: session.since,
-        prompt: session.prompt.clone(),
-    };
-    let action = action_for_track(track, current.state.as_deref());
-    match next_state(&action, &current, unix_now(), || {
-        tmux::pane_looked_at(pane_id)
+    let prompt = track.prompt.clone();
+    if apply_backend_state(hub, pane_id, prompt, track.dialog(), |current| {
+        action_for_track(track, current)
     }) {
-        Some(next) => {
-            tmux::write_pane_state(
-                pane_id,
-                next.state.as_deref(),
-                next.since,
-                next.prompt.as_deref(),
-                next.state != current.state,
-            );
-            (session.state, session.since, session.prompt) = (next.state, next.since, next.prompt);
-        }
-        None if session.prompt != before => tmux::write_pane_state(
-            pane_id,
-            session.state.as_deref(),
-            session.since,
-            session.prompt.as_deref(),
-            false,
-        ),
-        None => {}
+        hub.set_pane_facts(pane_id, track.facts());
     }
-    session.dialog = track.dialog();
-    hub.upsert_session(session);
-    hub.set_pane_facts(pane_id, track.facts());
 }
 
 // ---------------------------------------------------------------------------
@@ -813,8 +774,8 @@ fn apply_track(hub: &Hub, pane_id: &str, track: &SessionTrack) {
 
 /// The open event stream: the socket, what of the body came with the head,
 /// and the chunked decoding.
-struct EventStream {
-    stream: TcpStream,
+pub(crate) struct EventStream {
+    pub(crate) stream: TcpStream,
     chunks: Option<ChunkDecoder>,
     first: Vec<u8>,
 }
@@ -822,7 +783,7 @@ struct EventStream {
 impl EventStream {
     /// The decoded body bytes of `bytes` read from the socket; the part that
     /// arrived together with the head comes first.
-    fn decode(&mut self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+    pub(crate) fn decode(&mut self, bytes: &[u8]) -> Result<Vec<u8>, String> {
         let mut out = std::mem::take(&mut self.first);
         match &mut self.chunks {
             Some(decoder) => decoder.feed(bytes, &mut out)?,
@@ -831,7 +792,7 @@ impl EventStream {
         Ok(out)
     }
 
-    fn finished(&self) -> bool {
+    pub(crate) fn finished(&self) -> bool {
         self.chunks.as_ref().is_some_and(ChunkDecoder::finished)
     }
 }
@@ -858,13 +819,17 @@ fn request_text(
     text
 }
 
-async fn connect(service: &Service) -> Result<(TcpStream, String), String> {
-    let addr = service.address().ok_or("unsupported server URL")?;
-    let stream = tokio::time::timeout(REQUEST_TIMEOUT, TcpStream::connect(&addr))
+fn address(service: &Service) -> Result<String, String> {
+    service
+        .address()
+        .ok_or_else(|| "unsupported server URL".into())
+}
+
+async fn connect(addr: &str) -> Result<TcpStream, String> {
+    tokio::time::timeout(REQUEST_TIMEOUT, TcpStream::connect(addr))
         .await
         .map_err(|_| "connect timed out".to_string())?
-        .map_err(|e| e.to_string())?;
-    Ok((stream, addr))
+        .map_err(|e| e.to_string())
 }
 
 /// Reads until the response head is complete; returns it with whatever of the
@@ -914,13 +879,16 @@ async fn http_sent(
     path: &str,
     body: Option<&str>,
 ) -> Result<(u16, Vec<u8>), ApiFailure> {
-    let (mut stream, addr) = connect(service).await.map_err(ApiFailure::Refused)?;
+    let addr = address(service).map_err(ApiFailure::Refused)?;
+    let text = request_text(service, &addr, method, path, body);
+    exchange(&addr, text.as_bytes()).await
+}
+
+/// Sends `request` to `addr` and reads the whole answer: status and body.
+pub(crate) async fn exchange(addr: &str, request: &[u8]) -> Result<(u16, Vec<u8>), ApiFailure> {
+    let mut stream = connect(addr).await.map_err(ApiFailure::Refused)?;
     let exchange = async {
-        let text = request_text(service, &addr, method, path, body);
-        stream
-            .write_all(text.as_bytes())
-            .await
-            .map_err(|e| e.to_string())?;
+        stream.write_all(request).await.map_err(|e| e.to_string())?;
         let (status, headers, mut rest) = read_head(&mut stream).await?;
         let mut raw = Vec::new();
         stream
@@ -943,14 +911,17 @@ async fn http_sent(
 
 /// Opens `GET /api/event`.
 async fn open_events(service: &Service) -> Result<EventStream, String> {
+    let addr = address(service)?;
+    let text = request_text(service, &addr, "GET", "/api/event", None)
+        .replace("\r\n\r\n", "\r\nAccept: text/event-stream\r\n\r\n");
+    open_stream(&addr, text.as_bytes()).await
+}
+
+/// Sends `request` to `addr` and leaves the answer's body open for reading.
+pub(crate) async fn open_stream(addr: &str, request: &[u8]) -> Result<EventStream, String> {
     let open = async {
-        let (mut stream, addr) = connect(service).await?;
-        let mut text = request_text(service, &addr, "GET", "/api/event", None);
-        text = text.replace("\r\n\r\n", "\r\nAccept: text/event-stream\r\n\r\n");
-        stream
-            .write_all(text.as_bytes())
-            .await
-            .map_err(|e| e.to_string())?;
+        let mut stream = connect(addr).await?;
+        stream.write_all(request).await.map_err(|e| e.to_string())?;
         let (status, headers, first) = read_head(&mut stream).await?;
         if status != 200 {
             return Err(format!("the event stream answered {status}"));

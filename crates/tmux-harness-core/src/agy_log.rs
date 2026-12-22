@@ -10,6 +10,11 @@
 //! (one line), so the limit's start and its reset time come from the log, not from the
 //! screen, which may be too short to show agy's warning.
 
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+
 /// A usage limit read from one log line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogLimit {
@@ -112,6 +117,111 @@ fn local_to_unix(year: i32, month: u32, day: u32, h: u32, m: u32, s: u32) -> Opt
     }
 }
 
+// ---------------------------------------------------------------------------
+// The conversation a window shows, for a window attached to the shared server
+
+/// The conversation whose updates a window starts to stream, from a line of its log: at the
+/// start, after `/clear` and when the user switches.
+pub fn shown_conversation(line: &str) -> Option<&str> {
+    let id = line
+        .split_once("] Starting conversation update stream for ")?
+        .1
+        .trim();
+    (id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')).then_some(id)
+}
+
+fn attaches(line: &str) -> bool {
+    line.contains(" shared_server.go:")
+        && line.contains("] Attaching CLI conversation backend to shared server")
+}
+
+fn started_pid(line: &str) -> Option<u32> {
+    line.split_once("] Starting language server process with pid ")?
+        .1
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// What the log of one window said so far.
+#[derive(Default)]
+struct Window {
+    offset: u64,
+    /// The processes that write it: agy names its log by the second, so two that start
+    /// together share one, and nothing tells their lines apart.
+    pids: Vec<u32>,
+    attached: bool,
+    conversation: Option<String>,
+}
+
+impl Window {
+    fn read(&mut self, text: &str) {
+        for line in text.lines() {
+            self.pids.extend(started_pid(line));
+            self.attached |= attaches(line);
+            if let Some(id) = shown_conversation(line) {
+                self.conversation = Some(id.to_string());
+            }
+        }
+    }
+}
+
+static WINDOWS: LazyLock<Mutex<HashMap<PathBuf, Window>>> = LazyLock::new(Default::default);
+
+fn windows() -> std::sync::MutexGuard<'static, HashMap<PathBuf, Window>> {
+    WINDOWS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What a window attached to the shared server shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Client {
+    /// None before the first prompt of a new window.
+    pub conversation: Option<String>,
+}
+
+/// The window of process `pid`, which writes `log`, if it is attached to the shared server.
+/// Reads only what the log gained since the last call.
+pub fn client(log: &Path, pid: u32) -> Option<Client> {
+    let mut file = std::fs::File::open(log).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut windows = windows();
+    windows.retain(|path, _| path == log || path.exists());
+    let window = windows.entry(log.to_path_buf()).or_default();
+    if window.offset > len {
+        *window = Window::default();
+    }
+    if window.offset < len {
+        file.seek(SeekFrom::Start(window.offset)).ok()?;
+        let mut buf = Vec::new();
+        file.take(len - window.offset).read_to_end(&mut buf).ok()?;
+        // Only complete lines
+        if let Some(end) = buf.iter().rposition(|&b| b == b'\n') {
+            window.offset += end as u64 + 1;
+            window.read(&String::from_utf8_lossy(&buf[..end]));
+        }
+    }
+    (window.attached && window.pids == [pid]).then(|| Client {
+        conversation: window.conversation.clone(),
+    })
+}
+
+/// Whether a window attached to the shared server shows `conversation`: only then does the
+/// server know how it stands. It also lists those of windows with a server of their own.
+pub fn is_client_conversation(conversation: &str) -> bool {
+    windows()
+        .values()
+        .any(|w| w.attached && w.conversation.as_deref() == Some(conversation))
+}
+
+/// `conversation` is open in a window with its own server now.
+pub fn not_a_client(conversation: &str) {
+    for w in windows().values_mut() {
+        if w.conversation.as_deref() == Some(conversation) {
+            w.conversation = None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,5 +254,46 @@ mod tests {
         );
         assert_eq!(parse_duration("45m9.5s"), Some(45 * 60 + 9));
         assert_eq!(parse_duration("soon"), None);
+    }
+
+    #[test]
+    fn a_client_window_names_its_conversation() {
+        const PID: u32 = 1583901;
+        let log = std::env::temp_dir().join(format!("agy-client-{}.log", std::process::id()));
+        let recorded = include_str!("../tests/fixtures/agy/client-log-1.6.1.txt");
+        let (first, second) = (
+            "5c1e147f-ba35-4628-b0f7-f26d14c57213",
+            "02611c6c-ef16-40fa-89a3-0e853cbf1619",
+        );
+        let shows = |id: Option<&str>| {
+            Some(Client {
+                conversation: id.map(String::from),
+            })
+        };
+        // A new window has no conversation; the line it is in the middle of is not read yet
+        let cut = recorded.find("Starting conversation").unwrap();
+        std::fs::write(&log, &recorded[..cut]).unwrap();
+        assert_eq!(client(&log, PID), shows(None));
+        std::fs::write(&log, &recorded[..recorded.find("Stopping").unwrap()]).unwrap();
+        assert_eq!(client(&log, PID), shows(Some(first)));
+        assert!(is_client_conversation(first) && !is_client_conversation(second));
+        std::fs::write(&log, recorded).unwrap();
+        assert_eq!(client(&log, PID), shows(Some(second)));
+        assert!(!is_client_conversation(first) && is_client_conversation(second));
+        not_a_client(second);
+        assert!(!is_client_conversation(second));
+
+        // A window with its own server logs the stream too, but never attaches
+        let own: Vec<&str> = recorded.lines().filter(|l| !attaches(l)).collect();
+        let other = log.with_extension("own");
+        std::fs::write(&other, own.join("\n") + "\n").unwrap();
+        assert_eq!(client(&other, PID), None);
+        // Two windows that started in the same second share a log
+        let shared = log.with_extension("shared");
+        std::fs::write(&shared, recorded.replace("1583901", "77") + recorded).unwrap();
+        assert_eq!(client(&shared, PID), None);
+        for f in [log, other, shared] {
+            std::fs::remove_file(f).unwrap();
+        }
     }
 }

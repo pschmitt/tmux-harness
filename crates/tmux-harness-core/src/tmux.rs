@@ -1429,17 +1429,37 @@ fn resolve_codex(pid: u32) -> Option<(String, PathBuf)> {
 fn resolve_agy(pid: u32) -> Option<(String, PathBuf)> {
     // Only match open file descriptors owned by THIS exact agy process so a fresh
     // conversation never steals another pane's transcript ID.
-    if let Ok(fds) = fs::read_dir(format!("/proc/{pid}/fd")) {
-        for entry in fds.flatten() {
-            let Ok(target) = fs::read_link(entry.path()) else {
-                continue;
-            };
-            if let Some((sid, transcript)) = agy_transcript_from_path(&target) {
-                return Some((sid, transcript));
-            }
+    let (mut open, mut log) = (None, None);
+    for entry in fs::read_dir(format!("/proc/{pid}/fd")).ok()?.flatten() {
+        let Ok(target) = fs::read_link(entry.path()) else {
+            continue;
+        };
+        if open.is_none() {
+            open = agy_transcript_from_path(&target);
+        }
+        if target.extension().is_some_and(|e| e == "log")
+            && target.parent().is_some_and(|d| d.ends_with("log"))
+        {
+            log = Some(target);
         }
     }
-    None
+    // Attached to the shared server, which holds the files (the window opens one only for a
+    // moment): the window's own log says what it shows
+    if let Some(log) = log
+        && let Some(client) = crate::agy_log::client(&log, pid)
+    {
+        let sid = client.conversation?;
+        let transcript = log
+            .parent()?
+            .parent()?
+            .join("brain")
+            .join(&sid)
+            .join(".system_generated/logs/transcript.jsonl");
+        return Some((sid, transcript));
+    }
+    let open = open?;
+    crate::agy_log::not_a_client(&open.0);
+    Some(open)
 }
 
 fn agy_transcript_from_path(path: &Path) -> Option<(String, PathBuf)> {

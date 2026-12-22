@@ -990,6 +990,56 @@ pub(crate) fn next_state(
     (next != *cur).then_some(next)
 }
 
+/// Writes what a structured backend (a server the daemon follows) says about a pane into the
+/// registry and the pane options: the dialog, the prompt if it knows it, and the state that
+/// `action` makes of the current one. False when the pane has no session. Blocking.
+pub(crate) fn apply_backend_state(
+    hub: &Hub,
+    pane_id: &str,
+    prompt: Option<String>,
+    dialog: Option<tmux_harness_core::model::Dialog>,
+    action: impl FnOnce(Option<&str>) -> Action,
+) -> bool {
+    let Some(mut session) = hub.find(pane_id) else {
+        return false;
+    };
+    let before = session.prompt.clone();
+    if prompt.is_some() {
+        session.prompt = prompt;
+    }
+    let current = AgentState {
+        state: session.state.clone(),
+        since: session.since,
+        prompt: session.prompt.clone(),
+    };
+    let action = action(current.state.as_deref());
+    match next_state(&action, &current, unix_now(), || {
+        tmux::pane_looked_at(pane_id)
+    }) {
+        Some(next) => {
+            tmux::write_pane_state(
+                pane_id,
+                next.state.as_deref(),
+                next.since,
+                next.prompt.as_deref(),
+                next.state != current.state,
+            );
+            (session.state, session.since, session.prompt) = (next.state, next.since, next.prompt);
+        }
+        None if session.prompt != before => tmux::write_pane_state(
+            pane_id,
+            session.state.as_deref(),
+            session.since,
+            session.prompt.as_deref(),
+            false,
+        ),
+        None => {}
+    }
+    session.dialog = dialog;
+    hub.upsert_session(session);
+    true
+}
+
 /// The hook event's name, under the keys the agents and the hook CLI use.
 fn event_name(event: &Value) -> Option<&str> {
     ["hook_event_name", "hookEventName", "event"]

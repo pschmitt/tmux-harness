@@ -1,0 +1,608 @@
+//! Follows agy's shared server for the windows attached to it (`agy --server`, or the setting
+//! "Shared Server"): their state and dialogs come from its stream, and answers and stops go
+//! through its API (see `tmux_harness_core::agy_server` and `docs/design.md`).
+//!
+//! The daemon never starts the server, and connects only while such a window exists. What the
+//! server does not offer (prompts with the window's settings, a request of an unknown kind)
+//! stays with the terminal.
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::AsyncReadExt;
+use tokio::sync::broadcast::{Receiver, error::RecvError};
+
+use tmux_harness_core::agy_log::is_client_conversation;
+use tmux_harness_core::agy_server::{Descriptor, Envelopes, Track, Tracker, envelope};
+use tmux_harness_core::model::{AgentKind, QuestionAnswer, SessionInfo};
+use tmux_harness_core::state::{Action, State};
+
+use crate::followers::raw_session_id;
+use crate::hub::{Hub, HubEvent};
+use crate::opencode::{exchange, open_stream};
+use crate::permissions::Respond;
+use crate::registry::apply_backend_state;
+
+/// How long to wait before looking for the server again while a window should have one.
+const RETRY: Duration = Duration::from_secs(5);
+
+type Discover = Box<dyn Fn() -> Option<Descriptor> + Send + Sync>;
+type IsClient = fn(&str) -> bool;
+
+static BACKEND: OnceLock<Arc<Backend>> = OnceLock::new();
+
+/// Starts the backend. Call once, from within the runtime.
+pub fn spawn(hub: Arc<Hub>) {
+    let backend = Arc::new(Backend::new(
+        hub,
+        Box::new(Descriptor::discover),
+        is_client_conversation,
+    ));
+    if BACKEND.set(backend.clone()).is_ok() {
+        tokio::spawn(backend.run());
+    }
+}
+
+/// Answers the open request of the pane's conversation (`approve`, `deny`, `option:N`, free
+/// text, all `answers`) or stops its turn (`escape`). `NoRequest` when the server has no say.
+pub async fn respond(
+    pane: &str,
+    action: &str,
+    text: Option<&str>,
+    answers: Option<&[QuestionAnswer]>,
+    seen: Option<&str>,
+) -> Respond {
+    match BACKEND.get() {
+        Some(b) => b.respond(pane, action, text, answers, seen).await,
+        None => Respond::NoRequest,
+    }
+}
+
+#[derive(Default)]
+struct Inner {
+    /// Set while the stream is connected.
+    server: Option<Descriptor>,
+    tracker: Tracker,
+    /// The panes whose state the server owns.
+    attached: HashSet<String>,
+}
+
+struct Backend {
+    hub: Arc<Hub>,
+    discover: Discover,
+    is_client: IsClient,
+    inner: Mutex<Inner>,
+}
+
+/// What an action does to a conversation: the method and its interaction, or none.
+#[derive(Debug, PartialEq)]
+enum Call {
+    Interact(Value),
+    Cancel,
+    None,
+}
+
+/// The call for `action`, or why it is refused.
+fn call_for(
+    track: &Track,
+    action: &str,
+    text: Option<&str>,
+    answers: Option<&[QuestionAnswer]>,
+) -> Result<Call, String> {
+    if action == "escape" {
+        if let Some(skip) = track.skip() {
+            return Ok(Call::Interact(skip));
+        }
+        if track.dialog().is_some() {
+            return track.decide("deny").map(Call::Interact);
+        }
+        return Ok(if track.running {
+            Call::Cancel
+        } else {
+            Call::None
+        });
+    }
+    if let Some(given) = answers {
+        return if track.asks_questions() {
+            track.answers(given).map(Call::Interact)
+        } else {
+            Ok(Call::None)
+        };
+    }
+    let option = action.strip_prefix("option:");
+    let decides = matches!(action, "approve" | "deny") || option.is_some();
+    if !track.asks_questions() {
+        return if decides && track.dialog().is_some() {
+            track.decide(action).map(Call::Interact)
+        } else {
+            Ok(Call::None)
+        };
+    }
+    let answer = match (option, action, text) {
+        (Some(key), ..) => QuestionAnswer {
+            question: 0,
+            options: vec![key.to_string()],
+            text: None,
+        },
+        (_, "keys", Some(text)) => QuestionAnswer {
+            question: 0,
+            options: Vec::new(),
+            text: Some(text.to_string()),
+        },
+        _ if decides => return Err(format!("answer with option:N, not {action}")),
+        _ => return Ok(Call::None),
+    };
+    if track.dialog().is_some_and(|d| d.questions.len() != 1) {
+        return Err("answer all questions at once".into());
+    }
+    track.answers(&[answer]).map(Call::Interact)
+}
+
+/// What the registry should hold for a conversation.
+fn action_for(track: &Track, current: Option<&str>) -> Action {
+    if track.dialog().is_some() {
+        Action::Set(State::Waiting)
+    } else if track.running {
+        Action::Resume
+    } else if track.failed {
+        Action::Set(State::Error)
+    } else {
+        match current {
+            Some("working" | "waiting") => Action::Finished,
+            None => Action::Set(State::Idle),
+            _ => Action::Ignore,
+        }
+    }
+}
+
+/// What the server's answer to an interaction means.
+fn outcome(status: u16, body: &[u8]) -> Respond {
+    if (200..300).contains(&status) {
+        return Respond::Done;
+    }
+    let message = serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|v| Some(v.get("message")?.as_str()?.to_string()))
+        .unwrap_or_else(|| format!("agy's server answered {status}"));
+    // The step does not wait any more: answered in a window, or stopped
+    if message.contains("input not registered") {
+        Respond::Stale
+    } else {
+        Respond::Refused(message)
+    }
+}
+
+fn is_agy(event: &HubEvent) -> bool {
+    match event {
+        HubEvent::SessionAdded { session } | HubEvent::SessionUpdated { session } => {
+            session.agent == AgentKind::Agy
+        }
+        HubEvent::SessionReplaced { .. } | HubEvent::SessionRemoved { .. } => true,
+        _ => false,
+    }
+}
+
+/// Waits until something about an agy session changed.
+async fn agy_changed(events: &mut Receiver<HubEvent>) {
+    loop {
+        match events.recv().await {
+            Ok(event) if is_agy(&event) => return,
+            Ok(_) => {}
+            Err(RecvError::Lagged(_)) => return,
+            Err(RecvError::Closed) => std::future::pending().await,
+        }
+    }
+}
+
+impl Backend {
+    fn new(hub: Arc<Hub>, discover: Discover, is_client: IsClient) -> Self {
+        Self {
+            hub,
+            discover,
+            is_client,
+            inner: Mutex::new(Inner::default()),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The windows attached to the shared server, with their conversations.
+    fn clients(&self) -> Vec<(String, SessionInfo)> {
+        self.hub
+            .sessions()
+            .into_iter()
+            .filter(|s| s.agent == AgentKind::Agy)
+            .filter_map(|s| Some((raw_session_id(&s.id)?, s)))
+            .filter(|(id, _)| (self.is_client)(id))
+            .collect()
+    }
+
+    async fn run(self: Arc<Self>) {
+        let mut events = self.hub.subscribe();
+        let mut announced = false;
+        loop {
+            if self.clients().is_empty() {
+                agy_changed(&mut events).await;
+                continue;
+            }
+            if let Some(server) = (self.discover)() {
+                let ended = self.stream(&server, &mut events, &mut announced).await;
+                {
+                    let mut inner = self.lock();
+                    inner.server = None;
+                    inner.tracker = Tracker::default();
+                }
+                self.apply().await;
+                match ended {
+                    Ok(()) => tracing::debug!("agy: no window uses the shared server any more"),
+                    Err(e) if std::mem::take(&mut announced) => {
+                        tracing::info!("agy: shared server connection lost: {e}");
+                    }
+                    Err(e) => tracing::debug!("agy: no shared server connection: {e}"),
+                }
+            }
+            tokio::time::sleep(RETRY).await;
+        }
+    }
+
+    /// One connection: until the stream ends or the last window of the server is gone. The
+    /// server sends nothing while nothing happens, so silence is no error.
+    async fn stream(
+        self: &Arc<Self>,
+        server: &Descriptor,
+        events: &mut Receiver<HubEvent>,
+        announced: &mut bool,
+    ) -> Result<(), String> {
+        let body = envelope(b"{}");
+        let mut request = server
+            .request_head(
+                "JetboxSubscribeToSummaries",
+                "application/connect+json",
+                body.len(),
+            )
+            .into_bytes();
+        request.extend(body);
+        let mut conn = open_stream(&server.address(), &request).await?;
+        self.lock().server = Some(server.clone());
+        if !std::mem::replace(announced, true) {
+            tracing::info!(port = server.port, "agy: following the shared server");
+        }
+        let mut envelopes = Envelopes::default();
+        let mut buf = vec![0u8; 16 * 1024];
+        let mut bytes = conn.decode(&[])?;
+        loop {
+            let mut changed = false;
+            for message in envelopes.feed(&bytes)? {
+                changed |= self.lock().tracker.apply(&message);
+            }
+            bytes.clear();
+            if changed {
+                self.apply().await;
+            }
+            if conn.finished() {
+                return Err("the stream ended".into());
+            }
+            tokio::select! {
+                read = conn.stream.read(&mut buf) => {
+                    let n = read.map_err(|e| e.to_string())?;
+                    if n == 0 {
+                        return Err("the connection closed".into());
+                    }
+                    bytes = conn.decode(&buf[..n])?;
+                }
+                () = agy_changed(events) => {
+                    if self.clients().is_empty() {
+                        return Ok(());
+                    }
+                    // A window opened or switched, or the registry's own pass wrote a state
+                    self.apply().await;
+                }
+            }
+        }
+    }
+
+    async fn apply(self: &Arc<Self>) {
+        let me = self.clone();
+        let _ = tokio::task::spawn_blocking(move || me.apply_all()).await;
+    }
+
+    /// Writes state and dialog of every attached pane. Blocking: it writes pane options.
+    fn apply_all(&self) {
+        let clients = self.clients();
+        let (plan, gone) = {
+            let mut inner = self.lock();
+            let plan: Vec<(String, Track)> = clients
+                .into_iter()
+                .filter_map(|(id, s)| {
+                    let track = inner.tracker.get(&id).filter(|t| t.supported())?;
+                    Some((s.pane_id, track.clone()))
+                })
+                .collect();
+            let now: HashSet<String> = plan.iter().map(|(p, _)| p.clone()).collect();
+            let gone: Vec<String> = inner.attached.difference(&now).cloned().collect();
+            inner.attached = now;
+            (plan, gone)
+        };
+        for pane in gone {
+            self.hub.set_backend(&pane, false);
+            if let Some(mut s) = self.hub.find(&pane) {
+                s.dialog = None;
+                self.hub.upsert_session(s);
+            }
+        }
+        for (pane, track) in plan {
+            self.hub.set_backend(&pane, true);
+            apply_backend_state(&self.hub, &pane, None, track.dialog(), |current| {
+                action_for(&track, current)
+            });
+        }
+    }
+
+    fn target(&self, pane: &str) -> Option<(Descriptor, String, Track)> {
+        let (id, _) = self
+            .clients()
+            .into_iter()
+            .find(|(_, s)| s.pane_id == pane)?;
+        let inner = self.lock();
+        let track = inner.tracker.get(&id).filter(|t| t.supported())?.clone();
+        Some((inner.server.clone()?, id, track))
+    }
+
+    async fn respond(
+        self: &Arc<Self>,
+        pane: &str,
+        action: &str,
+        text: Option<&str>,
+        answers: Option<&[QuestionAnswer]>,
+        seen: Option<&str>,
+    ) -> Respond {
+        let Some((server, conversation, track)) = self.target(pane) else {
+            return Respond::NoRequest;
+        };
+        let call = match call_for(&track, action, text, answers) {
+            Ok(call) => call,
+            Err(e) => return Respond::Refused(e),
+        };
+        let open = track.dialog().and_then(|d| d.id);
+        if action != "escape" && seen.is_some() && seen != open.as_deref() {
+            return Respond::Stale;
+        }
+        let (method, body) = match call {
+            Call::None => return Respond::NoRequest,
+            Call::Cancel => (
+                "CancelCascadeInvocation",
+                json!({"cascadeId": conversation}),
+            ),
+            Call::Interact(interaction) => (
+                "HandleCascadeUserInteraction",
+                json!({"cascadeId": conversation, "interaction": interaction}),
+            ),
+        };
+        let body = body.to_string();
+        let mut request = server.request_head(method, "application/json", body.len());
+        request.push_str(&body);
+        let result = match exchange(&server.address(), request.as_bytes()).await {
+            Ok((status, body)) => outcome(status, &body),
+            Err(e) => Respond::Refused(e.to_string()),
+        };
+        if matches!(result, Respond::Done | Respond::Stale) && open.is_some() {
+            // Over at once instead of with the next message, unless that came first
+            if let Some(t) = self.lock().tracker.get_mut(&conversation)
+                && t.dialog().and_then(|d| d.id) == open
+            {
+                t.answered();
+            }
+            self.apply().await;
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+    use tokio::sync::mpsc;
+
+    const CID: &str = "5a629d28-f346-47e3-ae22-4b0f391398c0";
+
+    fn recorded(pred: impl Fn(&Value) -> bool) -> Value {
+        include_str!("../../tmux-harness-core/tests/fixtures/agy/server-summaries-1.6.1.jsonl")
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .map(|m| {
+                let summary = m["updates"].as_object().unwrap().values().next().unwrap();
+                json!({"updates": {CID: summary}})
+            })
+            .find(pred)
+            .unwrap()
+    }
+
+    fn asking(kind: &str) -> Value {
+        recorded(|m| {
+            m["updates"][CID]["waitingSteps"][0]["step"]["requestedInteraction"]
+                .get(kind)
+                .is_some()
+        })
+    }
+
+    fn plain(status: &str) -> Value {
+        json!({"updates": {CID: {"trajectoryId": "t", "status": format!("CASCADE_RUN_STATUS_{status}")}}})
+    }
+
+    fn track(message: &Value) -> Track {
+        let mut t = Tracker::default();
+        t.apply(message);
+        t.get(CID).unwrap().clone()
+    }
+
+    #[test]
+    fn actions_become_calls() {
+        let ask = track(&asking("askQuestion"));
+        let permission = track(&asking("permission"));
+        let (running, idle) = (track(&plain("RUNNING")), track(&plain("IDLE")));
+        let call = |t: &Track, a: &str| call_for(t, a, None, None);
+        assert_eq!(call(&running, "escape"), Ok(Call::Cancel));
+        assert_eq!(call(&idle, "escape"), Ok(Call::None));
+        assert!(matches!(call(&ask, "escape"), Ok(Call::Interact(v))
+            if v["askQuestion"]["responses"][0]["skipped"] == true));
+        assert!(matches!(call(&permission, "escape"), Ok(Call::Interact(v))
+            if v["permission"]["allow"] == false));
+        assert!(call(&ask, "approve").is_err() && call(&ask, "option:1").is_err());
+        assert!(matches!(
+            call(&permission, "option:1"),
+            Ok(Call::Interact(_))
+        ));
+        assert!(call(&permission, "option:7").is_err());
+        for a in ["approve", "option:1", "background"] {
+            assert_eq!(call(&running, a), Ok(Call::None), "{a}");
+        }
+        assert_eq!(
+            call_for(&permission, "answers", None, Some(&[])),
+            Ok(Call::None)
+        );
+    }
+
+    #[test]
+    fn a_request_that_is_over_is_stale() {
+        let over = br#"{"code":"unknown","message":"input not registered for step 5"}"#;
+        assert_eq!(outcome(500, over), Respond::Stale);
+        assert_eq!(outcome(200, b"{}"), Respond::Done);
+        assert_eq!(
+            outcome(404, b"x"),
+            Respond::Refused("agy's server answered 404".into())
+        );
+    }
+
+    async fn until(what: &str, pred: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !pred() {
+            assert!(start.elapsed() < Duration::from_secs(10), "no {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Streams what it is told to and records the calls; an empty message ends the stream.
+    async fn fake() -> (u16, mpsc::UnboundedSender<Value>, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                .await
+                .unwrap();
+            loop {
+                tokio::select! {
+                    message = rx.recv() => {
+                        let Some(message) = message.filter(|m| !m.is_null()) else { return };
+                        let body = envelope(message.to_string().as_bytes());
+                        let mut chunk = format!("{:x}\r\n", body.len()).into_bytes();
+                        chunk.extend(body);
+                        chunk.extend(b"\r\n");
+                        stream.write_all(&chunk).await.unwrap();
+                    }
+                    call = listener.accept() => {
+                        let (mut call, _) = call.unwrap();
+                        let n = call.read(&mut buf).await.unwrap();
+                        seen.lock().unwrap().push(String::from_utf8_lossy(&buf[..n]).into());
+                        call.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                            .await
+                            .unwrap();
+                    }
+                }
+            }
+        });
+        (port, tx, calls)
+    }
+
+    #[tokio::test]
+    async fn follows_a_window_and_answers_through_the_server() {
+        crate::followers::isolate_tmux();
+        let (port, tx, calls) = fake().await;
+        let hub = Arc::new(Hub::new());
+        let session: SessionInfo = serde_json::from_value(json!({
+            "id": format!("agy:{CID}"), "agent": "agy", "tmuxSession": "$1", "windowId": "@1",
+            "windowIndex": 0, "windowName": "a", "paneId": "%77", "cwd": "/w",
+            "transcriptPath": "/x/t.jsonl",
+        }))
+        .unwrap();
+        hub.upsert_session(session);
+        let server = Descriptor::parse(&format!(
+            r#"{{"protocolVersion":1,"pid":1,"port":{port},"csrfToken":"made-up"}}"#
+        ))
+        .unwrap();
+        let backend = Arc::new(Backend::new(
+            hub.clone(),
+            Box::new(move || Some(server.clone())),
+            |id| id == CID,
+        ));
+        tokio::spawn(backend.clone().run());
+        let state = |want: &'static str| {
+            let hub = hub.clone();
+            move || hub.find("%77").unwrap().state.as_deref() == Some(want)
+        };
+
+        tx.send(plain("RUNNING")).unwrap();
+        until("work", state("working")).await;
+        assert!(hub.is_backend("%77"));
+        tx.send(asking("askQuestion")).unwrap();
+        until("wait", state("waiting")).await;
+        let id = hub.find("%77").unwrap().dialog.unwrap().id.unwrap();
+        let given = [
+            QuestionAnswer {
+                question: 0,
+                options: vec!["2".into()],
+                text: None,
+            },
+            QuestionAnswer {
+                question: 1,
+                options: vec!["1".into()],
+                text: None,
+            },
+        ];
+        let answer = |seen: Option<String>| {
+            let (b, given) = (backend.clone(), given.clone());
+            async move {
+                b.respond("%77", "answers", None, Some(&given), seen.as_deref())
+                    .await
+            }
+        };
+        assert_eq!(answer(Some("another".into())).await, Respond::Stale);
+        assert!(calls.lock().unwrap().is_empty());
+        assert_eq!(answer(Some(id)).await, Respond::Done);
+        // Shown at once, before the stream says so
+        assert!(hub.find("%77").unwrap().dialog.is_none());
+        assert!(calls.lock().unwrap()[0].contains("/HandleCascadeUserInteraction "));
+        until("work", state("working")).await;
+        assert_eq!(
+            backend.respond("%77", "escape", None, None, None).await,
+            Respond::Done
+        );
+        assert!(calls.lock().unwrap()[1].contains("/CancelCascadeInvocation "));
+
+        // A request the daemon cannot answer gives the pane back to the terminal
+        let mut unknown = plain("RUNNING");
+        unknown["updates"][CID]["waitingSteps"] =
+            json!([{"stepIndex": 9, "step": {"requestedInteraction": {"deploy": {}}}}]);
+        tx.send(unknown).unwrap();
+        until("release", || !hub.is_backend("%77")).await;
+        tx.send(plain("RUNNING")).unwrap();
+        until("return", || hub.is_backend("%77")).await;
+        // So does the end of the server
+        tx.send(Value::Null).unwrap();
+        until("release", || !hub.is_backend("%77")).await;
+        assert_eq!(answer(None).await, Respond::NoRequest);
+    }
+}
