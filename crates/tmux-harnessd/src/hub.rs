@@ -74,6 +74,10 @@ pub struct Compaction {
     /// them the screen is not asked. A session started before those hooks were configured, or
     /// one that compacts across a daemon restart, still gets the screen.
     hooked: Mutex<HashSet<String>>,
+    /// Panes whose Claude prepares an automatic compaction: `PreCompact` fires when it starts to
+    /// write the summary in the background, minutes before the conversation is compacted
+    /// (seen in 2.1.354: 5 to 12), and the turn goes on. The screen says when it waits for it.
+    preparing: Mutex<HashSet<String>>,
 }
 
 impl Compaction {
@@ -94,7 +98,20 @@ impl Compaction {
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(pane.to_string());
         }
+        let auto = event.get("trigger").and_then(serde_json::Value::as_str) == Some("auto");
+        {
+            let mut preparing = self.preparing.lock().unwrap_or_else(|e| e.into_inner());
+            if on && auto {
+                preparing.insert(pane.to_string());
+            } else if matches!(name, Some("PostCompact" | "SessionStart" | "SessionEnd")) {
+                // The end of a turn does not end it
+                preparing.remove(pane);
+            }
+        }
         let mut panes = self.panes.lock().unwrap_or_else(|e| e.into_inner());
+        if on && auto {
+            return;
+        }
         if on {
             panes.insert(pane.to_string(), Instant::now());
         } else {
@@ -102,17 +119,14 @@ impl Compaction {
         }
     }
 
-    /// Whether the pane compacts: what the hooks say, and only for a pane that never delivered a
-    /// compaction hook the screen's spinner line, `on_screen`. That is the fallback; the hooks
-    /// and the transcript are the sources.
+    /// Whether the pane compacts: what the hooks say. The screen's spinner line, `on_screen`,
+    /// decides for an automatic compaction (its hook comes long before) and for a pane that
+    /// never delivered a compaction hook (the fallback).
     pub fn compacting(&self, pane: &str, on_screen: bool) -> bool {
-        self.is_active(pane)
-            || (on_screen
-                && !self
-                    .hooked
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .contains(pane))
+        let has = |set: &Mutex<HashSet<String>>| {
+            set.lock().unwrap_or_else(|e| e.into_inner()).contains(pane)
+        };
+        self.is_active(pane) || (on_screen && (!has(&self.hooked) || has(&self.preparing)))
     }
 
     pub fn is_active(&self, pane: &str) -> bool {
@@ -1379,6 +1393,26 @@ mod compaction_tests {
         c.on_hook("%1", &ev("PreCompact"));
         c.on_hook("%1", &ev("Stop"));
         assert!(!c.is_active("%1"));
+    }
+
+    #[test]
+    fn an_automatic_compaction_is_prepared_long_before_it_happens() {
+        let c = Compaction::default();
+        let auto = serde_json::json!({"hook_event_name": "PreCompact", "trigger": "auto"});
+        c.on_hook("%1", &auto);
+        assert!(!c.compacting("%1", false), "the turn goes on");
+        assert!(c.compacting("%1", true), "it waits for the summary");
+        // The turn may end meanwhile
+        c.on_hook("%1", &serde_json::json!({"hook_event_name": "Stop"}));
+        assert!(!c.compacting("%1", false) && c.compacting("%1", true));
+        c.on_hook("%1", &serde_json::json!({"hook_event_name": "PostCompact"}));
+        assert!(!c.compacting("%1", true));
+        // `/compact` starts at once
+        c.on_hook(
+            "%1",
+            &serde_json::json!({"hook_event_name": "PreCompact", "trigger": "manual"}),
+        );
+        assert!(c.compacting("%1", false));
     }
 
     #[test]

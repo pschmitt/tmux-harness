@@ -2354,13 +2354,18 @@ transcript gets one `system` item when it is done.
 **Live.** Reading the pane is the last resort, so the hooks come first and the screen
 is a fallback only for a pane that never delivered a hook (an agent started without them):
 
-- Claude's `PreCompact` hook sets it; `PostCompact`, the `SessionStart` with
+- Claude's `PreCompact` hook of a `/compact` (`trigger: "manual"`) sets it; `PostCompact`, the `SessionStart` with
   source `compact`, `UserPromptSubmit`, `Stop`, `StopFailure` and `SessionEnd`
   clear it (`state::compaction_of`, kept by `Hub::compaction` per pane, and
   lapsing after 30 minutes should no hook end it). `PreCompact` changes no
   state: a compaction is not a turn. Add `PreCompact` (and `PostCompact`) to the
   hooks in [claude-hooks.md](claude-hooks.md).
-- FALLBACK, used only while no hook ever arrived for the pane: the pane snapshot
+- An automatic compaction (`trigger: "auto"`) is prepared in the background: `PreCompact`
+  fires when Claude starts on the summary, 5 to 12 minutes before the compaction in
+  2.1.354 (`compactMetadata.precomputed`), and the turn goes on. So that hook sets nothing;
+  until the `PostCompact` or `SessionStart` the spinner line below decides, which Claude
+  shows only when it has to wait for the summary.
+- FALLBACK while no hook ever arrived for the pane: the pane snapshot
   already taken for the `state` frame
   (`detect_compacting`, no extra tmux call): one of the last 15 non-empty lines
   starts with one of Claude's spinner glyphs (`·` `✢` `✳` `✶` `✻` `✽` `*`) and
