@@ -462,6 +462,8 @@ fn tmux_ok(args: &[&str]) -> bool {
 }
 
 fn send_keys(pane: &str, keys: &[&str]) -> bool {
+    // Checked for every key: the user may scroll up between the paste and the Enter
+    crate::tmux::leave_copy_mode(pane);
     let mut args = vec!["send-keys", "-t", pane];
     args.extend_from_slice(keys);
     tmux_ok(&args)

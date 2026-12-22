@@ -1123,7 +1123,18 @@ fn launch_env(agent: AgentKind) -> Vec<&'static str> {
     }
 }
 
+/// Ends the pane's copy mode, if it is in one: while somebody has scrolled up, tmux takes the
+/// keys for itself (Enter copies, Escape clears the selection) and the agent never gets them.
+/// Without a mode this does nothing.
+pub fn leave_copy_mode(pane_id: &str) {
+    let _ = Command::new("tmux")
+        .args(["copy-mode", "-q", "-t", pane_id])
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
 pub fn send_keys(pane_id: &str, keys: &[&str]) -> Result<(), String> {
+    leave_copy_mode(pane_id);
     let mut cmd = Command::new("tmux");
     cmd.args(["send-keys", "-t", pane_id]);
     cmd.args(keys);

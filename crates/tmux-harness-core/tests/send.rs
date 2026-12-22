@@ -265,6 +265,21 @@ fn verified_send_scenarios() {
     send(&o, "part two", true, false).unwrap();
     assert_eq!(submitted(&o)[1], "part one, part two");
 
+    // The user has scrolled up (copy mode): the keys must reach the agent, not tmux. Clearing a
+    // leftover needs them too, and with the first Enter lost the send would press it twice.
+    // With vi keys, the mode keeps Escape to itself; emacs keys would let it end the mode.
+    let c = srv.stub(&[], false);
+    srv.tmux(&["set-option", "-w", "-t", &c.pane, "mode-keys", "vi"]);
+    send(&c, "left over", false, false).unwrap();
+    srv.wait_for(&c, "left over");
+    srv.tmux(&["copy-mode", "-t", &c.pane]);
+    let r = send(&c, "sent while scrolled", true, true).unwrap();
+    assert!(r.verified, "{r:?}");
+    assert_eq!(submitted(&c), ["sent while scrolled"]);
+    srv.tmux(&["copy-mode", "-t", &c.pane]);
+    tmux_harness_core::tmux::send_keys(&c.pane, &["x"]).unwrap();
+    srv.wait_for(&c, "❯ x");
+
     // An Enter the agent swallowed is sent once more; the prompt arrives once.
     let w = srv.stub(&["SWALLOW_ENTER=once"], false);
     let r = send(&w, "only once please", true, false).unwrap();

@@ -2396,7 +2396,9 @@ it fails. Ideas borrowed from the verified-delivery code of
    it bracketed, without turning LF into CR, and drops the buffer. Enter is a
    separate `send-keys` about 50 ms later, so the TUI has finished with the
    paste (Enter inside it would be a newline). Sends to one pane are
-   serialised in the daemon.
+   serialised in the daemon. Keys (these and the answers to dialogs) first end
+   the pane's copy mode: while the user has scrolled up, tmux would take them
+   for itself.
 3. **Verified submit.** After the paste the pane is captured until the composer
    holds exactly the prompt (whitespace aside: the composer wraps lines). Claude's
    collapsed paste, `[Pasted text #N +M lines]` (number and count may be

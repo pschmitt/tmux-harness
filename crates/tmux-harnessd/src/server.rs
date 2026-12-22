@@ -31,7 +31,7 @@ use crate::tmux;
 use crate::transcript::TranscriptParser;
 use tmux_harness_core::config::{AgentConfig, AgentInfo};
 use tmux_harness_core::pace;
-use tmux_harness_core::send::draft_chips;
+use tmux_harness_core::send::{SendError, draft_chips};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -1488,6 +1488,7 @@ async fn handle_ws(
                                     )
                                     .await
                                     {
+                                        log_failed_send(&session, &e);
                                         let _ = send_frame(&mut socket, crate::sending::error_frame(&e)).await;
                                     }
                                 }
@@ -1523,7 +1524,10 @@ async fn handle_ws(
                                         tokio::spawn(async move {
                                             let frame = match crate::sending::deliver(&st, &sess, &combined, true, clear_first, replaces).await {
                                                 Ok(d) => crate::sending::sent_frame(&d),
-                                                Err(e) => crate::sending::error_frame(&e),
+                                                Err(e) => {
+                                                    log_failed_send(&sess, &e);
+                                                    crate::sending::error_frame(&e)
+                                                }
                                             };
                                             let _ = tx.send(frame);
                                         });
@@ -1696,18 +1700,23 @@ async fn send_message(
         Ok(_) if !req.submit => StatusCode::NO_CONTENT.into_response(),
         Ok(delivery) => Json(delivery).into_response(),
         Err(e) => {
-            // The phone only shows the message; the log keeps which pane it was, to find the cause.
-            tracing::warn!(
-                session = %id,
-                pane = %session.pane_id,
-                code = %e.code,
-                phase = ?e.phase,
-                "send failed: {}",
-                e.message
-            );
+            log_failed_send(&session, &e);
             send_error_response(&e)
         }
     }
+}
+
+/// The phone only shows the message; the log keeps which pane it was, to find the cause. Never
+/// the text of the prompt.
+fn log_failed_send(session: &SessionInfo, e: &SendError) {
+    tracing::warn!(
+        session = %session.id,
+        pane = %session.pane_id,
+        code = %e.code,
+        phase = ?e.phase,
+        "send failed: {}",
+        e.message
+    );
 }
 
 #[derive(Deserialize)]
