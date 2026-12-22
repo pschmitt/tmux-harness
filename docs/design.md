@@ -327,9 +327,9 @@ So the daemon combines:
    panes whose pid or current command changed, and panes already holding a
    session with an unresolved id are inspected again, from their own process
    subtree (`/proc/PID/task/TID/children`), never by walking all of `/proc`;
-   that walk happens once, at startup. When tmux does not answer (no server)
-   the registry is emptied and the next tick asks again. The daemon only asks:
-   it never starts a tmux server and never keeps one alive. The same listing
+   that walk happens once, at startup. When tmux reports no server, the registry
+   is emptied. A failed query keeps the last known sessions and backs off.
+   Discovery never starts a tmux server or keeps one alive. The same listing
    carries each pane's activity stamp (see [Performance](#performance)); the
    poll slows to 5 s after 30 s without any change in any pane while nobody
    follows a pane, so the worst latency of a structural change after a long
@@ -355,7 +355,7 @@ fork once per event, which is fine for structural changes.
 #### Asking tmux
 
 Every tmux command goes through `run::Tmux` in the core library (being moved over;
-the listing of the panes is), which returns the output or a `TmuxError`:
+pane listings and captures are), which returns the output or a `TmuxError`:
 `NoServer`, `Failed` (tmux refused), `TimedOut`, `Busy` or `Spawn`.
 
 - A command may take 5 seconds. Then tmux is killed and reaped. Its output is
@@ -368,8 +368,11 @@ the listing of the panes is), which returns the output or a `TmuxError`:
 - `run_batch` keeps what several commands sent as one printed before tmux refused
   one of them, so only the rest is asked again.
 - Only `NoServer` means that there are no panes. After any other error they are
-  unknown, and "could not ask" is never passed on as "not there". Nothing falls
-  back to one process per pane after a timeout.
+  unknown, and "could not ask" is never passed on as "not there". Batched
+  captures keep completed sections after an ordinary tmux refusal and retry
+  only missing panes. A timeout, busy runner, missing server, spawn failure or
+  output cap stops the batch without per-pane fanout. User-action captures
+  bypass the background slots; registry and panel-stream captures use them.
 
 While the registry's listing fails, the sessions, panels and dialogs stay as last
 known. `/v1/health` says `tmux: "stale"` with `staleSeconds`, an explicit rescan
@@ -1853,8 +1856,9 @@ How it is done:
 - **One process per tick.** What must be captured goes out as one `tmux`
   invocation: `display-message -p -t PANE MARKER ; capture-pane -p ... ; ...`,
   split at the marker lines (`capture_plain_many`). tmux stops a command list
-  at the first error (a pane that closed), so panes that did not come back are
-  captured one by one. The marker takes the pane id through `#{pane_id}`: a
+  at the first error (a pane that closed), so completed captures are retained
+  and missing panes are captured individually after an ordinary refusal. A
+  timeout or saturated runner stops retries. The marker takes the pane id through `#{pane_id}`: a
   literal `%1` in a format is eaten by strftime.
 - **One screen cache, one capture per pane per tick** (`screens`, in the
   hub). The registry's rules (dialogs, permission mode, canary, spinner) and

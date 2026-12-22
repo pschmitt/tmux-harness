@@ -6,6 +6,7 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use tmux_harness_core::tmux::{
     capture_plain, capture_plain_many, capture_screens_many, plain_of_raw, tail_rows,
@@ -32,6 +33,22 @@ fn wait_for(socket: &Path, pane: &str, needle: &str) {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     panic!("{pane} never showed {needle}");
+}
+
+struct KillServer<'a> {
+    tmux: &'a str,
+    socket: &'a Path,
+}
+
+impl Drop for KillServer<'_> {
+    fn drop(&mut self) {
+        let _ = Command::new(self.tmux)
+            .arg("-S")
+            .arg(self.socket)
+            .arg("kill-server")
+            .env_remove("TMUX")
+            .output();
+    }
 }
 
 #[test]
@@ -91,13 +108,39 @@ fn several_panes_in_one_call() {
             .stdout,
     )
     .unwrap();
+    let _cleanup = KillServer {
+        tmux: real.trim(),
+        socket: &socket,
+    };
     let shim = bin.join("tmux");
+    let hang_all = dir.path().join("hang-all");
+    let hang_single = dir.path().join("hang-single");
+    let flood = dir.path().join("flood");
+    let stub = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/stubs/fake_tmux.sh"
+    );
     std::fs::write(
         &shim,
         format!(
-            "#!/bin/sh\necho x >> {}\nexec {} \"$@\"\n",
-            log.display(),
-            real.trim()
+            r#"#!/bin/sh
+printf 'x\n' >> "{log}"
+if [ -f "{hang_all}" ]; then TMUX_STUB_MODE=hang exec "{stub}" "$@"; fi
+if [ -f "{flood}" ]; then TMUX_STUB_MODE=flood exec "{stub}" "$@"; fi
+if [ -f "{hang_single}" ]; then
+  count=0
+  for arg do
+    if [ "$arg" = capture-pane ]; then count=$((count + 1)); fi
+  done
+  if [ "$count" -eq 1 ]; then TMUX_STUB_MODE=hang exec "{stub}" "$@"; fi
+fi
+exec "{real}" "$@"
+"#,
+            log = log.display(),
+            hang_all = hang_all.display(),
+            hang_single = hang_single.display(),
+            flood = flood.display(),
+            real = real.trim()
         ),
     )
     .unwrap();
@@ -168,12 +211,53 @@ fn several_panes_in_one_call() {
         short_raw.trim_end()
     );
 
-    // A pane that is gone in the middle of the request: the rest still comes
+    // A pane gone in the middle: do not recapture the successful first pane.
     let gone = "%999".to_string();
+    let before = spawns();
     let got = capture_plain_many(&ask(&[&a, &gone, &c]));
     assert!(got[&a].contains("alpha"));
     assert!(got[&c].contains("charlie"));
     assert!(!got.contains_key(&gone));
+    assert_eq!(spawns() - before, 3, "batch, missing pane, remaining pane");
+    let before = spawns();
+    let got = capture_screens_many(&ask(&[&a, &gone, &c]));
+    assert!(got[&a].raw.contains("alpha"));
+    assert!(got[&c].raw.contains("charlie"));
+    assert!(!got.contains_key(&gone));
+    assert_eq!(
+        spawns() - before,
+        3,
+        "SGR batch also retains completed captures"
+    );
 
-    tmux(&socket, &["kill-server"]);
+    // If even one per-pane retry hangs, keep the good capture and stop.
+    std::fs::write(&hang_single, "").unwrap();
+    let before = spawns();
+    let start = Instant::now();
+    let got = capture_plain_many(&ask(&[&a, &gone, &c]));
+    assert_eq!(got.len(), 1);
+    assert!(got[&a].contains("alpha"));
+    assert_eq!(spawns() - before, 2);
+    assert!(start.elapsed() < Duration::from_secs(8));
+    std::fs::remove_file(hang_single).unwrap();
+
+    // If the entire server is hung, never fan the batch out into single calls.
+    std::fs::write(&hang_all, "").unwrap();
+    let before = spawns();
+    let start = Instant::now();
+    assert!(capture_plain_many(&ask(&[&a, &b, &c])).is_empty());
+    assert_eq!(spawns() - before, 1);
+    assert!(start.elapsed() < Duration::from_secs(8));
+    let before = spawns();
+    let start = Instant::now();
+    assert!(capture_screens_many(&ask(&[&a, &b, &c])).is_empty());
+    assert_eq!(spawns() - before, 1);
+    assert!(start.elapsed() < Duration::from_secs(8));
+    std::fs::remove_file(hang_all).unwrap();
+
+    // An output cap is also a reason not to amplify the request.
+    std::fs::write(&flood, "").unwrap();
+    let before = spawns();
+    assert!(capture_plain_many(&ask(&[&a, &b, &c])).is_empty());
+    assert_eq!(spawns() - before, 1);
 }

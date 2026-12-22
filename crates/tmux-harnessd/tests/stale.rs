@@ -146,6 +146,21 @@ fn sessions_survive_a_tmux_that_does_not_answer() {
     wait_until("an answer", || env.tmux_state() == "ok");
     assert_eq!(env.sessions(), 1);
 
+    // A client process which never answers must be killed at the deadline,
+    // and the daemon must keep serving the last known registry meanwhile.
+    env.mode("hang");
+    wait_until("stale after a hung tmux command", || {
+        env.tmux_state() == "stale"
+    });
+    assert_eq!(env.sessions(), 1);
+    let started = Instant::now();
+    assert_eq!(env.get(missing).unwrap().0, 503);
+    assert!(started.elapsed() < Duration::from_secs(12));
+    assert_eq!(env.sessions(), 1);
+    env.mode("real");
+    wait_until("recovery from hung tmux", || env.tmux_state() == "ok");
+    assert_eq!(env.sessions(), 1);
+
     // No server is an answer: there are no sessions
     env.mode("no-server");
     wait_until("no server", || env.tmux_state() == "none");

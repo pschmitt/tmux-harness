@@ -441,7 +441,7 @@ pub(crate) fn detect_can_background(plain_pane: &str) -> bool {
 pub fn run_in_background(pane_id: &str) -> Result<(), String> {
     const PRESSES: usize = 2;
     let shows_hint = || -> Result<bool, String> {
-        let output = capture_with_cursor(pane_id).ok_or("could not read the pane")?;
+        let output = capture_with_cursor_rows(pane_id, 30).ok_or("could not read the pane")?;
         let (full, _) = split_cursor(&output);
         let plain: Vec<String> = full.lines().map(strip_ansi).collect();
         Ok(detect_can_background(&plain.join("\n")))
@@ -494,7 +494,7 @@ pub fn capture_pending_state(
     pane_id: &str,
     images: &ImageStore,
 ) -> (Option<String>, Vec<PendingAttachment>) {
-    let Some(output) = capture_with_cursor(pane_id) else {
+    let Some(output) = capture_with_cursor_rows(pane_id, 30) else {
         return (None, Vec::new());
     };
     let (raw, cursor) = split_cursor(&output);
@@ -505,7 +505,7 @@ pub fn capture_pending_state(
 
 /// Capture any unsubmitted prompt text currently typed into a Claude/Codex/Antigravity tmux pane.
 pub fn capture_pending_prompt(pane_id: &str) -> Option<String> {
-    let output = capture_with_cursor(pane_id)?;
+    let output = capture_with_cursor_rows(pane_id, 30)?;
     let (raw, cursor) = split_cursor(&output);
     extract_pending_prompt(raw, cursor)
 }
@@ -523,23 +523,55 @@ const CURSOR_MARK: &str = "@@th-cursor@@ ";
 /// An ANSI capture of the pane's last lines, followed by a line with its cursor, from a single
 /// `tmux` process. Split it with [`split_cursor`].
 fn capture_with_cursor(pane_id: &str) -> Option<String> {
-    capture_with_cursor_rows(pane_id, 30)
+    capture_with_cursor_query(pane_id, 30, false).ok().flatten()
 }
 
 /// [`capture_with_cursor`] with the last `rows` lines (and the visible pane).
+/// Used during a user action, ahead of background capture work.
 pub(crate) fn capture_with_cursor_rows(pane_id: &str, rows: usize) -> Option<String> {
+    capture_with_cursor_query(pane_id, rows, true)
+        .ok()
+        .flatten()
+}
+
+fn capture_with_cursor_query(
+    pane_id: &str,
+    rows: usize,
+    interactive: bool,
+) -> Result<Option<String>, TmuxError> {
     let format = format!("{CURSOR_MARK}#{{cursor_x}} #{{cursor_y}} #{{pane_height}}");
-    let output = Command::new("tmux")
-        .args(["capture-pane", "-e", "-p", "-t", pane_id, "-S"])
-        .arg(format!("-{rows}"))
-        .arg(";")
-        .args(["display-message", "-p", "-t", pane_id, &format])
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    let start = format!("-{rows}");
+    capture_text(
+        &[
+            "capture-pane",
+            "-e",
+            "-p",
+            "-t",
+            pane_id,
+            "-S",
+            &start,
+            ";",
+            "display-message",
+            "-p",
+            "-t",
+            pane_id,
+            &format,
+        ],
+        interactive,
+    )
+}
+
+/// A truncated capture cannot establish what the pane is showing.
+fn capture_text(args: &[&str], interactive: bool) -> Result<Option<String>, TmuxError> {
+    let query = Tmux::query(args.iter().copied());
+    let query = if interactive {
+        query.interactive()
+    } else {
+        query
+    };
+    query
+        .run()
+        .map(|out| (!out.truncated).then_some(out.stdout))
 }
 
 /// The capture and the cursor of [`capture_with_cursor`]'s output.
@@ -1506,29 +1538,26 @@ fn agy_transcript_from_path(path: &Path) -> Option<(String, PathBuf)> {
 /// Detect whether an interactive TUI modal/picker (e.g. /model, /resume, /config, /permissions)
 /// is currently open in `pane_id`. Returns a short human-readable label when detected.
 pub fn detect_open_modal(pane_id: &str) -> Option<String> {
-    let output = Command::new("tmux")
-        .args(["capture-pane", "-p", "-t", pane_id, "-S", "-60"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = capture_plain(pane_id, 60)?;
     detect_open_modal_from_capture(&text)
         .or_else(|| detect_dialog(&text).map(|_| "Approval dialog".to_string()))
 }
 
-/// A plain capture of the last `lines` lines of `pane_id`.
+/// A plain capture of the last `lines` lines of `pane_id` during a user action.
 pub fn capture_plain(pane_id: &str, lines: u32) -> Option<String> {
-    let output = Command::new("tmux")
-        .args(["capture-pane", "-p", "-t", pane_id, "-S"])
-        .arg(format!("-{lines}"))
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    capture_plain_query(pane_id, lines, true).ok().flatten()
+}
+
+fn capture_plain_query(
+    pane_id: &str,
+    lines: u32,
+    interactive: bool,
+) -> Result<Option<String>, TmuxError> {
+    let start = format!("-{lines}");
+    capture_text(
+        &["capture-pane", "-p", "-t", pane_id, "-S", &start],
+        interactive,
+    )
 }
 
 /// What one read of a panel's pane returns.
@@ -1548,28 +1577,40 @@ const PANEL_MARK: &str = "@@th-panel@@";
 /// `history_lines` lines of its history (`capture-pane -e -p -S -N -E -1`; none
 /// when 0) and the visible screen. `None` when the pane is gone.
 pub fn capture_panel(pane_id: &str, history_lines: usize) -> Option<PanelScreen> {
-    let mut cmd = Command::new("tmux");
-    cmd.args([
+    let size = format!("{PANEL_MARK}size #{{history_size}}");
+    let start = format!("-{history_lines}");
+    let screen = format!("{PANEL_MARK}screen");
+    let mut args = vec!["display-message", "-p", "-t", pane_id, &size];
+    if history_lines > 0 {
+        args.extend([
+            ";",
+            "capture-pane",
+            "-e",
+            "-p",
+            "-t",
+            pane_id,
+            "-S",
+            &start,
+            "-E",
+            "-1",
+        ]);
+    }
+    args.extend([
+        ";",
         "display-message",
         "-p",
         "-t",
         pane_id,
-        &format!("{PANEL_MARK}size #{{history_size}}"),
+        &screen,
+        ";",
+        "capture-pane",
+        "-e",
+        "-p",
+        "-t",
+        pane_id,
     ]);
-    if history_lines > 0 {
-        cmd.args([";", "capture-pane", "-e", "-p", "-t", pane_id, "-S"])
-            .arg(format!("-{history_lines}"))
-            .args(["-E", "-1"]);
-    }
-    cmd.args([";", "display-message", "-p", "-t", pane_id])
-        .arg(format!("{PANEL_MARK}screen"))
-        .args([";", "capture-pane", "-e", "-p", "-t", pane_id]);
-    let output = cmd.output().ok()?;
-    output
-        .status
-        .success()
-        .then(|| parse_panel_capture(&String::from_utf8_lossy(&output.stdout)))
-        .flatten()
+    let output = capture_text(&args, false).ok().flatten()?;
+    parse_panel_capture(&output)
 }
 
 /// [`capture_panel`]'s output: the size marker, the history, the screen marker, the screen.
@@ -1622,43 +1663,106 @@ const BATCH_MARK: &str = "@@th-capture@@ ";
 /// `tmux` process: one `display-message` marker and one `capture-pane` per
 /// pane, joined with `;`. tmux stops a command sequence at the first error
 /// (a pane that closed meanwhile), so the panes that did not come back are
-/// captured one by one. Panes that cannot be captured are left out.
+/// captured one by one after an ordinary refusal. A timeout, busy runner or
+/// truncated output does not fan out into per-pane requests.
 pub fn capture_plain_many(requests: &[(String, u32)]) -> HashMap<String, String> {
     match requests {
         [] => return HashMap::new(),
         [(pane, lines)] => {
-            return capture_plain(pane, *lines)
+            return capture_plain_query(pane, *lines, false)
+                .ok()
+                .flatten()
                 .map(|text| HashMap::from([(pane.clone(), text)]))
                 .unwrap_or_default();
         }
         _ => {}
     }
-    let mut cmd = Command::new("tmux");
+    let mut args = Vec::new();
     for (i, (pane, lines)) in requests.iter().enumerate() {
         if i > 0 {
-            cmd.arg(";");
+            args.push(";".into());
         }
-        cmd.args(["display-message", "-p", "-t", pane])
-            // (The pane id comes back through the format: a literal `%1` in a
-            // format would be expanded by strftime.)
-            .arg(format!("{BATCH_MARK}#{{pane_id}}"))
-            .args([";", "capture-pane", "-p", "-t", pane, "-S"])
-            .arg(format!("-{lines}"));
+        args.extend([
+            "display-message".into(),
+            "-p".into(),
+            "-t".into(),
+            pane.clone(),
+            // A literal `%1` would be expanded by strftime.
+            format!("{BATCH_MARK}#{{pane_id}}"),
+            ";".into(),
+            "capture-pane".into(),
+            "-p".into(),
+            "-t".into(),
+            pane.clone(),
+            "-S".into(),
+            format!("-{lines}"),
+        ]);
     }
     let panes: Vec<&str> = requests.iter().map(|(p, _)| p.as_str()).collect();
-    let mut found = match cmd.output() {
-        Ok(out) => parse_marked_captures(
-            &String::from_utf8_lossy(&out.stdout),
-            &panes,
-            out.status.success(),
-        ),
-        Err(_) => HashMap::new(),
+    let Ok(batch) = Tmux::query(args.iter().map(String::as_str)).run_batch() else {
+        return HashMap::new();
     };
+    let out = batch.output;
+    let (text, complete) = completed_batch_text(
+        &out.stdout,
+        out.truncated,
+        batch.refused.as_deref(),
+        &format!("{BATCH_MARK}\n"),
+    );
+    let found = parse_marked_captures(text, &panes, complete);
+    if out.truncated || !batch.refused.as_deref().is_some_and(pane_missing) {
+        return found;
+    }
+    capture_missing(requests, found, |pane, lines| {
+        capture_plain_query(pane, lines, false)
+    })
+}
+
+/// When a pane is already gone, tmux prints an empty marker for that pane
+/// and then refuses its capture. The preceding section is complete. Without
+/// that marker (or when the runner truncated stdout), drop the last section
+/// conservatively as it may have been interrupted.
+fn completed_batch_text<'a>(
+    text: &'a str,
+    truncated: bool,
+    refused: Option<&str>,
+    empty_marker: &str,
+) -> (&'a str, bool) {
+    if truncated {
+        return (text, false);
+    }
+    match refused {
+        None => (text, true),
+        Some(message) if message.starts_with("can't find pane: ") => text
+            .strip_suffix(empty_marker)
+            .map_or((text, false), |text| (text, true)),
+        Some(_) => (text, false),
+    }
+}
+
+fn pane_missing(message: &str) -> bool {
+    message.starts_with("can't find pane: ")
+}
+
+/// The batch may have stopped at a pane that closed. Keep its known-good
+/// captures and retry only missing panes after an ordinary tmux refusal.
+/// Once a query stalls, runs out of slots, or cannot start, stop rather than
+/// multiplying its deadline by the number of panes left.
+fn capture_missing<T>(
+    requests: &[(String, u32)],
+    mut found: HashMap<String, T>,
+    capture: impl Fn(&str, u32) -> Result<Option<T>, TmuxError>,
+) -> HashMap<String, T> {
     for (pane, lines) in requests {
-        if !found.contains_key(pane)
-            && let Some(text) = capture_plain(pane, *lines)
-        {
-            found.insert(pane.clone(), text);
+        if found.contains_key(pane) {
+            continue;
+        }
+        match capture(pane, *lines) {
+            Ok(Some(screen)) => {
+                found.insert(pane.clone(), screen);
+            }
+            Err(TmuxError::Failed(message)) if pane_missing(&message) => continue,
+            Ok(None) | Err(_) => break,
         }
     }
     found
@@ -1716,52 +1820,64 @@ pub struct RawScreen {
 /// that cannot be captured are left out.
 pub fn capture_screens_many(requests: &[(String, u32)]) -> HashMap<String, RawScreen> {
     let one = |pane: &str, lines: u32| {
-        capture_with_cursor_rows(pane, lines as usize).map(|out| {
-            let (raw, cursor) = split_cursor(&out);
-            RawScreen {
-                raw: raw.to_string(),
-                cursor,
-            }
+        capture_with_cursor_query(pane, lines as usize, false).map(|out| {
+            out.map(|out| {
+                let (raw, cursor) = split_cursor(&out);
+                RawScreen {
+                    raw: raw.to_string(),
+                    cursor,
+                }
+            })
         })
     };
     match requests {
         [] => return HashMap::new(),
         [(pane, lines)] => {
             return one(pane, *lines)
+                .ok()
+                .flatten()
                 .map(|s| HashMap::from([(pane.clone(), s)]))
                 .unwrap_or_default();
         }
         _ => {}
     }
-    let mut cmd = Command::new("tmux");
+    let mut args = Vec::new();
     for (i, (pane, lines)) in requests.iter().enumerate() {
         if i > 0 {
-            cmd.arg(";");
+            args.push(";".into());
         }
-        cmd.args(["display-message", "-p", "-t", pane])
-            .arg(format!(
-                "{SCREEN_MARK}#{{pane_id}} #{{cursor_x}} #{{cursor_y}} #{{pane_height}}"
-            ))
-            .args([";", "capture-pane", "-e", "-p", "-t", pane, "-S"])
-            .arg(format!("-{lines}"));
+        args.extend([
+            "display-message".into(),
+            "-p".into(),
+            "-t".into(),
+            pane.clone(),
+            format!("{SCREEN_MARK}#{{pane_id}} #{{cursor_x}} #{{cursor_y}} #{{pane_height}}"),
+            ";".into(),
+            "capture-pane".into(),
+            "-e".into(),
+            "-p".into(),
+            "-t".into(),
+            pane.clone(),
+            "-S".into(),
+            format!("-{lines}"),
+        ]);
     }
     let panes: Vec<&str> = requests.iter().map(|(p, _)| p.as_str()).collect();
-    let mut found = match cmd.output() {
-        Ok(out) => parse_marked_screens(
-            &String::from_utf8_lossy(&out.stdout),
-            &panes,
-            out.status.success(),
-        ),
-        Err(_) => HashMap::new(),
+    let Ok(batch) = Tmux::query(args.iter().map(String::as_str)).run_batch() else {
+        return HashMap::new();
     };
-    for (pane, lines) in requests {
-        if !found.contains_key(pane)
-            && let Some(screen) = one(pane, *lines)
-        {
-            found.insert(pane.clone(), screen);
-        }
+    let out = batch.output;
+    let (text, complete) = completed_batch_text(
+        &out.stdout,
+        out.truncated,
+        batch.refused.as_deref(),
+        &format!("{SCREEN_MARK}   \n"),
+    );
+    let found = parse_marked_screens(text, &panes, complete);
+    if out.truncated || !batch.refused.as_deref().is_some_and(pane_missing) {
+        return found;
     }
-    found
+    capture_missing(requests, found, one)
 }
 
 /// Splits the output of [`capture_screens_many`]'s command, like
@@ -1867,14 +1983,7 @@ impl crate::mode::ModePort for PaneModePort<'_> {
 
 /// The approval or choice dialog open in `pane_id`, if any.
 pub fn detect_pane_dialog(pane_id: &str) -> Option<Dialog> {
-    let output = Command::new("tmux")
-        .args(["capture-pane", "-p", "-t", pane_id, "-S", "-60"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    detect_dialog(&String::from_utf8_lossy(&output.stdout))
+    detect_dialog(&capture_plain(pane_id, 60)?)
 }
 
 /// A prompt line (`>` / `❯`), but not the cursor row of a numbered menu (`❯ 1. Yes`).
@@ -1967,14 +2076,7 @@ fn modal_title(tail: &[&str]) -> String {
 /// Detect whether the agent pane is currently displaying a usage/quota limit or API error
 /// (e.g. "You've hit your limit", "API Error: 529", "credit balance is too low", "token expired").
 pub fn detect_pane_error(pane_id: &str) -> Option<String> {
-    let output = Command::new("tmux")
-        .args(["capture-pane", "-p", "-t", pane_id, "-S", "-18"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = capture_plain_query(pane_id, 18, false).ok().flatten()?;
     detect_pane_error_from_capture(&text)
 }
 
