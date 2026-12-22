@@ -40,7 +40,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, watch};
 
 use tmux_harness_core::canary::{HookCanary, HooksStatus, PromptWatch, trusted_hook};
 use tmux_harness_core::claude_registry::{ClaudeStatus, RegistryWatch};
@@ -57,6 +57,8 @@ use crate::tmux::{self, PaneRow};
 
 /// The poll interval.
 const POLL: Duration = Duration::from_secs(2);
+/// Full rescans requested by user actions may run sooner than background scans.
+const INTERACTIVE_RESCAN_GAP: Duration = Duration::from_millis(500);
 /// The poll interval after [`QUIET_AFTER`] without any change in any pane.
 const POLL_QUIET: Duration = Duration::from_secs(5);
 const QUIET_AFTER: Duration = Duration::from_secs(30);
@@ -1082,7 +1084,7 @@ fn event_name(event: &Value) -> Option<&str> {
 /// A job for a blocking thread, with the syncer locked.
 type Work = Box<dyn FnOnce(&mut Syncer, &Hub) + Send>;
 
-async fn run(hub: Arc<Hub>, mut rescans: mpsc::UnboundedReceiver<RescanRequest>) {
+async fn run(hub: Arc<Hub>, mut rescans: watch::Receiver<RescanRequest>) {
     let syncer = Arc::new(Mutex::new(Syncer::default()));
     // Runs `f` on a blocking thread with the syncer's state locked.
     let work = |f: Work| {
@@ -1096,7 +1098,9 @@ async fn run(hub: Arc<Hub>, mut rescans: mpsc::UnboundedReceiver<RescanRequest>)
                 );
             })
             .await;
+            let successful = result.is_ok();
             hub.note_pass_result("registry", result);
+            successful
         }
     };
     let sync = |mode: Mode| {
@@ -1119,19 +1123,25 @@ async fn run(hub: Arc<Hub>, mut rescans: mpsc::UnboundedReceiver<RescanRequest>)
         syncer.next_delay(&hub)
     };
     let mut next = tokio::time::Instant::now() + POLL;
+    let mut last_rescan = tokio::time::Instant::now() - POLL;
+    let mut completed = 0;
     let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
     loop {
         tokio::select! {
-            Some(ack) = rescans.recv() => {
-                sync(Mode::Full).await;
-                let _ = ack.send(());
+            Ok(generation) = wait_rescan(&mut rescans, completed, last_rescan) => {
+                let successful = sync(Mode::Full).await;
+                hub.complete_rescan(generation, successful);
+                completed = generation;
+                last_rescan = tokio::time::Instant::now();
+                // A full pass also satisfies the ordinary polling deadline.
+                next = tokio::time::Instant::now() + delay();
             }
             event = hook_events.recv() => match event {
                 Ok(HubEvent::Hook { pane_id, event }) => {
                     work(Box::new(move |syncer, hub| syncer.hook(hub, &pane_id, &event))).await;
                 }
                 Ok(_) => {}
-                Err(broadcast::error::RecvError::Lagged(_)) => sync(Mode::Full).await,
+                Err(broadcast::error::RecvError::Lagged(_)) => { sync(Mode::Full).await; },
                 Err(broadcast::error::RecvError::Closed) => return,
             },
             _ = tokio::time::sleep_until(next) => {
@@ -1147,9 +1157,62 @@ async fn run(hub: Arc<Hub>, mut rescans: mpsc::UnboundedReceiver<RescanRequest>)
             _ = hub.screens.ready() => {
                 work(Box::new(|syncer, hub| syncer.react(hub))).await;
             }
-            _ = sighup(&mut hangup) => sync(reload_config(true)).await,
+            _ = sighup(&mut hangup) => { sync(reload_config(true)).await; },
         }
     }
+}
+
+/// Wait for a pending request and its cooldown. A new interactive request may
+/// shorten a background deadline. The generation remains pending if select!
+/// cancels this future, so another event cannot lose a rescan request.
+async fn wait_rescan(
+    requests: &mut watch::Receiver<RescanRequest>,
+    completed: u64,
+    last: tokio::time::Instant,
+) -> Result<u64, watch::error::RecvError> {
+    loop {
+        let request = *requests.borrow_and_update();
+        if request.generation <= completed {
+            requests.changed().await?;
+            continue;
+        }
+        let gap = if request.interactive > completed {
+            INTERACTIVE_RESCAN_GAP
+        } else {
+            POLL
+        };
+        tokio::select! {
+            _ = tokio::time::sleep_until(last + gap) => return Ok(requests.borrow_and_update().generation),
+            changed = requests.changed() => changed?,
+        }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn interactive_rescan_shortens_background_cooldown_without_losing_requests() {
+    let (tx, mut rx) = watch::channel(RescanRequest {
+        generation: 1,
+        interactive: 0,
+    });
+    let last = tokio::time::Instant::now() - Duration::from_secs(1);
+    // Cancellation by another event must leave the background request pending.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), wait_rescan(&mut rx, 0, last))
+            .await
+            .is_err()
+    );
+    tx.send_replace(RescanRequest {
+        generation: 2,
+        interactive: 2,
+    });
+    assert_eq!(
+        tokio::time::timeout(Duration::from_millis(200), wait_rescan(&mut rx, 0, last))
+            .await
+            .unwrap()
+            .unwrap(),
+        2
+    );
 }
 
 /// Waits for SIGHUP; never, where the signal cannot be had.

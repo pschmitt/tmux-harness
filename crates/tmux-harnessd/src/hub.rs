@@ -14,7 +14,7 @@ use crate::screens::ScreenCache;
 
 use serde::Serialize;
 use serde_json::Value;
-use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
+use tokio::sync::{Notify, broadcast, watch};
 
 use crate::model::{AgentKind, Dialog, LimitInfo, Live, Panel, PassFailures, SessionInfo};
 use crate::overlay::Overlay;
@@ -57,8 +57,12 @@ pub enum HubEvent {
 /// How long the id of a replaced session still answers with a hint.
 pub const REPLACED_FOR: Duration = Duration::from_secs(600);
 
-/// A request for the registry to rescan tmux now; it answers when done.
-pub type RescanRequest = oneshot::Sender<()>;
+/// Requests accumulate as a generation instead of one queue entry per caller.
+#[derive(Clone, Copy, Default)]
+pub struct RescanRequest {
+    pub generation: u64,
+    pub interactive: u64,
+}
 
 /// The panes in the middle of a compaction, as the hooks tell. A flag that no hook ended
 /// (a crash) lapses after [`Compaction::MAX`].
@@ -136,8 +140,9 @@ pub struct Hub {
     /// applied.
     panels: RwLock<HashMap<String, Vec<Panel>>>,
     events: broadcast::Sender<HubEvent>,
-    rescan_tx: mpsc::UnboundedSender<RescanRequest>,
-    rescan_rx: Mutex<Option<mpsc::UnboundedReceiver<RescanRequest>>>,
+    rescan_tx: watch::Sender<RescanRequest>,
+    rescan_rx: Mutex<Option<watch::Receiver<RescanRequest>>>,
+    rescan_completed: watch::Sender<(u64, bool)>,
     /// Pending `PermissionRequest` hook requests (Claude).
     pub permissions: Permissions,
     /// What agy's hooks and OSC reports say about its questions (see `agy`).
@@ -213,7 +218,7 @@ impl Default for Hub {
 impl Hub {
     pub fn new() -> Self {
         let (events, _) = broadcast::channel(1024);
-        let (rescan_tx, rescan_rx) = mpsc::unbounded_channel();
+        let (rescan_tx, rescan_rx) = watch::channel(RescanRequest::default());
         Self {
             overlay: Overlay::default(),
             sessions: RwLock::new(Vec::new()),
@@ -225,6 +230,7 @@ impl Hub {
             events,
             rescan_tx,
             rescan_rx: Mutex::new(Some(rescan_rx)),
+            rescan_completed: watch::channel((0, false)).0,
             permissions: Permissions::default(),
             compaction: Compaction::default(),
             socket: std::sync::OnceLock::new(),
@@ -463,22 +469,57 @@ impl Hub {
         (current != id).then_some(current)
     }
 
-    /// Asks the registry for an immediate rescan and waits until it is done.
-    /// Returns at once when no registry is running (tests).
-    pub async fn rescan(&self) {
-        let (tx, rx) = oneshot::channel();
-        if self.rescan_tx.send(tx).is_ok() {
-            let _ = rx.await;
+    /// Requests an interactive rescan and waits for a pass covering its generation.
+    /// False means the registry did not complete successfully within ten seconds.
+    pub async fn rescan(&self) -> bool {
+        if self
+            .rescan_rx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+        {
+            // Some unit tests use a hub without a registry; no scan is necessary.
+            return true;
+        }
+        if self.rescan_tx.is_closed() {
+            return false;
+        }
+        let mut completed = self.rescan_completed.subscribe();
+        let generation = self.queue_rescan(true);
+        match tokio::time::timeout(
+            Duration::from_secs(10),
+            completed.wait_for(|(done, _)| *done >= generation),
+        )
+        .await
+        {
+            Ok(Ok(result)) => result.1,
+            _ => false,
         }
     }
 
-    /// Asks for a rescan without waiting for it.
+    /// Requests a background rescan without waiting.
     pub fn request_rescan(&self) {
-        let _ = self.rescan_tx.send(oneshot::channel().0);
+        self.queue_rescan(false);
+    }
+
+    fn queue_rescan(&self, interactive: bool) -> u64 {
+        let mut generation = 0;
+        self.rescan_tx.send_modify(|current| {
+            current.generation += 1;
+            generation = current.generation;
+            if interactive {
+                current.interactive = generation;
+            }
+        });
+        generation
+    }
+
+    pub fn complete_rescan(&self, generation: u64, successful: bool) {
+        self.rescan_completed.send_replace((generation, successful));
     }
 
     /// The registry's end of [`Hub::rescan`]; only the first caller gets it.
-    pub fn take_rescan_requests(&self) -> Option<mpsc::UnboundedReceiver<RescanRequest>> {
+    pub fn take_rescan_requests(&self) -> Option<watch::Receiver<RescanRequest>> {
         self.rescan_rx
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -970,6 +1011,37 @@ mod tests {
             });
         }
         out
+    }
+
+    #[tokio::test]
+    async fn concurrent_rescans_share_a_generation_and_see_pass_outcome() {
+        let hub = Arc::new(Hub::new());
+        let mut requests = hub.take_rescan_requests().unwrap();
+        hub.request_rescan();
+        hub.request_rescan();
+        requests.changed().await.unwrap();
+        assert_eq!(requests.borrow().generation, 2);
+        assert_eq!(requests.borrow().interactive, 0);
+        let first = tokio::spawn({
+            let hub = hub.clone();
+            async move { hub.rescan().await }
+        });
+        requests.changed().await.unwrap();
+        let second = tokio::spawn({
+            let hub = hub.clone();
+            async move { hub.rescan().await }
+        });
+        requests.changed().await.unwrap();
+        let request = *requests.borrow_and_update();
+        assert_eq!(request.generation, 4);
+        assert_eq!(request.interactive, 4);
+        hub.complete_rescan(2, true);
+        assert!(!first.is_finished() && !second.is_finished());
+        hub.complete_rescan(4, false);
+        assert!(!first.await.unwrap());
+        assert!(!second.await.unwrap());
+        drop(requests);
+        assert!(!hub.rescan().await);
     }
 
     #[test]

@@ -1752,6 +1752,16 @@ when it connects; an event is the first sign only after a change.
 
 ## Performance
 
+Explicit rescans use a generation counter and completion notification, so
+requests arriving before a pass begins share it. A pass in progress only
+acknowledges generations captured at its start. Interactive rescans have a
+500 ms cooldown after the previous full rescan, and background requests have
+a 2 s cooldown. A new interactive request can shorten the background wait.
+Callers wait at most 10 seconds. A lookup that cannot complete its rescan
+returns HTTP 503; successful actions that already mutated tmux keep their
+success response with `X-Tmux-Harness-Registry-Pending: true` when the rescan
+could not complete. This avoids encouraging retries of completed actions.
+
 The daemon must cost next to nothing while the agents are idle, and little
 while they work. The budget for a host with a dozen agent panes and a client:
 
@@ -2546,6 +2556,7 @@ true.
 | `invalid_prompt` | before_write | 400 | control byte in the text |
 | `empty_message` | before_write | 400 | nothing to send |
 | `session_not_found` | before_write | 404 | |
+| `registry_unavailable` | before_write | 503 | The registry could not complete a lookup rescan |
 | `modal_open` | before_write | 409 | a menu or dialog is open |
 | `foreign_draft` | before_write, or after_write_before_enter when it appeared during the paste | 409 | the composer holds text the daemon did not paste |
 | `clear_failed` | before_write | 409 | the daemon's own leftover would not clear |

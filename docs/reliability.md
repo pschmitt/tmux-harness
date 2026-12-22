@@ -73,7 +73,7 @@ the change concerns. Later milestones may be reordered; 1 and 2 come first.
     ends or fails several passes in a row, and the service must not restart
     forever at a fixed interval.
   - The same rules hold for Codex, OpenCode and agy.
-- [ ] Coalesce explicit rescans and bound the wait. A user action (open, close,
+- [x] Coalesce explicit rescans and bound the wait. A user action (open, close,
   move, mode) does not wait out a full poll interval, and a timed-out wait is
   visible to the caller.
 - [x] Expose registry progress in `/v1/health` from existing passes.

@@ -231,7 +231,7 @@ async fn list_agents() -> Json<AgentsResponse> {
 async fn create_session(
     State(state): State<AppState>,
     Json(req): Json<CreateSessionRequest>,
-) -> Result<Json<SessionInfo>, (StatusCode, String)> {
+) -> Result<(HeaderMap, Json<SessionInfo>), (StatusCode, String)> {
     let session = tokio::task::spawn_blocking(move || {
         tmux::create_session(
             req.agent,
@@ -252,8 +252,14 @@ async fn create_session(
     })?
     .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     // Show it in the registry (and to event subscribers) right away.
-    state.hub.rescan().await;
-    Ok(Json(state.hub.find(&session.pane_id).unwrap_or(session)))
+    let complete = state.hub.rescan().await;
+    let headers = rescan_headers(complete);
+    let session = if complete {
+        state.hub.find(&session.pane_id).unwrap_or(session)
+    } else {
+        session
+    };
+    Ok((headers, Json(session)))
 }
 
 async fn create_window(
@@ -295,10 +301,10 @@ struct CloseResponse {
 async fn close_session(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
-) -> Result<Json<CloseResponse>, (StatusCode, String)> {
+) -> Result<(HeaderMap, Json<CloseResponse>), (StatusCode, String)> {
     let session = lookup_session(&state.hub, &id)
         .await
-        .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
+        .map_err(session_lookup_error)?;
     let label = session
         .title
         .as_deref()
@@ -354,12 +360,15 @@ async fn close_session(
     let token = record.map(|r| closed_store().insert(r));
     // Drop it from the registry and the event stream now, not at the next poll.
     state.hub.remove_pane(&session.pane_id);
-    state.hub.rescan().await;
-    Ok(Json(CloseResponse {
-        resumable: token.is_some(),
-        resume: token,
-        label,
-    }))
+    let headers = rescan_headers(state.hub.rescan().await);
+    Ok((
+        headers,
+        Json(CloseResponse {
+            resumable: token.is_some(),
+            resume: token,
+            label,
+        }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -391,10 +400,10 @@ async fn move_session(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<MoveRequest>,
-) -> Result<Json<MoveResponse>, (StatusCode, String)> {
+) -> Result<(HeaderMap, Json<MoveResponse>), (StatusCode, String)> {
     let session = lookup_session(&state.hub, &id)
         .await
-        .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
+        .map_err(session_lookup_error)?;
     let anchor = |anchor_id: &str| {
         state.hub.find(anchor_id).ok_or((
             StatusCode::NOT_FOUND,
@@ -413,10 +422,13 @@ async fn move_session(
             }
             if other_session.window_id == session.window_id {
                 // The same window: nothing to move.
-                return Ok(Json(MoveResponse {
-                    moved: false,
-                    window_index: Some(session.window_index),
-                }));
+                return Ok((
+                    HeaderMap::new(),
+                    Json(MoveResponse {
+                        moved: false,
+                        window_index: Some(session.window_index),
+                    }),
+                ));
             }
             if is_before {
                 tmux::Placement::Before(other_session.window_id)
@@ -446,11 +458,19 @@ async fn move_session(
     .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
     // Every window after the new place changed its index: a session.updated
     // for each, now rather than at the next poll.
-    state.hub.rescan().await;
-    Ok(Json(MoveResponse {
-        moved,
-        window_index: state.hub.find(&session.id).map(|s| s.window_index),
-    }))
+    let complete = state.hub.rescan().await;
+    let headers = rescan_headers(complete);
+    Ok((
+        headers,
+        Json(MoveResponse {
+            moved,
+            window_index: if complete {
+                state.hub.find(&session.id).map(|s| s.window_index)
+            } else {
+                None
+            },
+        }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -462,7 +482,7 @@ struct ResumeRequest {
 async fn resume_session(
     State(state): State<AppState>,
     Json(req): Json<ResumeRequest>,
-) -> Result<Json<SessionInfo>, (StatusCode, String)> {
+) -> Result<(HeaderMap, Json<SessionInfo>), (StatusCode, String)> {
     let record = closed_store().take(req.token.trim()).ok_or((
         StatusCode::NOT_FOUND,
         "unknown or expired resume token".into(),
@@ -489,8 +509,14 @@ async fn resume_session(
     {
         crate::opencode::restore_model(agent_session, model);
     }
-    state.hub.rescan().await;
-    Ok(Json(state.hub.find(&session.pane_id).unwrap_or(session)))
+    let complete = state.hub.rescan().await;
+    let headers = rescan_headers(complete);
+    let session = if complete {
+        state.hub.find(&session.pane_id).unwrap_or(session)
+    } else {
+        session
+    };
+    Ok((headers, Json(session)))
 }
 
 #[derive(serde::Serialize)]
@@ -1065,7 +1091,7 @@ async fn get_messages(
     AxumPath(id): AxumPath<String>,
     Query(query): Query<MessagesQuery>,
 ) -> Result<Json<MessagesResponse>, StatusCode> {
-    let session = find_session(&id).await.ok_or(StatusCode::NOT_FOUND)?;
+    let session = find_session(&id).await?;
     let path = PathBuf::from(&session.transcript_path);
     let limit = query.limit.unwrap_or(50).clamp(1, 500);
     let before = query.before;
@@ -1208,7 +1234,7 @@ async fn ws_session(
     AxumPath(id): AxumPath<String>,
     Query(query): Query<EventsQuery>,
 ) -> Result<Response, StatusCode> {
-    let session = find_session(&id).await.ok_or(StatusCode::NOT_FOUND)?;
+    let session = find_session(&id).await?;
     Ok(serve_ws(ws, state, session, query.offset.unwrap_or(0)))
 }
 
@@ -1632,7 +1658,7 @@ async fn handle_ws(
                 if feed.needs_discovery() {
                     // Hub events (above) cover this once the registry publishes
                     // transcript paths; until then ask discovery, as before.
-                    let found = find_session(&pane_id).await.filter(|s| !s.transcript_path.is_empty());
+                    let found = find_session(&pane_id).await.ok().filter(|s| !s.transcript_path.is_empty());
                     if let Some(found) = found
                         && let Some((items, offset)) =
                             feed.retarget(PathBuf::from(found.transcript_path), found.id).await
@@ -1667,13 +1693,21 @@ async fn send_message(
     Json(req): Json<SendRequest>,
 ) -> Response {
     use tmux_harness_core::send::SendError;
-    let Some(session) = find_session(&id).await else {
-        return send_error_response(&SendError {
-            code: "session_not_found".into(),
-            message: "session not found".into(),
-            phase: tmux_harness_core::send::Phase::BeforeWrite,
-            duplicate_risk: false,
-        });
+    let session = match find_session(&id).await {
+        Ok(session) => session,
+        Err(status) => {
+            let (_, message) = session_lookup_error(status);
+            let code = if status == StatusCode::NOT_FOUND {
+                "session_not_found"
+            } else {
+                "registry_unavailable"
+            };
+            return (
+                status,
+                Json(SendError::before_write(code, message).to_json()),
+            )
+                .into_response();
+        }
     };
     let mut parts = Vec::new();
     for img_id in &req.images {
@@ -1745,7 +1779,7 @@ async fn set_model(
     }
     let session = lookup_session(&state.hub, &id)
         .await
-        .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
+        .map_err(session_lookup_error)?;
     match session.agent {
         AgentKind::Claude => {
             // `/model <id>` typed into the composer: only while the agent
@@ -1832,9 +1866,7 @@ async fn get_task_items(
     AxumPath((id, transcript)): AxumPath<(String, String)>,
     Query(query): Query<MessagesQuery>,
 ) -> Result<Json<TaskItemsResponse>, StatusCode> {
-    let session = lookup_session(&state.hub, &id)
-        .await
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let session = lookup_session(&state.hub, &id).await?;
     if session.agent != AgentKind::Claude
         || session.transcript_path.is_empty()
         || transcript.is_empty()
@@ -1892,7 +1924,7 @@ async fn upload_image(
 ) -> Result<Json<UploadResponse>, (StatusCode, String)> {
     let _session = lookup_session(&state.hub, &id)
         .await
-        .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
+        .map_err(session_lookup_error)?;
     let body = body.map_err(|e| match e.status() {
         StatusCode::PAYLOAD_TOO_LARGE => (
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -2059,9 +2091,7 @@ async fn respond_session(
     AxumPath(id): AxumPath<String>,
     Json(req): Json<RespondRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    let session = find_session(&id)
-        .await
-        .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
+    let session = find_session(&id).await.map_err(session_lookup_error)?;
     let hub = HUB
         .get()
         .ok_or((StatusCode::SERVICE_UNAVAILABLE, "daemon not ready".into()))?;
@@ -2073,9 +2103,7 @@ async fn respond_session(
 }
 
 async fn focus_session(AxumPath(id): AxumPath<String>) -> Result<StatusCode, (StatusCode, String)> {
-    let session = find_session(&id)
-        .await
-        .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
+    let session = find_session(&id).await.map_err(session_lookup_error)?;
     let window_id = session.window_id;
     let pane_id = session.pane_id;
     tokio::task::spawn_blocking(move || tmux::focus_pane(&window_id, &pane_id))
@@ -2119,9 +2147,7 @@ async fn complete_session(
     AxumPath(id): AxumPath<String>,
     Query(query): Query<CompleteQuery>,
 ) -> Result<Response, (StatusCode, String)> {
-    let session = find_session(&id)
-        .await
-        .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
+    let session = find_session(&id).await.map_err(session_lookup_error)?;
     let limit = query.limit.unwrap_or(30).clamp(1, 200);
     let q = query.q;
     let body = match query.kind.as_str() {
@@ -2167,9 +2193,7 @@ async fn get_session_file(
     AxumPath(id): AxumPath<String>,
     Query(query): Query<FileQuery>,
 ) -> Result<Response, (StatusCode, String)> {
-    let session = find_session(&id)
-        .await
-        .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
+    let session = find_session(&id).await.map_err(session_lookup_error)?;
     serve_file(&state, &session.cwd, query)
 }
 
@@ -2383,25 +2407,72 @@ async fn get_image(
 
 /// A session by id, window id or pane id from the registry; one rescan when
 /// it is not there, so a session created a moment ago is still found.
-async fn lookup_session(hub: &crate::hub::Hub, id: &str) -> Option<SessionInfo> {
+async fn lookup_session(hub: &crate::hub::Hub, id: &str) -> Result<SessionInfo, StatusCode> {
     if let Some(session) = hub.find(id) {
-        return Some(session);
+        return Ok(session);
     }
-    hub.rescan().await;
-    hub.find(id)
+    if !hub.rescan().await {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    hub.find(id).ok_or(StatusCode::NOT_FOUND)
+}
+
+fn session_lookup_error(status: StatusCode) -> (StatusCode, String) {
+    let message = if status == StatusCode::NOT_FOUND {
+        "session not found"
+    } else {
+        "session registry unavailable"
+    };
+    (status, message.into())
+}
+
+/// The action already happened. Preserve its successful response while telling
+/// the client the registry may not yet reflect the change.
+fn rescan_headers(complete: bool) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    if !complete {
+        headers.insert(
+            "x-tmux-harness-registry-pending",
+            header::HeaderValue::from_static("true"),
+        );
+    }
+    headers
 }
 
 /// The daemon's hub, for [`find_session`], which has no `AppState`.
 static HUB: std::sync::OnceLock<Arc<crate::hub::Hub>> = std::sync::OnceLock::new();
 
 /// [`lookup_session`] for handlers that do not take the `AppState` (yet).
-async fn find_session(id: &str) -> Option<SessionInfo> {
-    lookup_session(HUB.get()?, id).await
+async fn find_session(id: &str) -> Result<SessionInfo, StatusCode> {
+    lookup_session(HUB.get().ok_or(StatusCode::SERVICE_UNAVAILABLE)?, id).await
 }
 
 #[cfg(test)]
 mod session_path_tests {
     use super::session_id_in_path;
+
+    #[tokio::test]
+    async fn lookup_distinguishes_unavailable_registry_from_missing_session() {
+        let hub = crate::hub::Hub::new();
+        let requests = hub.take_rescan_requests().unwrap();
+        drop(requests);
+        assert_eq!(
+            super::lookup_session(&hub, "missing").await.unwrap_err(),
+            super::StatusCode::SERVICE_UNAVAILABLE
+        );
+        let without_registry = crate::hub::Hub::new();
+        assert_eq!(
+            super::lookup_session(&without_registry, "missing")
+                .await
+                .unwrap_err(),
+            super::StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            super::rescan_headers(false)["x-tmux-harness-registry-pending"],
+            "true"
+        );
+        assert!(super::rescan_headers(true).is_empty());
+    }
 
     #[test]
     fn pushed_usage_beats_older_fetched_numbers_and_loses_to_newer_ones() {

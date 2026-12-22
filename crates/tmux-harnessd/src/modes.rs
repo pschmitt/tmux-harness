@@ -141,7 +141,12 @@ async fn set_mode(
     let session = match state.hub.find(&id) {
         Some(s) => Some(s),
         None => {
-            state.hub.rescan().await;
+            if !state.hub.rescan().await {
+                return refuse(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "session registry unavailable",
+                );
+            }
             state.hub.find(&id)
         }
     };

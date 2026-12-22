@@ -382,8 +382,7 @@ impl Backend {
                     self.hub.set_pane_facts(&pane_id, Default::default());
                     self.refresh(&pane_id, true);
                     // Back to what the process tree says
-                    let hub = self.hub.clone();
-                    tokio::spawn(async move { hub.rescan().await });
+                    self.hub.request_rescan();
                 }
                 Effect::Status {
                     pane_id,
