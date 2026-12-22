@@ -830,8 +830,8 @@ impl SgrState {
 
 // Screen fallback: no channel (send verification: whether the composer holds the prompt before
 // Enter and empties after it).
-/// The composer in an ANSI pane capture: the block between the last two rules whose first line
-/// starts with a prompt character, at most `max_rows` rows high. Dim text (a placeholder, a
+/// The composer in an ANSI pane capture: the block between the last two equally long rules (agy
+/// puts a shorter one above a message in the chat) whose first line starts with a prompt character, at most `max_rows` rows high. Dim text (a placeholder, a
 /// suggestion) is told from typed text by its SGR style and never part of `text`.
 pub fn read_composer(raw: &str, cursor: Option<PaneCursor>, max_rows: usize) -> Option<Composer> {
     let lines: Vec<&str> = raw.lines().collect();
@@ -839,19 +839,19 @@ pub fn read_composer(raw: &str, cursor: Option<PaneCursor>, max_rows: usize) -> 
     let styled: Vec<(String, bool)> = lines.iter().map(|l| split_dim(l)).collect();
 
     // Find horizontal rule lines (16+ box-drawing dashes) near the bottom of the pane.
-    let mut rules: Vec<usize> = Vec::new();
+    let mut rules: Vec<(usize, usize)> = Vec::new();
     for (i, line) in plain.iter().enumerate() {
         let trimmed = line.trim();
-        if trimmed.chars().count() >= 16 && trimmed.chars().all(|c| matches!(c, '─' | '━' | '-'))
-        {
-            rules.push(i);
+        let len = trimmed.chars().count();
+        if len >= 16 && trimmed.chars().all(|c| matches!(c, '─' | '━' | '-')) {
+            rules.push((i, len));
         }
     }
 
     // Walk rule pairs from bottom to top looking for the prompt box starting with ❯, >, ›, or !.
     for pair in rules.windows(2).rev() {
-        let (top, bot) = (pair[0], pair[1]);
-        if bot <= top + 1 || bot - top > max_rows {
+        let ((top, top_len), (bot, bot_len)) = (pair[0], pair[1]);
+        if top_len != bot_len || bot <= top + 1 || bot - top > max_rows {
             continue;
         }
         let block_plain = &plain[top + 1..bot];

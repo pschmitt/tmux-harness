@@ -326,3 +326,20 @@ fn compaction_is_detected_on_the_screen() {
     let stale = format!("✶ Compacting conversation… (6s)\n{}", "x\n".repeat(30));
     assert!(!compacting(&stale), "stale line found");
 }
+
+/// While agy's question form stands in the place of the composer, a message in the chat above it
+/// (between agy's short rule and the form's) is not a draft.
+#[test]
+fn a_message_above_a_question_form_is_no_draft() {
+    let (short, rule) = ("─".repeat(60), "─".repeat(134));
+    let chat = format!(
+        "{short}\n> Watch the inbox, and carry on\n  with the request.\n\n? Which colour?\n"
+    );
+    let draft = |raw: &str| snapshot_from_capture(raw, (None, None), true, &store()).draft;
+    let form = format!(
+        "{chat}Question\n{rule}\nQuestion 1/2: Which colour?\n> 1. Red\n  2. Blue\n  ↑/↓ Navigate · enter Select · esc Skip\nesc to cancel\n"
+    );
+    assert_eq!(draft(&form), None);
+    let typed = format!("{chat}\n{rule}\n> my words\n{rule}\n? for shortcuts\n");
+    assert_eq!(draft(&typed).as_deref(), Some("my words"));
+}

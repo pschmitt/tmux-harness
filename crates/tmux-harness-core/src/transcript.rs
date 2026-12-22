@@ -1237,10 +1237,7 @@ impl TranscriptParser {
             .map(str::to_string);
         match step_type {
             "USER_INPUT" => {
-                // Skip SDK/system injected inputs (e.g. Concord watchers, background task wakeups).
-                if let Some(src) = v.get("source").and_then(Value::as_str)
-                    && src != "USER_EXPLICIT"
-                {
+                if is_injected_agy_input(v) {
                     return;
                 }
                 if let Some(raw) = v.get("content").and_then(Value::as_str) {
@@ -1478,6 +1475,34 @@ fn build_tool_or_diff(
         status: ToolStatus::Running,
         images: Vec::new(),
     }
+}
+
+/// The last prompt the user gave agy, from the end of its transcript. The `lastUserInput` of
+/// agy's hooks may be one that another hook injected.
+pub fn last_agy_prompt(path: &std::path::Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 1024 * 1024;
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
+    let mut buf = Vec::new();
+    file.take(TAIL).read_to_end(&mut buf).ok()?;
+    String::from_utf8_lossy(&buf)
+        .lines()
+        .rev()
+        .filter(|l| l.contains("USER_INPUT"))
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v["type"] == "USER_INPUT" && !is_injected_agy_input(v))
+        .filter_map(|v| Some(clean_agy_user_input(v.get("content")?.as_str()?)))
+        .find(|t| !t.is_empty() && !is_compaction_summary_text(t))
+}
+
+/// Whether an SDK or the system wrote this input (Concord's watcher, a background task's
+/// wake-up).
+fn is_injected_agy_input(v: &Value) -> bool {
+    v.get("source")
+        .and_then(Value::as_str)
+        .is_some_and(|source| source != "USER_EXPLICIT")
 }
 
 fn clean_agy_user_input(raw: &str) -> String {

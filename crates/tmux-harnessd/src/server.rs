@@ -1082,6 +1082,8 @@ async fn get_messages(
     // The draft comes from the pane's poller when one runs, else from a capture.
     let (pending_prompt, pending_attachments) = match state.panes.peek(&session.pane_id) {
         Some(view) => (view.draft, view.attachments),
+        // The dialog stands in the place of the composer
+        None if session.dialog.is_some() => (None, Vec::new()),
         None => {
             let pane_id = session.pane_id.clone();
             let images = state.images.clone();

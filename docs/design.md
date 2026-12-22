@@ -868,7 +868,8 @@ hooks nor OSC. All speak Connect-JSON on a loopback port and want a token (never
   it stores nothing, so it is not offered.
 - **Prompts are still typed into the window.** `SendUserCascadeMessage` works, but a
   prompt sent without the window's own per-turn settings runs without them: 1.6.1 then
-  drops the mode and the rule to ask before writing files. `session.prompt` comes from the hooks, so it stays empty for windows of the shared server:
+  drops the mode and the rule to ask before writing files. `session.prompt` is the user's last input in the transcript, read when a hook announces a
+  model call (the hook's own `lastUserInput` may be text that another hook injected), so it stays empty for windows of the shared server:
   their hooks run in the server.
 - **Which window shows what.** The shared server holds the conversation's files, so open file
   descriptors do not tell for its windows. The window's own log does: "Attaching CLI conversation backend
@@ -2484,7 +2485,8 @@ it fails. Ideas borrowed from the verified-delivery code of
    a queued prompt reaches the transcript when the turn ends. The `queued`
    flag of the `state` frame says the same for a connection that was not the
    sender.
-6. **Draft ownership.** The composer's text is read from `capture-pane -e`: dim
+6. **Draft ownership.** While a dialog is open there is no composer and so no draft: a message
+   in the chat can look like one (agy). The composer's text is read from `capture-pane -e`: dim
    text (SGR 2, bright black, a grey of the 256 colour palette or of true
    colour) is the placeholder or a suggestion and never a draft, also for the
    `draft` frames and the `GET .../messages` pending prompt; text typed by a

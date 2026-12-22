@@ -47,7 +47,7 @@ use tmux_harness_core::claude_registry::{ClaudeStatus, RegistryWatch};
 use tmux_harness_core::gate::{CaptureGate, PaneStamp};
 use tmux_harness_core::mode::{parse_permission_mode, screen_shows_working};
 use tmux_harness_core::model::AgentKind;
-use tmux_harness_core::state::{Action, State, action_for};
+use tmux_harness_core::state::{Action, State, action_for, summarize};
 
 use crate::fallback;
 use crate::hub::{Hub, HubEvent, RescanRequest};
@@ -797,7 +797,7 @@ impl Syncer {
         // A structured backend outranks hooks. (agy's server does not tell the prompt.)
         if hub.is_backend(pane_id) {
             if session.agent == AgentKind::Agy
-                && let Action::Begin(prompt) = action_for(event)
+                && let Action::Begin(prompt) = agy_action(&session, event)
                 && !prompt.is_empty()
                 && session.prompt.as_ref() != Some(&prompt)
             {
@@ -852,7 +852,11 @@ impl Syncer {
                 return;
             }
         }
-        let action = action_for(event);
+        let action = if session.agent == AgentKind::Agy {
+            agy_action(&session, event)
+        } else {
+            action_for(event)
+        };
         // Another call of the same turn, or a subagent's: the open request still waits
         if matches!(action, Action::Resume | Action::Begin(_)) && hub.permissions.pending(pane_id) {
             return;
@@ -902,6 +906,22 @@ impl Syncer {
                 hub.remove_pane(pane_id);
             }
         }
+    }
+}
+
+/// What a hook event of agy does. The prompt of a model call is the user's last one, not one that
+/// another hook injected.
+fn agy_action(session: &SessionInfo, event: &Value) -> Action {
+    match action_for(event) {
+        Action::Begin(last) => {
+            let path = event
+                .get("transcriptPath")
+                .and_then(Value::as_str)
+                .unwrap_or(&session.transcript_path);
+            let prompt = tmux_harness_core::transcript::last_agy_prompt(std::path::Path::new(path));
+            Action::Begin(prompt.map_or(last, |p| summarize(&p, 160)))
+        }
+        other => other,
     }
 }
 
@@ -1723,6 +1743,36 @@ pub(crate) mod tests {
         syncer.apply_canary_at(&hub, 100);
         assert_eq!(live(&hub).hooks, None);
         assert_eq!(live(&hub).permission_mode, None);
+    }
+
+    #[test]
+    fn the_prompt_of_agy_is_the_users_not_an_injected_one() {
+        use serde_json::json;
+        let path = std::env::temp_dir().join(format!("agy-prompt-{}.jsonl", std::process::id()));
+        let input = |source: &str, text: &str| {
+            json!({"type": "USER_INPUT", "source": source,
+                "content": format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x")})
+            .to_string()
+        };
+        let lines = [
+            input("USER_EXPLICIT", "old"),
+            input("USER_EXPLICIT", "fix\nit"),
+            input("SYSTEM_SDK", "watch the inbox"),
+            json!({"type": "PLANNER_RESPONSE", "content": "USER_INPUT"}).to_string(),
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let session: SessionInfo = serde_json::from_value(json!({
+            "id": "agy:c1", "agent": "agy", "tmuxSession": "$1", "windowId": "@1",
+            "windowIndex": 0, "windowName": "a", "paneId": "%7", "cwd": "/w",
+            "transcriptPath": path,
+        }))
+        .unwrap();
+        let call = json!({"hookEventName": "PreInvocation", "lastUserInput": "watch the inbox"});
+        assert_eq!(agy_action(&session, &call), Action::Begin("fix it".into()));
+        std::fs::remove_file(&path).unwrap();
+        // No transcript yet: what the hook says
+        let hook = Action::Begin("watch the inbox".into());
+        assert_eq!(agy_action(&session, &call), hook);
     }
 
     #[test]

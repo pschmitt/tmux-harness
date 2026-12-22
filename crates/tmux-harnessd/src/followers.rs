@@ -752,24 +752,31 @@ fn publish(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub, tx: &watch::Send
     let hook_dialog = hub.permissions.dialog(pane_id);
     let (queue_size, can_background) = structured_flags(pane_id, snap, hub);
     tx.send_if_modified(|view| {
+        // A structured backend's dialog replaces the screen's;
+        // a pending hook request is the same dialog, structured.
+        let dialog = if hub.is_backend(pane_id) {
+            hub.find(pane_id).and_then(|s| s.dialog)
+        } else {
+            hook_dialog
+                .or_else(|| hub.agy.question(pane_id))
+                .or_else(|| snap.dialog.clone().map(|d| d.with_content_id()))
+                .or_else(|| hub.agy.block(pane_id))
+        };
+        // A dialog stands in the place of the composer: what looks like one is a line of the chat
+        let composer = dialog.is_none();
         let next = PaneView {
             polled: true,
             state: view.state.clone(),
             prompt: view.prompt.clone(),
             modal: snap.modal.clone(),
-            // A structured backend's dialog replaces the screen's;
-            // a pending hook request is the same dialog, structured.
-            dialog: if hub.is_backend(pane_id) {
-                hub.find(pane_id).and_then(|s| s.dialog)
-            } else {
-                hook_dialog
-                    .or_else(|| hub.agy.question(pane_id))
-                    .or_else(|| snap.dialog.clone().map(|d| d.with_content_id()))
-                    .or_else(|| hub.agy.block(pane_id))
-            },
+            dialog,
             pane_error: screen_pane_error(pane_id, snap, hub),
-            draft: snap.draft.clone(),
-            attachments: snap.attachments.clone(),
+            draft: snap.draft.clone().filter(|_| composer),
+            attachments: if composer {
+                snap.attachments.clone()
+            } else {
+                Vec::new()
+            },
             queued: queue_size > 0,
             queue_size,
             can_background,
