@@ -4,7 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::net::{UnixListener, UnixStream};
 
@@ -29,7 +29,7 @@ pub async fn bind(path: &Path, private_dir: bool) -> io::Result<(UnixListener, F
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(lock_path)?;
-    lock.try_lock().map_err(io::Error::from)?;
+    take(&lock).await?;
 
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_socket() => {
@@ -59,6 +59,20 @@ pub async fn bind(path: &Path, private_dir: bool) -> io::Result<(UnixListener, F
     Ok((listener, lock))
 }
 
+/// Takes the lock. A daemon that has just ended can seem to hold it for a
+/// moment longer: a child it was starting shares it until its `exec`.
+async fn take(lock: &fs::File) -> io::Result<()> {
+    let end = Instant::now() + Duration::from_millis(500);
+    loop {
+        match lock.try_lock() {
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < end => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            result => return result.map_err(io::Error::from),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,6 +88,22 @@ mod tests {
         drop(listener);
         drop(lock);
         assert!(bind(&path, false).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_lock_that_is_about_to_be_released_is_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon.sock");
+        let (listener, lock) = bind(&path, false).await.unwrap();
+        // Shares the lock, as a forked child does before its exec
+        let shared = lock.try_clone().unwrap();
+        drop((listener, lock));
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(shared);
+        });
+        assert!(bind(&path, false).await.is_ok());
+        release.await.unwrap();
     }
 
     #[tokio::test]
