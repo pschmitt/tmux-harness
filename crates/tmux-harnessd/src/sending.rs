@@ -3,16 +3,18 @@
 //! prompt (the transcript shows it, or the `UserPromptSubmit` hook fired).
 //! See "Sending a prompt" in `docs/design.md`.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tmux_harness_core::send::{self, SendError, SendOptions};
 
 use crate::followers::{Replay, Subscription};
 use crate::hub::HubEvent;
 use crate::model::{AgentKind, ChatItem, SessionInfo};
+use crate::operations;
 use crate::order::{self, Place, Target};
 use crate::server::AppState;
 use crate::tmux;
@@ -32,15 +34,15 @@ fn confirm_timeout_hook_only() -> Duration {
 }
 
 /// What a successful send reports (`POST .../send` body, `sent` frame).
-#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Delivery {
     /// The agent took the prompt: the transcript has it as a user item, the
     /// `UserPromptSubmit` hook fired for it, or the agent's API accepted it.
     pub delivered: bool,
     /// What showed it: `transcript`, `hook` or `api`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub confirmed_by: Option<&'static str>,
+    pub confirmed_by: Option<Cow<'static, str>>,
     /// The agent holds the prompt in its queue ("Press up to edit queued
     /// messages") and takes it when the running turn ends. `delivered` is
     /// false until then.
@@ -317,7 +319,7 @@ pub async fn deliver(
     match confirmer.wait().await {
         Ok(by) => {
             delivery.delivered = by.is_some();
-            delivery.confirmed_by = by;
+            delivery.confirmed_by = by.map(Cow::Borrowed);
             Ok(delivery)
         }
         // Only Claude's transcript is known to show every prompt at once; the others are told
@@ -333,7 +335,7 @@ pub async fn deliver(
 fn api_delivery() -> Delivery {
     Delivery {
         delivered: true,
-        confirmed_by: Some("api"),
+        confirmed_by: Some("api".into()),
         ..Delivery::default()
     }
 }
@@ -343,6 +345,35 @@ fn api_error(e: ApiFailure) -> SendError {
     match e {
         ApiFailure::Refused(why) => SendError::before_write("send_failed", why),
         ApiFailure::Unknown(why) => SendError::after_enter("send_failed", why),
+    }
+}
+
+/// [`deliver`] with `submit`, once per `id`.
+pub async fn submit(
+    state: AppState,
+    place: Place,
+    target: Target,
+    text: String,
+    clear_first: bool,
+    replaces: Option<String>,
+    id: Option<String>,
+) -> Result<Delivery, SendError> {
+    if id.as_deref().is_some_and(|id| !operations::valid(id)) {
+        return Err(SendError::before_write(
+            "invalid_operation",
+            "operationId: 1 to 64 letters, digits, - and _",
+        ));
+    }
+    let send = async move {
+        deliver(&state, place, &target, &text, true, clear_first, replaces)
+            .await
+            .inspect_err(|e| crate::server::log_failed_send(&target.session, e))
+    };
+    match id {
+        Some(id) => operations::operations().once(id, send).await,
+        None => order::complete(send)
+            .await
+            .unwrap_or_else(|| Err(SendError::after_enter("send_failed", "worker join error"))),
     }
 }
 

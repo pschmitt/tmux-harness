@@ -79,6 +79,16 @@ impl Env {
             .success()
     }
 
+    fn screen(&self) -> String {
+        let shown = Command::new(&self.tmux)
+            .arg("-S")
+            .arg(self.dir.join("tmux.sock"))
+            .args(["capture-pane", "-p", "-t", "%0"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&shown.stdout).into_owned()
+    }
+
     fn start_daemon(&mut self) {
         let path = std::env::var("PATH").unwrap();
         let daemon = Command::new(env!("CARGO_BIN_EXE_tmux-harnessd"))
@@ -92,6 +102,7 @@ impl Env {
             .env_remove("CLAUDE_CONFIG_DIR")
             .env("TMUX_HARNESS_STATE_DIR", self.dir.join("state"))
             .env("XDG_CACHE_HOME", self.dir.join("cache"))
+            .env("TMUX_HARNESS_CONFIRM_TIMEOUT_MS", "300")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -272,13 +283,7 @@ fn an_action_does_not_reach_another_agent_with_the_same_pane_id() {
             assert!(matches!(status, 404 | 409), "{action}: {status} {answer}");
         }
         assert_eq!(env.sessions(), 1, "the other agent still runs");
-        let shown = Command::new(&env.tmux)
-            .arg("-S")
-            .arg(env.dir.join("tmux.sock"))
-            .args(["capture-pane", "-p", "-t", "%0"])
-            .output()
-            .unwrap();
-        let shown = String::from_utf8_lossy(&shown.stdout).into_owned();
+        let shown = env.screen();
         assert!(!shown.contains("not for you"), "{shown}");
     };
     wait_until("the first agent", || shows(&env, first));
@@ -294,4 +299,41 @@ fn an_action_does_not_reach_another_agent_with_the_same_pane_id() {
     start(&env, &new, third);
     refused(&env, second);
     wait_until("the third agent", || shows(&env, third));
+}
+
+#[test]
+fn a_prompt_with_an_id_is_typed_once_also_across_a_crash() {
+    let mut env = Env::new();
+    let agent = env.dir.join("bin/claude");
+    let new = ["-f", "/dev/null", "new-session", "-d", "-s", "main"];
+    assert!(env.tmux(&[&new[..], &[agent.to_str().unwrap()]].concat()));
+    env.start_daemon();
+    wait_until("the session", || env.sessions() == 1);
+    let unknown = env.get("/v1/operations/one").unwrap();
+    assert_eq!(
+        (unknown.0, &unknown.1["code"]),
+        (404, &"operation_unknown".into())
+    );
+
+    let send = |env: &Env| {
+        let body = r#"{"text":"only once please","operationId":"one"}"#;
+        env.ask_with("POST", "/v1/sessions/%250/send", body)
+            .unwrap()
+    };
+    let first = send(&env);
+    let typed = env.screen().matches("only once please").count();
+    assert!(typed > 0, "{first:?}");
+    assert_eq!(send(&env), first);
+
+    // Killed, not asked to end
+    let mut daemon = env.daemon.take().unwrap();
+    daemon.kill().unwrap();
+    daemon.wait().unwrap();
+    env.start_daemon();
+    wait_until("the session again", || env.sessions() == 1);
+    assert_eq!(send(&env), first);
+    assert_eq!(env.get("/v1/operations/one").unwrap().0, 200);
+    assert_eq!(env.screen().matches("only once please").count(), typed);
+    let stored = std::fs::read_to_string(env.dir.join("state/operations.json")).unwrap();
+    assert!(!stored.contains("please"), "{stored}");
 }

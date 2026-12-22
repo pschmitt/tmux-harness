@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::dialog::detect_dialog;
 use crate::images::ImageStore;
@@ -29,7 +29,7 @@ use crate::tmux::{
 };
 
 /// How far a send got when it failed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     /// Nothing was written to the pane.
@@ -43,7 +43,7 @@ pub enum Phase {
 }
 
 /// A failed send, as clients get it: `{"code","message","phase","duplicateRisk"}`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendError {
     pub code: String,
@@ -77,12 +77,12 @@ impl SendError {
     /// The HTTP status the daemon answers with.
     pub fn http_status(&self) -> u16 {
         match self.code.as_str() {
-            "invalid_prompt" | "empty_message" => 400,
+            "invalid_prompt" | "empty_message" | "invalid_operation" => 400,
             "session_not_found" => 404,
             "modal_open" | "foreign_draft" | "clear_failed" | "session_busy"
             | "session_changed" => 409,
             "registry_unavailable" => 503,
-            "delivery_unconfirmed" | "submit_unconfirmed" => 502,
+            "delivery_unconfirmed" | "submit_unconfirmed" | "outcome_unknown" => 502,
             _ => 500,
         }
     }

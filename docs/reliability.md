@@ -46,7 +46,7 @@ Build on these; do not replace them.
 | --- | --- |
 | Responses name their dialog (`dialogId`), and a stale one is refused | Clients that omit it |
 | An event subscriber that lags gets a fresh snapshot | None known |
-| Failed sends carry `phase` and `duplicateRisk` | The outcome is lost when the client disconnects or the daemon restarts |
+| Failed sends carry `phase` and `duplicateRisk`; an `operationId` finds the outcome again | None known |
 | All changes to one pane are serialized and checked against the agent they were meant for | None known |
 | Closed sessions are kept in `closed.json` for resuming | Written only after the pane is killed; write errors are ignored |
 
@@ -96,12 +96,11 @@ the change concerns. Later milestones may be reordered; 1 and 2 come first.
 - [x] Fence actions by tmux server incarnation, pane process and conversation ID.
 - [x] One order per session for all changes: sends, drafts, dialog answers, mode
   changes and closing.
-- [ ] Idempotent sends with an operation ID from the client. Decide first:
-  - whether outcomes survive a daemon restart, and for how long. Without that, a
-    daemon killed during a send can only answer "unknown";
-  - what the TermuxPP client sends, and how older clients behave.
-
-  An operation with an unknown outcome is never replayed automatically.
+- [x] Daemon: idempotent sends with an operation ID from the client. Outcomes are
+  kept for an hour and survive a restart. An operation with an unknown outcome is
+  never replayed automatically. Clients without IDs work as before.
+- [ ] App: send an ID with every prompt, and after a lost connection ask for the
+  outcome or send it again.
 
 ### History in the Chat View
 

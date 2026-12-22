@@ -15,6 +15,7 @@ mod hooks;
 mod hub;
 mod modes;
 mod opencode;
+mod operations;
 mod order;
 mod overlay;
 mod panels;

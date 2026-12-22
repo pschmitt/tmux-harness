@@ -690,6 +690,9 @@ pub struct SendRequest {
     /// The draft the client showed and replaces (see `SendOptions::replaces`).
     #[serde(default)]
     pub replaces: Option<String>,
+    /// The client's id of this prompt: with the same id it is sent only once.
+    #[serde(default)]
+    pub operation_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

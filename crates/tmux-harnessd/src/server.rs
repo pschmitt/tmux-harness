@@ -88,6 +88,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/ws", get(ws_session))
         .route("/v1/sessions/{id}/send", post(send_message))
         .route("/v1/sessions/{id}/upload", upload_route())
+        .merge(crate::operations::routes())
         .route("/v1/sessions/{id}/respond", post(respond_session))
         .route("/v1/sessions/{id}/model", post(set_model))
         .route(
@@ -1672,19 +1673,30 @@ async fn handle_ws(
                                         ignore_draft_until = Some(Instant::now() + Duration::from_millis(500));
                                         // Off the loop: the answer waits for the agent to take
                                         // the prompt, and the connection keeps serving meanwhile.
-                                        let (st, tx) = (state.clone(), frames_tx.clone());
-                                        let place = order::queue(&pane_id);
-                                        let target = Target::shown(session.clone());
-                                        tokio::spawn(order::complete(async move {
-                                            let frame = match crate::sending::deliver(&st, place, &target, &combined, true, clear_first, replaces).await {
+                                        let id = val
+                                            .get("operationId")
+                                            .and_then(|v| v.as_str())
+                                            .map(str::to_string);
+                                        let sent = crate::sending::submit(
+                                            state.clone(),
+                                            order::queue(&pane_id),
+                                            Target::shown(session.clone()),
+                                            combined,
+                                            clear_first,
+                                            replaces,
+                                            id.clone(),
+                                        );
+                                        let tx = frames_tx.clone();
+                                        tokio::spawn(async move {
+                                            let mut frame = match sent.await {
                                                 Ok(d) => crate::sending::sent_frame(&d),
-                                                Err(e) => {
-                                                    log_failed_send(&target.session, &e);
-                                                    crate::sending::error_frame(&e)
-                                                }
+                                                Err(e) => crate::sending::error_frame(&e),
                                             };
+                                            if let Some(id) = id {
+                                                frame["operationId"] = id.into();
+                                            }
                                             let _ = tx.send(frame);
-                                        }));
+                                        });
                                     }
                                 }
                                 "respond" => {
@@ -1858,25 +1870,40 @@ async fn send_message(
     let combined = parts.join("\n");
     let place = order::queue(&session.pane_id);
     let target = Target::named(session, &id);
-    let submit = req.submit;
-    let sent = order::complete(async move {
-        let (clear_first, replaces) = (req.clear_first, req.replaces);
+    let (clear_first, replaces) = (req.clear_first, req.replaces);
+    if req.submit {
+        let id = req.operation_id;
+        return match crate::sending::submit(
+            state,
+            place,
+            target,
+            combined,
+            clear_first,
+            replaces,
+            id,
+        )
+        .await
+        {
+            Ok(delivery) => Json(delivery).into_response(),
+            Err(e) => send_error_response(&e),
+        };
+    }
+    let typed = order::complete(async move {
         crate::sending::deliver(
             &state,
             place,
             &target,
             &combined,
-            submit,
+            false,
             clear_first,
             replaces,
         )
         .await
         .inspect_err(|e| log_failed_send(&target.session, e))
     });
-    match sent.await {
+    match typed.await {
         // A draft has nothing to report.
-        Some(Ok(_)) if !submit => StatusCode::NO_CONTENT.into_response(),
-        Some(Ok(delivery)) => Json(delivery).into_response(),
+        Some(Ok(_)) => StatusCode::NO_CONTENT.into_response(),
         Some(Err(e)) => send_error_response(&e),
         None => send_error_response(&SendError::after_enter("send_failed", "worker join error")),
     }
@@ -1884,7 +1911,7 @@ async fn send_message(
 
 /// The phone only shows the message; the log keeps which pane it was, to find the cause. Never
 /// the text of the prompt.
-fn log_failed_send(session: &SessionInfo, e: &SendError) {
+pub(crate) fn log_failed_send(session: &SessionInfo, e: &SendError) {
     tracing::warn!(
         session = %session.id,
         pane = %session.pane_id,

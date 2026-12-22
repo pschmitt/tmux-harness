@@ -96,6 +96,7 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | `GET`, `POST /usage` | usage meters (built-in agy, codexbar, custom commands) and the weekly pace, see [Usage pace](#usage-pace) |
 | `GET /sessions/{id}/messages` | paged history with byte offset, pending draft and attachments |
 | `GET /sessions/{id}/ws` | live items after an offset, drafts and errors; draft and send from the phone |
+| `GET /operations/{id}` | what became of a send, see [Sending twice](#sending-twice) |
 | `POST /sessions/{id}/send` | send a prompt (with uploaded images); 200 with the delivery (below), or the error JSON of [Sending a prompt](#sending-a-prompt) |
 | `POST /sessions/{id}/upload` | upload an image or file from the phone: the raw body, `Content-Type` and `X-Filename`; limited to 250 MiB (axum's default of 2 MB refused photos), over it 413 `upload exceeds the 250 MiB limit`. The body is read once into one buffer, hashed and written from the blocking pool |
 | `POST /sessions/{id}/respond` | approvals and quick options as keys |
@@ -148,6 +149,7 @@ camelCase keys.
   frame also carries `queued` (the agent holds prompts sent while it works).
 - `{"type":"sent","delivered":B,"confirmedBy":S,"queued":B,"steered":B,"verified":B}`:
   answer to a `send` that went through (additive: older clients ignore it).
+  The answer to a `send` with an `operationId`, this one or the `error`, has it too.
 - Ping every 20 s. If the session had no transcript when the connection
   opened, the stream starts as soon as one appears, with all of its items.
 
@@ -389,8 +391,9 @@ sessions.
 #### Shutdown
 
 On SIGTERM or Ctrl-C the daemon stops accepting and waits up to 10 seconds for the
-requests without an answer, so that a send does not end between its paste and its
-Enter (`shutdown`). Open streams do not count: their clients reconnect.
+requests without an answer and for the prompts and dialog answers it is typing,
+whether they came over HTTP or a WebSocket, so that a send does not end between its
+paste and its Enter (`shutdown`). Open streams do not count: their clients reconnect.
 
 ### Moving a window
 
@@ -2638,6 +2641,8 @@ true.
 | `invalid_prompt` | before_write | 400 | control byte in the text |
 | `empty_message` | before_write | 400 | nothing to send |
 | `session_not_found` | before_write | 404 | |
+| `invalid_operation` | before_write | 400 | `operationId` is not 1 to 64 letters, digits, `-` and `_` |
+| `outcome_unknown` | after_enter_unknown | 502 | the daemon ended during this send, see [Sending twice](#sending-twice) |
 | `session_changed`, `session_busy` | before_write | 409 | see [Order and identity](#order-and-identity) |
 | `registry_unavailable` | before_write | 503 | The registry could not complete a lookup rescan |
 | `modal_open` | before_write | 409 | a menu or dialog is open |
@@ -2652,6 +2657,27 @@ true.
 A successful `POST /sessions/{id}/send` answers 200 with `{"delivered":B,
 "confirmedBy":"transcript"|"hook"|"api","queued":B,"steered":B,"verified":B}`
 (a draft, `submit: false`, answers 204).
+
+### Sending twice
+
+A client that loses its connection during a send does not know whether the
+prompt arrived. It gives each prompt an id of its own (`operationId`, over HTTP
+and the WebSocket) and then either asks or sends again:
+
+- `GET /v1/operations/{id}` answers `{"state":"running"}`,
+  `{"state":"sent","result":{…}}` or `{"state":"failed","error":{…}}`, with the
+  same bodies as the send itself. A 404 with `"code":"operation_unknown"` means
+  that the prompt never came here: sending it is safe. A 404 without that code
+  comes from an older daemon, which knows no ids.
+- A send with a known id types nothing. It waits for the first one's end and
+  gets the same answer. Only when that failed without a `duplicateRisk` is it
+  tried again.
+
+The outcomes are kept for an hour (256 at most) and survive a restart, in
+`operations.json` in the state directory: ids, times and answers, no text. The id
+is written before the first key. A daemon that is killed during a send finds
+the id without an outcome when it starts again and answers `outcome_unknown`;
+it never repeats such a send. Drafts have no id: the next one replaces them.
 
 ## Order and identity
 
