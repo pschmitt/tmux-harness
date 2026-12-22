@@ -1,6 +1,6 @@
 //! The send path against an isolated tmux server (`tmux -S`, never the user's own) and a
-//! stand-in for Claude's composer, `fixtures/stubs/fake_claude.sh` (run with `sh`, so the
-//! Nix sandbox needs nothing else).
+//! stand-in for Claude's composer, `fixtures/stubs/fake_claude.sh` (Bash builtins read bytes without
+//! spawning subprocesses per byte).
 //!
 //! `send_prompt` reaches tmux through `$TMUX`, so this file sets it once, to the private
 //! server, before it starts any tmux command; the scenarios run in one test for that reason.
@@ -72,7 +72,7 @@ impl Server {
             std::fs::write(format!("{}.working", log.display()), "").unwrap();
         }
         let cmd = format!(
-            "env {} sh {} {}",
+            "env {} bash {} {}",
             env.join(" "),
             self.dir.join("fake_claude.sh").display(),
             log.display()

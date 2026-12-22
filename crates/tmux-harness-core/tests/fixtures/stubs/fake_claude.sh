@@ -1,4 +1,4 @@
-# A stand-in for Claude Code's composer, for the send tests: run as `sh fake_claude.sh LOG`.
+# A stand-in for Claude Code's composer, for the send tests: run as `bash fake_claude.sh LOG`.
 # It reads the terminal in raw mode, understands bracketed paste, Enter, Escape (clears the
 # input), Ctrl-U and Backspace, collapses pastes of five lines or more into a
 # `[Pasted text #N +M lines]` marker and enters bash mode on a leading `!`. A submitted
@@ -7,10 +7,11 @@
 # Knobs, as environment variables: SWALLOW_ENTER=once|always ignores Enter, NOECHO=1 drops
 # pastes. The file LOG.working makes it "generate": Enter then queues the prompt instead.
 log=$1
+export LC_ALL=C
 nl='
 '
 stty raw -echo 2>/dev/null
-stty min 0 time 2 2>/dev/null
+stty min 1 time 0 2>/dev/null
 real=""
 shown=""
 bash=0
@@ -43,22 +44,29 @@ render() {
       printf '%s \033[2m\033[7mT\033[27mry "fix the failing test"\033[0m\r\n' "$prefix"
     fi
   else
-    printf '%s\n' "$shown" | {
-      first=1
-      while IFS= read -r line; do
-        if [ $first = 1 ]; then
-          printf '%s %s\r\n' "$prefix" "$line"
-          first=0
-        else
-          printf '  %s\r\n' "$line"
-        fi
-      done
-    }
+    first=1
+    while IFS= read -r line; do
+      if [ $first = 1 ]; then
+        printf '%s %s\r\n' "$prefix" "$line"
+        first=0
+      else
+        printf '  %s\r\n' "$line"
+      fi
+    done <<< "$shown"
   fi
   printf '%s\r\n  ? for shortcuts\r\n' "$rule"
 }
 
-rd() { dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n'; }
+# The original byte reader forked dd, od and tr for every byte; a long
+# paste could take over 12 seconds on a two-core CI runner. Bash's timeout
+# also distinguishes a solitary Escape without idle subprocesses.
+rd() {
+  byte=""
+  local raw
+  if IFS= read -r -N 1 -t 0.2 raw; then
+    printf -v byte '%02x' "'$raw"
+  fi
+}
 
 finish_paste() {
   [ -n "$NOECHO" ] && return
@@ -67,12 +75,12 @@ finish_paste() {
     bash=1
     p=${p#!}
   fi
-  n=$(printf '%s' "$p" | wc -l)
-  n=$((n + 0))
+  without_lines=${p//$nl/}
+  n=$((${#p} - ${#without_lines}))
   real="$real$p"
   if [ "$n" -ge 5 ]; then
     npaste=$((npaste + 1))
-    shown="$shown[Pasted text #$npaste +$n lines]"
+    shown="${shown}[Pasted text #$npaste +$n lines]"
   else
     shown="$shown$p"
   fi
@@ -96,20 +104,22 @@ submit() {
   bash=0
   printf '%s\n---\n' "$txt" >> "$log"
   if [ -f "$log.working" ]; then
-    queued=$(printf '%s' "$txt" | head -n 1)
+    queued=${txt%%"$nl"*}
   fi
 }
 
 printf "\033[?2004h"
 render
 while :; do
-  c=$(rd)
+  rd
+  c=$byte
   if [ -z "$c" ]; then
     continue
   fi
   case $c in
     1b)
-      n=$(rd)
+      rd
+      n=$byte
       if [ -z "$n" ]; then
         real=""
         shown=""
@@ -117,7 +127,8 @@ while :; do
       elif [ "$n" = 5b ]; then
         s=""
         while :; do
-          b=$(rd)
+          rd
+          b=$byte
           [ -z "$b" ] && break
           s="$s$b"
           case $b in 3[0-9a-f]) ;; *) break ;; esac
@@ -137,7 +148,8 @@ while :; do
     0d | 0a)
       if [ $inpaste = 1 ]; then
         pastebuf="$pastebuf$nl"
-      elif [ "$c" = 0d ]; then
+      else
+        # Bash may read the terminal's Enter as LF while in read -N mode.
         submit
       fi
       ;;
@@ -152,7 +164,8 @@ while :; do
       ;;
     0[0-8] | 1[0-9a]) ;;
     *)
-      ch=$(printf "\\$(printf '%03o' "0x$c")")
+      printf -v octal '%03o' "0x$c"
+      printf -v ch '%b' "\\0$octal"
       if [ $inpaste = 1 ]; then
         pastebuf="$pastebuf$ch"
       else
