@@ -117,7 +117,14 @@ fn background_presses_ctrl_b_once_or_twice() {
 
     // Inside tmux Claude asks to press again
     let (pane, log) = srv.stub("twice");
-    send_response(&pane, AgentKind::Claude, "background", None, None).unwrap();
+    if let Err(e) = send_response(&pane, AgentKind::Claude, "background", None, None) {
+        let screen = srv.tmux(&["capture-pane", "-p", "-t", &pane]);
+        panic!(
+            "{e}, {} presses, screen:\n{}",
+            presses(&log),
+            screen.trim_end()
+        );
+    }
     assert_eq!(presses(&log), 2);
 
     // A command that stays in the foreground: two presses at most, then an error

@@ -24,6 +24,8 @@ const SESSION_ID: &str = "0b6d4a52-1111-4222-8333-444455556666";
 /// `claude STATE [busy|trust]`: a TUI that cycles its status line on
 /// Shift-Tab (ESC [ Z), logging one line per press to `STATE.presses`.
 const CYCLE_STUB: &str = r##"#!/bin/sh
+# Asked for its models, not shown in a pane: a real one ends with its input too
+case " $* " in *" --print "*) exit 0 ;; esac
 state=$1
 kind=$2
 log=$state.presses
