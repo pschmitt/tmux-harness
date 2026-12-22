@@ -140,6 +140,8 @@ pub struct Hub {
     rescan_rx: Mutex<Option<mpsc::UnboundedReceiver<RescanRequest>>>,
     /// Pending `PermissionRequest` hook requests (Claude).
     pub permissions: Permissions,
+    /// What agy's hooks and OSC reports say about its questions (see `agy`).
+    pub agy: crate::agy::Agy,
     /// Panes whose Claude announced a compaction (`PreCompact`) and has not ended it yet.
     pub compaction: Compaction,
     /// The daemon's socket path, for what the daemon starts (the OSC tap).
@@ -224,6 +226,7 @@ impl Hub {
             compaction: Compaction::default(),
             socket: std::sync::OnceLock::new(),
             claude: crate::claude::ClaudeFacts::default(),
+            agy: crate::agy::Agy::default(),
             replaced: Mutex::new(HashMap::new()),
             pulse: Pulse::default(),
             screens: ScreenCache::default(),

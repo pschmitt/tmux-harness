@@ -324,6 +324,10 @@ pub struct LimitInfo {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Dialog {
+    /// Names this very request. A client sends it back as `dialogId` with the
+    /// answer, which is refused (409) when another dialog is open by then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// What the dialog is about ("Bash command", "Edit file"), when it has a heading.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -352,9 +356,29 @@ fn is_true(b: &bool) -> bool {
     *b
 }
 
+impl Dialog {
+    /// Names a dialog that has no id of its own (one read from the screen) by
+    /// its content. The cursor's position is not part of it.
+    pub fn with_content_id(mut self) -> Self {
+        use std::hash::{Hash, Hasher};
+        if self.id.is_none() {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            // The title and the first lines may be cut off by a shorter capture
+            let tail = self.detail.len().saturating_sub(8);
+            (&self.question, &self.detail[tail..]).hash(&mut h);
+            for o in &self.options {
+                (&o.key, &o.label).hash(&mut h);
+            }
+            self.id = Some(format!("screen-{:016x}", h.finish()));
+        }
+        self
+    }
+}
+
 impl Default for Dialog {
     fn default() -> Self {
         Self {
+            id: None,
             title: None,
             question: String::new(),
             detail: Vec::new(),
@@ -533,6 +557,12 @@ pub struct HealthResponse {
     pub ok: bool,
     pub host: String,
     pub version: &'static str,
+    /// The source revision of the build, when it knows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<&'static str>,
+    /// Methods the Codex app-server sent that this daemon does not know: it is behind Codex.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unknown_codex_methods: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -608,6 +638,10 @@ pub struct RespondRequest {
     /// For `action: "answers"`: the answer to each question.
     #[serde(default)]
     pub answers: Option<Vec<QuestionAnswer>>,
+    /// The `id` of the dialog the user saw. Without it (older clients) the
+    /// answer goes to whatever dialog is open.
+    #[serde(default, rename = "dialogId")]
+    pub dialog_id: Option<String>,
 }
 
 /// The answer to one question of an `AskUserQuestion` request: the chosen

@@ -33,6 +33,7 @@ use crate::facts::{
     AgentFacts, CodexSettings, TokenInfo, codex_queue_len, codex_terminals, codex_tokens,
     merge_rate_limits,
 };
+use crate::mode::PermissionMode;
 use crate::model::{Dialog, DialogOption, DialogQuestion, QuestionAnswer, QuestionOption};
 use crate::questions::{Picked, Rules, pick_all};
 
@@ -616,11 +617,35 @@ impl Approval {
 /// [`parse_approval`], `item/tool/requestUserInput` and
 /// `mcpServer/elicitation/request`. `None` for any other.
 pub fn parse_request(id: &Value, method: &str, params: &Value) -> Option<Approval> {
-    match method {
+    let mut request = match method {
         "item/tool/requestUserInput" => parse_user_input(id, params),
         "mcpServer/elicitation/request" => parse_elicitation(id, params),
         _ => parse_approval(id, method, params),
+    }?;
+    // JSON-RPC ids count from 0 per app-server: the thread makes them unique
+    let id = id.as_str().map_or_else(|| id.to_string(), str::to_string);
+    request.dialog.id = Some(format!("codex-{}-{id}", request.thread_id));
+    Some(request)
+}
+
+/// Claude's `Elicitation` hook payload: the same MCP request as Codex's, in
+/// other words. `None` for a URL request: its dialog opens the URL, and an
+/// answer of the hook would skip the dialog.
+pub fn parse_claude_elicitation(event: &Value) -> Option<Approval> {
+    let mode = event.get("mode").and_then(Value::as_str).unwrap_or("form");
+    if mode == "url" {
+        return None;
     }
+    parse_elicitation(
+        &Value::Null,
+        &json!({
+            "threadId": "",
+            "serverName": event.get("mcp_server_name"),
+            "message": event.get("message"),
+            "mode": mode,
+            "requestedSchema": event.get("requested_schema"),
+        }),
+    )
 }
 
 fn flat_dialog(title: &str, message: &str, questions: Vec<DialogQuestion>) -> Dialog {
@@ -1173,6 +1198,11 @@ pub enum Effect {
         pane_id: String,
         text: String,
     },
+    /// The thread began or ended a compaction.
+    Compaction {
+        pane_id: String,
+        on: bool,
+    },
     /// The approval dialog of the pane, or none.
     Dialog {
         pane_id: String,
@@ -1225,6 +1255,8 @@ struct Thread {
     retry_read_at: u64,
     active_turn: Option<String>,
     last_prompt: Option<String>,
+    /// A `contextCompaction` item runs.
+    compacting: bool,
     /// Model, effort, approval policy and sandbox, as the server last said.
     settings: CodexSettings,
     /// Prompts in the thread's queue; `None` until listed.
@@ -1257,6 +1289,7 @@ impl Thread {
             retry_read_at: 0,
             active_turn: None,
             last_prompt: None,
+            compacting: false,
             settings: CodexSettings::default(),
             queue: None,
             queue_inflight: false,
@@ -1277,6 +1310,7 @@ struct Shown {
     status: Option<ThreadStatus>,
     dialog: Option<Dialog>,
     prompt: Option<String>,
+    compacting: bool,
     facts: AgentFacts,
 }
 
@@ -1284,6 +1318,101 @@ struct Shown {
 /// some, and the delay after a command ended or a turn completed.
 const TERMINALS_REFRESH: u64 = 30;
 const TERMINALS_SOON: u64 = 2;
+
+/// The notifications of Codex 0.179.0 that say nothing the daemon shows. Anything else it does
+/// not handle is reported as unknown: the protocol moved on.
+const IGNORED_NOTIFICATIONS: &[&str] = &[
+    "account/gatewayOAuth/changed",
+    "account/login/completed",
+    "account/updated",
+    "app/list/updated",
+    "autoApprovalReview/strictReviewRequired",
+    "command/exec/outputDelta",
+    "configWarning",
+    "deprecationNotice",
+    "error",
+    "externalAgentConfig/import/completed",
+    "externalAgentConfig/import/progress",
+    "fs/changed",
+    "fuzzyFileSearch/sessionCompleted",
+    "fuzzyFileSearch/sessionUpdated",
+    "guardianWarning",
+    "hook/completed",
+    "hook/started",
+    "item/agentMessage/delta",
+    "item/autoApprovalReview/completed",
+    "item/autoApprovalReview/started",
+    "item/commandExecution/outputDelta",
+    "item/commandExecution/terminalInteraction",
+    "item/completed",
+    "item/fileChange/outputDelta",
+    "item/fileChange/patchUpdated",
+    "item/mcpToolCall/progress",
+    "item/plan/delta",
+    "item/reasoning/summaryPartAdded",
+    "item/reasoning/summaryTextDelta",
+    "item/reasoning/textDelta",
+    "item/started",
+    "mcpServer/event/stream/notification",
+    "mcpServer/oauthLogin/completed",
+    "mcpServer/startupStatus/updated",
+    "model/rerouted",
+    "model/safetyBuffering/updated",
+    "model/verification",
+    "modelProvider/authRecoveryCompleted",
+    "modelProvider/authRecoveryStarted",
+    "process/exited",
+    "process/outputDelta",
+    "project/changed",
+    "remoteControl/status/changed",
+    "skills/changed",
+    "thread/archived",
+    "thread/attachment/updated",
+    "thread/deleted",
+    "thread/environment/connected",
+    "thread/environment/disconnected",
+    "thread/goal/cleared",
+    "thread/goal/updated",
+    "thread/prediction/updated",
+    "thread/project/updated",
+    "thread/readState/changed",
+    "thread/realtime/closed",
+    "thread/realtime/error",
+    "thread/realtime/item/completed",
+    "thread/realtime/item/started",
+    "thread/realtime/item/transcript/delta",
+    "thread/realtime/itemAdded",
+    "thread/realtime/outputAudio/delta",
+    "thread/realtime/sdp",
+    "thread/realtime/started",
+    "thread/realtime/transcript/delta",
+    "thread/realtime/transcript/done",
+    "thread/reverted",
+    "thread/sample/textDelta",
+    "thread/search/partial",
+    "thread/section/changed",
+    "thread/unarchived",
+    "turn/diff/updated",
+    "turn/moderationMetadata",
+    "turn/plan/updated",
+    "warning",
+    "windows/worldWritableWarning",
+    "windowsSandbox/setupCompleted",
+];
+
+/// The requests of Codex 0.179.0; those without a dialog here are left to the TUI.
+const KNOWN_REQUESTS: &[&str] = &[
+    "account/chatgptAuthTokens/refresh",
+    "applyPatchApproval",
+    "attestation/generate",
+    "execCommandApproval",
+    "item/commandExecution/requestApproval",
+    "item/fileChange/requestApproval",
+    "item/permissions/requestApproval",
+    "item/tool/call",
+    "item/tool/requestUserInput",
+    "mcpServer/elicitation/request",
+];
 
 /// Seconds between attempts to resume a thread that has no rollout yet.
 const RESUME_RETRY: u64 = 30;
@@ -1306,6 +1435,8 @@ pub struct ClientCore {
     rate_limits_shown: Value,
     initialized: bool,
     rate_limits_asked: bool,
+    /// Methods of the server this client does not know: a newer protocol. Taken by the caller.
+    pub unknown_methods: std::collections::BTreeSet<String>,
     /// Unix seconds; the caller sets it before every call.
     pub now: u64,
 }
@@ -1360,6 +1491,12 @@ impl ClientCore {
     pub fn disconnected(&mut self) -> Vec<Effect> {
         let mut out = Vec::new();
         for (pane, shown) in &mut self.shown {
+            if std::mem::take(&mut shown.compacting) {
+                out.push(Effect::Compaction {
+                    pane_id: pane.clone(),
+                    on: false,
+                });
+            }
             if shown.dialog.is_some() {
                 out.push(Effect::Dialog {
                     pane_id: pane.clone(),
@@ -1387,6 +1524,9 @@ impl ClientCore {
         match frame {
             Incoming::Response { id, result } => self.on_response(&id, result, &mut out),
             Incoming::Request { id, method, params } => {
+                if !KNOWN_REQUESTS.contains(&method.as_str()) {
+                    self.unknown_methods.insert(method.clone());
+                }
                 if let Some(a) = parse_request(&id, &method, &params)
                     && !self.approvals.iter().any(|p| p.request_id == id)
                 {
@@ -1562,11 +1702,17 @@ impl ClientCore {
                 if t.active_turn.as_deref() == turn {
                     t.active_turn = None;
                 }
+                t.compacting = false;
                 t.terminals_due.get_or_insert(soon);
             }
             ("thread/settings/updated", Some(id)) => {
                 if let Some(s) = p.get("threadSettings") {
-                    self.thread(id).settings.merge(CodexSettings::from_value(s));
+                    let settings = CodexSettings::from_value(s);
+                    if settings.model.is_some() {
+                        // The thread has a model of its own again, maybe picked in the TUI
+                        self.models.remove(id);
+                    }
+                    self.thread(id).settings.merge(settings);
                 }
             }
             ("thread/queue/changed", Some(id)) => self.thread(id).queue_stale = true,
@@ -1586,6 +1732,18 @@ impl ClientCore {
                 let soon = self.now + TERMINALS_SOON;
                 self.thread(id).terminals_due.get_or_insert(soon);
             }
+            ("item/started", Some(id))
+                if p.pointer("/item/type") == Some(&json!("contextCompaction")) =>
+            {
+                self.thread(id).compacting = true;
+            }
+            ("item/completed", Some(id))
+                if p.pointer("/item/type") == Some(&json!("contextCompaction")) =>
+            {
+                self.thread(id).compacting = false;
+            }
+            // Deprecated in favour of the item, still sent
+            ("thread/compacted", Some(id)) => self.thread(id).compacting = false,
             ("serverRequest/resolved", _) => {
                 if let Some(rid) = p.get("requestId") {
                     self.approvals.retain(|a| a.request_id != *rid);
@@ -1607,7 +1765,10 @@ impl ClientCore {
                     self.thread(id).last_prompt = Some(text);
                 }
             }
-            _ => {}
+            _ if IGNORED_NOTIFICATIONS.contains(&method) => {}
+            _ => {
+                self.unknown_methods.insert(method.to_string());
+            }
         }
     }
 
@@ -1735,6 +1896,7 @@ impl ClientCore {
             };
             let dialog = approval.map(|a| a.dialog.clone());
             let prompt = t.last_prompt.clone();
+            let compacting = t.compacting;
             let facts = AgentFacts {
                 queue: t.queue,
                 permission_mode: t.settings.permission_mode(),
@@ -1775,6 +1937,13 @@ impl ClientCore {
                 });
             }
             shown.prompt = prompt;
+            if shown.compacting != compacting {
+                out.push(Effect::Compaction {
+                    pane_id: pane.clone(),
+                    on: compacting,
+                });
+                shown.compacting = compacting;
+            }
             if shown.dialog != dialog {
                 out.push(Effect::Dialog {
                     pane_id: pane.clone(),
@@ -1809,6 +1978,17 @@ impl ClientCore {
             Some(Pending::Read(id.to_string())),
         );
         out.push(Effect::Send(frame));
+    }
+
+    /// The id of the open request's dialog of the pane's thread.
+    pub fn dialog_id(&self, pane: &str) -> Option<&str> {
+        let (thread_id, _) = self.thread_of(pane)?;
+        self.approvals
+            .iter()
+            .find(|a| a.thread_id == *thread_id)?
+            .dialog
+            .id
+            .as_deref()
     }
 
     /// Answers the open approval of the pane's thread. `Ok(None)` when the
@@ -1873,6 +2053,12 @@ impl ClientCore {
         if self.approvals.iter().any(|a| a.thread_id == thread_id) {
             return Plan::Refuse("an approval is open in the terminal".into());
         }
+        // A slash command is the TUI's; this one has a call of its own
+        if text.trim() == "/compact" && !status.is_active() {
+            let (id, frame) =
+                self.rpc("thread/compact/start", json!({"threadId": thread_id}), None);
+            return Plan::Rpc(id, frame);
+        }
         let input = json!([{"type": "text", "text": text, "text_elements": []}]);
         match (&status, turn) {
             (ThreadStatus::Idle | ThreadStatus::SystemError, _) => {
@@ -1896,14 +2082,63 @@ impl ClientCore {
         }
     }
 
-    /// Picks the model of the pane's thread for the turns started from here
-    /// on. `false` when the pane is not bound to a thread.
-    pub fn set_model(&mut self, pane: &str, model: &str) -> bool {
+    /// Plans `thread/settings/update` with another model for the pane's thread; the TUI follows.
+    /// A server that does not know the call takes the model with the next turn started from here.
+    pub fn set_model(&mut self, pane: &str, model: &str) -> Plan {
         let Some(thread_id) = self.bindings.get(pane).cloned() else {
-            return false;
+            return Plan::Fallback;
         };
-        self.models.insert(thread_id, model.to_string());
-        true
+        self.models.insert(thread_id.clone(), model.to_string());
+        let params = json!({"threadId": thread_id, "model": model});
+        let (id, frame) = self.rpc("thread/settings/update", params, None);
+        Plan::Rpc(id, frame)
+    }
+
+    /// The mode the pane's thread is in (see [`CodexSettings::permission_mode`]).
+    pub fn mode(&self, pane: &str) -> Option<PermissionMode> {
+        self.thread_of(pane)?.1.settings.permission_mode()
+    }
+
+    /// Plans `thread/settings/update` for `mode`, the inverse of
+    /// [`CodexSettings::permission_mode`]. It applies from the next turn on.
+    pub fn set_mode(&mut self, pane: &str, mode: PermissionMode) -> Plan {
+        let Some((thread_id, t)) = self.thread_of(pane) else {
+            return Plan::Fallback;
+        };
+        let (thread_id, now) = (thread_id.clone(), t.settings.clone());
+        let mut params = json!({"threadId": thread_id});
+        let planning = now.collaboration.as_deref() == Some("plan");
+        if (mode == PermissionMode::Plan) != planning {
+            let Some(model) = &now.model else {
+                return Plan::Refuse("the thread's model is not known yet".into());
+            };
+            let name = if planning { "default" } else { "plan" };
+            params["collaborationMode"] = json!({
+                "mode": name,
+                "settings": {"model": model, "reasoning_effort": now.effort,
+                             "developer_instructions": null},
+            });
+        }
+        let (approval, sandbox) = match mode {
+            PermissionMode::Plan => (None, None),
+            PermissionMode::BypassPermissions => (Some("never"), Some("dangerFullAccess")),
+            PermissionMode::AcceptEdits => (Some("on-request"), Some("workspaceWrite")),
+            PermissionMode::Default => (Some("untrusted"), Some("workspaceWrite")),
+            PermissionMode::Auto => {
+                return Plan::Refuse("Codex has no auto mode".into());
+            }
+        };
+        if let Some(approval) = approval {
+            params["approvalPolicy"] = json!(approval);
+        }
+        // The same kind of sandbox stays as it is: it may have writable roots of its own
+        if let Some(kind) = sandbox
+            && now.sandbox.as_deref() != Some(kind.to_lowercase().as_str())
+        {
+            params["sandboxPolicy"] = json!({"type": kind});
+        }
+        let (id, frame) = self.rpc("thread/settings/update", params, None);
+        Plan::Rpc(id, frame)
     }
 
     /// Plans `turn/interrupt` for the running turn of the pane's thread.
@@ -2695,7 +2930,7 @@ mod tests {
     #[test]
     fn a_picked_model_rides_on_the_next_turns() {
         let mut c = connected();
-        assert!(!c.set_model("%3", "gpt-x"), "no thread yet");
+        assert_eq!(c.set_model("%3", "gpt-x"), Plan::Fallback, "no thread yet");
         let out = read_main(&mut c, 3, json!("/r.jsonl"));
         let resume_id = sent(&out)[0]["id"].clone();
         c.on_frame(&frame(json!({"id": resume_id, "result": {"thread": {"id": "main", "cwd": "/home/user/src/project", "path": "/r.jsonl", "status": {"type": "idle"}}}})));
@@ -2703,11 +2938,135 @@ mod tests {
             panic!("start")
         };
         assert!(f["params"].get("model").is_none(), "no override yet");
-        assert!(c.set_model("%3", "gpt-x"));
+        let Plan::Rpc(_, update) = c.set_model("%3", "gpt-x") else {
+            panic!("bound");
+        };
+        assert_eq!(update["method"], "thread/settings/update");
+        assert_eq!(update["params"]["model"], "gpt-x");
         let Plan::Rpc(_, f) = c.prompt("%3", "two") else {
             panic!("start")
         };
         assert_eq!(f["params"]["model"], "gpt-x");
+    }
+
+    /// `%3` bound to the idle thread `main`, with these settings.
+    fn bound(settings: Value) -> ClientCore {
+        let mut c = connected();
+        let out = read_main(&mut c, 3, json!("/r.jsonl"));
+        let resume_id = sent(&out)[0]["id"].clone();
+        c.on_frame(&frame(json!({"id": resume_id, "result": {"thread": {"id": "main", "cwd": "/home/user/src/project", "path": "/r.jsonl", "status": {"type": "idle"}}}})));
+        c.on_frame(&frame(json!({"method": "thread/settings/updated",
+            "params": {"threadId": "main", "threadSettings": settings}})));
+        c
+    }
+
+    #[test]
+    fn a_mode_is_set_through_the_threads_settings() {
+        let start = json!({"model": "gpt-x", "effort": "low", "approvalPolicy": "on-request",
+            "sandboxPolicy": {"type": "workspaceWrite", "writableRoots": ["/w"]}});
+        for mode in [
+            PermissionMode::Plan,
+            PermissionMode::BypassPermissions,
+            PermissionMode::Default,
+            PermissionMode::AcceptEdits,
+        ] {
+            let mut c = bound(start.clone());
+            assert_eq!(c.mode("%3"), Some(PermissionMode::AcceptEdits));
+            let Plan::Rpc(_, f) = c.set_mode("%3", mode) else {
+                panic!("{mode:?}")
+            };
+            assert_eq!(f["method"], "thread/settings/update");
+            let p = &f["params"];
+            // The user's own roots are not replaced by the same sandbox without them
+            assert_eq!(
+                p.get("sandboxPolicy").is_some(),
+                mode == PermissionMode::BypassPermissions
+            );
+            // What the server then reports reads as that mode, and leaving it works too
+            let mut now = start.clone();
+            for key in ["approvalPolicy", "sandboxPolicy", "collaborationMode"] {
+                if let Some(v) = p.get(key) {
+                    now[key] = v.clone();
+                }
+            }
+            c.on_frame(&frame(json!({"method": "thread/settings/updated",
+                "params": {"threadId": "main", "threadSettings": now}})));
+            assert_eq!(c.mode("%3"), Some(mode));
+            if mode == PermissionMode::Plan {
+                let Plan::Rpc(_, f) = c.set_mode("%3", PermissionMode::AcceptEdits) else {
+                    panic!("leave plan")
+                };
+                assert_eq!(f["params"]["collaborationMode"]["mode"], "default");
+                assert_eq!(
+                    f["params"]["collaborationMode"]["settings"]["model"],
+                    "gpt-x"
+                );
+            }
+        }
+        let mut c = bound(start);
+        assert!(matches!(
+            c.set_mode("%3", PermissionMode::Auto),
+            Plan::Refuse(_)
+        ));
+        assert_eq!(c.set_mode("%9", PermissionMode::Plan), Plan::Fallback);
+    }
+
+    #[test]
+    fn a_model_picked_in_the_tui_replaces_the_one_from_here() {
+        let mut c = bound(json!({"model": "gpt-x"}));
+        c.set_model("%3", "gpt-y");
+        c.on_frame(&frame(json!({"method": "thread/settings/updated",
+            "params": {"threadId": "main", "threadSettings": {"model": "gpt-z"}}})));
+        let Plan::Rpc(_, f) = c.prompt("%3", "hi") else {
+            panic!("start")
+        };
+        assert!(f["params"].get("model").is_none());
+    }
+
+    #[test]
+    fn compaction_is_told_and_started() {
+        let mut c = bound(json!({}));
+        let Plan::Rpc(_, f) = c.prompt("%3", "/compact") else {
+            panic!("start")
+        };
+        assert_eq!(f["method"], "thread/compact/start");
+        let told = |out: Vec<Effect>| {
+            out.into_iter().find_map(|e| match e {
+                Effect::Compaction { on, .. } => Some(on),
+                _ => None,
+            })
+        };
+        let item = |method: &str| {
+            frame(
+                json!({"method": method, "params": {"threadId": "main", "turnId": "u1",
+                "item": {"id": "i1", "type": "contextCompaction"}}}),
+            )
+        };
+        assert_eq!(told(c.on_frame(&item("item/started"))), Some(true));
+        assert_eq!(told(c.on_frame(&item("item/completed"))), Some(false));
+        // One that never completes ends with its turn
+        c.on_frame(&item("item/started"));
+        let end = frame(json!({"method": "turn/completed",
+            "params": {"threadId": "main", "turn": {"id": "u1"}}}));
+        assert_eq!(told(c.on_frame(&end)), Some(false));
+    }
+
+    #[test]
+    fn methods_of_a_newer_server_are_noted() {
+        let mut c = bound(json!({}));
+        assert_eq!(c.unknown_methods.len(), 0);
+        for m in ["item/agentMessage/delta", "thread/teleported"] {
+            c.on_frame(&frame(json!({"method": m, "params": {"threadId": "main"}})));
+        }
+        c.on_frame(&frame(
+            json!({"id": 9, "method": "item/newKind/requestApproval",
+            "params": {"threadId": "main"}}),
+        ));
+        let unknown: Vec<_> = c.unknown_methods.iter().map(String::as_str).collect();
+        assert_eq!(
+            unknown,
+            ["item/newKind/requestApproval", "thread/teleported"]
+        );
     }
 
     #[test]

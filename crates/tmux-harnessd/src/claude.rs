@@ -140,11 +140,19 @@ impl ClaudeFacts {
             permission_mode: p.mode,
             ..AgentFacts::default()
         };
+        // The payloads of the hooks, for a session whose status line does not go through us
+        facts.effort = p.hook.effort.clone();
+        if let Some(size) = p.hook.context_size {
+            facts.tokens = Some(TokenInfo {
+                window: Some(size),
+                ..TokenInfo::default()
+            });
+        }
         if let Some(s) = &p.status {
-            facts.effort = s.effort.clone();
+            facts.effort = s.effort.clone().or(facts.effort);
             if s.context_percent.is_some() || s.cost_usd.is_some() || s.context_size.is_some() {
                 facts.tokens = Some(TokenInfo {
-                    window: s.context_size,
+                    window: s.context_size.or(p.hook.context_size),
                     context_percent: s
                         .context_percent
                         .map(|c| c.round().clamp(0.0, 100.0) as u32),

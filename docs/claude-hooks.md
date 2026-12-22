@@ -17,7 +17,7 @@ In `settings.json` (user settings, or a file passed with `--settings`):
     "PostToolUseFailure": [{"matcher": "*", "hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
     "PermissionDenied": [{"matcher": "*", "hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
     "Interrupt": [{"hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
-    "Elicitation": [{"matcher": "*", "hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
+    "Elicitation": [{"matcher": "*", "hooks": [{"type": "command", "command": "tmux-harness hook --wait", "timeout": 600}]}],
     "ElicitationResult": [{"matcher": "*", "hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
     "PostModelSwitch": [{"hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
     "Notification": [{"hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
@@ -40,8 +40,8 @@ In `settings.json` (user settings, or a file passed with `--settings`):
 
 `tmux-harness hook` forwards the event to the daemon and returns within a
 fraction of a second; it never fails and never prints. The `PermissionRequest`
-entry is the blocking one: `--wait` holds the request until a client answers
-it. Its `timeout` (seconds) is how long Claude lets the command run; the
+and `Elicitation` entries are the blocking ones: `--wait` holds the request until
+a client answers it. Its `timeout` (seconds) is how long Claude lets the command run; the
 command gives up on its own after `--timeout` seconds (default 540), a bit
 earlier. Keep the two in that order.
 
@@ -56,7 +56,7 @@ What each event gives the daemon:
 | `PermissionDenied` | the tool was refused: the turn goes on, a pending request is withdrawn |
 | `Interrupt` | Esc or Ctrl+C ended the turn (Claude fires no `Stop`): idle or done |
 | `Notification` | `permission_prompt` and `elicitation_dialog` set `waiting`; `quota_auto_resume_fired`, `_stale` and `_disabled` tell what Claude does about a limit |
-| `Elicitation`, `ElicitationResult` | an MCP server asks the user: `waiting`, then resumed (answered in the TUI) |
+| `Elicitation`, `ElicitationResult` | an MCP server asks the user: with `--wait` its form is offered to clients while nobody looks at the pane (for up to 120 s, then Claude's own form opens) |
 | `PostModelSwitch` | the session's model (`to_model`) |
 | `PreCompact`, `PostCompact` | compaction |
 | any event | the common `permission_mode` |

@@ -24,6 +24,6 @@
     "question": "Use Fable 5.1 at high effort by default?"
   },
   "draft": null,
-  "modal": null,
+  "modal": "Menu open in terminal",
   "paneError": null
 }

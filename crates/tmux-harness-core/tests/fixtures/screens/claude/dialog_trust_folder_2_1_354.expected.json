@@ -1,0 +1,27 @@
+{
+  "attachments": [],
+  "dialog": {
+    "detail": [
+      "/home/user/project",
+      "Files here can run code without asking. Learn more"
+    ],
+    "kind": "trust-folder",
+    "numbered": false,
+    "options": [
+      {
+        "key": "1",
+        "label": "No, exit",
+        "selected": true
+      },
+      {
+        "key": "2",
+        "label": "Yes, I trust this folder",
+        "selected": false
+      }
+    ],
+    "question": "Trust this folder?"
+  },
+  "draft": null,
+  "modal": "Menu open in terminal",
+  "paneError": null
+}

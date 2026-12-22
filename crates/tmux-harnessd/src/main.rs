@@ -1,3 +1,4 @@
+mod agy;
 mod agy_log;
 mod claude;
 mod clients;

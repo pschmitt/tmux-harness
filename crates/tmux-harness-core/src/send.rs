@@ -481,6 +481,11 @@ fn buffer_name() -> String {
     )
 }
 
+/// Pastes `text` into the pane without Enter, for a form that is not the composer.
+pub fn paste_text(pane: &str, text: &str) -> Result<(), SendError> {
+    paste(pane, text)
+}
+
 /// Pastes `text` into the pane as one bracketed paste, through a buffer of its own.
 fn paste(pane: &str, text: &str) -> Result<(), SendError> {
     let name = buffer_name();

@@ -52,6 +52,9 @@ pub struct PaneRow {
     pub panel_kind: Option<String>,
     pub panel_src: Option<String>,
     pub panel_progress: Option<String>,
+    /// `@harness_hooks_seen`: the session id whose hooks reached a daemon (see
+    /// [`write_hooks_seen`]).
+    pub hooks_seen: Option<String>,
 }
 
 /// The title prefix the `follow` pattern puts on a panel's pane.
@@ -255,6 +258,22 @@ pub fn write_pane_state(
     }
     let _ = Command::new("tmux")
         .args(&args)
+        .stdin(Stdio::null())
+        .output();
+}
+
+/// Remembers in the pane that the hooks of `session` reach the daemon: a
+/// restarted daemon knows it at once instead of suspecting them missing.
+pub fn write_hooks_seen(pane_id: &str, session: &str) {
+    let _ = Command::new("tmux")
+        .args([
+            "set-option",
+            "-p",
+            "-t",
+            pane_id,
+            "@harness_hooks_seen",
+            session,
+        ])
         .stdin(Stdio::null())
         .output();
 }
@@ -908,13 +927,28 @@ pub(crate) fn strip_ansi(s: &str) -> String {
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\x1b' {
-            if chars.peek() == Some(&'[') {
-                chars.next();
-                for ch in chars.by_ref() {
-                    if ('@'..='~').contains(&ch) {
-                        break;
+            match chars.peek() {
+                Some('[') => {
+                    chars.next();
+                    for ch in chars.by_ref() {
+                        if ('@'..='~').contains(&ch) {
+                            break;
+                        }
                     }
                 }
+                // OSC, as in a hyperlink: up to BEL or ST (`ESC \`)
+                Some(']') => {
+                    while let Some(ch) = chars.next() {
+                        if ch == '\x07' {
+                            break;
+                        }
+                        if ch == '\x1b' {
+                            chars.next_if_eq(&'\\');
+                            break;
+                        }
+                    }
+                }
+                _ => {}
             }
             continue;
         }
@@ -946,57 +980,103 @@ pub fn send_text_opts(
     .map_err(|e| e.to_string())
 }
 
-/// Send an approval or response key sequence into a live tmux pane.
+/// Why the keys of an answer were not sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResponseError {
+    /// The pane shows no dialog: a key would land in the composer.
+    NoDialog,
+    /// The pane shows another dialog than the one the answer is for.
+    Stale,
+    Failed(String),
+}
+
+impl From<String> for ResponseError {
+    fn from(e: String) -> Self {
+        Self::Failed(e)
+    }
+}
+
+impl std::fmt::Display for ResponseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NoDialog => "no dialog is open in the terminal",
+            Self::Stale => "another dialog is open by now",
+            Self::Failed(e) => e,
+        })
+    }
+}
+
+/// The dialog an answer is for, read from the screen right before the key:
+/// `expected` is the id of the dialog the user saw.
+fn dialog_to_answer(pane_id: &str, expected: Option<&str>) -> Result<Dialog, ResponseError> {
+    let dialog = detect_pane_dialog(pane_id)
+        .ok_or(ResponseError::NoDialog)?
+        .with_content_id();
+    match expected {
+        Some(id) if dialog.id.as_deref() != Some(id) => Err(ResponseError::Stale),
+        _ => Ok(dialog),
+    }
+}
+
+/// Send an approval or response key sequence into a live tmux pane. An answer
+/// to a dialog is typed only while the pane shows one (the one with the id
+/// `dialog`, when given).
 pub fn send_response(
     pane_id: &str,
     agent: AgentKind,
     action: &str,
     text: Option<&str>,
-) -> Result<(), String> {
+    dialog: Option<&str>,
+) -> Result<(), ResponseError> {
     match action {
-        "approve" => match detect_pane_dialog(pane_id) {
-            Some(d) if !d.numbered => choose_by_cursor(pane_id, &d, label_position(&d, "yes")),
-            Some(d) => send_keys(pane_id, &[approve_key(&d)]),
-            None => send_keys(pane_id, &["y", "Enter"]),
-        },
-        "deny" => match detect_pane_dialog(pane_id) {
-            Some(d) if !d.numbered => choose_by_cursor(pane_id, &d, label_position(&d, "no")),
-            Some(d) => send_keys(pane_id, &[deny_key(&d)]),
-            None => send_keys(pane_id, &["n", "Enter"]),
-        },
+        "approve" => {
+            let d = dialog_to_answer(pane_id, dialog)?;
+            if d.numbered {
+                send_keys(pane_id, &[approve_key(&d)])?;
+            } else {
+                choose_by_cursor(pane_id, &d, label_position(&d, "yes"))?;
+            }
+        }
+        "deny" => {
+            let d = dialog_to_answer(pane_id, dialog)?;
+            if d.numbered {
+                send_keys(pane_id, &[deny_key(&d)])?;
+            } else {
+                choose_by_cursor(pane_id, &d, label_position(&d, "no"))?;
+            }
+        }
         // `interrupt` stops the running turn: the Escape key, unless a structured
         // backend (the Codex app-server) takes it first
-        "escape" | "interrupt" => send_keys(pane_id, &["Escape"]),
+        "escape" | "interrupt" => send_keys(pane_id, &["Escape"])?,
         // Ctrl+B moves a foreground command to the background (Claude, agy)
         "background" => {
             if !matches!(agent, AgentKind::Claude | AgentKind::Agy) {
-                return Err("only Claude and agy can run a command in the background from the keys (OpenCode has an API call, Codex none)".into());
+                return Err("only Claude and agy can run a command in the background from the keys (OpenCode has an API call, Codex none)".to_string().into());
             }
-            run_in_background(pane_id)
+            run_in_background(pane_id)?;
         }
         other if other.starts_with("option:") => {
             let key = &other["option:".len()..];
-            match key.as_bytes() {
+            let [digit @ b'1'..=b'9'] = key.as_bytes() else {
+                return Err(format!("invalid option: {key}").into());
+            };
+            let d = dialog_to_answer(pane_id, dialog)?;
+            if d.numbered {
+                send_keys(pane_id, &[key])?;
+            } else {
                 // A chooser without digits is moved to, not typed at
-                [b'1'..=b'9'] => match detect_pane_dialog(pane_id) {
-                    Some(d) if !d.numbered => {
-                        let n = usize::from(key.as_bytes()[0] - b'1');
-                        choose_by_cursor(pane_id, &d, (n < d.options.len()).then_some(n))
-                    }
-                    _ => send_keys(pane_id, &[key]),
-                },
-                _ => Err(format!("invalid option: {key}")),
+                let n = usize::from(digit - b'1');
+                choose_by_cursor(pane_id, &d, (n < d.options.len()).then_some(n))?;
             }
         }
         "keys" => {
             if let Some(t) = text {
-                send_text(pane_id, agent, t)
-            } else {
-                Ok(())
+                send_text(pane_id, agent, t)?;
             }
         }
-        other => Err(format!("unknown response action: {other}")),
+        other => return Err(format!("unknown response action: {other}").into()),
     }
+    Ok(())
 }
 
 /// The index of the first option whose label starts with `word`, in any case.
@@ -1033,7 +1113,17 @@ fn deny_key(dialog: &Dialog) -> &str {
         .map_or("2", |o| o.key.as_str())
 }
 
-fn send_keys(pane_id: &str, keys: &[&str]) -> Result<(), String> {
+/// The environment an agent started from here gets. agy reports its status
+/// with OSC 7501 only to terminals that answer its query, which tmux does not
+/// do, unless it is told to.
+fn launch_env(agent: AgentKind) -> Vec<&'static str> {
+    match agent {
+        AgentKind::Agy => vec!["AGY_CLI_OSC7501=on"],
+        _ => Vec::new(),
+    }
+}
+
+pub fn send_keys(pane_id: &str, keys: &[&str]) -> Result<(), String> {
     let mut cmd = Command::new("tmux");
     cmd.args(["send-keys", "-t", pane_id]);
     cmd.args(keys);
@@ -1048,8 +1138,8 @@ fn send_keys(pane_id: &str, keys: &[&str]) -> Result<(), String> {
 
 /// Fields 12 to 15 are [`PaneStamp::parse`]'s, 16 to 18 the panel's (`@follow_owner`, `pane_dead`,
 /// `pane_dead_status`), 19 is the session name, 20 to 22 the panel's kind, source and progress
-/// (`@harness_panel_*`); the prompt comes last because it may hold tabs.
-const LIST_FORMAT: &str = "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{pane_current_command}\t#{@harness_state}\t#{@harness_since}\t#{@agent}\t#{pane_title}\t#{window_activity}\t#{history_size}\t#{cursor_x}\t#{cursor_y}\t#{@follow_owner}\t#{pane_dead}\t#{pane_dead_status}\t#{session_name}\t#{@harness_panel_kind}\t#{@harness_panel_src}\t#{@harness_panel_progress}\t#{@harness_prompt}";
+/// (`@harness_panel_*`), 23 the session whose hooks were seen; the prompt comes last because it may hold tabs.
+const LIST_FORMAT: &str = "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{pane_current_command}\t#{@harness_state}\t#{@harness_since}\t#{@agent}\t#{pane_title}\t#{window_activity}\t#{history_size}\t#{cursor_x}\t#{cursor_y}\t#{@follow_owner}\t#{pane_dead}\t#{pane_dead_status}\t#{session_name}\t#{@harness_panel_kind}\t#{@harness_panel_src}\t#{@harness_panel_progress}\t#{@harness_hooks_seen}\t#{@harness_prompt}";
 
 fn list_panes() -> Vec<PaneRow> {
     list_pane_rows(None).unwrap_or_default()
@@ -1058,7 +1148,7 @@ fn list_panes() -> Vec<PaneRow> {
 fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
     let mut panes = Vec::new();
     for line in text.lines() {
-        let fields: Vec<&str> = line.splitn(24, '\t').collect();
+        let fields: Vec<&str> = line.splitn(25, '\t').collect();
         if fields.len() < 8 {
             continue;
         }
@@ -1082,7 +1172,7 @@ fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
             .map(str::to_string);
         let since = fields.get(9).and_then(|s| s.trim().parse().ok());
         let prompt = fields
-            .get(23)
+            .get(24)
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
             .map(str::to_string);
@@ -1131,6 +1221,7 @@ fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
             panel_kind: opt(20),
             panel_src: opt(21),
             panel_progress: opt(22),
+            hooks_seen: opt(23),
         });
     }
     panes
@@ -1782,6 +1873,17 @@ pub fn detect_open_modal_from_capture(text: &str) -> Option<String> {
     let footer_start = lines.len().saturating_sub(4);
     let footer = &lines[footer_start..];
 
+    // A chooser without digits: the cursor on its option looks like a composer (`❯ No, exit`),
+    // but nothing is ever below a composer that reads like this. agy has its status bar there.
+    let chooser = |l: &str| {
+        let l = l.to_lowercase();
+        (l.contains("enter to confirm") && l.contains("esc to cancel"))
+            || (l.contains("navigate") && l.ends_with("enter confirm"))
+    };
+    if footer.iter().rev().take(2).any(|l| chooser(l)) {
+        return Some(modal_title(tail));
+    }
+
     // If an active agent prompt line (`>` / `❯`) is visible near the bottom, the composer is open
     // and accepting input (even when agy displays a task list or "esc to cancel" status bar below).
     let prompt_window_start = lines.len().saturating_sub(12);
@@ -1804,26 +1906,30 @@ pub fn detect_open_modal_from_capture(text: &str) -> Option<String> {
         return None;
     }
 
-    // Look for a recognizable modal title in the tail lines above the footer.
+    Some(modal_title(tail))
+}
+
+/// A recognizable modal title in the lines above the footer.
+fn modal_title(tail: &[&str]) -> String {
     for line in tail {
         let lower = line.to_lowercase();
         if lower.contains("select model")
             || lower.contains("choose a model")
             || lower.contains("switch model")
         {
-            return Some("Select model".into());
+            return "Select model".into();
         }
         if lower.contains("resume") && lower.contains("session") {
-            return Some("Resume session".into());
+            return "Resume session".into();
         }
         if lower.contains("settings") || lower.contains("configuration") {
-            return Some("Settings".into());
+            return "Settings".into();
         }
         if lower.contains("permissions") {
-            return Some("Permissions".into());
+            return "Permissions".into();
         }
     }
-    Some("Menu open in terminal".into())
+    "Menu open in terminal".into()
 }
 
 /// Detect whether the agent pane is currently displaying a usage/quota limit or API error
@@ -2433,6 +2539,10 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
             _ => args.push(ts.to_string()),
         }
     }
+    let env = launch_env(agent);
+    for kv in &env {
+        args.extend(["-e".to_string(), kv.to_string()]);
+    }
     args.push(cmd.to_string());
 
     let output = Command::new("tmux")
@@ -2467,8 +2577,9 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
                 &final_cwd,
                 "-n",
                 win_name,
-                cmd,
             ])
+            .args(env.iter().flat_map(|kv| ["-e", kv]))
+            .arg(cmd)
             .output()
             .map_err(|e| format!("tmux new-session failed: {e}"))?;
         if !fallback.status.success() {
@@ -3179,7 +3290,7 @@ mod tests {
 
     #[test]
     fn parses_pane_rows() {
-        let text = "$1\t@2\t3\tname\t%4\t1234\t/home/u\tclaude\tworking\t1766063000\t\tOC | t\t1766063100\t7\t4\t2\t\t0\t\tmain\t\t\t\tfix it\tand more\n\
+        let text = "$1\t@2\t3\tname\t%4\t1234\t/home/u\tclaude\tworking\t1766063000\t\tOC | t\t1766063100\t7\t4\t2\t\t0\t\tmain\t\t\t\tuuid-1\tfix it\tand more\n\
                     $1\t@2\t3\tname\t%5\t1235\t/home/u\tzsh\t\t\t\t\t\t\t\t\t\t\n\
                     broken line\n";
         let rows = parse_pane_rows(text);
@@ -3193,6 +3304,7 @@ mod tests {
         assert_eq!(rows[0].state.as_deref(), Some("working"));
         assert_eq!(rows[0].since, Some(1766063000));
         assert_eq!(rows[0].prompt.as_deref(), Some("fix it\tand more"));
+        assert_eq!(rows[0].hooks_seen.as_deref(), Some("uuid-1"));
         assert_eq!(rows[0].agent_option, None);
         assert_eq!(rows[0].pane_title, "OC | t");
         assert_eq!(
@@ -3211,7 +3323,7 @@ mod tests {
         assert_eq!(rows[1].prompt, None);
 
         let with_option = parse_pane_rows(
-            "$1\t@2\t3\tn\t%6\t1\t/h\tclaude\tidle\t5\tclaude-work\tt\t1\t2\t3\t4\t\t0\t\tn2\t\t\t\tp\tq\n",
+            "$1\t@2\t3\tn\t%6\t1\t/h\tclaude\tidle\t5\tclaude-work\tt\t1\t2\t3\t4\t\t0\t\tn2\t\t\t\t\tp\tq\n",
         );
         assert_eq!(with_option[0].agent_option.as_deref(), Some("claude-work"));
         assert_eq!(with_option[0].prompt.as_deref(), Some("p\tq"));
@@ -3422,6 +3534,24 @@ mod tests {
         assert_eq!(tail_rows(text, 0, None), text);
         // No trailing newline
         assert_eq!(tail_rows("1\n2\n3", 0, Some(2)), "2\n3");
+    }
+
+    #[test]
+    fn hyperlinks_leave_only_their_text() {
+        let raw =
+            "a \x1b[1m\x1b]8;id=x;https://example.com/a\x1b\\more\x1b]8;;\x1b\\ b\x1b]0;t\x07c";
+        assert_eq!(strip_ansi(raw), "a more bc");
+    }
+
+    #[test]
+    fn a_chooser_without_digits_is_no_composer() {
+        for screen in [
+            include_str!("../tests/fixtures/screens/claude/dialog_trust_folder_2_1_354.txt"),
+            include_str!("../tests/fixtures/screens/claude/dialog_bypass_warning_2_1_354.txt"),
+            include_str!("../tests/fixtures/agy/trust-1.6.1.txt"),
+        ] {
+            assert!(detect_open_modal_from_capture(screen).is_some());
+        }
     }
 
     #[test]

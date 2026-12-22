@@ -1,0 +1,10 @@
+? Which colour?
+Question
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Question 1/1: Which colour?
+> 1. Red (warm)
+  2. Green (calm)
+  3. Blue (cool)
+  4. Write-in...
+  ↑/↓ Navigate · enter Select · esc Skip
+esc to cancel                        auto · Gemini Hydrogen · medium · 1 task(s) · /tasks · ⚑ 1 needs you · alt+[ agents

@@ -275,13 +275,19 @@ impl Default for PanelsConfig {
     }
 }
 
-/// The `[osc]` table: the experimental tap of agy's OSC 7501 status.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+/// The `[osc]` table: the tap of agy's OSC 7501 status.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct OscConfig {
     /// Tap the output of agy panes with `pipe-pane -O` and read agy's OSC 7501 status
-    /// (`tmux-harness osc-tap`). Default: `false`.
+    /// (`tmux-harness osc-tap`). Default: `true`.
     pub tap: bool,
+}
+
+impl Default for OscConfig {
+    fn default() -> Self {
+        Self { tap: true }
+    }
 }
 
 /// One `[[hosts]]` entry: another machine whose agent sessions `pick` lists
@@ -835,11 +841,11 @@ mod tests {
     }
 
     #[test]
-    fn the_osc_tap_is_off_unless_the_config_asks() {
-        assert!(!AgentConfig::default().osc().tap);
-        assert!(!AgentConfig::from_toml("[osc]\n").unwrap().osc().tap);
+    fn the_osc_tap_is_on_unless_the_config_says_no() {
+        assert!(AgentConfig::default().osc().tap);
+        assert!(AgentConfig::from_toml("[osc]\n").unwrap().osc().tap);
         assert!(
-            AgentConfig::from_toml("[osc]\ntap = true\n")
+            !AgentConfig::from_toml("[osc]\ntap = false\n")
                 .unwrap()
                 .osc()
                 .tap

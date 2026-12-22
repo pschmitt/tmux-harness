@@ -1,17 +1,19 @@
-//! OSC 7501 status reports of agy: `ESC ] 7501 ; <status> [; <title>] BEL` (or ending in `ESC \`),
-//! with `status` one of `idle`, `working`, `blocked`, `done`, `error`.
+//! OSC 7501 status reports of agy: `ESC ] 7501 ; key=value[:key=value...] BEL` (or `ESC \`).
+//!
+//! The keys agy 1.6.1 sends (recorded in `tests/fixtures/agy/osc7501-1.6.1.txt`): `state`
+//! (`idle`, `working`, `blocked`), `kind` of a block (`auth`, `permission`, `question`), `app`,
+//! and in base64 `msg` (the question or command) and `title`. `ESC ] 7501 ; ?` is its query for
+//! support; tmux does not answer it, so agy reports only with `AGY_CLI_OSC7501=on`.
 //!
 //! tmux does not pass the sequence on to the attached terminal, so the daemon taps the pane's
 //! output with `pipe-pane -O` (`tmux-harness osc-tap`) and this parser reads the stream.
-//!
-//! ASSUMED, not verified against a running agy: the payload layout above (from the strings of
-//! agy's binary and from other tools that read the same sequence). A payload of the form
-//! `status=<status>;title=<title>` is accepted as well. See "OSC 7501" in `docs/design.md`.
+
+use base64::Engine;
 
 use crate::state::State;
 
 /// The longest payload kept; a longer sequence is dropped.
-const MAX_PAYLOAD: usize = 512;
+const MAX_PAYLOAD: usize = 16 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OscStatus {
@@ -27,9 +29,9 @@ impl OscStatus {
         match s.trim().to_ascii_lowercase().as_str() {
             "idle" => Some(Self::Idle),
             "working" => Some(Self::Working),
-            "blocked" => Some(Self::Blocked),
+            "blocked" | "waiting" => Some(Self::Blocked),
             "done" => Some(Self::Done),
-            "error" => Some(Self::Error),
+            "error" | "failed" => Some(Self::Error),
             _ => None,
         }
     }
@@ -59,6 +61,10 @@ impl OscStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OscReport {
     pub status: OscStatus,
+    /// What blocks it: `auth`, `permission` or `question`.
+    pub kind: Option<String>,
+    /// The question or command it waits on.
+    pub message: Option<String>,
     pub title: Option<String>,
 }
 
@@ -160,15 +166,28 @@ impl OscParser {
 }
 
 fn parse_payload(text: &str) -> Option<OscReport> {
-    let mut parts = text.splitn(2, ';');
-    let first = parts.next()?;
-    let status = OscStatus::parse(first.strip_prefix("status=").unwrap_or(first))?;
-    let title = parts
-        .next()
-        .map(|t| t.strip_prefix("title=").unwrap_or(t))
-        .map(|t| t.chars().filter(|c| !c.is_control()).collect::<String>())
-        .filter(|t| !t.is_empty());
-    Some(OscReport { status, title })
+    let field = |key: &str| {
+        text.split(':')
+            .filter_map(|p| p.split_once('='))
+            .find_map(|(k, v)| (k == key).then_some(v))
+    };
+    // Only the padding of base64 holds a `=`, never a `:`
+    let decoded = |key: &str| {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(field(key)?)
+            .ok()?;
+        let text: String = String::from_utf8_lossy(&bytes)
+            .chars()
+            .filter(|c| !c.is_control() || *c == '\n')
+            .collect();
+        Some(text.trim().to_string()).filter(|t| !t.is_empty())
+    };
+    Some(OscReport {
+        status: OscStatus::parse(field("state")?)?,
+        kind: field("kind").filter(|k| !k.is_empty()).map(str::to_string),
+        message: decoded("msg"),
+        title: decoded("title"),
+    })
 }
 
 #[cfg(test)]
@@ -183,26 +202,42 @@ mod tests {
     fn report(status: OscStatus, title: Option<&str>) -> OscReport {
         OscReport {
             status,
+            kind: None,
+            message: None,
             title: title.map(str::to_string),
         }
     }
 
     #[test]
-    fn reads_bel_and_st_terminated_reports_among_other_output() {
-        let stream = b"hello \x1b[31mred\x1b[0m\x1b]7501;working;Fix the bug\x07 more\
-            \x1b]0;window title\x07\x1b]7501;blocked\x1b\\tail";
+    fn reads_what_agy_1_6_1_sends() {
+        let text = include_str!("../tests/fixtures/agy/osc7501-1.6.1.txt");
+        let got = feed_all(&[text
+            .replace("\\e", "\x1b")
+            .replace("\\a", "\x07")
+            .as_bytes()]);
+        let blocked = |kind: &str, message: &str, title: Option<&str>| OscReport {
+            kind: Some(kind.into()),
+            message: Some(message.into()),
+            ..report(OscStatus::Blocked, title)
+        };
+        let title = Some("Color Preference Question Setup");
         assert_eq!(
-            feed_all(&[stream]),
+            got,
             [
-                report(OscStatus::Working, Some("Fix the bug")),
-                report(OscStatus::Blocked, None)
+                blocked("auth", "Sign in required", None),
+                blocked("permission", "Trust this folder?", None),
+                report(OscStatus::Idle, None),
+                report(OscStatus::Working, None),
+                report(OscStatus::Working, title),
+                blocked("question", "Which colour?", title),
+                report(OscStatus::Working, title),
             ]
         );
     }
 
     #[test]
     fn a_sequence_split_over_chunks_is_read_once() {
-        let chunks: [&[u8]; 4] = [b"x\x1b", b"]75", b"01;done;T", b"itle\x1b"];
+        let chunks: [&[u8]; 4] = [b"x\x1b", b"]75", b"01;state=done:title=VGl0", b"bGU=\x1b"];
         let mut p = OscParser::default();
         let got: Vec<_> = chunks.iter().flat_map(|c| p.feed(c)).collect();
         assert!(got.is_empty(), "not ended yet");
@@ -210,13 +245,13 @@ mod tests {
     }
 
     #[test]
-    fn other_numbers_unknown_statuses_and_long_payloads_are_skipped() {
-        let mut long = b"\x1b]7501;working;".to_vec();
-        long.extend(std::iter::repeat_n(b'a', 2000));
+    fn other_numbers_unknown_states_and_long_payloads_are_skipped() {
+        let mut long = b"\x1b]7501;state=working:title=".to_vec();
+        long.extend(std::iter::repeat_n(b'a', MAX_PAYLOAD));
         long.push(0x07);
-        long.extend_from_slice(b"\x1b]7500;idle\x07\x1b]75011;idle\x07\x1b]7501;sleeping\x07");
-        long.extend_from_slice(b"\x1b]7501;status=error;title=Boom\x07");
-        assert_eq!(feed_all(&[&long]), [report(OscStatus::Error, Some("Boom"))]);
+        long.extend_from_slice(b"\x1b]7500;state=idle\x07\x1b]75011;state=idle\x07\x1b]7501;?\x07");
+        long.extend_from_slice(b"\x1b]7501;state=sleeping\x07\x1b]7501;state=failed:msg=%%\x07");
+        assert_eq!(feed_all(&[&long]), [report(OscStatus::Error, None)]);
     }
 
     #[test]

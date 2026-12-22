@@ -99,6 +99,16 @@ impl HookCanary {
         self.placeholder = placeholder;
     }
 
+    /// Hooks of `session_id` reached an earlier daemon (`@harness_hooks_seen`).
+    pub fn restore(&mut self, session_id: &str) {
+        if !self.seen.iter().any(|s| s == session_id) {
+            if self.seen.len() == MAX_SEEN {
+                self.seen.remove(0);
+            }
+            self.seen.push(session_id.to_string());
+        }
+    }
+
     /// A hook event arrived for the pane. True when it was trusted evidence
     /// for the session under watch.
     pub fn on_hook(&mut self, event: &Value) -> bool {

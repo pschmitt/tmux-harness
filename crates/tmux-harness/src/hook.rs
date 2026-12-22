@@ -9,6 +9,11 @@
 //! SIGTERM) the command exits 0 with no output, and the agent's own dialog
 //! decides.
 //!
+//! `Elicitation` (a form of an MCP server) is held the same way.
+//!
+//! An agent that another agent of the pane started (`claude -p` from its shell) inherits the
+//! pane; its events are marked `nested` and do not move the pane's session.
+//!
 //! A `PostToolUse` that starts long-running work in a pane without a panel
 //! also prints a reminder to open one (see `nudge`).
 
@@ -48,13 +53,19 @@ pub fn run(opts: Options) {
         env::var("XDG_RUNTIME_DIR").ok().as_deref(),
         env::var("TMUX").ok().as_deref(),
     ) {
-        if opts.wait && event["hook_event_name"] == "PermissionRequest" {
+        let nested = is_nested(&ancestors());
+        let asks = matches!(
+            event["hook_event_name"].as_str(),
+            Some("PermissionRequest" | "Elicitation")
+        );
+        // (Nobody can be asked for a nested agent: the pane shows the outer one)
+        if opts.wait && asks && !nested {
             let timeout = Duration::from_secs(opts.timeout);
             if let Some(output) = wait_for_decision(&socket, &pane, &event, timeout) {
                 println!("{output}");
             }
         } else {
-            let _ = report(&socket, &pane, &event);
+            let _ = post(&socket, &http_request(&pane, &event, false, nested));
         }
     }
     // After the report, so the nudge's tmux calls never delay the daemon
@@ -106,10 +117,13 @@ pub(crate) fn socket_path(
 
 /// The bytes of `POST /v1/hook`; `wait` asks the daemon to hold a
 /// `PermissionRequest` until it has a decision.
-fn http_request(pane: &str, event: &Value, wait: bool) -> Vec<u8> {
+fn http_request(pane: &str, event: &Value, wait: bool, nested: bool) -> Vec<u8> {
     let mut body = json!({ "pane_id": pane, "event": event });
     if wait {
         body["wait"] = json!(true);
+    }
+    if nested {
+        body["nested"] = json!(true);
     }
     let body = body.to_string();
     let mut req = format!(
@@ -122,10 +136,14 @@ fn http_request(pane: &str, event: &Value, wait: bool) -> Vec<u8> {
 }
 
 pub(crate) fn report(socket: &Path, pane: &str, event: &Value) -> std::io::Result<()> {
+    post(socket, &http_request(pane, event, false, false))
+}
+
+fn post(socket: &Path, request: &[u8]) -> std::io::Result<()> {
     let mut stream = UnixStream::connect(socket)?;
     stream.set_write_timeout(Some(SOCKET_TIMEOUT))?;
     stream.set_read_timeout(Some(SOCKET_TIMEOUT))?;
-    stream.write_all(&http_request(pane, event, false))?;
+    stream.write_all(request)?;
     // Wait for the status line so the daemon has the event before we exit;
     // its value is ignored
     let mut status = [0u8; 12];
@@ -136,7 +154,8 @@ pub(crate) fn report(socket: &Path, pane: &str, event: &Value) -> std::io::Resul
 /// Posts the request and blocks for the daemon's answer: the hook output to
 /// print. `None` for everything else: no daemon, 204 (no decision), an
 /// answer that is not a hook output, or `timeout` passing. Closing the
-/// connection on the way out tells the daemon the request is abandoned.
+/// connection on the way out tells the daemon the request is abandoned. A daemon that goes away
+/// (a restart) is given [`RESTART`] to come back, and is asked again.
 fn wait_for_decision(
     socket: &Path,
     pane: &str,
@@ -144,9 +163,51 @@ fn wait_for_decision(
     timeout: Duration,
 ) -> Option<String> {
     let deadline = Instant::now() + timeout;
-    let mut stream = UnixStream::connect(socket).ok()?;
+    let mut gone_at: Option<Instant> = None;
+    loop {
+        match ask(socket, pane, event, deadline) {
+            Asked::Answer(output) => return output,
+            // Never there: the agent's own dialog decides at once
+            Asked::NoDaemon if gone_at.is_none() => return None,
+            Asked::NoDaemon => {}
+            Asked::Gone => gone_at = Some(Instant::now()),
+        }
+        if gone_at.is_some_and(|t| t.elapsed() > RESTART) || Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// How long a daemon that went away may take to come back.
+const RESTART: Duration = Duration::from_secs(20);
+
+enum Asked {
+    /// What the daemon answered, or nothing in time.
+    Answer(Option<String>),
+    NoDaemon,
+    /// The connection ended without a response.
+    Gone,
+}
+
+fn ask(socket: &Path, pane: &str, event: &Value, deadline: Instant) -> Asked {
+    let Ok(stream) = UnixStream::connect(socket) else {
+        return Asked::NoDaemon;
+    };
+    match read_response(stream, &http_request(pane, event, true, false), deadline) {
+        Some(response) if response.is_empty() => Asked::Gone,
+        Some(response) => Asked::Answer(hook_output(&response)),
+        None => Asked::Answer(None),
+    }
+}
+
+/// The response to `request`, empty when the connection ended without one; `None` when the
+/// deadline passed.
+fn read_response(mut stream: UnixStream, request: &[u8], deadline: Instant) -> Option<Vec<u8>> {
     stream.set_write_timeout(Some(SOCKET_TIMEOUT)).ok()?;
-    stream.write_all(&http_request(pane, event, true)).ok()?;
+    if stream.write_all(request).is_err() {
+        return Some(Vec::new());
+    }
     let mut response = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -158,13 +219,92 @@ fn wait_for_decision(
             Ok(0) => break,
             Ok(n) => response.extend_from_slice(&chunk[..n]),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => return Some(Vec::new()),
             Err(_) => return None,
         }
         if response.len() as u64 > MAX_INPUT {
             return None;
         }
     }
-    hook_output(&response)
+    Some(response)
+}
+
+// --- nested agents ----------------------------------------------------------
+
+/// A process above this one: its pid's parent, name and executable's file name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Ancestor {
+    comm: String,
+    exe: String,
+}
+
+fn ancestors() -> Vec<Ancestor> {
+    let mut out = Vec::new();
+    let mut pid = std::os::unix::process::parent_id();
+    while pid > 1 && out.len() < 64 {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            break;
+        };
+        // `PID (COMM) STATE PPID ...`; the name may hold spaces and brackets
+        let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else {
+            break;
+        };
+        let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
+            .ok()
+            .and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        out.push(Ancestor {
+            comm: stat[open + 1..close].to_string(),
+            exe,
+        });
+        let parent = stat[close + 1..].split_whitespace().nth(1);
+        let Some(parent) = parent.and_then(|p| p.parse().ok()) else {
+            break;
+        };
+        pid = parent;
+    }
+    out
+}
+
+/// The agent a process is, by its name. A shell script of that name is only a wrapper.
+fn agent_of(p: &Ancestor) -> Option<&'static str> {
+    if matches!(
+        p.exe.as_str(),
+        "bash" | "sh" | "dash" | "zsh" | "fish" | "env"
+    ) {
+        return None;
+    }
+    // `.opencode-wrapped` is cut to 15 characters
+    let name = p.comm.trim_start_matches('.');
+    let name = name.split_once("-wrap").map_or(name, |(n, _)| n);
+    let version = name.split('.').count() == 3
+        && name
+            .split('.')
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    match name {
+        "claude" => Some("claude"),
+        // Claude's native build is named by its version
+        _ if version => Some("claude"),
+        "codex" => Some("codex"),
+        "agy" => Some("agy"),
+        "opencode" => Some("opencode"),
+        _ => None,
+    }
+}
+
+/// Whether two agents are above this hook. A parent and child of one agent (a launcher, a
+/// server of its own) count once.
+fn is_nested(above: &[Ancestor]) -> bool {
+    let mut agents = 0;
+    let mut below = None;
+    for p in above {
+        let agent = agent_of(p);
+        if agent.is_some() && agent != below {
+            agents += 1;
+        }
+        below = agent;
+    }
+    agents > 1
 }
 
 /// The hook output in a `200` response; `None` for any other response.
@@ -215,7 +355,7 @@ mod tests {
 
     #[test]
     fn request_bytes() {
-        let req = http_request("%3", &json!({"hook_event_name": "Stop"}), false);
+        let req = http_request("%3", &json!({"hook_event_name": "Stop"}), false, false);
         let text = String::from_utf8(req).unwrap();
         let (head, body) = text.split_once("\r\n\r\n").unwrap();
         assert!(head.starts_with("POST /v1/hook HTTP/1.1\r\n"));
@@ -225,12 +365,70 @@ mod tests {
         assert_eq!(v["pane_id"], "%3");
         assert_eq!(v["event"]["hook_event_name"], "Stop");
         assert!(v.get("wait").is_none());
-        let waiting = http_request("%3", &json!({}), true);
+        let waiting = http_request("%3", &json!({}), true, false);
         assert!(
             String::from_utf8(waiting)
                 .unwrap()
                 .ends_with("\"wait\":true}")
         );
+    }
+
+    fn chain(names: &[(&str, &str)]) -> Vec<Ancestor> {
+        names
+            .iter()
+            .map(|(comm, exe)| Ancestor {
+                comm: (*comm).into(),
+                exe: (*exe).into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_agent_run_by_an_agent_is_nested() {
+        let shell = ("zsh", "zsh");
+        let claude = (".claude-wrapped", ".claude-wrapped");
+        assert!(!is_nested(&chain(&[shell, claude, shell])));
+        assert!(is_nested(&chain(&[shell, claude, shell, claude, shell])));
+        assert!(is_nested(&chain(&[("codex", "codex"), shell, claude])));
+        // A wrapper script, a launcher and its child, a version as the name
+        assert!(!is_nested(&chain(&[
+            shell,
+            claude,
+            ("claude", "bash"),
+            shell
+        ])));
+        assert!(!is_nested(&chain(&[claude, claude, shell])));
+        assert!(!is_nested(&chain(&[("2.1.354", "2.1.354"), claude])));
+        assert!(!is_nested(&chain(&[(".opencode-wrapp", "x"), shell])));
+    }
+
+    #[test]
+    fn a_restarted_daemon_is_asked_again() {
+        let dir = std::env::temp_dir().join(format!("th-hook-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("d.sock");
+        let _ = std::fs::remove_file(&sock);
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            // The old daemon stops with the request open
+            let (mut first, _) = listener.accept().unwrap();
+            let _ = first.read(&mut buf).unwrap();
+            drop(first);
+            let (mut second, _) = listener.accept().unwrap();
+            let _ = second.read(&mut buf).unwrap();
+            second
+                .write_all(b"HTTP/1.1 200 OK\r\n\r\n{\"hookSpecificOutput\":{\"a\":1}}")
+                .unwrap();
+        });
+        let event = json!({"hook_event_name": "PermissionRequest"});
+        let out = wait_for_decision(&sock, "%1", &event, Duration::from_secs(10));
+        server.join().unwrap();
+        assert_eq!(out.as_deref(), Some("{\"hookSpecificOutput\":{\"a\":1}}"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        // None at all: no wait
+        let none = wait_for_decision(&sock, "%1", &event, Duration::from_secs(10));
+        assert_eq!(none, None);
     }
 
     #[test]

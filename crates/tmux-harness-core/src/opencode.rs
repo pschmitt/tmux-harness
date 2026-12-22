@@ -396,6 +396,7 @@ impl FormRequest {
     pub fn dialog(&self) -> Dialog {
         let first = &self.questions[0];
         Dialog {
+            id: Some(format!("opencode-{}", self.id)),
             title: Some(self.title.clone()),
             question: first.question.clone(),
             options: first
@@ -1117,6 +1118,7 @@ pub fn permission_dialog(request: &PermissionRequest) -> Dialog {
     };
     let labels = ["Yes", always.as_str(), "No"];
     Dialog {
+        id: Some(format!("opencode-{}", request.id)),
         title: Some(title),
         question: request
             .message

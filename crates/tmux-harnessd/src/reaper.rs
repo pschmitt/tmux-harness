@@ -257,6 +257,7 @@ mod tests {
         PaneRow {
             panel_kind: Some("progress".into()),
             panel_progress: Some(state),
+            hooks_seen: None,
             ..log(pane)
         }
     }

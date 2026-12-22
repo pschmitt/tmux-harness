@@ -205,8 +205,14 @@ impl Client {
     }
 
     /// Answers an approval, dialog or quick option (`option:N`, `approve`, ...).
-    pub fn respond(&self, id: &str, action: &str, text: Option<&str>) -> Result<(), String> {
-        let body = json!({ "action": action, "text": text });
+    pub fn respond(
+        &self,
+        id: &str,
+        action: &str,
+        text: Option<&str>,
+        dialog: Option<&str>,
+    ) -> Result<(), String> {
+        let body = json!({ "action": action, "text": text, "dialogId": dialog });
         let (status, resp) = self
             .request(
                 "POST",

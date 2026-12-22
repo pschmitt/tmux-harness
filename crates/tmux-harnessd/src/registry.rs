@@ -43,6 +43,7 @@ use serde_json::Value;
 use tokio::sync::{broadcast, mpsc};
 
 use tmux_harness_core::canary::{HookCanary, HooksStatus, PromptWatch, trusted_hook};
+use tmux_harness_core::claude_registry::{ClaudeStatus, RegistryWatch};
 use tmux_harness_core::gate::{CaptureGate, PaneStamp};
 use tmux_harness_core::mode::{parse_permission_mode, screen_shows_working};
 use tmux_harness_core::model::AgentKind;
@@ -242,6 +243,8 @@ struct Syncer {
     screens: HashMap<String, Screen>,
     /// Which panes need a capture (see `tmux_harness_core::gate`).
     gate: ScreenGate,
+    /// The session whose hooks were seen in each pane, as `@harness_hooks_seen` says.
+    hooks_seen: HashMap<String, String>,
     /// agy panes whose output is tapped for OSC 7501 (see `tap_osc`).
     tapped: HashSet<String>,
     /// When the capture of each pane in `screens` was taken.
@@ -272,6 +275,11 @@ const SCREEN_LINES: u32 = crate::screens::CACHE_ROWS;
 struct PaneCanary {
     canary: HookCanary,
     prompts: PromptWatch,
+    /// What Claude itself says it does.
+    registry: RegistryWatch,
+    status: Option<ClaudeStatus>,
+    /// Claude said it waits, during the current `waiting` state.
+    waited: bool,
 }
 
 /// One capture of a Claude pane, read once per pass for every rule.
@@ -331,7 +339,7 @@ impl Syncer {
         self.tap_osc(hub);
     }
 
-    /// EXPERIMENTAL, `[osc] tap = true` (default off): one `pipe-pane -O` per agy pane, read by
+    /// `[osc] tap` (default on): one `pipe-pane -O` per agy pane, read by
     /// `tmux-harness osc-tap`, which reports agy's OSC 7501 status. `-o` leaves a pipe the user
     /// opened alone. The tap costs a blocked process per pane and nothing while the pane is quiet.
     fn tap_osc(&mut self, hub: &Hub) {
@@ -365,6 +373,15 @@ impl Syncer {
             self.last_change = Some(Instant::now());
         }
         hub.publish_stamps(stamps.clone());
+        // What an earlier daemon learned about the hooks
+        for row in rows {
+            if let Some(sid) = &row.hooks_seen {
+                let pane = self.canaries.entry(row.pane_id.clone()).or_default();
+                pane.canary.restore(sid);
+                self.hooks_seen.insert(row.pane_id.clone(), sid.clone());
+            }
+        }
+        self.hooks_seen.retain(|pane, _| stamps.contains_key(pane));
         self.stamps = stamps;
     }
 
@@ -511,6 +528,25 @@ impl Syncer {
             pane.canary
                 .screen_working(screen.is_some_and(|x| x.working), now);
             let newly_missing = pane.canary.tick(now);
+            pane.status = pane.registry.poll(&s.transcript_path, &sid).cloned();
+            let at_rest = pane
+                .status
+                .as_ref()
+                .is_some_and(|x| ended_unnoticed(&s, x, now));
+            // Answered in the terminal: the next hook comes when the tool ends
+            let claude = pane.status.as_ref().map(|x| x.state);
+            let waiting = s.state.as_deref() == Some("waiting");
+            pane.waited = waiting && (pane.waited || claude == Some(State::Waiting));
+            let answered = waiting
+                && claude == Some(State::Working)
+                && if pane.waited {
+                    // ... and the hook that holds the request does not learn it either
+                    crate::permissions::withdraw(hub, &s.pane_id);
+                    true
+                } else {
+                    let status = pane.status.as_ref().map(|x| x.since);
+                    status > s.since && !hub.permissions.pending(&s.pane_id)
+                };
             // The transcript's `permission-mode` records (a stat when nothing was appended)
             if !s.transcript_path.is_empty() {
                 hub.claude.poll_transcript(&s.pane_id, &s.transcript_path);
@@ -537,8 +573,35 @@ impl Syncer {
                     "hooks missing: the session runs turns and no hook reached the daemon"
                 );
                 self.distrust_hooks(hub, &s);
+            } else if at_rest {
+                self.follow_claude(hub, &s, &Action::Settle, now);
+            } else if answered {
+                self.follow_claude(hub, &s, &Action::Resume, now);
             }
         }
+    }
+
+    /// Claude's own status moved on and no hook told.
+    fn follow_claude(&mut self, hub: &Hub, s: &SessionInfo, action: &Action, now: u64) {
+        let current = AgentState {
+            state: s.state.clone(),
+            since: s.since,
+            prompt: s.prompt.clone(),
+        };
+        let looked_at = || !cfg!(test) && tmux::pane_looked_at(&s.pane_id);
+        let Some(next) = next_state(action, &current, now, looked_at) else {
+            return;
+        };
+        if !cfg!(test) {
+            tmux::write_pane_state(
+                &s.pane_id,
+                next.state.as_deref(),
+                next.since,
+                next.prompt.as_deref(),
+                true,
+            );
+        }
+        hub.set_pane_state(&s.pane_id, next.state, next.since, next.prompt);
     }
 
     /// Forgets the state a hook set earlier for a session that turned out to
@@ -569,7 +632,15 @@ impl Syncer {
         for s in hub.sessions() {
             let state = s.state.as_deref();
             let tracked = self.fallback.contains(&s.pane_id);
-            let mine = tracked && matches!(state, Some("working" | "idle"));
+            // Claude's own word, where it gives one
+            let said = self
+                .canaries
+                .get(&s.pane_id)
+                .and_then(|p| p.status.as_ref())
+                .map(|x| x.state);
+            let mine = tracked
+                && (matches!(state, Some("working" | "idle"))
+                    || (said.is_some() && state == Some("waiting")));
             // Without hooks the spinner on the screen is as good as a
             // transcript that grows.
             let screen_working = self.hooks_missing(&s.pane_id)
@@ -578,6 +649,18 @@ impl Syncer {
                 || (s.transcript_path.is_empty() && !screen_working)
             {
                 self.fallback.remove(&s.pane_id);
+                continue;
+            }
+            if let Some(next) = said {
+                self.fallback.insert(s.pane_id.clone());
+                if state != Some(next.as_str()) {
+                    hub.set_pane_state(
+                        &s.pane_id,
+                        Some(next.as_str().into()),
+                        Some(unix_now()),
+                        s.prompt.clone(),
+                    );
+                }
                 continue;
             }
             let age = if screen_working {
@@ -615,6 +698,7 @@ impl Syncer {
         // A hook request of a pane that is gone can never be answered
         let live = sessions.iter().map(|s| s.pane_id.clone()).collect();
         hub.permissions.cancel_missing(&live);
+        hub.agy.retain(&live);
         for session in sessions {
             // A structured backend owns the state and the dialog.
             if hub.is_backend(&session.pane_id) {
@@ -628,9 +712,10 @@ impl Syncer {
                 self.screens
                     .get(&session.pane_id)
                     .and_then(|seen| tmux_harness_core::dialog::detect_dialog(&seen.text))
-                    .map(|mut d| {
-                        // agy has no structured channel: its screen dialog is
-                        // offered as one question, answered with its keys
+                    .map(|d| {
+                        let mut d = d.with_content_id();
+                        // agy's own permission prompt has no structured channel: its
+                        // screen dialog is offered as one question, answered with its keys
                         if session.agent == AgentKind::Agy {
                             tmux_harness_core::questions::add_screen_question(&mut d);
                         }
@@ -650,8 +735,10 @@ impl Syncer {
             let dialog = hub
                 .permissions
                 .dialog(&session.pane_id)
+                .or_else(|| hub.agy.question(&session.pane_id))
                 .or_else(|| hub.overlay.dialog(&session.pane_id))
-                .or(screen);
+                .or(screen)
+                .or_else(|| hub.agy.block(&session.pane_id));
             let mut next = session.clone();
             if dialog.is_some() {
                 if !matches!(state, Some("waiting" | "error")) {
@@ -716,6 +803,15 @@ impl Syncer {
             let (sid, placeholder) = session_key(&session);
             pane.canary.watch(&sid, placeholder);
             let ours = pane.canary.on_hook(event);
+            if ours
+                && let Some(seen) = trusted_hook(event)
+                && self.hooks_seen.get(pane_id) != Some(&seen)
+            {
+                if !cfg!(test) {
+                    tmux::write_hooks_seen(pane_id, &seen);
+                }
+                self.hooks_seen.insert(pane_id.to_string(), seen);
+            }
             let live = tmux_harness_core::model::Live {
                 hooks: Some(pane.canary.status()),
                 ..session.live.clone()
@@ -735,7 +831,23 @@ impl Syncer {
             since: session.since,
             prompt: session.prompt.clone(),
         };
-        let Some(next) = next_state(&action_for(event), &current, unix_now(), || {
+        if session.agent == AgentKind::Agy {
+            let before = hub.agy.question(pane_id);
+            let moves = hub.agy.on_event(pane_id, event, session.state.as_deref());
+            let after = hub.agy.question(pane_id);
+            if before != after {
+                hub.set_pane_dialog(pane_id, after);
+            }
+            if !moves {
+                return;
+            }
+        }
+        let action = action_for(event);
+        // Another call of the same turn, or a subagent's: the open request still waits
+        if matches!(action, Action::Resume | Action::Begin(_)) && hub.permissions.pending(pane_id) {
+            return;
+        }
+        let Some(next) = next_state(&action, &current, unix_now(), || {
             tmux::pane_looked_at(pane_id)
         }) else {
             return;
@@ -787,6 +899,18 @@ impl Syncer {
 /// a structured backend (the only agent whose transcript the canary reads).
 fn watches_hooks(hub: &Hub, s: &SessionInfo) -> bool {
     s.agent == AgentKind::Claude && !hub.is_backend(&s.pane_id)
+}
+
+/// How long Claude's hooks may lag behind its registry file.
+const HOOK_LAG_SECS: u64 = 3;
+
+/// Whether Claude went to rest after the `working` state of `s` began, long enough ago for the
+/// `Stop` hook to have arrived.
+fn ended_unnoticed(s: &SessionInfo, claude: &ClaudeStatus, now: u64) -> bool {
+    s.state.as_deref() == Some("working")
+        && claude.state == State::Idle
+        && s.since.is_some_and(|since| claude.since > since)
+        && now >= claude.since + HOOK_LAG_SECS
 }
 
 /// The agent's own session id (what follows `claude:`) and whether it is
@@ -852,6 +976,11 @@ pub(crate) fn next_state(
             },
             cur.prompt.clone(),
         ),
+        Action::Settle => match cur.state.as_deref() {
+            Some("idle" | "done") => return None,
+            Some("working") if !looked_at() => with(State::Done, cur.prompt.clone()),
+            _ => with(State::Idle, cur.prompt.clone()),
+        },
         Action::Clear => AgentState {
             state: None,
             since: None,
@@ -984,6 +1113,7 @@ pub(crate) mod tests {
             panel_kind: None,
             panel_src: None,
             panel_progress: None,
+            hooks_seen: None,
         }
     }
 
@@ -1441,6 +1571,86 @@ pub(crate) mod tests {
         syncer.screens.insert("%1".into(), working(spinner));
         syncer.apply_fallback(&hub);
         assert_eq!(hub.find("%1").unwrap().state.as_deref(), Some("working"));
+    }
+
+    /// A Claude config directory in which session `uuid` has this status.
+    fn claude_says(hub: &Hub, dir: &std::path::Path, state: &str, status: &str, at: u64) {
+        let sessions = dir.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(
+            sessions.join("1.json"),
+            format!(r#"{{"sessionId":"uuid","status":"{status}","statusUpdatedAt":{at}000}}"#),
+        )
+        .unwrap();
+        let mut s = session(&row("%1", 1, "claude"), "uuid");
+        s.transcript_path = dir.join("projects/x/uuid.jsonl").to_string_lossy().into();
+        s.state = Some(state.into());
+        s.since = Some(50);
+        hub.upsert_session(s);
+    }
+
+    #[test]
+    fn claudes_own_status_ends_a_turn_no_hook_ended() {
+        let state = |status: &str, at: u64, now: u64| {
+            let dir = tempfile::tempdir().unwrap();
+            let hub = Hub::new();
+            claude_says(&hub, dir.path(), "working", status, at);
+            Syncer::default().apply_canary_at(&hub, now);
+            hub.find("%1").unwrap().state.unwrap()
+        };
+        assert_eq!(state("idle", 60, 70), "done");
+        assert_eq!(state("busy", 60, 70), "working");
+        // The hook may still come; an older rest is not this turn's end
+        assert_eq!(state("idle", 60, 61), "working");
+        assert_eq!(state("idle", 40, 70), "working");
+    }
+
+    #[test]
+    fn a_wait_answered_in_the_terminal_ends_at_once() {
+        for (at, want) in [(60, "working"), (40, "waiting")] {
+            let dir = tempfile::tempdir().unwrap();
+            let hub = Hub::new();
+            claude_says(&hub, dir.path(), "waiting", "busy", at);
+            Syncer::default().apply_canary_at(&hub, 70);
+            assert_eq!(hub.find("%1").unwrap().state.as_deref(), Some(want));
+        }
+    }
+
+    #[test]
+    fn without_hooks_claudes_own_status_is_the_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new();
+        claude_says(&hub, dir.path(), "idle", "waiting", 60);
+        hub.set_pane_state("%1", None, None, None);
+        let mut syncer = Syncer::default();
+        syncer.apply_canary_at(&hub, 70);
+        syncer.apply_fallback(&hub);
+        assert_eq!(hub.find("%1").unwrap().state.as_deref(), Some("waiting"));
+        // It ends a wait as well, which the transcript cannot
+        claude_says(&hub, dir.path(), "waiting", "busy", 80);
+        syncer.canaries.get_mut("%1").unwrap().registry = RegistryWatch::default();
+        syncer.apply_canary_at(&hub, 90);
+        syncer.apply_fallback(&hub);
+        assert_eq!(hub.find("%1").unwrap().state.as_deref(), Some("working"));
+    }
+
+    #[test]
+    fn a_restarted_daemon_knows_that_the_hooks_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new();
+        let path = canary_session(&hub, dir.path(), Some("idle"));
+        let mut syncer = Syncer::default();
+        syncer
+            .canaries
+            .entry("%1".into())
+            .or_default()
+            .canary
+            .restore("uuid");
+        syncer.apply_canary_at(&hub, 100);
+        append_line(&path, PROMPT);
+        syncer.apply_canary_at(&hub, 102);
+        syncer.apply_canary_at(&hub, 200);
+        assert_eq!(live(&hub).hooks, Some(HooksStatus::Active));
     }
 
     #[test]

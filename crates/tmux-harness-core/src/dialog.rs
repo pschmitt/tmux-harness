@@ -144,6 +144,7 @@ fn detect_numbered(lines: &[String]) -> Option<Dialog> {
         };
         let title = title.or_else(|| kind.and_then(|k| title_for(k, lines, q)));
         return Some(Dialog {
+            id: None,
             title,
             question,
             detail,
@@ -167,6 +168,7 @@ fn detect_numbered(lines: &[String]) -> Option<Dialog> {
         .map(str::to_string)
         .collect();
     Some(Dialog {
+        id: None,
         title: None,
         question: lines[q].trim().to_string(),
         detail,
@@ -189,9 +191,15 @@ fn signature(line: &str, options: &[DialogOption]) -> Option<&'static str> {
             .any(|o| o.label.to_lowercase().contains(needle))
     };
     if lower.contains("trust the files in this folder")
+        // Claude 2.1.354
+        || lower.trim() == "trust this folder?"
+        // agy
+        || lower.contains("trust the contents of this project")
         || lower.contains("project you created or one you trust")
     {
         Some("trust-folder")
+    } else if lower.contains("running in bypass permissions mode") && has("yes, i accept") {
+        Some("bypass-permissions")
     } else if lower.starts_with("this session is")
         && has("resume from summary")
         && has("resume full session")
@@ -270,6 +278,7 @@ fn known_dialog(
         .map(str::to_string)
         .collect();
     Dialog {
+        id: None,
         title: title_for(kind, lines, q),
         question: question.to_string(),
         detail,
@@ -285,11 +294,16 @@ fn known_dialog(
 /// cancel`. Only dialogs with a known heading are reported (the pickers of
 /// `/model` and the like end in the same footer and are the modal rule's).
 fn detect_chooser(lines: &[String]) -> Option<Dialog> {
-    let footer = lines.iter().rposition(|l| !l.trim().is_empty())?;
-    let hint = lines[footer].to_lowercase();
-    if !(hint.contains("enter to confirm") && hint.contains("esc to cancel")) {
-        return None;
-    }
+    let last = lines.iter().rposition(|l| !l.trim().is_empty())?;
+    let hint = |i: usize| lines[i].to_lowercase();
+    let claude = |h: &str| h.contains("enter to confirm") && h.contains("esc to cancel");
+    // agy 1.6.1: `↑/↓ Navigate · enter Confirm`, with its status bar below
+    let agy = |h: &str| h.contains("navigate") && h.trim_end().ends_with("enter confirm");
+    let footer = if claude(&hint(last)) {
+        last
+    } else {
+        (last.saturating_sub(1)..=last).find(|i| agy(&hint(*i)))?
+    };
     // The run of lines above the footer, up to a blank line
     let mut end = footer;
     while end > 0 && lines[end - 1].trim().is_empty() {
@@ -365,6 +379,7 @@ fn detect_usage_wait(lines: &[String]) -> Option<Dialog> {
         .find(|l| l.to_lowercase().contains("limit"))
         .map(str::to_string);
     Some(Dialog {
+        id: None,
         title,
         question: lines[at].trim().to_string(),
         detail: Vec::new(),
@@ -597,6 +612,32 @@ mod tests {
 
     fn labels(d: &Dialog) -> Vec<&str> {
         d.options.iter().map(|o| o.label.as_str()).collect()
+    }
+
+    #[test]
+    fn claude_2_1_354s_folder_trust() {
+        let d = detect_dialog(include_str!(
+            "../tests/fixtures/screens/claude/dialog_trust_folder_2_1_354.txt"
+        ))
+        .unwrap();
+        assert_eq!(d.kind.as_deref(), Some("trust-folder"));
+        assert_eq!(d.question, "Trust this folder?");
+        assert_eq!(labels(&d), ["No, exit", "Yes, I trust this folder"]);
+        assert!(d.options[0].selected);
+        assert!(d.detail.iter().any(|l| l.contains("/home/user/project")));
+    }
+
+    #[test]
+    fn agys_folder_trust() {
+        let d = detect_dialog(include_str!("../tests/fixtures/agy/trust-1.6.1.txt")).unwrap();
+        assert_eq!(d.kind.as_deref(), Some("trust-folder"));
+        assert_eq!(d.question, "Do you trust the contents of this project?");
+        assert_eq!(
+            d.title.as_deref(),
+            Some("Accessing workspace: /home/user/project")
+        );
+        assert_eq!(labels(&d), ["Yes, I trust this folder", "No, exit"]);
+        assert!(!d.numbered && d.options[0].selected);
     }
 
     #[test]

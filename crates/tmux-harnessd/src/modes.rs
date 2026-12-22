@@ -148,10 +148,20 @@ async fn set_mode(
     let Some(session) = session else {
         return refuse(StatusCode::NOT_FOUND, "session not found");
     };
+    if session.agent == AgentKind::Codex {
+        return match crate::codex::set_mode(&session.pane_id, target).await {
+            Some(Ok(())) => (StatusCode::OK, Json(json!({"mode": target}))).into_response(),
+            Some(Err(why)) => refuse(StatusCode::CONFLICT, &why),
+            None => refuse(
+                StatusCode::NOT_IMPLEMENTED,
+                "not supported without the Codex app-server",
+            ),
+        };
+    }
     if session.agent != AgentKind::Claude {
         return refuse(
             StatusCode::NOT_IMPLEMENTED,
-            "only Claude Code has a Shift-Tab permission mode",
+            "only Claude Code and Codex switch their permission mode from here",
         );
     }
     if let Some(why) = busy_reason(&session) {

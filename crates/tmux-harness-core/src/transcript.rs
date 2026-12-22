@@ -2058,8 +2058,14 @@ pub fn apply_summary(session: &mut SessionInfo, summary: Option<&TranscriptSumma
         if a.permission_mode.is_some() {
             session.live.permission_mode = a.permission_mode;
         }
-        session.live.effort = a.effort.clone();
-        session.live.tokens = a.tokens.clone();
+        // Claude's transcript has neither: its hooks and status line set them,
+        // and nothing here must wipe those
+        if a.effort.is_some() {
+            session.live.effort = a.effort.clone();
+        }
+        if a.tokens.is_some() {
+            session.live.tokens = a.tokens.clone();
+        }
     }
     session.tasks = summary
         .map(|s| s.activity.tasks.clone())

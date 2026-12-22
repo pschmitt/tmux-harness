@@ -82,6 +82,9 @@ pub enum Action {
     Resume,
     /// The turn ended: `done`, or `idle` when the user is looking at it.
     Finished,
+    /// The agent says it is at rest, without telling that a turn ended: ends
+    /// `working` like `Finished`, a wait or an unknown state as `idle`.
+    Settle,
     /// The session ended: forget everything.
     Clear,
     Ignore,
@@ -107,18 +110,24 @@ pub fn action_for(event: &Value) -> Action {
         "PreToolUse" | "PostToolUse" | "PostToolUseFailure" if !field("agent_id").is_empty() => {
             Action::Ignore
         }
+        // agy asks with a tool of its own and has no other hook for it
+        "PreToolUse" if crate::agy_question::is_question(event) => Action::Set(State::Waiting),
         "PreToolUse" | "PostToolUse" | "PostToolUseFailure" => Action::Resume,
         "PermissionRequest" => Action::Set(State::Waiting),
         // agy's OSC 7501 status, reported by `tmux-harness osc-tap` (see `osc7501`)
         "OscState" => match crate::osc7501::OscStatus::parse(field("state")) {
             Some(crate::osc7501::OscStatus::Working) => Action::Resume,
-            Some(crate::osc7501::OscStatus::Done) => Action::Finished,
+            Some(crate::osc7501::OscStatus::Idle | crate::osc7501::OscStatus::Done) => {
+                Action::Settle
+            }
             Some(status) => Action::Set(status.state()),
             None => Action::Ignore,
         },
         // The tool was refused (the auto-mode classifier, a rule): the dialog, if any, is over
         // and the model goes on
         "PermissionDenied" => Action::Resume,
+        // The daemon's own, after it answered a held request: no hook says so before the tool ends
+        "PermissionAnswered" => Action::Resume,
         // An MCP server asks the user for input: a wait, like a permission prompt; the
         // answer is given in the TUI
         "Elicitation" => Action::Set(State::Waiting),
@@ -249,7 +258,8 @@ mod tests {
         let osc = |state: &str| action_for(&json!({"hook_event_name": "OscState", "state": state}));
         assert_eq!(osc("blocked"), Action::Set(State::Waiting));
         assert_eq!(osc("working"), Action::Resume);
-        assert_eq!(osc("done"), Action::Finished);
+        assert_eq!(osc("done"), Action::Settle);
+        assert_eq!(osc("idle"), Action::Settle);
         assert_eq!(osc("nonsense"), Action::Ignore);
     }
 

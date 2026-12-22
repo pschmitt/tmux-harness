@@ -59,7 +59,7 @@ fn pane_locks() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>> 
 }
 
 /// Sends to one pane go one after the other: two pastes must not interleave.
-fn pane_lock(pane: &str) -> Arc<tokio::sync::Mutex<()>> {
+pub(crate) fn pane_lock(pane: &str) -> Arc<tokio::sync::Mutex<()>> {
     pane_locks()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -68,13 +68,34 @@ fn pane_lock(pane: &str) -> Arc<tokio::sync::Mutex<()>> {
         .clone()
 }
 
+/// Why an agent's API did not take a request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ApiFailure {
+    /// It never took it: sending again is safe.
+    Refused(String),
+    /// No answer after it was sent: the agent may have it.
+    Unknown(String),
+}
+
+impl std::fmt::Display for ApiFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Refused(why) | Self::Unknown(why)) = self;
+        f.write_str(why)
+    }
+}
+
 /// Squashed text, for comparing a prompt with what a transcript or hook says.
 fn squash(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
+/// From this many characters on (without whitespace) a prompt found inside another text is the
+/// same prompt; a short one ("yes", "1") is in many texts.
+const DISTINCT: usize = 16;
+
 /// Whether `seen` (a user item or hook prompt) is the `sent` prompt: the transcript may
-/// add or strip wrappers around it, so either may contain the other. Images do not
+/// add or strip wrappers around it, so a long prompt may be contained in the other (or most of
+/// it), and a short one must be the whole text or a line of its own. Images do not
 /// count: the app sends their paths, and Claude records them as `[Image #N]`.
 fn same_prompt(seen: &str, sent: &str) -> bool {
     let (seen_text, seen_images) = without_images(seen);
@@ -84,7 +105,13 @@ fn same_prompt(seen: &str, sent: &str) -> bool {
         // An image-only prompt
         return a.is_empty() && b.is_empty() && seen_images && sent_images;
     }
-    a == b || a.contains(&b) || b.contains(&a)
+    let long = |s: &str| s.chars().count() >= DISTINCT;
+    a == b
+        || (long(&b) && a.contains(&b))
+        || (long(&a) && a.len() * 2 >= b.len() && b.contains(&a))
+        || seen
+            .lines()
+            .any(|line| squash(&without_images(line).0) == b)
 }
 
 /// `text` without its image paths and `[Image #N]` placeholders, and whether it had any.
@@ -130,6 +157,8 @@ struct Confirmer {
     prompt: String,
     hub: tokio::sync::broadcast::Receiver<HubEvent>,
     transcript: Option<Subscription>,
+    /// Whether the agent is known to record every prompt: worth the long wait.
+    patient: bool,
 }
 
 impl Confirmer {
@@ -149,6 +178,7 @@ impl Confirmer {
             prompt: prompt.to_string(),
             hub,
             transcript,
+            patient: session.agent == AgentKind::Claude,
         }
     }
 
@@ -156,7 +186,7 @@ impl Confirmer {
     /// transcript that is followed and did not show it.
     async fn wait(mut self) -> Result<Option<&'static str>, ()> {
         let has_transcript = self.transcript.is_some();
-        let limit = if has_transcript {
+        let limit = if has_transcript && self.patient {
             confirm_timeout()
         } else {
             confirm_timeout_hook_only()
@@ -174,9 +204,14 @@ impl Confirmer {
                         let name = ["hook_event_name", "hookEventName"]
                             .iter()
                             .find_map(|k| event.get(k).and_then(Value::as_str));
-                        let prompt = event.get("prompt").and_then(Value::as_str);
-                        if name == Some("UserPromptSubmit")
-                            && prompt.is_some_and(|p| same_prompt(p, &self.prompt))
+                        // agy has no prompt event; its model call carries the prompt
+                        let prompt = match name {
+                            Some("UserPromptSubmit") => event.get("prompt"),
+                            Some("PreInvocation") => event.get("lastUserInput"),
+                            _ => None,
+                        }
+                        .and_then(Value::as_str);
+                        if prompt.is_some_and(|p| same_prompt(p, &self.prompt))
                         {
                             return Ok(Some("hook"));
                         }
@@ -243,11 +278,20 @@ pub async fn deliver(
         }
     }
 
-    let confirmer = if submit && !text.is_empty() && session.agent == AgentKind::Claude {
-        Some(Confirmer::new(state, session, &text).await)
-    } else {
-        None
-    };
+    if submit && state.hub.agy.question(&pane_id).is_some() {
+        return Err(SendError::before_write(
+            "modal_open",
+            "a question is open in the terminal",
+        ));
+    }
+    // What the TUI runs itself (`/clear`, `!ls`) is no prompt; Claude's transcript has it anyway
+    let command = text.starts_with(['/', '!']);
+    let confirmer =
+        if submit && !text.is_empty() && (session.agent == AgentKind::Claude || !command) {
+            Some(Confirmer::new(state, session, &text).await)
+        } else {
+            None
+        };
 
     let opts = SendOptions {
         replaces,
@@ -291,6 +335,9 @@ pub async fn deliver(
             delivery.confirmed_by = by;
             Ok(delivery)
         }
+        // Only Claude's transcript is known to show every prompt at once; the others are told
+        // as not confirmed
+        Err(()) if session.agent != AgentKind::Claude => Ok(delivery),
         Err(()) => Err(SendError::after_enter(
             "delivery_unconfirmed",
             "the prompt left the composer but the transcript does not show it",
@@ -306,9 +353,12 @@ fn api_delivery() -> Delivery {
     }
 }
 
-/// An error of an agent's API: whether the prompt arrived is not known.
-fn api_error(message: String) -> SendError {
-    SendError::after_enter("send_failed", message)
+/// An error of an agent's API, with whether the prompt may have arrived.
+fn api_error(e: ApiFailure) -> SendError {
+    match e {
+        ApiFailure::Refused(why) => SendError::before_write("send_failed", why),
+        ApiFailure::Unknown(why) => SendError::after_enter("send_failed", why),
+    }
 }
 
 /// The `error` frame of a failed send.
@@ -335,6 +385,18 @@ mod tests {
         assert!(same_prompt("/tmp/a.png\nlook", "look"));
         assert!(!same_prompt("something else", "fix the failing test"));
         assert!(!same_prompt("", "x"));
+        // A short prompt is in many texts
+        assert!(!same_prompt("yes, and then deploy it", "yes"));
+        assert!(!same_prompt("1", "option 1 please"));
+        assert!(same_prompt("<note>\nyes\n</note>", "yes"));
+        assert!(same_prompt(
+            "<wrapped> fix the failing test now </wrapped>",
+            "fix the failing test now"
+        ));
+        assert!(!same_prompt(
+            "fix the failing test",
+            &"fix the failing test and then ".repeat(5)
+        ));
         // Claude records an image the app sent by path as a placeholder
         assert!(same_prompt(
             "[Image #40] Here's an interesting bug",

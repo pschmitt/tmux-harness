@@ -1,4 +1,4 @@
-//! Pending `PermissionRequest` hook requests of Claude Code.
+//! Pending `PermissionRequest` and `Elicitation` hook requests of Claude Code.
 //!
 //! `tmux-harness hook --wait` posts the request and blocks on the connection.
 //! The daemon keeps it here, per pane, and shows it as the session's dialog:
@@ -11,8 +11,9 @@
 //!
 //! - answered: the hook prints the decision;
 //! - cancelled, which wakes the hook with "no decision" (it exits 0 silently
-//!   and the TUI dialog decides): the session moved on (any of the events in
-//!   [`ends_request`]), the dialog this request was seen on is gone from the
+//!   and the TUI dialog decides): the agent that asked moved on (see
+//!   [`Origin::ended_by`]; the events of another agent, session or tool call
+//!   leave the request alone), the dialog this request was seen on is gone from the
 //!   screen, the session or pane is gone, or `escape` was sent;
 //! - abandoned: the hook went away (its own timeout, a signal), which drops
 //!   the connection and with it the request.
@@ -20,11 +21,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 use tokio::sync::oneshot;
 
+use tmux_harness_core::codex_appserver::{Approval, parse_claude_elicitation};
 use tmux_harness_core::model::Dialog;
 use tmux_harness_core::model::QuestionAnswer;
 use tmux_harness_core::permission::{
@@ -36,36 +38,101 @@ use crate::hub::{Hub, HubEvent};
 /// The longest the daemon holds a request, whatever the hook's own timeout.
 const MAX_WAIT: Duration = Duration::from_secs(15 * 60);
 
+/// The longest an MCP server's form is held. Claude shows its own dialog only
+/// once the hook is done, so somebody who comes to the terminal must not wait long.
+const MAX_WAIT_ELICITATION: Duration = Duration::from_secs(120);
+
+/// For how long an answer that names no dialog is refused once the next
+/// request has moved up: a double tap must not approve what nobody saw.
+const UNSEEN: Duration = Duration::from_millis(1500);
+
 /// What the denied tool call reports to the model: a plain reason.
 const DENIED: &str = "The user denied this request.";
 
 /// What a waiting hook receives: the hook output, or `None` for no decision.
 type Verdict = Option<Value>;
 
-/// Hook events after which a pending request of the pane is stale: the tool
-/// ran or was refused, the turn ended or a new one began, the session ended.
-pub fn ends_request(event: &Value) -> bool {
-    matches!(
-        ["hook_event_name", "hookEventName"]
-            .iter()
-            .find_map(|k| event.get(k).and_then(Value::as_str)),
-        Some(
-            "PreToolUse"
-                | "PostToolUse"
-                | "PostToolUseFailure"
-                | "PermissionDenied"
-                | "Interrupt"
-                | "Stop"
-                | "StopFailure"
-                | "UserPromptSubmit"
-                | "SessionStart"
-                | "SessionEnd"
-        )
-    )
+fn text<'a>(event: &'a Value, keys: &[&str]) -> &'a str {
+    keys.iter()
+        .find_map(|k| event.get(k).and_then(Value::as_str))
+        .unwrap_or_default()
+}
+
+/// Who asked: what an event is compared with to tell whether it ends the request.
+#[derive(Debug, Default)]
+struct Origin {
+    session: String,
+    /// The subagent; empty for the main agent.
+    agent: String,
+    tool: String,
+    tool_use: String,
+    input: Value,
+    elicitation: bool,
+}
+
+impl Origin {
+    fn of(event: &Value) -> Self {
+        Self {
+            session: text(event, &["session_id"]).into(),
+            agent: text(event, &["agent_id"]).into(),
+            tool: text(event, &["tool_name"]).into(),
+            tool_use: text(event, &["tool_use_id"]).into(),
+            input: event.get("tool_input").cloned().unwrap_or(Value::Null),
+            elicitation: is_elicitation(event),
+        }
+    }
+
+    /// Whether the event is about the same tool call: by its id where both
+    /// carry one, else by the tool and its input.
+    fn same_call(&self, event: &Value) -> bool {
+        let id = text(event, &["tool_use_id"]);
+        if !self.tool_use.is_empty() && !id.is_empty() {
+            return self.tool_use == id;
+        }
+        // (The input of an answered question holds the answers.)
+        self.tool == text(event, &["tool_name"])
+            && (self.tool == "AskUserQuestion"
+                || event.get("tool_input").unwrap_or(&Value::Null) == &self.input)
+    }
+
+    /// Whether `event` means that this request is over: its tool call ran or
+    /// was refused, or the turn or session of the agent that asked ended.
+    /// Tool calls run in parallel and subagents next to the main agent, so an
+    /// event of anything else says nothing about it.
+    fn ended_by(&self, event: &Value) -> bool {
+        let session = text(event, &["session_id"]);
+        if !session.is_empty() && !self.session.is_empty() && session != self.session {
+            return false;
+        }
+        let same_agent = text(event, &["agent_id"]) == self.agent;
+        match text(event, &["hook_event_name"]) {
+            "SessionStart" => text(event, &["source"]) != "compact",
+            "SessionEnd" => true,
+            "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => {
+                same_agent && !self.elicitation && self.same_call(event)
+            }
+            "ElicitationResult" => same_agent && self.elicitation,
+            "Interrupt" | "Stop" | "StopFailure" | "UserPromptSubmit" => same_agent,
+            // A subagent's end is told by this event, with its id
+            "SubagentStop" => !self.agent.is_empty() && same_agent,
+            _ => false,
+        }
+    }
 }
 
 pub fn is_permission_request(event: &Value) -> bool {
     event.get("hook_event_name").and_then(Value::as_str) == Some("PermissionRequest")
+}
+
+pub fn is_elicitation(event: &Value) -> bool {
+    event.get("hook_event_name").and_then(Value::as_str) == Some("Elicitation")
+}
+
+/// Claude's hook output for the answer to an elicitation (`{"action", "content"}`).
+fn elicitation_output(result: &Value) -> Value {
+    let mut out = result.clone();
+    out["hookEventName"] = "Elicitation".into();
+    serde_json::json!({ "hookSpecificOutput": out })
 }
 
 enum Kind {
@@ -77,15 +144,19 @@ enum Kind {
         next: usize,
         answers: Map<String, Value>,
     },
+    /// An MCP server's form.
+    Elicitation(Box<Approval>),
 }
 
 struct Pending {
     id: u64,
-    tool_input: Value,
+    origin: Origin,
     kind: Kind,
     dialog: Dialog,
     /// The screen has shown a dialog while this request was pending.
     screen_seen: bool,
+    /// When it became the dialog because the one before it was answered.
+    moved_up: Option<Instant>,
     tx: oneshot::Sender<Verdict>,
 }
 
@@ -98,16 +169,37 @@ pub enum Respond {
     Done,
     /// A pending request exists but this is not a valid answer for it.
     Refused(String),
+    /// The answer is for another dialog than the open one.
+    Stale,
 }
 
-#[derive(Default)]
 pub struct Permissions {
+    /// Tells the ids of this daemon run from those of an earlier one.
+    run: u64,
     next_id: AtomicU64,
     /// Pending requests by pane, oldest first; the first one is the dialog.
     panes: Mutex<HashMap<String, Vec<Pending>>>,
 }
 
+impl Default for Permissions {
+    fn default() -> Self {
+        let run = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        Self {
+            run,
+            next_id: AtomicU64::new(0),
+            panes: Mutex::default(),
+        }
+    }
+}
+
 impl Permissions {
+    /// The id of a request's dialog; each question of a request has its own.
+    fn dialog_id(run: u64, id: u64, question: usize) -> String {
+        format!("hook-{run:x}-{id}-{question}")
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<Pending>>> {
         self.panes.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -115,26 +207,37 @@ impl Permissions {
     /// Records the request of a `PermissionRequest` event. `None` when it is
     /// not one the phone can answer; the hook then gets no decision at once.
     fn register(&self, pane: &str, event: &Value) -> Option<(u64, oneshot::Receiver<Verdict>)> {
-        let dialog = request_dialog(event)?;
-        let kind = match questions(event) {
-            Some(list) => Kind::Questions {
-                list,
-                next: 0,
-                answers: Map::new(),
-            },
-            None => Kind::Tool,
+        let (kind, mut dialog) = if is_elicitation(event) {
+            let form = parse_claude_elicitation(event)?;
+            let dialog = form.dialog.clone();
+            (Kind::Elicitation(Box::new(form)), dialog)
+        } else {
+            let dialog = request_dialog(event)?;
+            match questions(event) {
+                Some(list) => (
+                    Kind::Questions {
+                        list,
+                        next: 0,
+                        answers: Map::new(),
+                    },
+                    dialog,
+                ),
+                None => (Kind::Tool, dialog),
+            }
         };
         let (tx, rx) = oneshot::channel();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        dialog.id = Some(Self::dialog_id(self.run, id, 0));
         self.lock()
             .entry(pane.to_string())
             .or_default()
             .push(Pending {
                 id,
-                tool_input: event.get("tool_input").cloned().unwrap_or(Value::Null),
+                origin: Origin::of(event),
                 kind,
                 dialog,
                 screen_seen: false,
+                moved_up: None,
                 tx,
             });
         Some((id, rx))
@@ -162,6 +265,35 @@ impl Permissions {
         let removed = self.lock().remove(pane).unwrap_or_default();
         let any = !removed.is_empty();
         for p in removed {
+            let _ = p.tx.send(None);
+        }
+        any
+    }
+
+    /// Whether a request of the pane is open.
+    pub fn pending(&self, pane: &str) -> bool {
+        self.lock().contains_key(pane)
+    }
+
+    /// Wakes the hooks whose request `event` ended (see [`Origin::ended_by`])
+    /// with "no decision". True when there was one.
+    pub fn on_event(&self, pane: &str, event: &Value) -> bool {
+        let ended: Vec<Pending> = {
+            let mut panes = self.lock();
+            let Some(list) = panes.get_mut(pane) else {
+                return false;
+            };
+            let (ended, open) = std::mem::take(list)
+                .into_iter()
+                .partition(|p| p.origin.ended_by(event));
+            *list = open;
+            if list.is_empty() {
+                panes.remove(pane);
+            }
+            ended
+        };
+        let any = !ended.is_empty();
+        for p in ended {
             let _ = p.tx.send(None);
         }
         any
@@ -207,24 +339,51 @@ impl Permissions {
 
     /// Answers the oldest pending request of a pane with a response action
     /// (`approve`, `deny`, `option:N`, `keys` with text for a question,
-    /// `escape`).
-    pub fn respond(&self, pane: &str, action: &str, text: Option<&str>) -> Respond {
+    /// `escape`). `dialog` is the id of the dialog the user saw.
+    pub fn respond(
+        &self,
+        pane: &str,
+        action: &str,
+        text: Option<&str>,
+        dialog: Option<&str>,
+    ) -> Respond {
         let option = action
             .strip_prefix("option:")
             .map(|n| n.parse::<usize>().unwrap_or(0));
-        let step = {
+        let (id, step) = {
             let mut panes = self.lock();
             let Some(first) = panes.get_mut(pane).and_then(|l| l.first_mut()) else {
                 return Respond::NoRequest;
             };
+            // (Escape is for whatever is open)
+            if action != "escape" && first.is_stale(dialog) {
+                return Respond::Stale;
+            }
+            if let Kind::Elicitation(form) = &first.kind {
+                let result = match (action, text) {
+                    ("keys", Some(t)) => form.answer_questions(&[QuestionAnswer {
+                        question: 0,
+                        options: Vec::new(),
+                        text: Some(t.to_string()),
+                    }]),
+                    _ => form.answer(action),
+                };
+                let out = match result {
+                    Ok(r) => elicitation_output(&r),
+                    Err(e) => return Respond::Refused(e),
+                };
+                let id = first.id;
+                drop(panes);
+                return self.finish(pane, id, Some(out));
+            }
             let deny = || Step::Verdict(hook_output(false, Some(DENIED), None));
             let choices: Option<Vec<String>> = match &first.kind {
-                Kind::Tool => None,
+                Kind::Tool | Kind::Elicitation(_) => None,
                 Kind::Questions { list, next, .. } => {
                     Some(list[*next].options.iter().map(|o| o.0.clone()).collect())
                 }
             };
-            match choices {
+            let step = match choices {
                 None => match (action, option) {
                     ("approve", _) | (_, Some(1)) => Step::Verdict(hook_output(true, None, None)),
                     ("deny", _) | (_, Some(2)) => deny(),
@@ -243,7 +402,8 @@ impl Permissions {
                     }
                     _ => Step::Refuse(format!("answer with option:N, not {action}")),
                 },
-            }
+            };
+            (first.id, step)
         };
         match step {
             Step::Refuse(e) => Respond::Refused(e),
@@ -253,19 +413,36 @@ impl Permissions {
                 self.cancel_pane(pane);
                 Respond::NoRequest
             }
-            Step::Verdict(out) => self.finish(pane, Some(out)),
+            Step::Verdict(out) => self.finish(pane, id, Some(out)),
         }
     }
 
     /// Answers all questions of the oldest pending `AskUserQuestion` request
     /// of a pane at once (`{"action":"answers"}`). Every question needs
     /// exactly one answer; any problem refuses it and keeps the request.
-    pub fn respond_answers(&self, pane: &str, given: &[QuestionAnswer]) -> Respond {
-        let verdict = {
+    pub fn respond_answers(
+        &self,
+        pane: &str,
+        given: &[QuestionAnswer],
+        dialog: Option<&str>,
+    ) -> Respond {
+        let (id, verdict) = {
             let mut panes = self.lock();
             let Some(first) = panes.get_mut(pane).and_then(|l| l.first_mut()) else {
                 return Respond::NoRequest;
             };
+            if first.is_stale(dialog) {
+                return Respond::Stale;
+            }
+            if let Kind::Elicitation(form) = &first.kind {
+                let out = match form.answer_questions(given) {
+                    Ok(r) => elicitation_output(&r),
+                    Err(e) => return Respond::Refused(e),
+                };
+                let id = first.id;
+                drop(panes);
+                return self.finish(pane, id, Some(out));
+            }
             let Kind::Questions { list, .. } = &first.kind else {
                 return Respond::Refused("answers need a question".into());
             };
@@ -286,25 +463,31 @@ impl Permissions {
             if let Some(missing) = seen.iter().position(|s| !s) {
                 return Respond::Refused(format!("question {missing} has no answer"));
             }
-            hook_output(
+            let output = hook_output(
                 true,
                 None,
-                Some(answered_input(&first.tool_input, &answers)),
-            )
+                Some(answered_input(&first.origin.input, &answers)),
+            );
+            (first.id, output)
         };
-        self.finish(pane, Some(verdict))
+        self.finish(pane, id, Some(verdict))
     }
 
-    /// Removes the oldest request and hands its hook `verdict`. When the hook
+    /// Removes request `id` and hands its hook `verdict`. When the hook
     /// is gone the answer cannot be delivered and the keys are the way.
-    fn finish(&self, pane: &str, verdict: Verdict) -> Respond {
+    fn finish(&self, pane: &str, id: u64, verdict: Verdict) -> Respond {
         let first = {
             let mut panes = self.lock();
             let Some(list) = panes.get_mut(pane) else {
                 return Respond::NoRequest;
             };
-            let first = list.remove(0);
-            if list.is_empty() {
+            let Some(at) = list.iter().position(|p| p.id == id) else {
+                return Respond::NoRequest;
+            };
+            let first = list.remove(at);
+            if let Some(next) = list.first_mut() {
+                next.moved_up = Some(Instant::now());
+            } else {
                 panes.remove(pane);
             }
             first
@@ -312,6 +495,18 @@ impl Permissions {
         match first.tx.send(verdict) {
             Ok(()) => Respond::Done,
             Err(_) => Respond::NoRequest,
+        }
+    }
+}
+
+impl Pending {
+    /// Whether an answer to the dialog `seen` is not one to this request.
+    /// Without an id (older clients) only a request nobody can have seen yet
+    /// is refused.
+    fn is_stale(&self, seen: Option<&str>) -> bool {
+        match seen {
+            Some(id) => self.dialog.id.as_deref() != Some(id),
+            None => self.moved_up.is_some_and(|t| t.elapsed() < UNSEEN),
         }
     }
 }
@@ -330,10 +525,16 @@ fn answer(p: &mut Pending, label: String) -> Step {
     answers.insert(list[*next].text.clone(), Value::String(label));
     *next += 1;
     if *next < list.len() {
-        p.dialog = questions_dialog(list, *next);
+        // `hook-RUN-N-QUESTION`: the same request, its next question
+        let base = p.dialog.id.as_deref().and_then(|id| id.rsplit_once('-'));
+        let id = base.map(|(base, _)| format!("{base}-{next}"));
+        p.dialog = Dialog {
+            id,
+            ..questions_dialog(list, *next)
+        };
         Step::Next
     } else {
-        let input = answered_input(&p.tool_input, answers);
+        let input = answered_input(&p.origin.input, answers);
         Step::Verdict(hook_output(true, None, Some(input)))
     }
 }
@@ -357,23 +558,60 @@ fn refresh_dialog(hub: &Hub, pane: &str) {
 }
 
 /// Answers a pending hook request of the pane; see [`Permissions::respond`].
-pub fn respond(hub: &Hub, pane: &str, action: &str, text: Option<&str>) -> Respond {
-    let result = hub.permissions.respond(pane, action, text);
-    refresh_dialog(hub, pane);
+pub fn respond(
+    hub: &Hub,
+    pane: &str,
+    action: &str,
+    text: Option<&str>,
+    dialog: Option<&str>,
+) -> Respond {
+    // (Without a request the dialog, if any, is another source's)
+    let ours = hub.permissions.pending(pane);
+    let result = hub.permissions.respond(pane, action, text, dialog);
+    if ours {
+        refresh_dialog(hub, pane);
+        resume(hub, pane, &result);
+    }
     result
 }
 
 /// Answers all questions of a pending `AskUserQuestion` request of the pane;
 /// see [`Permissions::respond_answers`].
-pub fn respond_answers(hub: &Hub, pane: &str, answers: &[QuestionAnswer]) -> Respond {
-    let result = hub.permissions.respond_answers(pane, answers);
-    refresh_dialog(hub, pane);
+pub fn respond_answers(
+    hub: &Hub,
+    pane: &str,
+    answers: &[QuestionAnswer],
+    dialog: Option<&str>,
+) -> Respond {
+    let ours = hub.permissions.pending(pane);
+    let result = hub.permissions.respond_answers(pane, answers, dialog);
+    if ours {
+        refresh_dialog(hub, pane);
+        resume(hub, pane, &result);
+    }
     result
 }
 
-/// The session moved on: wakes the hooks waiting on the pane.
-pub fn cancel(hub: &Hub, pane: &str) {
+/// After an answer: the agent goes on, unless it has another request open.
+fn resume(hub: &Hub, pane: &str, result: &Respond) {
+    if *result == Respond::Done && !hub.permissions.pending(pane) {
+        hub.publish(crate::hub::HubEvent::Hook {
+            pane_id: pane.to_string(),
+            event: serde_json::json!({"hook_event_name": "PermissionAnswered"}),
+        });
+    }
+}
+
+/// Withdraws the pane's requests: they were answered in the terminal.
+pub fn withdraw(hub: &Hub, pane: &str) {
     if hub.permissions.cancel_pane(pane) {
+        refresh_dialog(hub, pane);
+    }
+}
+
+/// A hook event of the pane: wakes the hooks whose request it ended.
+pub fn on_event(hub: &Hub, pane: &str, event: &Value) {
+    if hub.permissions.on_event(pane, event) {
         refresh_dialog(hub, pane);
     }
 }
@@ -397,7 +635,12 @@ pub async fn wait(hub: &std::sync::Arc<Hub>, pane: &str, event: &Value) -> Verdi
         pane_id: pane.to_string(),
         event: event.clone(),
     });
-    tokio::time::timeout(MAX_WAIT, rx).await.ok()?.ok()?
+    let limit = if is_elicitation(event) {
+        MAX_WAIT_ELICITATION
+    } else {
+        MAX_WAIT
+    };
+    tokio::time::timeout(limit, rx).await.ok()?.ok()?
 }
 
 #[cfg(test)]
@@ -432,18 +675,18 @@ mod tests {
         let (_, rx) = p.register("%1", &bash("ls")).unwrap();
         let d = p.dialog("%1").unwrap();
         assert_eq!(d.detail, ["ls"]);
-        assert_eq!(p.respond("%1", "option:1", None), Respond::Done);
+        assert_eq!(p.respond("%1", "option:1", None, None), Respond::Done);
         assert_eq!(decision(rx.blocking_recv().unwrap())["behavior"], "allow");
         assert!(p.dialog("%1").is_none());
 
         let (_, rx) = p.register("%1", &bash("rm x")).unwrap();
-        assert_eq!(p.respond("%1", "deny", None), Respond::Done);
+        assert_eq!(p.respond("%1", "deny", None, None), Respond::Done);
         let d = decision(rx.blocking_recv().unwrap());
         assert_eq!(d["behavior"], "deny");
         assert_eq!(d["message"], DENIED);
 
         let (_, rx) = p.register("%1", &bash("ls")).unwrap();
-        assert_eq!(p.respond("%1", "approve", None), Respond::Done);
+        assert_eq!(p.respond("%1", "approve", None, None), Respond::Done);
         assert_eq!(decision(rx.blocking_recv().unwrap())["behavior"], "allow");
     }
 
@@ -451,9 +694,9 @@ mod tests {
     fn first_answer_wins() {
         let p = Permissions::default();
         let (_, rx) = p.register("%1", &bash("ls")).unwrap();
-        assert_eq!(p.respond("%1", "approve", None), Respond::Done);
+        assert_eq!(p.respond("%1", "approve", None, None), Respond::Done);
         // The second answer finds nothing to answer: the caller sends keys
-        assert_eq!(p.respond("%1", "deny", None), Respond::NoRequest);
+        assert_eq!(p.respond("%1", "deny", None, None), Respond::NoRequest);
         assert_eq!(decision(rx.blocking_recv().unwrap())["behavior"], "allow");
         // Cancelling afterwards changes nothing
         assert!(!p.cancel_pane("%1"));
@@ -465,7 +708,7 @@ mod tests {
         let (_, rx) = p.register("%1", &bash("ls")).unwrap();
         assert!(p.cancel_pane("%1"));
         assert_eq!(rx.blocking_recv().unwrap(), None);
-        assert_eq!(p.respond("%1", "approve", None), Respond::NoRequest);
+        assert_eq!(p.respond("%1", "approve", None, None), Respond::NoRequest);
     }
 
     #[test]
@@ -473,7 +716,7 @@ mod tests {
         let p = Permissions::default();
         let (_, rx) = p.register("%1", &bash("ls")).unwrap();
         drop(rx);
-        assert_eq!(p.respond("%1", "approve", None), Respond::NoRequest);
+        assert_eq!(p.respond("%1", "approve", None, None), Respond::NoRequest);
         assert!(p.dialog("%1").is_none());
     }
 
@@ -481,7 +724,7 @@ mod tests {
     fn escape_cancels_and_sends_the_key() {
         let p = Permissions::default();
         let (_, rx) = p.register("%1", &bash("ls")).unwrap();
-        assert_eq!(p.respond("%1", "escape", None), Respond::NoRequest);
+        assert_eq!(p.respond("%1", "escape", None, None), Respond::NoRequest);
         assert_eq!(rx.blocking_recv().unwrap(), None);
     }
 
@@ -490,17 +733,17 @@ mod tests {
         let p = Permissions::default();
         let _rx = p.register("%1", &bash("ls")).unwrap();
         assert!(matches!(
-            p.respond("%1", "option:9", None),
+            p.respond("%1", "option:9", None, None),
             Respond::Refused(_)
         ));
         assert!(p.dialog("%1").is_some());
         let _rx = p.register("%2", &ask(&[("Which?", &["A", "B"])])).unwrap();
         assert!(matches!(
-            p.respond("%2", "approve", None),
+            p.respond("%2", "approve", None, None),
             Respond::Refused(_)
         ));
         assert!(matches!(
-            p.respond("%2", "option:3", None),
+            p.respond("%2", "option:3", None, None),
             Respond::Refused(_)
         ));
         assert!(p.dialog("%2").is_some());
@@ -516,9 +759,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(p.dialog("%1").unwrap().question, "Color?");
-        assert_eq!(p.respond("%1", "option:2", None), Respond::Done);
+        assert_eq!(p.respond("%1", "option:2", None, None), Respond::Done);
         assert_eq!(p.dialog("%1").unwrap().question, "Size?");
-        assert_eq!(p.respond("%1", "keys", Some(" XL ")), Respond::Done);
+        assert_eq!(p.respond("%1", "keys", Some(" XL "), None), Respond::Done);
         let d = decision(rx.blocking_recv().unwrap());
         assert_eq!(d["behavior"], "allow");
         assert_eq!(
@@ -567,7 +810,7 @@ mod tests {
         assert_eq!(d.questions[0].options[0].description, "at once");
         assert!(d.questions[1].multi_select);
         // Answering one by one moves the flat fields on, not the list
-        assert_eq!(p.respond("%1", "option:2", None), Respond::Done);
+        assert_eq!(p.respond("%1", "option:2", None, None), Respond::Done);
         let d = p.dialog("%1").unwrap();
         assert_eq!(d.question, "Which hosts?");
         assert_eq!(d.questions.len(), 3);
@@ -582,7 +825,7 @@ mod tests {
             pick(1, &["3", "1"], None),
             pick(2, &[], Some("see /tmp/shot.png")),
         ];
-        assert_eq!(p.respond_answers("%1", &given), Respond::Done);
+        assert_eq!(p.respond_answers("%1", &given, None), Respond::Done);
         let d = decision(rx.blocking_recv().unwrap());
         assert_eq!(d["behavior"], "allow");
         assert_eq!(
@@ -601,7 +844,7 @@ mod tests {
         e["tool_input"]["questions"][0]["multiSelect"] = json!(true);
         let (_, rx) = p.register("%1", &e).unwrap();
         assert_eq!(
-            p.respond_answers("%1", &[pick(0, &["1", "2"], None)]),
+            p.respond_answers("%1", &[pick(0, &["1", "2"], None)], None),
             Respond::Done
         );
         assert_eq!(
@@ -627,16 +870,19 @@ mod tests {
             vec![ok[0].clone(), ok[1].clone(), pick(2, &["5"], None)],
         ] {
             assert!(
-                matches!(p.respond_answers("%1", &bad), Respond::Refused(_)),
+                matches!(p.respond_answers("%1", &bad, None), Respond::Refused(_)),
                 "{bad:?}"
             );
         }
         assert!(p.dialog("%1").is_some());
         // A tool permission takes no answers
         let _rx2 = p.register("%2", &bash("ls")).unwrap();
-        assert!(matches!(p.respond_answers("%2", &ok), Respond::Refused(_)));
-        assert_eq!(p.respond_answers("%9", &ok), Respond::NoRequest);
-        assert_eq!(p.respond_answers("%1", &ok), Respond::Done);
+        assert!(matches!(
+            p.respond_answers("%2", &ok, None),
+            Respond::Refused(_)
+        ));
+        assert_eq!(p.respond_answers("%9", &ok, None), Respond::NoRequest);
+        assert_eq!(p.respond_answers("%1", &ok, None), Respond::Done);
     }
 
     #[test]
@@ -644,12 +890,12 @@ mod tests {
         let p = Permissions::default();
         let (_, rx) = p.register("%1", &mixed()).unwrap();
         assert!(matches!(
-            p.respond_answers("%1", &[pick(0, &["9"], None)]),
+            p.respond_answers("%1", &[pick(0, &["9"], None)], None),
             Respond::Refused(_)
         ));
-        assert_eq!(p.respond("%1", "option:1", None), Respond::Done);
-        assert_eq!(p.respond("%1", "option:2", None), Respond::Done);
-        assert_eq!(p.respond("%1", "keys", Some("x")), Respond::Done);
+        assert_eq!(p.respond("%1", "option:1", None, None), Respond::Done);
+        assert_eq!(p.respond("%1", "option:2", None, None), Respond::Done);
+        assert_eq!(p.respond("%1", "keys", Some("x"), None), Respond::Done);
         assert_eq!(
             decision(rx.blocking_recv().unwrap())["updatedInput"]["answers"],
             json!({"Apply?": "Now (Recommended)", "Which hosts?": "b", "Anything else?": "x"})
@@ -680,20 +926,146 @@ mod tests {
         drop(b);
     }
 
+    fn event(name: &str, more: Value) -> Value {
+        let mut e = json!({"hook_event_name": name, "session_id": "s"});
+        for (k, v) in more.as_object().unwrap() {
+            e[k] = v.clone();
+        }
+        e
+    }
+
     #[test]
-    fn session_events_end_requests() {
-        for name in [
-            "PreToolUse",
-            "PostToolUse",
-            "PostToolUseFailure",
-            "Stop",
-            "UserPromptSubmit",
-            "SessionEnd",
+    fn only_events_about_the_request_end_it() {
+        let ls = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+        let ends = |e: Value| {
+            let p = Permissions::default();
+            let _rx = p.register("%1", &bash("ls")).unwrap();
+            let ended = p.on_event("%1", &e);
+            assert_eq!(ended, p.dialog("%1").is_none());
+            ended
+        };
+        for e in [
+            event("PostToolUse", ls.clone()),
+            event("PermissionDenied", ls.clone()),
+            event("Stop", json!({})),
+            event("Interrupt", json!({})),
+            event("UserPromptSubmit", json!({"prompt": "x"})),
+            event("SessionStart", json!({"source": "clear"})),
+            event("SessionEnd", json!({})),
         ] {
-            assert!(ends_request(&json!({"hook_event_name": name})), "{name}");
+            assert!(ends(e.clone()), "{e}");
         }
-        for name in ["PermissionRequest", "Notification"] {
-            assert!(!ends_request(&json!({"hook_event_name": name})), "{name}");
+        let mut sub = ls.clone();
+        sub["agent_id"] = json!("sub1");
+        for e in [
+            // Another call of a parallel batch, a subagent's, another session's
+            event("PreToolUse", json!({"tool_name": "Read", "tool_input": {}})),
+            event(
+                "PostToolUse",
+                json!({"tool_name": "Read", "tool_input": {}}),
+            ),
+            event("PostToolUse", sub),
+            event("Stop", json!({"agent_id": "sub1"})),
+            event("Stop", json!({"session_id": "nested"})),
+            event("SessionEnd", json!({"session_id": "nested"})),
+            event("SessionStart", json!({"source": "compact"})),
+            event("Notification", json!({})),
+        ] {
+            assert!(!ends(e.clone()), "{e}");
         }
+    }
+
+    #[test]
+    fn tool_use_ids_outrank_the_input() {
+        let mut e = bash("ls");
+        e["tool_use_id"] = json!("t1");
+        let p = Permissions::default();
+        let _rx = p.register("%1", &e).unwrap();
+        let done = |id: &str| {
+            event(
+                "PostToolUse",
+                json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": id}),
+            )
+        };
+        assert!(!p.on_event("%1", &done("t2")));
+        assert!(p.on_event("%1", &done("t1")));
+    }
+
+    #[test]
+    fn an_answer_goes_only_to_the_dialog_it_names() {
+        let p = Permissions::default();
+        let (_, a) = p.register("%1", &bash("ls A")).unwrap();
+        let (_, mut b) = p.register("%1", &bash("rm B")).unwrap();
+        let seen = p.dialog("%1").unwrap().id.unwrap();
+        assert_eq!(p.respond("%1", "approve", None, Some(&seen)), Respond::Done);
+        assert_eq!(decision(a.blocking_recv().unwrap())["behavior"], "allow");
+        // The double tap: `rm B` moved up and nobody has seen it
+        assert_eq!(
+            p.respond("%1", "approve", None, Some(&seen)),
+            Respond::Stale
+        );
+        assert_eq!(p.respond("%1", "approve", None, None), Respond::Stale);
+        assert!(b.try_recv().is_err());
+        let next = p.dialog("%1").unwrap();
+        assert_eq!(next.detail, ["rm B"]);
+        assert_eq!(
+            p.respond("%1", "deny", None, next.id.as_deref()),
+            Respond::Done
+        );
+        assert_eq!(decision(b.blocking_recv().unwrap())["behavior"], "deny");
+    }
+
+    #[test]
+    fn each_question_has_its_own_id() {
+        let p = Permissions::default();
+        let _rx = p
+            .register("%1", &ask(&[("A?", &["1", "2"]), ("B?", &["1", "2"])]))
+            .unwrap();
+        let first = p.dialog("%1").unwrap().id.unwrap();
+        assert_eq!(
+            p.respond("%1", "option:1", None, Some(&first)),
+            Respond::Done
+        );
+        assert_ne!(p.dialog("%1").unwrap().id.unwrap(), first);
+        assert_eq!(
+            p.respond("%1", "option:1", None, Some(&first)),
+            Respond::Stale
+        );
+    }
+
+    fn form() -> Value {
+        // The documented payload (code.claude.com/docs/en/hooks, "Elicitation input")
+        json!({"hook_event_name": "Elicitation", "session_id": "s",
+            "mcp_server_name": "my-mcp-server", "message": "Please provide your username",
+            "mode": "form", "requested_schema": {"type": "object", "properties": {
+                "username": {"type": "string", "title": "Username"}}}})
+    }
+
+    #[test]
+    fn an_elicitation_form_is_answered_through_the_hook() {
+        let p = Permissions::default();
+        let (_, rx) = p.register("%1", &form()).unwrap();
+        let d = p.dialog("%1").unwrap();
+        assert_eq!(d.title.as_deref(), Some("MCP: my-mcp-server"));
+        assert_eq!(d.questions.len(), 1);
+        assert_eq!(
+            p.respond_answers("%1", &[pick(0, &[], Some("alice"))], d.id.as_deref()),
+            Respond::Done
+        );
+        assert_eq!(
+            rx.blocking_recv().unwrap().unwrap(),
+            json!({"hookSpecificOutput": {"hookEventName": "Elicitation",
+                   "action": "accept", "content": {"username": "alice"}}})
+        );
+        let (_, rx) = p.register("%1", &form()).unwrap();
+        assert_eq!(p.respond("%1", "deny", None, None), Respond::Done);
+        assert_eq!(
+            rx.blocking_recv().unwrap().unwrap()["hookSpecificOutput"]["action"],
+            "decline"
+        );
+        // An `accept` from the hook would keep the URL from opening: the TUI's
+        let mut url = form();
+        url["mode"] = json!("url");
+        assert!(p.register("%1", &url).is_none());
     }
 }

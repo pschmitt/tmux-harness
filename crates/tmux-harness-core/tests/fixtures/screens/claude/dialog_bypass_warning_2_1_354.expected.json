@@ -1,0 +1,26 @@
+{
+  "attachments": [],
+  "dialog": {
+    "detail": [
+      "https://code.claude.com/docs/en/security"
+    ],
+    "kind": "bypass-permissions",
+    "numbered": false,
+    "options": [
+      {
+        "key": "1",
+        "label": "No, exit",
+        "selected": true
+      },
+      {
+        "key": "2",
+        "label": "Yes, I accept",
+        "selected": false
+      }
+    ],
+    "question": "By proceeding, you accept all responsibility for actions taken while running in Bypass Permissions mode."
+  },
+  "draft": null,
+  "modal": "Permissions",
+  "paneError": null
+}

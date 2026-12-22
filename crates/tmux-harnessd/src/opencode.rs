@@ -55,6 +55,7 @@ use tmux_harness_core::tmux;
 use crate::followers::raw_session_id;
 use crate::hub::Hub;
 use crate::registry::{AgentState, next_state};
+use crate::sending::ApiFailure;
 
 /// How often the derived state is applied again, which also repairs races
 /// with the registry's own syncs.
@@ -81,7 +82,7 @@ pub fn spawn(hub: Arc<Hub>) {
 /// Sends a prompt through the API. `None` when the pane is not attached (the
 /// caller pastes it into the pane); `clear_first` also clears the composer,
 /// which may hold the draft the prompt replaces.
-pub async fn send(pane_id: &str, text: &str, clear_first: bool) -> Option<Result<(), String>> {
+pub async fn send(pane_id: &str, text: &str, clear_first: bool) -> Option<Result<(), ApiFailure>> {
     BACKEND.get()?.send(pane_id, text, clear_first).await
 }
 
@@ -90,6 +91,12 @@ pub async fn send(pane_id: &str, text: &str, clear_first: bool) -> Option<Result
 /// apply (the caller sends keys).
 pub async fn respond(pane_id: &str, action: &str) -> Option<Result<(), String>> {
     BACKEND.get()?.respond(pane_id, action).await
+}
+
+/// The id of the dialog that is open in the pane's session right now.
+pub fn dialog_id(pane_id: &str) -> Option<String> {
+    let (_, _, track) = BACKEND.get()?.target(pane_id)?;
+    track.dialog()?.id
 }
 
 /// Answers all questions of the open form of the pane's session (OpenCode's
@@ -522,15 +529,26 @@ impl Backend {
         pane_id: &str,
         text: &str,
         clear_first: bool,
-    ) -> Option<Result<(), String>> {
+    ) -> Option<Result<(), ApiFailure>> {
         let (service, session, _) = self.target(pane_id)?;
         let body = serde_json::json!({ "text": text }).to_string();
         let path = format!("/api/session/{session}/prompt");
-        match http(&service, "POST", &path, Some(&body)).await {
+        match http_sent(&service, "POST", &path, Some(&body)).await {
             Ok((200..=299, _)) => {}
             // Gone or unreachable: nothing was sent, type it instead.
-            Ok((404, _)) | Err(_) => return None,
-            Ok((status, _)) => return Some(Err(format!("opencode answered {status}"))),
+            Ok((404, _)) | Err(ApiFailure::Refused(_)) => return None,
+            Ok((status @ 400..=499, _)) => {
+                return Some(Err(ApiFailure::Refused(format!(
+                    "opencode answered {status}"
+                ))));
+            }
+            Ok((status, _)) => {
+                return Some(Err(ApiFailure::Unknown(format!(
+                    "opencode answered {status}"
+                ))));
+            }
+            // The server may have it: typing it too would send it twice
+            Err(unknown) => return Some(Err(unknown)),
         }
         if clear_first {
             let pane = pane_id.to_string();
@@ -884,8 +902,20 @@ async fn http(
     path: &str,
     body: Option<&str>,
 ) -> Result<(u16, Vec<u8>), String> {
+    http_sent(service, method, path, body)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The same, telling a request that was never sent (`Refused`) from one that got no answer.
+async fn http_sent(
+    service: &Service,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<(u16, Vec<u8>), ApiFailure> {
+    let (mut stream, addr) = connect(service).await.map_err(ApiFailure::Refused)?;
     let exchange = async {
-        let (mut stream, addr) = connect(service).await?;
         let text = request_text(service, &addr, method, path, body);
         stream
             .write_all(text.as_bytes())
@@ -907,7 +937,8 @@ async fn http(
     };
     tokio::time::timeout(REQUEST_TIMEOUT, exchange)
         .await
-        .map_err(|_| "request timed out".to_string())?
+        .unwrap_or_else(|_| Err("request timed out".to_string()))
+        .map_err(ApiFailure::Unknown)
 }
 
 /// Opens `GET /api/event`.

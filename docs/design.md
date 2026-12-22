@@ -85,7 +85,7 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 
 | Endpoint | Used for |
 | --- | --- |
-| `GET /health` | host name and version |
+| `GET /health` | host name, version, the build's source `revision`, and `unknownCodexMethods`: what a newer Codex app-server sent that this daemon does not know (absent when nothing) |
 | `GET /sessions[?summary=1]` | session list, the app's answer for a host without a live event stream (a TCP endpoint, or before the stream is up); with `summary=1` titles, last snippet and quick options for the session sheet and the Live Update notification, from the cache the event stream maintains (no transcript is parsed per request) |
 | `POST /sessions/new` | start an agent in a new tmux window (bootstraps a tmux session if none runs) |
 | `POST /sessions/{id}/close` | close an agent: kill its pane (its window when it is the only pane) and return a token to reopen it (see [Closing and resuming](#closing-and-resuming)) |
@@ -490,7 +490,8 @@ and touches tmux only for that:
    of the tmux socket path in `$TMUX` (the first comma-separated field), for
    example `default`.
 
-`tmux-harness hook --wait [--timeout SECS]` handles `PermissionRequest` events
+`tmux-harness hook --wait [--timeout SECS]` handles `PermissionRequest` and
+`Elicitation` events
 differently (any other event is reported as above). It posts the same request
 with `"wait": true` and keeps the connection open until the daemon answers
 `200` with Claude's hook output (`{"hookSpecificOutput": {"hookEventName":
@@ -500,8 +501,18 @@ the command exits 0 and prints nothing when the daemon is not running, when it
 answers `204` (the request was cancelled, or is one the phone cannot answer),
 when its own deadline passes (`--timeout`, default 540 s, under the hook's
 configured `timeout`) and on SIGTERM or SIGINT. Hanging up is also how the
-daemon learns that the hook is gone. See [Claude hooks](claude-hooks.md) for
-the settings entry.
+daemon learns that the hook is gone. When the connection ends without a
+response (the daemon restarts), the request is posted again for up to 20 s, so
+a deploy does not lose an open question. See [Claude hooks](claude-hooks.md)
+for the settings entry.
+
+**Nested agents.** An agent started from another agent's shell (`claude -p` in
+a `Bash` call) inherits `$TMUX_PANE`, and its hooks would move the state of the
+pane's agent, withdraw its open request or prove its hooks. The hook command
+walks its ancestors in `/proc`: with two agents above it (a wrapper script, or a
+launcher and its own child, count once) the post carries `"nested": true`, is
+never held, and the daemon drops it (204) unless it names the session the pane
+shows.
 
 #### Panel nudge
 
@@ -577,11 +588,13 @@ by the registry) and reports it as the session's **`hooks`**:
   rule to judge by).
 
 The canary is per session id: `/clear`, a resume or a new `claude` in the same
-pane starts over as `unknown`.
+pane starts over as `unknown`. The session whose hooks were seen is kept in the
+pane option `@harness_hooks_seen`, so a restarted daemon does not start over.
 
 When a session turns `missing` the registry stops trusting hook-derived state
 for it: the state is cleared (and the `@harness_state` pane options with it),
-and from then on only the lower sources of [State](#state) speak: `working`
+and from then on only the lower sources of [State](#state) speak: Claude's own
+[registry file](#claude-registry), and without one `working`
 while the screen shows the spinner or the transcript was modified within 4 s,
 `idle` after 8 s of quiet, a dialog on the screen as `waiting`. While
 `missing`, hook events of another session id are ignored for the state. The
@@ -752,7 +765,7 @@ offer.
 | Claude Code | hooks, transcript growth when there are none | transcript JSONL (path from the hook) | paste into the pane | blocking `PermissionRequest` hook (`tmux-harness hook --wait`, implemented); AskUserQuestion through `updatedInput.answers`; screen rules plus keys for sessions without the hook | Escape |
 | Codex | app-server status (implemented), hooks | rollout JSONL (path from the thread); app-server items later | `turn/start`, `turn/steer`; keys as fallback | `item/*/requestApproval`, `item/tool/requestUserInput`, `mcpServer/elicitation/request` server requests (implemented); keys as fallback | `turn/interrupt` (`interrupt` action; Escape as fallback) |
 | OpenCode | server events (implemented) | database (server messages later) | `POST /api/session/{id}/prompt` (implemented; paste as fallback) | `POST .../permission/{id}/reply`, forms (`question` tool) through `POST .../form/{id}/reply` (implemented) | `POST .../interrupt` (implemented, as `escape` while a turn runs) |
-| agy | hooks | brain transcript JSONL | paste into the pane | screen rules plus keys; the screen dialog is offered as one question (`answers`, see below) | Escape |
+| agy | hooks | brain transcript JSONL | paste into the pane | `ask_question`: the `PreToolUse` hook has the questions, the answer is typed into the form and checked key by key; permission prompts: screen rules plus keys (see below) | Escape |
 | others (gemini, ...) | hooks or screen rules | none at first | paste into the pane | screen rules plus keys | Escape |
 
 ### Structured questions for every agent
@@ -765,38 +778,56 @@ dialog read from the screen. The common check is `questions.rs` in the core
 crate: options by key (several only for a multi-select question), free text
 only where the agent takes it, every question answered once; a problem
 refuses the answer (`respond_refused` on the ws, 400 on HTTP) and the request
-stays. With nothing to answer, `answers` is a 409 on HTTP and an error frame
-on the ws. The older `approve`, `deny`, `escape` and `option:N` keep working
+stays. The older `approve`, `deny`, `escape` and `option:N` keep working
 everywhere.
+
+**An answer names its dialog.** Every dialog has an `id`: the request's own
+(`codex-<thread>-<request>`, `opencode-<id>`, `agy-<call>`, `hook-...` for a held
+Claude hook, one per question) or a hash of its content for one read from the
+screen. A client sends it back as `dialogId` (`tmux-harness respond --dialog`).
+When another dialog is open by then, the answer is refused with 409 (error frame
+`dialog_changed`) and nothing is typed. With no dialog open it is 409
+(`no_dialog`): an approval is never typed into a composer. Right before a key is
+sent the screen is read once more for the same check. A client that sends no
+`dialogId` answers what is open, but a hook request that came up less than 1.5 s
+after the last answer refuses it: that is a double tap on the dialog before.
 
 | Agent | Source of the questions | Free text | Multi-select | Cancel (`escape`/`deny`) |
 | --- | --- | --- | --- | --- |
 | Claude Code | `AskUserQuestion` in the `PermissionRequest` hook | yes ("Other") | yes | `escape` cancels the hook request and types Escape |
 | Codex | `item/tool/requestUserInput`, MCP elicitation forms | where `isOther` or no options; JSON object for forms that are not simple | MCP multi-select arrays only | `{"answers":{}}` or `{"action":"decline"/"cancel"}` |
 | OpenCode | `form.created` (the `question` tool) | where the field is `custom` (or plain text) | `multiselect` fields | interrupts the turn |
-| agy | screen dialog only (below) | no | no | `escape` types Escape |
+| agy | `ask_question` in the `PreToolUse` hook; its permission prompt from the screen | yes ("Write-in...") | yes | `escape` types Escape (skips the question) |
 
 <a id="agy-hooks-note"></a>**agy.** agy's hooks are `PreInvocation`, `PostInvocation`, `PreToolUse`,
-`PostToolUse` and the session events; their results can only allow or deny a
-tool (`allowTool`, `denyReason`, permission overrides). There is no hook for
-its `ask_question` tool or its permission prompt and no channel to answer
-them: a `PreToolUse` hook that blocks to ask the phone would answer a
-permission, but cannot carry the answer of a question, and agy's own
-permission prompt is not reported by any event. `agy remote-control` is
-Google's WebRTC relay to their web and mobile apps (it registers the machine
-with the account), and `agy --hub` replaces the TUI; neither is used. So agy
-keeps the screen path: the numbered options that `detect_dialog` reads from
-the pane are offered as one single-select question (header the dialog title),
-and `answers` types the chosen digit, as `option:N` does. Limits: only the
-question on screen (a multi-question `ask_question` flow shows one at a time),
-no free text, no descriptions, no multi-select, and only for dialogs the
-screen rules recognize (no real agy approval or question capture exists in the
-fixtures yet; the user's own agy runs with permission prompts off). Mapping
-agy's permission prompt and `ask_question` to the structured path needs a
-capture of both from a live session.
+`PostToolUse`, `Stop` and the session events; their results can only allow or
+deny a tool. That gives (recorded with agy 1.6.1, fixtures in
+`tests/fixtures/agy/`):
 
-agy's `remote-control` is Google's WebRTC relay and `agy --hub` replaces the
-TUI, so neither is a local attach point.
+- **Questions, exactly.** `ask_question` fires `PreToolUse` with all questions
+  (`toolCall.args.questions[]`: `question`, `options`, `is_multi_select`) and
+  `PostToolUse` with the same `toolCall.id` when it is over (`agy_question.rs`).
+  The dialog comes from there, options included, never from the screen.
+- **Answers, typed and verified.** The TUI has no channel for them, so the daemon
+  uses the form's own keys: a digit chooses and moves on, on a multi-select
+  question it toggles and Enter moves on, the digit after the last option opens
+  "Write-in...", the last answer submits all. It reads the form (`Question i/n:`)
+  before every key and checks every toggle, returns to the first question when
+  somebody began in the terminal, and stops with an error when the form shows
+  something else. More than nine choices are refused. Prompts are refused
+  (`modal_open`) while a question is open.
+- **Permission prompts** fire no hook. OSC 7501 says that agy is blocked, on what
+  kind of thing and with which text; the options come from the screen
+  (`detect_dialog`) and are offered as one single-select question. When the
+  screen rule finds nothing, the OSC message is shown without options.
+  Answering them from a blocking `PreToolUse` hook (`allowTool`) would ask for
+  every tool, also those agy would run without asking, because the payload does
+  not say whether agy is going to ask: not used.
+- The folder-trust dialog (arrow keys, no digits) is read from the screen.
+
+`agy remote-control` is Google's WebRTC relay to their web and mobile apps (it
+registers the machine with the account), and `agy --hub` replaces the TUI;
+neither is used. For `agy server` see [Channels considered](#channels-considered-and-not-used).
 
 ## State
 
@@ -820,9 +851,12 @@ Sources by precedence, highest first:
    `fallback.rs`; the gap keeps a model pause from flickering the state).
    Only a state it set itself is ever replaced by it: a hook event, a dialog
    on the screen or a restored state always wins, and a session that was
-   never seen working stays without a state;
-5. OSC 7501 status written by the agent into the terminal, as a last resort
-   (agy; the tap is experimental and off, see "OSC 7501 tap").
+   never seen working stays without a state. A Claude session has a better
+   one, its own [registry file](#claude-registry), which is asked first;
+5. OSC 7501 status written by the agent into the terminal (agy, see
+   [OSC 7501 tap](#osc-7501-tap)). For an agy whose hooks work it only starts
+   and ends `waiting`: its `working` stays while a background task runs, also
+   after `Stop`.
 
 A backend does not keep a second state next to the hooks: its status events
 are applied through the same state machine as hook events (the Codex
@@ -835,8 +869,8 @@ outranks one read from the screen.
 OSC 7501 is a fallback because tmux does not pass the sequence on and control
 mode only delivers pane output for the attached session. Reading it needs a
 `pipe-pane -O` tap, one process per tapped pane that sees all of its output.
-The daemon taps only agent panes with no hook, no backend and no matching
-screen rule, and removes the tap as soon as a better source shows up.
+The daemon taps only agy panes: no other agent writes it, and agy has no hook
+for its permission prompt.
 
 `done` turns into `idle` when the human looks at the window, as in
 tmux-agentbar. A permission request reported by a hook is confirmed against the
@@ -989,9 +1023,10 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   reported optimistically). Claude Code: `/model <id>` is typed into the
   composer and submitted, only while the agent is idle with an empty
   composer and no dialog open, else `409` with the reason as text. Codex:
-  through the app-server, only when a thread is attached: `turn/start`
-  carries the model (the protocol applies it to that turn and the following
-  ones), so it takes effect with the next prompt sent from a client;
+  through the app-server, only when a thread is attached:
+  `thread/settings/update` changes it for the following turns, whoever starts
+  them, and the TUI shows it. The next `turn/start` from here carries it too, for
+  a server without that call, until the thread reports a model of its own;
   without the app-server, `501` (the TUI's `/model` is an interactive
   picker, which the daemon does not drive). OpenCode: through its server,
   when the pane is attached, `POST /api/session/{id}/model` with
@@ -1003,7 +1038,8 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   id.
 - **`POST /v1/sessions/{id}/mode`**, implemented: `{"mode": "<mode>"}` with
   `default`, `acceptEdits`, `plan`, `bypassPermissions` or `auto` switches the
-  permission mode of a Claude Code session. Claude's status line shows the
+  permission mode. For Codex see [its section](#codex-app-server-01790-schema-generated-with-generate-json-schema---experimental).
+  Claude's status line shows the
   mode in its first segment: nothing but `? for shortcuts` (default), `⏵⏵
   accept edits on`, `⏸ plan mode on`, `⏵⏵ bypass permissions on` and `⏵⏵ auto
   mode on` (the last three with ` (shift+tab to cycle)` or other segments
@@ -1124,7 +1160,9 @@ stream.
     passes the message to the model (keep it a plain reason);
   - an answer in the TUI first wins; the hook is not killed and its late
     output is ignored, nothing runs twice; the daemon withdraws the request
-    on the next `PreToolUse`, `PostToolUse` or `Stop` of that session;
+    on the event that ends it: the same call's `PostToolUse` or
+    `PermissionDenied`, the end of the turn or the session. An event of a
+    subagent or of a parallel call leaves it open;
   - no answer (daemon down, timeout) leaves the dialog in place;
   - AskUserQuestion also arrives as `PermissionRequest` with
     `tool_input.questions`; returning allow with `updatedInput.answers`
@@ -1268,6 +1306,7 @@ is below them. It reports:
 
 ```json
 {
+  "id": "screen-5d2c0a91",
   "title": "Bash command",
   "question": "Do you want to proceed?",
   "detail": ["touch hello.txt"],
@@ -1300,7 +1339,8 @@ switches:
 
 | `kind` | Heading | Options |
 | --- | --- | --- |
-| `trust-folder` | `Do you trust the files in this folder?` (older) or `Quick safety check: Is this a project you created or one you trust?` under `Accessing workspace: <path>` (the title) | `Yes, proceed` / `Yes, I trust this folder`, `No, exit` |
+| `trust-folder` | `Do you trust the contents of this project?` (agy), `Trust this folder?` (Claude 2.1.354), `Do you trust the files in this folder?` (older) or `Quick safety check: Is this a project you created or one you trust?` under `Accessing workspace: <path>` (the title) | `Yes, proceed` / `Yes, I trust this folder`, `No, exit` |
+| `bypass-permissions` | `WARNING: Claude Code running in Bypass Permissions mode` | `No, exit`, `Yes, I accept` |
 | `resume-choice` | `This session is 18h old and 560.4k tokens.` | `Resume from summary (recommended)`, `Resume full session as-is`, `Don't ask me again` |
 | `effort-change` | `Change effort level?` or `Use <model> at <level> effort by default?` | `Yes, switch to <level>` / `No, go back`; `Keep <level>` / `Switch <model> to <level> effort` |
 | `usage-limit` | `What do you want to do?` under `You've hit your session limit · resets ...` (the title) | `Stop and wait for limit to reset`, `Wait here, then continue automatically at ...`, `Switch to usage credits` |
@@ -1520,8 +1560,21 @@ sandbox are shown as the Claude mode they amount to: collaboration mode `plan`
 is `plan`; no sandbox and never asking is `bypassPermissions`; a read-only
 sandbox, `untrusted`, or no sandbox with asking is `default`; a workspace-write
 sandbox is `acceptEdits`. Unknown sandbox (a partial update) gives no mode. The
-mapping is an approximation for display; switching is not offered
-(`POST /v1/sessions/{id}/mode` stays Claude-only).
+mapping is an approximation.
+`POST /v1/sessions/{id}/mode` sets the inverse with `thread/settings/update`, from
+the next turn on: `plan` the collaboration mode only; `bypassPermissions` never
+asking and no sandbox; `acceptEdits` `on-request` and `default` `untrusted`, both
+with a workspace-write sandbox (one that is already there stays, with its own
+writable roots). `auto` is refused, and without the app-server it is `501`.
+OpenCode's modes are its agents and agy has no call for it (Shift-Tab, unread by
+any channel): `501`.
+
+**Compaction.** The `contextCompaction` item (`item/started`, `item/completed`)
+sets `compacting`; `/compact` from a client becomes `thread/compact/start`, since a
+slash command sent as a turn would be a prompt to the model.
+
+**A newer server.** Notifications and requests that are neither handled nor on the
+list of 0.179.0 are logged once and reported by `GET /health`.
 
 ### OpenCode (server 2.6.5; event schemas read from the binary, shapes of the 2.5.1 recording)
 
@@ -2168,7 +2221,8 @@ is a fallback only for a pane that never delivered a hook (an agent started with
   finished `Conversation compacted (ctrl+o for history)`. This works for
   sessions without hooks.
 
-Neither Codex, OpenCode nor agy expose a compaction in progress in their event
+Codex reports a `contextCompaction` item while it compacts. Neither OpenCode nor
+agy expose a compaction in progress in their event
 streams or files that we know of, and we do not read their screens for it: their
 `compacting` stays absent (the finished compaction shows in the transcript).
 
@@ -2180,7 +2234,7 @@ divider.
 | Agent | Live (`compacting`) | Record | Text |
 | --- | --- | --- | --- |
 | Claude, Claude Work | `PreCompact` hook (source); spinner line (FALLBACK, panes without hooks) | `{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"\|"manual","preTokens":N}}`; the summary message after it (`isCompactSummary`) is not shown twice | `Conversation compacted · auto · 332k tokens` |
-| Codex | none | rollout item `{"type":"compacted",...}` and the event `{"type":"event_msg","payload":{"type":"context_compacted"}}`; Codex writes both for one compaction, one notice is shown. Taken from Codex's source, no rollout with a compaction was at hand: unverified against a real one | `Conversation compacted` |
+| Codex | app-server item `contextCompaction` | rollout item `{"type":"compacted",...}` and the event `{"type":"event_msg","payload":{"type":"context_compacted"}}`; Codex writes both for one compaction, one notice is shown. Taken from Codex's source, no rollout with a compaction was at hand: unverified against a real one | `Conversation compacted` |
 | OpenCode | none | a message part `{"type":"compaction","auto":true\|false,"overflow":bool}`; the summary message (`summary: true`) stays hidden | `Conversation compacted · auto` |
 | agy | none | no record of its own; the user input that carries the summary (`<CONTEXT_SUMMARY>`) is the notice | `Conversation compacted` |
 
@@ -2202,7 +2256,7 @@ verification status in the Codex and OpenCode sections above.
 
 | Fact (wire) | Claude (incl. Claude Work) | Codex | OpenCode | agy |
 | --- | --- | --- | --- | --- |
-| Approvals, questions | `PermissionRequest` hook (screen only for sessions without it) | app-server requests (screen without the socket) | `permission.asked`, `form.created` (screen while the server is not followed) | screen (no channel) |
+| Approvals, questions | `PermissionRequest` and `Elicitation` hooks (screen only for sessions without them) | app-server requests (screen without the socket) | `permission.asked`, `form.created` (screen while the server is not followed) | questions: `PreToolUse` of `ask_question`; permission prompts: OSC 7501 says that and why, the options are on the screen (no channel) |
 | Startup dialogs (trust folder, resume, effort) | screen (no channel) | screen (no channel) | screen (no channel) | screen (no channel) |
 | `limitHit` | `StopFailure` `rate_limit`, `quota_auto_resume_*` notifications, reset from the status line; the chooser's options stay on the screen (no channel) | a window of `account/rateLimits/updated` at 100 % (account-wide, so every Codex session); a rate-limit `error` notification is an error item only, no limit | no push channel: the allowance's `limited` and `percent` are read only when a client asks for `/v1/usage`, and `session.retry.scheduled` is an error item; `limitHit` stays absent | agy's log (`~/.gemini/antigravity-cli/log/cli-*.log`, watched, only new bytes read): an `errorreport.go` line with `ResourceExhausted` and "Resets in 4h45m9s" sets it account-wide (`since` is the line's time, `resetsAt` that plus the duration, `detail` agy's words); it ends when agy works again or that time has passed |
 | Open picker or modal | screen (no channel) | screen (no channel) | screen (no channel) | screen (no channel) |
@@ -2211,18 +2265,18 @@ verification status in the Codex and OpenCode sections above.
 | `queueSize`, `queued` | transcript `queue-operation` records (count); screen hint (counts as 1) only without a readable transcript | `thread/queue/*` | `session.inbox.*` | screen hint (no channel) |
 | `canBackground` | `PreToolUse`/`PostToolUse` of a foreground `Bash` gate the screen hint; hint alone without tool hooks | none (no key moves a running command) | tool events, `POST .../background` | screen hint (no channel) |
 | `tasks` | transcript tool results and `task_status` attachments | `thread/backgroundTerminals/list` | `session.shell.*` | none |
-| `permissionMode` | hook `permission_mode`, transcript `permission-mode` record; footer only as fallback | `thread/settings/updated`, rollout (mapped) | `session.agent.selected` (`plan` only) | none |
+| `permissionMode` | hook `permission_mode`, transcript `permission-mode` record; footer only as fallback | `thread/settings/updated`, rollout (mapped); set with `thread/settings/update` | `session.agent.selected` (`plan` only) | none |
 | `model` | status line `model.id`, `PostModelSwitch`, then the transcript | `thread/settings/updated`, rollout `turn_context` | `session.model.selected`, `GET /api/session/{id}` | transcript (`model` of each `PLANNER_RESPONSE` step) |
-| `effort` | status line `effort.level` | `thread/settings/updated`, rollout | model variant of `session.model.selected` | transcript: the last word of the `PLANNER_RESPONSE` `model` id (`gemini-4-neon-high` gives `high`; `low`, `medium`, `high`, `xhigh`, `max`, `minimal`; an id without one, such as `gemini-pro-orchestrator`, gives none); `model` stays the full id |
+| `effort` | status line `effort.level`, else the hook payloads | `thread/settings/updated`, rollout | model variant of `session.model.selected` | transcript: the last word of the `PLANNER_RESPONSE` `model` id (`gemini-4-neon-high` gives `high`; `low`, `medium`, `high`, `xhigh`, `max`, `minimal`; an id without one, such as `gemini-pro-orchestrator`, gives none); `model` stays the full id |
 | `agentName` | - | - | `session.agent.selected` | - |
-| `tokens.contextPercent`, `tokens.window` | status line `context_window` | `thread/tokenUsage/updated` (`last` over `modelContextWindow`), rollout `token_count` | none (the event carries no window) | none: agy states no window size, so no percentage is computed (`tokens.context` is set, see below) |
+| `tokens.contextPercent`, `tokens.window` | status line `context_window`; the window also from the hook payloads | `thread/tokenUsage/updated` (`last` over `modelContextWindow`), rollout `token_count` | none (the event carries no window) | none: agy states no window size, so no percentage is computed (`tokens.context` is set, see below) |
 | `tokens.cost` | status line `cost.total_cost_usd` | none | `session.usage.updated` | none (agy reports no cost) |
 | `tokens.total`, `tokens.context` | none | `thread/tokenUsage/updated` | `session.usage.updated` (`total`) | `context` only: the latest successful `PLANNER_RESPONSE`'s `input_tokens` plus `cache_read_tokens` (the prompt that call sent; `input_tokens` alone is only the uncached part). `output_tokens` is not summed into a `total` (the cached prefix would be counted on every call) |
 | `/v1/usage`, pace | status line `rate_limits` (preferred), then the fetched numbers | `account/rateLimits/updated` | `/api/experimental/usage/limits` | `agy usage --json` |
-| Working spinner | hooks, transcript; screen only without hooks (canary) | app-server status | server events | hooks; OSC 7501 (experimental) |
-| Blocked on the user | hooks | app-server | server events | OSC 7501 `blocked` (experimental tap); else screen dialog |
+| Working | hooks, registry file; transcript and screen only without both | app-server status | server events | hooks; OSC 7501 without them |
+| Blocked on the user | hooks | app-server | server events | `PreToolUse` of `ask_question`, OSC 7501 `blocked`; else screen dialog |
 | Send verification (composer before and after Enter) | screen (no channel) | app-server `turn/start` (screen when not taken) | prompt API (screen when not taken) | screen (no channel) |
-| `compacting` | `PreCompact`/`PostCompact` hooks; spinner line only without hooks | none of its own | none of its own | none (the summary input) |
+| `compacting` | `PreCompact`/`PostCompact` hooks; spinner line only without hooks | `contextCompaction` item | none of its own | none (the summary input) |
 
 ## Claude's structured channels
 
@@ -2255,6 +2309,17 @@ What the daemon learns about a Claude session without the screen
   as `tokens.contextPercent` and `tokens.cost` (US dollars), the effort as
   `effort`, the same fields Codex and OpenCode fill.
 
+- <a id="claude-registry"></a>**Its session registry** (`claude_registry.rs`):
+  `$CLAUDE_CONFIG_DIR/sessions/PID.json`, one file per process, with `sessionId`,
+  `status` (`busy`, `waiting`, `idle`, `shell`: at rest with background shells) and
+  `statusUpdatedAt`. `claude agents --json` prints the same and is the documented
+  form, but costs a process per read; the file costs a `stat` while nothing
+  changed. It gives the session id of a pane, the state of a session whose hooks
+  do not arrive, the end of a `working` that no hook ended (3 s after Claude
+  went to rest), and the end of a `waiting` that was answered in the terminal (the
+  next hook comes only when the tool ends). While the hooks work they stay the source: they are pushed and
+  say more. The `.key` files next to it are credentials and are never read.
+
 Permission mode precedence: the newest of hook payload and transcript record;
 the footer only while neither has told. **Mode switching** reads back the mode
 after every Shift-Tab: a transcript `permission-mode` record that appeared
@@ -2272,8 +2337,11 @@ resumes the turn and withdraws a pending request; `Interrupt` (`source`,
 `reason`, `via`) ends the turn (Claude fires no `Stop` for it) and withdraws
 a request; `SubagentStop` is ignored for the state (the main turn goes on);
 `Elicitation` (`mcp_server_name`, `message`, `mode`, `requested_schema`)
-sets `waiting`, answered in the TUI (the hook is not blocking, unlike
-`PermissionRequest`; a form answer through the hook output is left for later);
+is held like a `PermissionRequest` (with `--wait`) when nobody looks at the pane:
+Claude shows its own form only after the hook returned, so for a pane in view the
+hook returns at once, and a held one after 120 s. The form becomes `questions` as
+Codex's do, and the answer is the hook output (`action`, `content`); a `url`
+request stays in the TUI;
 `ElicitationResult` resumes; `PostModelSwitch` (`from_model`, `to_model`,
 `source`) sets the model.
 
@@ -2290,18 +2358,25 @@ them (yet). Check here before evaluating one again.
 | agy **plugins** (Agent Plugins `hooks.json`) | `SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`, `UserPromptSubmit` | The same events as agy's settings hooks, which the daemon already gets; no error, limit or dialog event |
 | agy **log** (`~/.gemini/antigravity-cli/log/cli-*.log`, glog) | `errorreport.go` lines with the gRPC status, e.g. a `ResourceExhausted` usage limit with "Resets in 4h45m9s" | **Used** for agy's `limitHit` (watched, new bytes only). Other errors in it are not used: they are not per conversation (a log line names no conversation), the transcript's `ERROR_MESSAGE` steps are; the format is agy's internal log and may change between versions |
 
-### OSC 7501 tap (experimental, off)
+| Claude Code **messaging sockets** (`messagingSocketPath` in the registry) | Text into a session without its composer | It arrives as a message of another session, not as the user's prompt. Not for sending prompts |
+| agy **shared server** (`agy server`, also `--server` or the setting "Shared Server"; Connect-JSON on a loopback port, address and token in `~/.gemini/antigravity-cli/daemon/cli-server.json`) | Everything: `StreamAgentStateUpdates`, typed answers to questions and permissions (`HandleCascadeUserInteraction`), prompts, cancel, models | Best lead for agy, not used. **The daemon must never start it**: at its start the server resumes every old conversation that had a background task, each with a model turn (seen with 1.6.1). A TUI without it has the same API on a port whose token never leaves the process. Following one the user already runs would be possible; revisit when agy starts it by default |
 
-`[osc]` `tap = true` in the config file makes the daemon open `tmux pipe-pane
+### OSC 7501 tap
+
+agy reports its status in the terminal. The daemon opens `tmux pipe-pane
 -o -O` on each agy pane, running `tmux-harness osc-tap`: it blocks on the
 pane's output (no polling, no cost while the pane is quiet), feeds it to a
-byte-wise parser for `ESC ] 7501 ; status [; title] BEL|ST` and posts a
-changed status as an `OscState` event on the hook endpoint (`blocked` is
-`waiting`, `done` finishes the turn, `working` resumes, `idle`, `error`). `-o`
-leaves a pipe the user opened alone. It is off because the payload layout is
-assumed (no agy was run to capture the sequence; the open question below
-stands), and a process per agy pane is only worth it once that is verified.
-The parser and the mapping have fixtures with made-up byte streams.
+byte-wise parser and posts a changed report as an `OscState` event on the hook
+endpoint. `-o` leaves a pipe the user opened alone. `[osc]` `tap = false` in the
+config file turns it off.
+
+agy 1.6.1 writes `ESC ] 7501 ; key=value : key=value ... ST` with `status`
+(`working`, `blocked`, `done`, `idle`), `kind` (`question`, `permission`, `auth`)
+and base64 `msg` and `title`. It does so only when the terminal answers its query
+for the sequence, which tmux does not, or with `AGY_CLI_OSC7501=on` in its
+environment. The daemon starts agy with that; set it in your shell or a wrapper
+for an agy started by hand. How the reports and the hooks share the state is
+under [State](#state) (`agy.rs` in the daemon).
 
 ## Sending a prompt
 
@@ -2335,10 +2410,14 @@ it fails. Ideas borrowed from the verified-delivery code of
    whose composer cannot be found on the screen (an unknown layout) cannot be
    verified: the prompt is pasted and sent as before and reported with
    `verified: false`.
-4. **The agent took it.** For Claude the daemon subscribes to the transcript
+4. **The agent took it.** The daemon subscribes to the transcript
    and the hook events before it sends and waits up to 10 s for the user item
-   (or the `UserPromptSubmit` hook with the prompt) that matches the prompt;
-   without a transcript it waits 4 s for the hook only and then reports
+   (or the `UserPromptSubmit` hook with the prompt, agy's `PreInvocation` with
+   `lastUserInput`) that matches the prompt: the same text, one line of it, or for
+   a prompt of 16 characters and more one contained in the other. The other
+   agents get 4 s and are reported `delivered: false` after that, never as an
+   error: only Claude's transcript is known to show every prompt at once.
+   Without a transcript it waits 4 s for the hook only and then reports
    `delivered: false` instead of failing. A transcript that is followed and
    does not show the prompt gives `delivery_unconfirmed`.
 5. **Steering.** A prompt may be sent while the agent generates (`esc to
@@ -2398,7 +2477,7 @@ true.
 | `paste_unverified` | after_write_before_enter | 500 | the paste did not show in the composer |
 | `enter_failed`, `submit_unconfirmed` | after_enter_unknown | 500, 502 | Enter failed, or the prompt stays in the composer |
 | `delivery_unconfirmed` | after_enter_unknown | 502 | left the composer, the transcript does not show it |
-| `send_failed` | after_enter_unknown | 500 | an error of the agent's own API (Codex app-server, OpenCode) |
+| `send_failed` | before_write, after_enter_unknown | 500 | the agent's own API (Codex app-server, OpenCode) refused the prompt, or gave no answer after it was sent. It is typed into the pane instead only when the API certainly did not take it |
 
 A successful `POST /sessions/{id}/send` answers 200 with `{"delivered":B,
 "confirmedBy":"transcript"|"hook"|"api","queued":B,"steered":B,"verified":B}`
@@ -2458,5 +2537,5 @@ A successful `POST /sessions/{id}/send` answers 200 with `{"delivered":B,
 
 ## Open questions
 
-- Which agents emit OSC 7501 in practice, so the fallback tap has something
-  to read?
+- Does agy start its shared server by default some day? Then its API replaces the
+  typed answers (see [Channels considered](#channels-considered-and-not-used)).

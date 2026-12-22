@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::PathBuf;
 
 use serde_json::json;
-use tmux_harness_core::osc7501::{OscParser, OscStatus};
+use tmux_harness_core::osc7501::{OscParser, OscReport};
 
 use crate::hook::{report, socket_path};
 
@@ -22,7 +22,7 @@ pub fn run(pane: &str, socket: Option<PathBuf>) {
         return;
     };
     let mut parser = OscParser::default();
-    let mut last: Option<(OscStatus, Option<String>)> = None;
+    let mut last: Option<OscReport> = None;
     let mut stdin = std::io::stdin().lock();
     let mut buf = [0u8; 16 * 1024];
     loop {
@@ -31,16 +31,17 @@ pub fn run(pane: &str, socket: Option<PathBuf>) {
             Ok(n) => n,
         };
         for r in parser.feed(&buf[..n]) {
-            let key = (r.status, r.title.clone());
-            if last.as_ref() == Some(&key) {
+            if last.as_ref() == Some(&r) {
                 continue;
             }
-            last = Some(key);
             let event = json!({
                 "hook_event_name": "OscState",
                 "state": r.status.as_str(),
+                "kind": r.kind,
+                "message": r.message,
                 "title": r.title,
             });
+            last = Some(r);
             let _ = report(&socket, pane, &event);
         }
     }

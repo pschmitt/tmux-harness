@@ -21,6 +21,6 @@
     "question": "Change effort level?"
   },
   "draft": null,
-  "modal": null,
+  "modal": "Menu open in terminal",
   "paneError": null
 }

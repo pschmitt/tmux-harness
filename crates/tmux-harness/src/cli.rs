@@ -67,6 +67,10 @@ pub struct RespondArgs {
     /// Free text that goes with the answer.
     #[arg(long)]
     text: Option<String>,
+    /// The id of the dialog the answer is for (`dialog.id` of the session): refused when
+    /// another one is open by then.
+    #[arg(long)]
+    dialog: Option<String>,
 }
 
 fn report(r: Result<(), String>) -> i32 {
@@ -115,8 +119,11 @@ pub fn send(args: SendArgs) -> i32 {
 
 pub fn respond(args: RespondArgs) -> i32 {
     report((|| {
-        args.daemon
-            .client()?
-            .respond(&args.id, &args.action, args.text.as_deref())
+        args.daemon.client()?.respond(
+            &args.id,
+            &args.action,
+            args.text.as_deref(),
+            args.dialog.as_deref(),
+        )
     })())
 }

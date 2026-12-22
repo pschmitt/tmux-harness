@@ -32,6 +32,7 @@
               ];
             };
             cargoLock.lockFile = ./Cargo.lock;
+            env.TMUX_HARNESS_REV = self.shortRev or self.dirtyShortRev or "unknown";
             # The integration tests drive isolated tmux servers; the completion
             # tests build git repositories
             nativeCheckInputs = [

@@ -163,6 +163,8 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         ok: true,
         host: state.host,
         version: env!("CARGO_PKG_VERSION"),
+        revision: option_env!("TMUX_HARNESS_REV"),
+        unknown_codex_methods: crate::codex::unknown_methods(),
     })
 }
 
@@ -1528,79 +1530,25 @@ async fn handle_ws(
                                     }
                                 }
                                 "respond" => {
-                                    let action = val
-                                        .get("action")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("")
-                                        .to_string();
-                                    let text = val
-                                        .get("text")
-                                        .and_then(|v| v.as_str())
-                                        .map(str::to_string);
-                                    let answers = val
-                                        .get("answers")
-                                        .cloned()
-                                        .map(serde_json::from_value::<Vec<crate::model::QuestionAnswer>>);
-                                    if action == "answers" {
-                                        let outcome = match answers {
-                                            Some(Ok(a)) => {
-                                                respond_answers_any(&state.hub, &pane_id, session.agent, &a).await
-                                            }
-                                            Some(Err(e)) => crate::permissions::Respond::Refused(
-                                                format!("bad answers: {e}"),
-                                            ),
-                                            None => crate::permissions::Respond::Refused(
-                                                "answers needs an answers list".into(),
+                                    // Off the loop: agy's form is answered key by key.
+                                    let (st, sess, tx) = (state.clone(), session.clone(), frames_tx.clone());
+                                    let pane = pane_id.clone();
+                                    tokio::spawn(async move {
+                                        let outcome = match serde_json::from_value::<RespondRequest>(val) {
+                                            Ok(req) if req.action.is_empty() => return,
+                                            Ok(req) => respond_any(&st.hub, &pane, sess.agent, &req).await,
+                                            Err(e) => crate::permissions::Respond::Refused(
+                                                format!("bad answer: {e}"),
                                             ),
                                         };
-                                        let message = match outcome {
-                                            crate::permissions::Respond::Done => None,
-                                            crate::permissions::Respond::Refused(m) => Some(m),
-                                            crate::permissions::Respond::NoRequest => {
-                                                Some("no question is pending".to_string())
-                                            }
-                                        };
-                                        if let Some(message) = message {
-                                            let err_frame = serde_json::json!({
+                                        if let Some((code, _, message)) = respond_error(outcome) {
+                                            let _ = tx.send(serde_json::json!({
                                                 "type": "error",
-                                                "code": "respond_refused",
+                                                "code": code,
                                                 "message": message,
-                                            });
-                                            let _ = send_frame(&mut socket, err_frame).await;
+                                            }));
                                         }
-                                    } else if !action.is_empty() {
-                                        // A pending hook request answers through its hook
-                                        match crate::permissions::respond(
-                                            &state.hub,
-                                            &pane_id,
-                                            &action,
-                                            text.as_deref(),
-                                        ) {
-                                            crate::permissions::Respond::Done => {}
-                                            crate::permissions::Respond::Refused(message) => {
-                                                let err_frame = serde_json::json!({
-                                                    "type": "error",
-                                                    "code": "respond_refused",
-                                                    "message": message,
-                                                });
-                                                let _ = send_frame(&mut socket, err_frame).await;
-                                            }
-                                            crate::permissions::Respond::NoRequest => {
-                                                if crate::codex::respond(&pane_id, &action).await.is_some()
-                                                    || crate::opencode::respond(&pane_id, &action).await.is_some()
-                                                {
-                                                    continue;
-                                                }
-                                                state.hub.nudge();
-                                                let p = pane_id.clone();
-                                                let agent = session.agent;
-                                                let _ = tokio::task::spawn_blocking(move || {
-                                                    tmux::send_response(&p, agent, &action, text.as_deref())
-                                                })
-                                                .await;
-                                            }
-                                        }
-                                    }
+                                    });
                                 }
                                 _ => {}
                             }
@@ -1827,7 +1775,8 @@ async fn set_model(
             Ok(StatusCode::NO_CONTENT)
         }
         AgentKind::Codex => match crate::codex::set_model(&session.pane_id, &model).await {
-            Some(()) => Ok(StatusCode::NO_CONTENT),
+            Some(Ok(())) => Ok(StatusCode::NO_CONTENT),
+            Some(Err(why)) => Err((StatusCode::BAD_GATEWAY, why)),
             None => Err((
                 StatusCode::NOT_IMPLEMENTED,
                 "not supported without the Codex app-server; start Codex with --model".into(),
@@ -1964,48 +1913,123 @@ async fn upload_image(
     }))
 }
 
-/// Answers all questions of the pane's open request, wherever it lives: a
-/// Claude hook request, the Codex app-server, an OpenCode form, or (agy) the
-/// one question of a dialog read from the screen.
-async fn respond_answers_any(
+/// Answers the pane's open request, wherever it lives: a Claude hook request, agy's question
+/// form, the Codex app-server, OpenCode's server, or the dialog on the screen. An answer that
+/// names a dialog (`dialogId`) goes to that dialog or nowhere, and none is typed into a pane
+/// that shows no dialog.
+async fn respond_any(
     hub: &crate::hub::Hub,
     pane_id: &str,
     agent: AgentKind,
-    answers: &[crate::model::QuestionAnswer],
+    req: &RespondRequest,
 ) -> crate::permissions::Respond {
+    use crate::codex::AnswerError;
     use crate::permissions::Respond;
-    match crate::permissions::respond_answers(hub, pane_id, answers) {
-        Respond::NoRequest => {}
-        other => return other,
-    }
-    let backend = match crate::codex::respond_answers(pane_id, answers).await {
-        Some(r) => Some(r),
-        None => crate::opencode::respond_answers(pane_id, answers).await,
+    use tmux_harness_core::tmux::ResponseError;
+
+    let seen = req.dialog_id.as_deref();
+    let (action, text) = (req.action.as_str(), req.text.as_deref());
+    let answers = match (action, req.answers.as_deref()) {
+        ("answers", None) => return Respond::Refused("answers needs an answers list".into()),
+        ("answers", given) => given,
+        _ => None,
     };
-    if let Some(r) = backend {
+
+    let first = match answers {
+        Some(a) => crate::permissions::respond_answers(hub, pane_id, a, seen),
+        None => crate::permissions::respond(hub, pane_id, action, text, seen),
+    };
+    if first != Respond::NoRequest {
+        return first;
+    }
+    let agy = match answers {
+        Some(a) => crate::agy::respond_answers(hub, pane_id, a, seen).await,
+        None => crate::agy::respond(hub, pane_id, action, text, seen)
+            .await
+            .unwrap_or(Respond::NoRequest),
+    };
+    if agy != Respond::NoRequest {
+        return agy;
+    }
+    let codex = match answers {
+        Some(a) => crate::codex::respond_answers(pane_id, a, seen).await,
+        None => crate::codex::respond(pane_id, action, seen).await,
+    };
+    match codex {
+        Some(Ok(())) => return Respond::Done,
+        Some(Err(AnswerError::Stale)) => return Respond::Stale,
+        Some(Err(AnswerError::Refused(e))) => return Respond::Refused(e),
+        None => {}
+    }
+    let about_dialog =
+        answers.is_some() || matches!(action, "approve" | "deny") || action.starts_with("option:");
+    if about_dialog
+        && seen.is_some()
+        && let Some(open) = crate::opencode::dialog_id(pane_id)
+        && seen != Some(open.as_str())
+    {
+        return Respond::Stale;
+    }
+    let opencode = match answers {
+        Some(a) => crate::opencode::respond_answers(pane_id, a).await,
+        None => crate::opencode::respond(pane_id, action).await,
+    };
+    if let Some(r) = opencode {
         return r.map_or_else(Respond::Refused, |()| Respond::Done);
     }
-    let Some(dialog) = hub.find(pane_id).and_then(|s| s.dialog) else {
-        return Respond::NoRequest;
-    };
-    if dialog.questions.is_empty() {
-        return Respond::NoRequest;
-    }
-    match tmux_harness_core::questions::screen_action(&dialog, answers) {
-        Ok(action) => {
-            hub.nudge();
-            let pane = pane_id.to_string();
-            match tokio::task::spawn_blocking(move || {
-                tmux::send_response(&pane, agent, &action, None)
-            })
-            .await
-            {
-                Ok(Ok(())) => Respond::Done,
-                Ok(Err(e)) => Respond::Refused(e),
-                Err(_) => Respond::Refused("worker join error".into()),
+
+    // The screen's dialog, with its keys
+    let action = match answers {
+        None => action.to_string(),
+        Some(a) => {
+            let Some(dialog) = hub
+                .find(pane_id)
+                .and_then(|s| s.dialog)
+                .filter(|d| !d.questions.is_empty())
+            else {
+                return Respond::NoRequest;
+            };
+            match tmux_harness_core::questions::screen_action(&dialog, a) {
+                Ok(action) => action,
+                Err(e) => return Respond::Refused(e),
             }
         }
-        Err(e) => Respond::Refused(e),
+    };
+    hub.nudge();
+    let (pane, text) = (pane_id.to_string(), req.text.clone());
+    let seen = req.dialog_id.clone();
+    match tokio::task::spawn_blocking(move || {
+        tmux::send_response(&pane, agent, &action, text.as_deref(), seen.as_deref())
+    })
+    .await
+    {
+        Ok(Ok(())) => Respond::Done,
+        Ok(Err(ResponseError::NoDialog)) => Respond::NoRequest,
+        Ok(Err(ResponseError::Stale)) => Respond::Stale,
+        Ok(Err(ResponseError::Failed(e))) => Respond::Refused(e),
+        Err(_) => Respond::Refused("worker join error".into()),
+    }
+}
+
+/// Why an answer was not given: the code of the WebSocket's error frame, the HTTP status and the
+/// message. `None` when it was.
+fn respond_error(
+    outcome: crate::permissions::Respond,
+) -> Option<(&'static str, StatusCode, String)> {
+    use crate::permissions::Respond;
+    match outcome {
+        Respond::Done => None,
+        Respond::Refused(e) => Some(("respond_refused", StatusCode::BAD_REQUEST, e)),
+        Respond::Stale => Some((
+            "dialog_changed",
+            StatusCode::CONFLICT,
+            "another dialog is open by now; look at it before you answer".into(),
+        )),
+        Respond::NoRequest => Some((
+            "no_dialog",
+            StatusCode::CONFLICT,
+            "no dialog or question is open".into(),
+        )),
     }
 }
 
@@ -2016,58 +2040,14 @@ async fn respond_session(
     let session = find_session(&id)
         .await
         .ok_or((StatusCode::NOT_FOUND, "session not found".into()))?;
-    let pane_id = session.pane_id;
-    let agent = session.agent;
-    if req.action == "answers" {
-        let answers = req.answers.as_deref().ok_or((
-            StatusCode::BAD_REQUEST,
-            "answers needs an answers list".into(),
-        ))?;
-        let hub = HUB
-            .get()
-            .ok_or((StatusCode::SERVICE_UNAVAILABLE, "daemon not ready".into()))?;
-        return match respond_answers_any(hub, &pane_id, agent, answers).await {
-            crate::permissions::Respond::Done => Ok(StatusCode::NO_CONTENT),
-            crate::permissions::Respond::Refused(e) => Err((StatusCode::BAD_REQUEST, e)),
-            crate::permissions::Respond::NoRequest => {
-                Err((StatusCode::CONFLICT, "no question is pending".into()))
-            }
-        };
+    let hub = HUB
+        .get()
+        .ok_or((StatusCode::SERVICE_UNAVAILABLE, "daemon not ready".into()))?;
+    let outcome = respond_any(hub, &session.pane_id, session.agent, &req).await;
+    match respond_error(outcome) {
+        None => Ok(StatusCode::NO_CONTENT),
+        Some((_, status, message)) => Err((status, message)),
     }
-    // A pending hook request answers through its hook
-    if let Some(hub) = HUB.get() {
-        match crate::permissions::respond(hub, &pane_id, &req.action, req.text.as_deref()) {
-            crate::permissions::Respond::Done => return Ok(StatusCode::NO_CONTENT),
-            crate::permissions::Respond::Refused(e) => return Err((StatusCode::BAD_REQUEST, e)),
-            crate::permissions::Respond::NoRequest => {}
-        }
-    }
-    // A Codex thread attached through the app-server answers there
-    if let Some(done) = crate::codex::respond(&pane_id, &req.action).await {
-        return done
-            .map(|()| StatusCode::NO_CONTENT)
-            .map_err(|e| (StatusCode::BAD_REQUEST, e));
-    }
-    // A permission request of OpenCode's server is answered through its API.
-    if let Some(result) = crate::opencode::respond(&pane_id, &req.action).await {
-        result.map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-        return Ok(StatusCode::NO_CONTENT);
-    }
-    if let Some(hub) = HUB.get() {
-        hub.nudge();
-    }
-    tokio::task::spawn_blocking(move || {
-        tmux::send_response(&pane_id, agent, &req.action, req.text.as_deref())
-    })
-    .await
-    .map_err(|_| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "worker join error".into(),
-        )
-    })?
-    .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn focus_session(AxumPath(id): AxumPath<String>) -> Result<StatusCode, (StatusCode, String)> {

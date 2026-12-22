@@ -106,27 +106,33 @@ fn background_presses_ctrl_b_once_or_twice() {
 
     // One press is enough
     let (pane, log) = srv.stub("single");
-    send_response(&pane, AgentKind::Claude, "background", None).unwrap();
+    send_response(&pane, AgentKind::Claude, "background", None, None).unwrap();
     assert_eq!(presses(&log), 1);
     // Nothing runs in the foreground any more: refused, and no key is sent
-    let e = send_response(&pane, AgentKind::Claude, "background", None).unwrap_err();
+    let e = send_response(&pane, AgentKind::Claude, "background", None, None)
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("no command"), "{e}");
     assert_eq!(presses(&log), 1);
 
     // Inside tmux Claude asks to press again
     let (pane, log) = srv.stub("twice");
-    send_response(&pane, AgentKind::Claude, "background", None).unwrap();
+    send_response(&pane, AgentKind::Claude, "background", None, None).unwrap();
     assert_eq!(presses(&log), 2);
 
     // A command that stays in the foreground: two presses at most, then an error
     let (pane, log) = srv.stub("never");
-    let e = send_response(&pane, AgentKind::Claude, "background", None).unwrap_err();
+    let e = send_response(&pane, AgentKind::Claude, "background", None, None)
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("still in the foreground"), "{e}");
     assert_eq!(presses(&log), 2);
 
     // Codex and OpenCode have no such key
     let (pane, log) = srv.stub("single");
-    let e = send_response(&pane, AgentKind::Codex, "background", None).unwrap_err();
+    let e = send_response(&pane, AgentKind::Codex, "background", None, None)
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("only Claude and agy"), "{e}");
     assert_eq!(presses(&log), 0);
 

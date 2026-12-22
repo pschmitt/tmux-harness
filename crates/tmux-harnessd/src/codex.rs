@@ -14,7 +14,7 @@
 //! entry point that routes input returns `None` when the backend does not
 //! take it, and the caller falls back to the keys.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -30,12 +30,14 @@ use tmux_harness_core::codex_appserver::{
     hook_for_status, socket_path,
 };
 use tmux_harness_core::facts::codex_usage;
+use tmux_harness_core::mode::PermissionMode;
 use tmux_harness_core::model::QuestionAnswer;
 use tmux_harness_core::state::summarize;
 
 use crate::hub::{Hub, HubEvent};
 use crate::model::AgentKind;
 use crate::overlay::Binding;
+use crate::sending::ApiFailure;
 use crate::tmux;
 
 static BACKEND: OnceLock<Arc<Backend>> = OnceLock::new();
@@ -61,28 +63,38 @@ pub fn spawn(hub: Arc<Hub>) {
 /// Answers the open approval of the pane's Codex thread (`approve`, `deny`,
 /// `escape` (cancel), `option:N`) or interrupts its turn (`interrupt`). `None` when the pane has
 /// no attached thread or the action is for the TUI (send the keys).
-pub async fn respond(pane_id: &str, action: &str) -> Option<Result<(), String>> {
+pub async fn respond(
+    pane_id: &str,
+    action: &str,
+    seen: Option<&str>,
+) -> Option<Result<(), AnswerError>> {
     let backend = BACKEND.get()?;
     if action == "interrupt" {
         return backend
             .rpc(pane_id, false, |core| core.interrupt(pane_id))
-            .await;
+            .await
+            .map(|r| r.map_err(|e| AnswerError::Refused(e.to_string())));
     }
     // Codex has no call that moves a running command to the background; its
     // background terminals are listed, not started from here
     if action == "background" {
-        return backend
-            .with_slot(pane_id, |_, _| ())
-            .map(|()| Err("Codex cannot move a running command to the background".to_string()));
+        return backend.with_slot(pane_id, |_, _| ()).map(|()| {
+            Err(AnswerError::Refused(
+                "Codex cannot move a running command to the background".into(),
+            ))
+        });
     }
     backend.with_slot(pane_id, |b, slot| {
+        if is_stale(slot.core.dialog_id(pane_id), seen) {
+            return Some(Err(AnswerError::Stale));
+        }
         match slot.core.respond(pane_id, action) {
             Ok(Some(effects)) => {
                 b.apply(slot, effects);
                 Some(Ok(()))
             }
             Ok(None) => None,
-            Err(e) => Some(Err(e)),
+            Err(e) => Some(Err(AnswerError::Refused(e))),
         }
     })?
 }
@@ -94,16 +106,20 @@ pub async fn respond(pane_id: &str, action: &str) -> Option<Result<(), String>> 
 pub async fn respond_answers(
     pane_id: &str,
     answers: &[QuestionAnswer],
-) -> Option<Result<(), String>> {
+    seen: Option<&str>,
+) -> Option<Result<(), AnswerError>> {
     let backend = BACKEND.get()?;
     backend.with_slot(pane_id, |b, slot| {
+        if is_stale(slot.core.dialog_id(pane_id), seen) {
+            return Some(Err(AnswerError::Stale));
+        }
         match slot.core.respond_answers(pane_id, answers) {
             Ok(Some(effects)) => {
                 b.apply(slot, effects);
                 Some(Ok(()))
             }
             Ok(None) => None,
-            Err(e) => Some(Err(e)),
+            Err(e) => Some(Err(AnswerError::Refused(e))),
         }
     })?
 }
@@ -112,20 +128,70 @@ pub async fn respond_answers(
 /// steering when a turn runs. With `clear_first` the composer of the TUI is
 /// emptied first, since the text is not typed into it. `None` when the pane
 /// has no attached thread (send the keys).
-pub async fn prompt(pane_id: &str, text: &str, clear_first: bool) -> Option<Result<(), String>> {
+pub async fn prompt(
+    pane_id: &str,
+    text: &str,
+    clear_first: bool,
+) -> Option<Result<(), ApiFailure>> {
     let backend = BACKEND.get()?;
     backend
         .rpc(pane_id, clear_first, |core| core.prompt(pane_id, text))
         .await
 }
 
-/// Picks the model of the pane's thread for the turns the app starts from
-/// now on. `None` when the pane has no attached thread.
-pub async fn set_model(pane_id: &str, model: &str) -> Option<()> {
+/// Switches the model of the pane's thread. `None` when the pane has no attached thread. A
+/// server without `thread/settings/update` gets it with the next turn the app starts.
+pub async fn set_model(pane_id: &str, model: &str) -> Option<Result<(), String>> {
     let backend = BACKEND.get()?;
+    backend.with_slot(pane_id, |_, slot| {
+        slot.core.bound_thread(pane_id).map(|_| ())
+    })??;
+    let done = backend
+        .rpc(pane_id, false, |core| core.set_model(pane_id, model))
+        .await;
+    Some(done.unwrap_or(Ok(())).map_err(|e| e.to_string()))
+}
+
+/// Switches the approval policy, sandbox and collaboration mode of the pane's thread to what
+/// `mode` stands for, from the next turn on. `None` when the pane has no attached thread or the
+/// server refuses.
+pub async fn set_mode(pane_id: &str, mode: PermissionMode) -> Option<Result<(), String>> {
+    let backend = BACKEND.get()?;
+    if backend.with_slot(pane_id, |_, slot| slot.core.mode(pane_id))? == Some(mode) {
+        return Some(Ok(()));
+    }
     backend
-        .with_slot(pane_id, |_, slot| slot.core.set_model(pane_id, model))?
-        .then_some(())
+        .rpc(pane_id, false, |core| core.set_mode(pane_id, mode))
+        .await
+        .map(|r| r.map_err(|e| e.to_string()))
+}
+
+/// Why an answer did not reach the thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AnswerError {
+    /// It is for another dialog than the open one.
+    Stale,
+    Refused(String),
+}
+
+/// Whether an answer to the dialog `seen` is not one to the `open` request.
+fn is_stale(open: Option<&str>, seen: Option<&str>) -> bool {
+    seen.is_some() && open.is_some() && open != seen
+}
+
+/// The methods of the app-servers this daemon does not know.
+static UNKNOWN_METHODS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+pub fn unknown_methods() -> Vec<String> {
+    lock(&UNKNOWN_METHODS).iter().cloned().collect()
+}
+
+fn note_unknown(core: &mut ClientCore) {
+    for method in std::mem::take(&mut core.unknown_methods) {
+        if lock(&UNKNOWN_METHODS).insert(method.clone()) {
+            tracing::warn!(%method, "the Codex app-server sent something this daemon does not know");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -225,7 +291,7 @@ impl Backend {
         pane: &str,
         clear_composer: bool,
         plan: impl FnOnce(&mut ClientCore) -> Plan,
-    ) -> Option<Result<(), String>> {
+    ) -> Option<Result<(), ApiFailure>> {
         let prepared = self.with_slot(pane, |_, slot| match plan(&mut slot.core) {
             Plan::Fallback => Prepared::Fallback,
             Plan::Refuse(why) => Prepared::Refuse(why),
@@ -237,7 +303,7 @@ impl Backend {
         })?;
         let (id, frame, reply) = match prepared {
             Prepared::Fallback => return None,
-            Prepared::Refuse(why) => return Some(Err(why)),
+            Prepared::Refuse(why) => return Some(Err(ApiFailure::Refused(why))),
             Prepared::Rpc { id, frame, reply } => (id, frame, reply),
         };
         if clear_composer {
@@ -262,11 +328,16 @@ impl Backend {
                 tracing::debug!(pane, %why, "codex app-server refused the request");
                 None
             }
-            // The connection went away
-            Ok(Err(_)) => None,
+            // The connection went away after the frame was sent: typing the prompt too could
+            // send it twice
+            Ok(Err(_)) => Some(Err(ApiFailure::Unknown(
+                "the connection to the Codex app-server was lost".into(),
+            ))),
             Err(_) => {
                 self.forget(pane, id);
-                Some(Err("the Codex app-server did not answer".into()))
+                Some(Err(ApiFailure::Unknown(
+                    "the Codex app-server did not answer".into(),
+                )))
             }
         }
     }
@@ -341,6 +412,19 @@ impl Backend {
                             event: hook_for_prompt(&text, &binding.session_id),
                         });
                     }
+                }
+                Effect::Compaction { pane_id, on } => {
+                    let Some(binding) = self.hub.overlay.binding(&pane_id) else {
+                        continue;
+                    };
+                    self.hub.publish(HubEvent::Hook {
+                        pane_id,
+                        event: serde_json::json!({
+                            "hook_event_name": if on { "PreCompact" } else { "PostCompact" },
+                            "session_id": binding.session_id,
+                            "origin": "codex-app-server",
+                        }),
+                    });
                 }
                 Effect::Dialog { pane_id, dialog } => {
                     self.hub.overlay.set_dialog(&pane_id, dialog);
@@ -552,6 +636,7 @@ async fn serve(backend: &Arc<Backend>, sock: &Path) -> Result<(), String> {
                     if let Some(slot) = inner.clients.get_mut(sock) {
                         slot.core.now = unix_now();
                         let effects = slot.core.on_frame(text.as_str());
+                        note_unknown(&mut slot.core);
                         backend.apply(slot, effects);
                     }
                 }
@@ -787,7 +872,14 @@ mod tests {
 
         // The TUI is not asked: a prompt now is refused, option 2 cancels
         assert!(matches!(prompt("%1", "hello", false).await, Some(Err(_))));
-        assert_eq!(respond("%1", "option:2").await, Some(Ok(())));
+        assert_eq!(
+            respond("%1", "option:2", Some("codex-t1-4")).await,
+            Some(Err(AnswerError::Stale))
+        );
+        assert_eq!(
+            respond("%1", "option:2", dialog.id.as_deref()).await,
+            Some(Ok(()))
+        );
         let answer = loop {
             let f = seen.recv().await.unwrap();
             if f.get("result").is_some() {
@@ -800,7 +892,7 @@ mod tests {
         })
         .await;
         // Not an approval answer: left to the keys
-        assert_eq!(respond("%1", "escape").await, None);
+        assert_eq!(respond("%1", "escape", None).await, None);
 
         // Idle again: a prompt becomes a turn
         until("idle", || {
@@ -835,11 +927,11 @@ mod tests {
         };
         // A bad answer keeps it open
         assert!(matches!(
-            respond_answers("%1", &[answer(&["9"], None, 0)]).await,
+            respond_answers("%1", &[answer(&["9"], None, 0)], None).await,
             Some(Err(_))
         ));
         assert_eq!(
-            respond_answers("%1", &[answer(&["2"], None, 0)]).await,
+            respond_answers("%1", &[answer(&["2"], None, 0)], None).await,
             Some(Ok(()))
         );
         assert_eq!(
@@ -858,10 +950,10 @@ mod tests {
         .await;
         // Answers need a question
         assert_eq!(
-            respond_answers("%1", &[answer(&["1"], None, 0)]).await,
+            respond_answers("%1", &[answer(&["1"], None, 0)], None).await,
             None
         );
-        assert_eq!(respond("%1", "approve").await, Some(Ok(())));
+        assert_eq!(respond("%1", "approve", None).await, Some(Ok(())));
         assert_eq!(
             next_result(&mut seen).await,
             json!({"id": 7, "result": {"decision": "accept"}})
@@ -876,7 +968,7 @@ mod tests {
             })
         })
         .await;
-        assert_eq!(respond("%1", "option:2").await, Some(Ok(())));
+        assert_eq!(respond("%1", "option:2", None).await, Some(Ok(())));
         assert_eq!(
             next_result(&mut seen).await,
             json!({"id": 8, "result": {"permissions": {"network": {"enabled": true}}, "scope": "session"}})
@@ -894,7 +986,12 @@ mod tests {
         assert_eq!(session.dialog.unwrap().questions.len(), 2);
         // Questions are in key order: dry, env
         assert_eq!(
-            respond_answers("%1", &[answer(&["1"], None, 0), answer(&["2"], None, 1)]).await,
+            respond_answers(
+                "%1",
+                &[answer(&["1"], None, 0), answer(&["2"], None, 1)],
+                None
+            )
+            .await,
             Some(Ok(()))
         );
         assert_eq!(
@@ -911,7 +1008,7 @@ mod tests {
             })
         })
         .await;
-        assert_eq!(respond("%1", "escape").await, Some(Ok(())));
+        assert_eq!(respond("%1", "escape", None).await, Some(Ok(())));
         assert_eq!(
             next_result(&mut seen).await,
             json!({"id": 10, "result": {"action": "cancel"}})
@@ -923,8 +1020,8 @@ mod tests {
 
         // A pane the backend does not serve
         assert_eq!(prompt("%9", "x", false).await, None);
-        assert_eq!(respond_answers("%9", &[]).await, None);
-        assert_eq!(respond("%9", "approve").await, None);
+        assert_eq!(respond_answers("%9", &[], None).await, None);
+        assert_eq!(respond("%9", "approve", None).await, None);
 
         // The connection goes away: the session keeps its id, nothing hangs
         server.abort();

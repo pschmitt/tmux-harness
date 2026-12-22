@@ -193,8 +193,12 @@ pub struct LimitHit {
 pub struct HookFacts {
     /// The `permission_mode` of the latest payload that had one.
     pub permission_mode: Option<PermissionMode>,
-    /// The model a `PostModelSwitch` switched to.
+    /// The model a `PostModelSwitch` switched to, or a payload named.
     pub model: Option<String>,
+    /// `effort.level` of the latest payload that had one.
+    pub effort: Option<String>,
+    /// The size of the context window, in tokens.
+    pub context_size: Option<u64>,
     pub limit: Option<LimitHit>,
     /// `tool_use_id`s of the `Bash` calls that run in the foreground: `PreToolUse` seen, no
     /// `PostToolUse` or `PostToolUseFailure` yet.
@@ -228,6 +232,25 @@ impl HookFacts {
         }
         // Subagents run in the same session and tag their events with `agent_id`
         let main_agent = field(event, "agent_id").is_empty();
+        if main_agent {
+            // (A subagent runs its own model at its own effort)
+            let named = |p: &str| {
+                let v = event.pointer(p).and_then(Value::as_str)?;
+                (!v.is_empty()).then(|| v.to_string())
+            };
+            if let Some(model) = named("/model") {
+                self.model = Some(model);
+            }
+            if let Some(effort) = named("/effort/level") {
+                self.effort = Some(effort);
+            }
+            if let Some(size) = event
+                .pointer("/context_window/context_window_size")
+                .and_then(Value::as_u64)
+            {
+                self.context_size = Some(size);
+            }
+        }
         let id = field(event, "tool_use_id");
         match name {
             "PreToolUse" if main_agent => {

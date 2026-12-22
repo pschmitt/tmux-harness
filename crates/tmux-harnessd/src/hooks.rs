@@ -25,6 +25,9 @@ struct HookRequest {
     event: Value,
     #[serde(default)]
     wait: bool,
+    /// The hook ran in an agent that another agent of the pane started.
+    #[serde(default)]
+    nested: bool,
 }
 
 pub fn routes() -> Router<AppState> {
@@ -67,6 +70,7 @@ async fn post_hook(State(state): State<AppState>, body: axum::body::Bytes) -> Re
         pane_id,
         event,
         wait,
+        nested,
     }) = serde_json::from_slice::<HookRequest>(&body)
     else {
         return StatusCode::BAD_REQUEST.into_response();
@@ -74,22 +78,47 @@ async fn post_hook(State(state): State<AppState>, body: axum::body::Bytes) -> Re
     if !pane_id.starts_with('%') {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    // The pane shows the outer agent: a `claude -p` run from its shell must not move its state,
+    // answer its dialogs or prove its hooks
+    if nested && !is_session_of(&state.hub, &pane_id, &event) {
+        return StatusCode::NO_CONTENT.into_response();
+    }
     // What the payload says about the session, before anybody reads the facts
     if state.hub.claude.on_hook(&pane_id, &event) {
         state.hub.refresh_claude(&pane_id);
     }
-    if wait && permissions::is_permission_request(&event) {
+    let held = permissions::is_permission_request(&event)
+        // Claude shows an MCP form only after this hook: never keep it from somebody who
+        // looks at the terminal
+        || permissions::is_elicitation(&event) && !looked_at(&pane_id).await;
+    if wait && held {
         return match permissions::wait(&state.hub, &pane_id, &event).await {
             Some(output) => Json(output).into_response(),
             None => StatusCode::NO_CONTENT.into_response(),
         };
     }
-    // The session moved on: whatever it asked for is stale
-    if permissions::ends_request(&event) {
-        permissions::cancel(&state.hub, &pane_id);
-    }
+    // Whatever the event says is over is not asked any more
+    permissions::on_event(&state.hub, &pane_id, &event);
     state.hub.publish(HubEvent::Hook { pane_id, event });
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// Whether the event names the session the pane is known to show.
+fn is_session_of(hub: &crate::hub::Hub, pane: &str, event: &Value) -> bool {
+    let id = ["session_id", "sessionId", "conversationId"]
+        .iter()
+        .find_map(|k| event.get(k).and_then(Value::as_str));
+    let Some(session) = hub.find(pane) else {
+        return false;
+    };
+    id.is_some() && session.id.split_once(':').map(|(_, sid)| sid) == id
+}
+
+async fn looked_at(pane: &str) -> bool {
+    let pane = pane.to_string();
+    tokio::task::spawn_blocking(move || crate::tmux::pane_looked_at(&pane))
+        .await
+        .unwrap_or(true)
 }
 
 #[cfg(test)]
@@ -160,10 +189,6 @@ mod tests {
             "tool_name": "Bash", "tool_input": {"command": "touch x"}}})
     }
 
-    fn event(name: &str) -> Value {
-        json!({"pane_id": "%1", "event": {"hook_event_name": name}})
-    }
-
     async fn pending(hub: &Hub) -> bool {
         for _ in 0..50 {
             if hub.permissions.dialog("%1").is_some() {
@@ -183,12 +208,12 @@ mod tests {
         assert_eq!(hub.permissions.dialog("%1").unwrap().detail, ["touch x"]);
 
         assert_eq!(
-            permissions::respond(&hub, "%1", "approve", None),
+            permissions::respond(&hub, "%1", "approve", None, None),
             Respond::Done
         );
         // First answer wins
         assert_eq!(
-            permissions::respond(&hub, "%1", "deny", None),
+            permissions::respond(&hub, "%1", "deny", None, None),
             Respond::NoRequest
         );
         let (status, body) = finish(hook).await;
@@ -209,7 +234,21 @@ mod tests {
         assert!(pending(&hub).await);
 
         // The human answered in the TUI: the tool ran
-        let (status, _) = finish(send(&sock, &event("PostToolUse")).await).await;
+        let ran = json!({"pane_id": "%1", "event": {
+            "hook_event_name": "PostToolUse", "session_id": "s",
+            "tool_name": "Bash", "tool_input": {"command": "touch x"}}});
+        // Not by an agent that runs in the pane's agent
+        let mut nested = ran.clone();
+        nested["nested"] = json!(true);
+        assert_eq!(finish(send(&sock, &nested).await).await.0, 204);
+        assert!(hub.permissions.dialog("%1").is_some());
+        // ... and not another call
+        let mut other = ran.clone();
+        other["event"]["tool_input"] = json!({"command": "ls"});
+        assert_eq!(finish(send(&sock, &other).await).await.0, 204);
+        assert!(hub.permissions.dialog("%1").is_some());
+
+        let (status, _) = finish(send(&sock, &ran).await).await;
         assert_eq!(status, 204);
         let (status, body) = finish(hook).await;
         assert_eq!((status, body.as_str()), (204, ""));

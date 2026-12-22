@@ -4,8 +4,10 @@
 
 pub mod activity;
 pub mod agy_log;
+pub mod agy_question;
 pub mod canary;
 pub mod claude_facts;
+pub mod claude_registry;
 pub mod codex_appserver;
 pub mod config;
 pub mod dialog;

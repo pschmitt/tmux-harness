@@ -762,7 +762,10 @@ fn publish(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub, tx: &watch::Send
             dialog: if hub.is_backend(pane_id) {
                 hub.find(pane_id).and_then(|s| s.dialog)
             } else {
-                hook_dialog.or_else(|| snap.dialog.clone())
+                hook_dialog
+                    .or_else(|| hub.agy.question(pane_id))
+                    .or_else(|| snap.dialog.clone().map(|d| d.with_content_id()))
+                    .or_else(|| hub.agy.block(pane_id))
             },
             pane_error: screen_pane_error(pane_id, snap, hub),
             draft: snap.draft.clone(),
