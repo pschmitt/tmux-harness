@@ -159,8 +159,13 @@ fn session_id_in_path(path: &str) -> Option<String> {
 }
 
 async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+    let age = state.hub.registry_age();
+    let failed_workers = state.hub.failed_workers();
     Json(HealthResponse {
-        ok: true,
+        ok: failed_workers.is_empty() && age.is_some_and(|age| age < Duration::from_secs(30)),
+        failed_workers,
+        pass_failures: state.hub.pass_failures(),
+        registry_age_seconds: age.map(|age| age.as_secs()),
         host: state.host,
         version: env!("CARGO_PKG_VERSION"),
         revision: option_env!("TMUX_HARNESS_REV"),

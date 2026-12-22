@@ -76,7 +76,7 @@ the change concerns. Later milestones may be reordered; 1 and 2 come first.
 - [ ] Coalesce explicit rescans and bound the wait. A user action (open, close,
   move, mode) does not wait out a full poll interval, and a timed-out wait is
   visible to the caller.
-- [ ] Expose registry progress in `/v1/health` from existing passes.
+- [x] Expose registry progress in `/v1/health` from existing passes.
 - [x] Repair `scripts/bench-idle.sh` and record a baseline: its followed phases use
   an endpoint that is gone, and its `list-panes` count misses calls with `-u`.
 

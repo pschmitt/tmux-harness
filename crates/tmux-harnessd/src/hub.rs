@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 
-use crate::model::{AgentKind, Dialog, LimitInfo, Live, Panel, SessionInfo};
+use crate::model::{AgentKind, Dialog, LimitInfo, Live, Panel, PassFailures, SessionInfo};
 use crate::overlay::Overlay;
 use crate::permissions::Permissions;
 use crate::transcript::{TranscriptSummary, apply_summary};
@@ -151,6 +151,9 @@ pub struct Hub {
     /// Ids that were replaced, with their successor and the time.
     replaced: Mutex<HashMap<String, (String, Instant)>>,
     pulse: Pulse,
+    registry_progress: Mutex<Option<Instant>>,
+    failed_workers: Mutex<std::collections::BTreeSet<&'static str>>,
+    pass_failures: Mutex<std::collections::BTreeMap<&'static str, PassFailures>>,
     /// The latest capture of each pane somebody reads (see `screens`).
     pub screens: ScreenCache,
 }
@@ -229,8 +232,76 @@ impl Hub {
             agy: crate::agy::Agy::default(),
             replaced: Mutex::new(HashMap::new()),
             pulse: Pulse::default(),
+            registry_progress: Mutex::new(None),
+            failed_workers: Mutex::default(),
+            pass_failures: Mutex::default(),
             screens: ScreenCache::default(),
         }
+    }
+
+    /// Updated by the existing registry loop after completed work, including a
+    /// successful check that no tmux server is running.
+    pub fn note_registry_progress(&self) {
+        *self
+            .registry_progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+
+    pub fn registry_age(&self) -> Option<Duration> {
+        self.registry_progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map(|at| at.elapsed())
+    }
+
+    pub fn note_worker_failure(&self, name: &'static str) {
+        self.failed_workers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name);
+    }
+
+    pub fn failed_workers(&self) -> Vec<&'static str> {
+        self.failed_workers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .copied()
+            .collect()
+    }
+
+    pub fn note_pass_result(
+        &self,
+        worker: &'static str,
+        result: Result<(), tokio::task::JoinError>,
+    ) {
+        let mut failures = self.pass_failures.lock().unwrap_or_else(|e| e.into_inner());
+        match result {
+            Ok(()) => {
+                if let Some(count) = failures.get_mut(worker) {
+                    count.consecutive = 0;
+                }
+            }
+            Err(error) => {
+                let count = failures.entry(worker).or_default();
+                count.total += 1;
+                count.consecutive += 1;
+                let count = *count;
+                drop(failures);
+                // Limit our own diagnostic line for repeated failures.
+                if count.consecutive.is_power_of_two() {
+                    tracing::error!(worker, total = count.total, consecutive = count.consecutive, %error, "background pass failed");
+                }
+            }
+        }
+    }
+
+    pub fn pass_failures(&self) -> std::collections::BTreeMap<&'static str, PassFailures> {
+        self.pass_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Publishes the stamps of all panes as the registry's poll listed them.
@@ -899,6 +970,41 @@ mod tests {
             });
         }
         out
+    }
+
+    #[test]
+    fn registry_age_is_unknown_until_the_first_pass() {
+        let hub = Hub::new();
+        assert!(hub.registry_age().is_none());
+        hub.note_registry_progress();
+        assert!(hub.registry_age().unwrap() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn pass_failures_are_counted_without_marking_worker_dead() {
+        let hub = Hub::new();
+        for _ in 0..2 {
+            let failed = tokio::spawn(async { panic!("test failure") }).await;
+            hub.note_pass_result("codex", failed);
+        }
+        assert_eq!(
+            hub.pass_failures()["codex"],
+            PassFailures {
+                total: 2,
+                consecutive: 2
+            }
+        );
+        hub.note_pass_result("codex", Ok(()));
+        assert_eq!(
+            hub.pass_failures()["codex"],
+            PassFailures {
+                total: 2,
+                consecutive: 0
+            }
+        );
+        assert!(hub.failed_workers().is_empty());
+        hub.note_worker_failure("codex");
+        assert_eq!(hub.failed_workers(), ["codex"]);
     }
 
     #[test]

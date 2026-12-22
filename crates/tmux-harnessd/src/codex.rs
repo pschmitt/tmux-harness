@@ -49,15 +49,17 @@ const HOME_TTL: Duration = Duration::from_secs(60);
 const NO_HOME_TTL: Duration = Duration::from_secs(10);
 
 /// Starts the backend. Call once, from within the runtime.
-pub fn spawn(hub: Arc<Hub>) {
+pub fn spawn(hub: Arc<Hub>) -> tokio::task::JoinHandle<()> {
     let backend = Arc::new(Backend {
         hub,
         inner: Mutex::new(Inner::default()),
         homes: Mutex::new(HashMap::new()),
     });
-    if BACKEND.set(backend.clone()).is_ok() {
-        tokio::spawn(manage(backend));
-    }
+    assert!(
+        BACKEND.set(backend.clone()).is_ok(),
+        "backend already started"
+    );
+    tokio::spawn(manage(backend))
 }
 
 /// Answers the open approval of the pane's Codex thread (`approve`, `deny`,
@@ -577,8 +579,9 @@ async fn manage(backend: Arc<Backend>) {
             _ = tokio::time::sleep_until(deadline) => {
                 dirty_at = None;
                 periodic = At::now() + EVERY;
-                let backend = backend.clone();
-                let _ = tokio::task::spawn_blocking(move || backend.pass()).await;
+                let worker = backend.clone();
+                let result = tokio::task::spawn_blocking(move || worker.pass()).await;
+                backend.hub.note_pass_result("codex", result);
             }
         }
     }

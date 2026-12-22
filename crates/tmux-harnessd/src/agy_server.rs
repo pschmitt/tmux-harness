@@ -33,11 +33,13 @@ type Find = Box<dyn Fn(&str) -> Option<Server> + Send + Sync>;
 static BACKEND: OnceLock<Arc<Backend>> = OnceLock::new();
 
 /// Starts the backend. Call once, from within the runtime.
-pub fn spawn(hub: Arc<Hub>) {
+pub fn spawn(hub: Arc<Hub>) -> tokio::task::JoinHandle<()> {
     let backend = Arc::new(Backend::new(hub, Box::new(server_of)));
-    if BACKEND.set(backend.clone()).is_ok() {
-        tokio::spawn(backend.run());
-    }
+    assert!(
+        BACKEND.set(backend.clone()).is_ok(),
+        "backend already started"
+    );
+    tokio::spawn(backend.run())
 }
 
 /// Answers the open request of the pane's conversation (`approve`, `deny`, `option:N`, free
@@ -306,7 +308,8 @@ impl Backend {
 
     async fn apply(self: &Arc<Self>) {
         let me = self.clone();
-        let _ = tokio::task::spawn_blocking(move || me.apply_all()).await;
+        let result = tokio::task::spawn_blocking(move || me.apply_all()).await;
+        self.hub.note_pass_result("agy", result);
     }
 
     /// Writes state and dialog of every attached pane. Blocking: it writes pane options.

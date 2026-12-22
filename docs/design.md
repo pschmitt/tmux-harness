@@ -272,6 +272,10 @@ performance acceptance criteria. The daemon takes an exclusive advisory lock
 beside its Unix socket before starting background work, and only removes a
 stale socket when no listener answers. The default socket directory is mode
 0700; an explicitly supplied socket path uses its existing parent permissions.
+An unexpected exit of the registry,
+summary manager or structured backend manager is logged and exposed in the
+health response. Individual failed blocking passes are logged; other managers
+and later passes continue.
 
 ## Event sources
 
@@ -980,6 +984,14 @@ little.
 
 On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
 0700 directory, and nowhere else:
+
+- **`GET /v1/health`** returns the version, host, and `registryAgeSeconds`
+  (null until the initial scan completes). `ok` indicates whether a registry
+  pass completed in the last 30 seconds and all tracked workers are alive;
+  `failedWorkers` names managers that ended unexpectedly and `passFailures`
+  gives total and consecutive counts of failed blocking passes. A host without a tmux server can
+  still be healthy. The HTTP status stays 200 for older clients that use it
+  to detect a reachable daemon. This endpoint reads in-memory state only.
 
 - **`GET /v1/events`** (WebSocket), implemented: first the frame
   `{"type":"snapshot","host":...,"sessions":[...]}`, then every hub event as

@@ -27,8 +27,8 @@ use crate::transcript::SummaryFold;
 /// The shortest time between two summary updates of one session.
 const MIN_INTERVAL: Duration = Duration::from_secs(1);
 
-pub fn spawn(hub: Arc<Hub>, followers: Followers) {
-    tokio::spawn(run(hub, followers, MIN_INTERVAL));
+pub fn spawn(hub: Arc<Hub>, followers: Followers) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(run(hub, followers, MIN_INTERVAL))
 }
 
 /// What a tracker follows; a session whose key changes gets a new tracker.

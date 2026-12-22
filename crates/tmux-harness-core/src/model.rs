@@ -551,10 +551,22 @@ pub enum ToolStatus {
     Error,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct PassFailures {
+    pub total: u64,
+    pub consecutive: u64,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HealthResponse {
     pub ok: bool,
+    /// Seconds since the registry last completed work; absent during startup.
+    pub registry_age_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failed_workers: Vec<&'static str>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pass_failures: std::collections::BTreeMap<&'static str, PassFailures>,
     pub host: String,
     pub version: &'static str,
     /// The source revision of the build, when it knows it.

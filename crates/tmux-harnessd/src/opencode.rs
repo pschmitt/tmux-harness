@@ -72,11 +72,13 @@ type Discover = Box<dyn Fn() -> Option<Service> + Send + Sync>;
 static BACKEND: OnceLock<Arc<Backend>> = OnceLock::new();
 
 /// Starts the backend. Call once, from within the runtime.
-pub fn spawn(hub: Arc<Hub>) {
+pub fn spawn(hub: Arc<Hub>) -> tokio::task::JoinHandle<()> {
     let backend = Arc::new(Backend::new(hub, Box::new(Service::discover)));
-    if BACKEND.set(backend.clone()).is_ok() {
-        tokio::spawn(backend.run());
-    }
+    assert!(
+        BACKEND.set(backend.clone()).is_ok(),
+        "backend already started"
+    );
+    tokio::spawn(backend.run())
 }
 
 /// Sends a prompt through the API. `None` when the pane is not attached (the
@@ -472,7 +474,8 @@ impl Backend {
 
     async fn apply(self: &Arc<Self>) {
         let me = self.clone();
-        let _ = tokio::task::spawn_blocking(move || me.apply_all()).await;
+        let result = tokio::task::spawn_blocking(move || me.apply_all()).await;
+        self.hub.note_pass_result("opencode", result);
     }
 
     /// Derives every OpenCode pane's state and dialog from the tracker.
@@ -552,10 +555,15 @@ impl Backend {
         }
         if clear_first {
             let pane = pane_id.to_string();
-            let _ = tokio::task::spawn_blocking(move || {
+            let result = tokio::task::spawn_blocking(move || {
                 tmux::send_text_opts(&pane, AgentKind::Opencode, "", false, true)
             })
             .await;
+            if let Ok(Err(ref error)) = result {
+                tracing::warn!(%error, "OpenCode submitted prompt but could not clear draft");
+            }
+            self.hub
+                .note_pass_result("opencode.clear_draft", result.map(|_| ()));
         }
         Some(Ok(()))
     }
@@ -647,12 +655,13 @@ impl Backend {
     async fn show_now(&self, pane_id: &str) {
         let track = self.target(pane_id).map(|(_, _, t)| t);
         let (hub, pane) = (self.hub.clone(), pane_id.to_string());
-        let _ = tokio::task::spawn_blocking(move || {
+        let result = tokio::task::spawn_blocking(move || {
             if let Some(track) = track {
                 apply_track(&hub, &pane, &track);
             }
         })
         .await;
+        self.hub.note_pass_result("opencode.show_now", result);
     }
 
     pub async fn respond(&self, pane_id: &str, action: &str) -> Option<Result<(), String>> {
@@ -708,14 +717,7 @@ impl Backend {
             };
             self.lock().tracker.apply(&event);
             // Show the answer at once instead of with the next event.
-            let track = self.target(pane_id).map(|(_, _, t)| t);
-            let (hub, pane) = (self.hub.clone(), pane_id.to_string());
-            let _ = tokio::task::spawn_blocking(move || {
-                if let Some(track) = track {
-                    apply_track(&hub, &pane, &track);
-                }
-            })
-            .await;
+            self.show_now(pane_id).await;
         }
         Some(result)
     }

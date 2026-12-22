@@ -112,12 +112,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let _ = state.hub.socket.set(socket_path.clone());
-    registry::spawn(state.hub.clone());
-    summaries::spawn(state.hub.clone(), state.followers.clone());
-    codex::spawn(state.hub.clone());
-    opencode::spawn(state.hub.clone());
+    supervise(&state.hub, "registry", registry::spawn(state.hub.clone()));
+    supervise(
+        &state.hub,
+        "summaries",
+        summaries::spawn(state.hub.clone(), state.followers.clone()),
+    );
+    supervise(&state.hub, "codex", codex::spawn(state.hub.clone()));
+    supervise(&state.hub, "opencode", opencode::spawn(state.hub.clone()));
     agy_log::spawn(state.hub.clone());
-    agy_server::spawn(state.hub.clone());
+    supervise(&state.hub, "agy", agy_server::spawn(state.hub.clone()));
     let app = server::router(state);
     tracing::info!(%host, socket = %socket_path.display(), "tmux-harnessd listening");
     axum::serve(
@@ -126,4 +130,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     Ok(())
+}
+
+/// Record unexpected exits without taking down unrelated agent backends. The
+/// health check reports the failure; recovery of manager-owned state is separate.
+fn supervise(hub: &Arc<hub::Hub>, name: &'static str, worker: tokio::task::JoinHandle<()>) {
+    let hub = hub.clone();
+    tokio::spawn(async move {
+        let result = worker.await;
+        tracing::error!(
+            worker = name,
+            ?result,
+            "background worker exited unexpectedly"
+        );
+        hub.note_worker_failure(name);
+    });
+}
+
+#[cfg(test)]
+mod supervision_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unexpected_worker_exit_is_visible_without_stopping_the_daemon() {
+        let hub = Arc::new(hub::Hub::new());
+        supervise(&hub, "test", tokio::spawn(async {}));
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while hub.failed_workers().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(hub.failed_workers(), ["test"]);
+    }
 }

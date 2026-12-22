@@ -78,12 +78,11 @@ pub(crate) fn poll_delay(any_followed: bool, quiet_for: Duration) -> Duration {
 }
 
 /// Starts the registry. Call once, from within the runtime.
-pub fn spawn(hub: Arc<Hub>) {
-    let Some(rescans) = hub.take_rescan_requests() else {
-        tracing::warn!("registry already running");
-        return;
-    };
-    tokio::spawn(run(hub, rescans));
+pub fn spawn(hub: Arc<Hub>) -> tokio::task::JoinHandle<()> {
+    let rescans = hub
+        .take_rescan_requests()
+        .expect("registry already running");
+    tokio::spawn(run(hub, rescans))
 }
 
 // ---------------------------------------------------------------------------
@@ -1089,16 +1088,30 @@ async fn run(hub: Arc<Hub>, mut rescans: mpsc::UnboundedReceiver<RescanRequest>)
     let work = |f: Work| {
         let (syncer, hub) = (syncer.clone(), hub.clone());
         async move {
-            let _ = tokio::task::spawn_blocking(move || {
-                f(&mut syncer.lock().unwrap_or_else(|e| e.into_inner()), &hub)
+            let worker_hub = hub.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                f(
+                    &mut syncer.lock().unwrap_or_else(|e| e.into_inner()),
+                    &worker_hub,
+                );
             })
             .await;
+            hub.note_pass_result("registry", result);
         }
     };
-    let sync = |mode: Mode| work(Box::new(move |syncer, hub| syncer.sync(hub, mode)));
+    let sync = |mode: Mode| {
+        work(Box::new(move |syncer, hub| {
+            syncer.sync(hub, mode);
+            hub.note_registry_progress();
+        }))
+    };
 
     reload_config(true);
-    work(Box::new(|syncer, hub| syncer.initial(hub))).await;
+    work(Box::new(|syncer, hub| {
+        syncer.initial(hub);
+        hub.note_registry_progress();
+    }))
+    .await;
 
     let mut hook_events = hub.subscribe();
     let delay = || {
