@@ -2072,6 +2072,9 @@ id):
   clears each line to its end and the rest of the screen (no full clear, the
   cursor hidden), so it does not flicker. With `NO_COLOR` set it draws plain
   ASCII (`[x] label  10s`, `[#####---] 2/5`) and redraws every 5 s only.
+  Ctrl-C in the pane closes it, whether the steps are done or not: the view
+  reads the key itself (raw mode) and kills its pane. If the view dies any
+  other way, `remain-on-exit` keeps the pane with its error.
 - `tmux-harness panel close [--kind K]`: closes the panel of that kind (default
   `log`); `--kind all` closes the agent's panels.
 
