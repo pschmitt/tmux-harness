@@ -402,10 +402,17 @@ for the poll. The answer:
 ```
 
 `label` is the session's title, else its window name. `resume` is an opaque
-token of a record in memory and in `closed.json` under the state directory
+token of a record in `closed.json` under the state directory
 (`$TMUX_HARNESS_STATE_DIR`, else `$XDG_STATE_HOME/tmux-harness`, else
-`~/.local/state/tmux-harness`; mode 0600), so a daemon restart keeps it;
-records expire after 24 hours. A record holds the agent kind and entry (the
+`~/.local/state/tmux-harness`; mode 0600), so a daemon restart keeps it.
+Records expire after 24 hours. Before killing the pane, the daemon writes
+and syncs the recovery record by atomic rename, with a separate permanent
+`closed.json.lock` serializing writers across daemon instances. No lock is
+held across a tmux call. A contended store lock times out after 2 seconds;
+corrupted data is quarantined in `closed.json.corrupt` and the store recovers.
+If saving fails, the close still works and the token
+is kept in memory; `X-Tmux-Harness-Resume-Volatile: true` indicates that the
+token may be lost on daemon restart. A record holds the agent kind and entry (the
 variant), the entry's command, the directory, the agent's own conversation id,
 the model the session answered with, the tmux session name and the window's
 name and index.
@@ -413,7 +420,10 @@ name and index.
 A session is **not resumable** (`"resumable": false`, no `resume`) when its
 conversation id is not known **exactly**: the daemon never resumes "the latest
 conversation of the directory". It is closed all the same. A failing
-`kill-pane` answers 502 and leaves the session alone. The id is taken from
+`kill-pane` answers 502, withdraws the recovery record and leaves the session
+alone. If the daemon stops before learning the outcome, the saved record
+survives. Discovering that record when the close response was lost is future
+operation recovery work; the daemon does not automatically resume it. The id is taken from
 what the daemon follows for that pane:
 
 - Claude Code, Codex, Antigravity: the id of the registry's session, which the
@@ -455,8 +465,13 @@ what the daemon follows for that pane:
 tmux session (created when it is gone) with the recorded name, at the
 recorded index when that is free (else the next one), in the recorded
 directory, running the agent's resume command, and answers with the new
-session like `POST /v1/sessions/new`. An unknown or expired token is 404; a
-token works once (a failed launch keeps it).
+session like `POST /v1/sessions/new`. An unknown, expired or locally reserved
+token is 404; a contended store lock is 503. The daemon reserves the record in memory while launching, leaves
+it on disk until a window exists, and releases the reservation if the launch
+fails. Once the launch succeeds, it removes the record in a durable transaction.
+If removal fails, it keeps a local tombstone, logs the failure, and returns the
+successful launch response. Cross-daemon and crash-after-launch fencing will
+be handled together with operation identity.
 
 | Agent | Resume command | Id |
 |-------|----------------|----|

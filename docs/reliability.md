@@ -91,7 +91,7 @@ the change concerns. Later milestones may be reordered; 1 and 2 come first.
 
 ### 3. Safe interaction across restarts
 
-- [ ] Crash-safe close: save the resume record before killing the pane, withdraw it
+- [x] Crash-safe close: save the resume record before killing the pane, withdraw it
   when the kill fails, and report a failed write. Small and independent, so it
   may be done at any time.
 - [ ] Graceful shutdown: stop accepting, drain active requests within the limit.

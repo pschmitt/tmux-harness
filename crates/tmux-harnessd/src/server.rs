@@ -287,6 +287,12 @@ fn closed_store() -> &'static crate::resume::ClosedStore {
     })
 }
 
+fn log_closed_store_recovery() {
+    if closed_store().take_corruption_notice() {
+        tracing::warn!("quarantined corrupt closed-session store as closed.json.corrupt");
+    }
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CloseResponse {
@@ -348,21 +354,46 @@ async fn close_session(
         closed_at: 0,
     });
     let pane = session.pane_id.clone();
-    tokio::task::spawn_blocking(move || tmux::kill_pane(&pane))
-        .await
-        .map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "worker join error".into(),
-            )
-        })?
-        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
-    // Only a pane that is gone has a record: a failed kill leaves the
-    // session as it was.
-    let token = record.map(|r| closed_store().insert(r));
+    let saved = tokio::task::spawn_blocking(move || {
+        // Persist the recovery record before the destructive call. If the
+        // worker or daemon disappears during the kill, the record survives.
+        let saved = record.map(|r| closed_store().insert(r));
+        log_closed_store_recovery();
+        if let Some(error) = saved.as_ref().and_then(|r| r.persistence_error.as_ref()) {
+            tracing::warn!(%error, "resume record could not be saved to disk; kept in memory");
+        }
+        if let Err(error) = tmux::kill_pane(&pane) {
+            if let Some(record) = &saved
+                && let Err(discard_error) = closed_store().discard(&record.token)
+            {
+                tracing::warn!(%discard_error, "could not withdraw failed close record");
+            }
+            log_closed_store_recovery();
+            return Err(error);
+        }
+        Ok(saved)
+    })
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "worker join error; close outcome unknown".into(),
+        )
+    })?
+    .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    let volatile = saved
+        .as_ref()
+        .is_some_and(|r| r.persistence_error.is_some());
+    let token = saved.map(|r| r.token);
     // Drop it from the registry and the event stream now, not at the next poll.
     state.hub.remove_pane(&session.pane_id);
-    let headers = rescan_headers(state.hub.rescan().await);
+    let mut headers = rescan_headers(state.hub.rescan().await);
+    if volatile {
+        headers.insert(
+            "x-tmux-harness-resume-volatile",
+            header::HeaderValue::from_static("true"),
+        );
+    }
     Ok((
         headers,
         Json(CloseResponse {
@@ -485,26 +516,48 @@ async fn resume_session(
     State(state): State<AppState>,
     Json(req): Json<ResumeRequest>,
 ) -> Result<(HeaderMap, Json<SessionInfo>), (StatusCode, String)> {
-    let record = closed_store().take(req.token.trim()).ok_or((
-        StatusCode::NOT_FOUND,
-        "unknown or expired resume token".into(),
-    ))?;
-    let kept = record.clone();
-    let (kind, agent_session, model) = (
-        record.kind,
-        record.agent_session.clone(),
-        record.model.clone(),
-    );
-    let session = tokio::task::spawn_blocking(move || tmux::resume_session(&record))
-        .await
-        .map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "worker join error".into(),
-            )
-        })?
-        .inspect_err(|_| closed_store().restore(kept))
-        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    let token = req.token.trim().to_string();
+    let (session, kind, agent_session, model) = tokio::task::spawn_blocking(move || {
+        // Keep the disk record until tmux has created a window. A concurrent
+        // request through this daemon cannot reserve the same token again.
+        let reserved = closed_store().reserve(&token);
+        log_closed_store_recovery();
+        let reservation = reserved
+            .map_err(|error| {
+                tracing::warn!(%error, "could not read resume record");
+                (
+                    if error.kind() == std::io::ErrorKind::TimedOut {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    } else {
+                        StatusCode::INTERNAL_SERVER_ERROR
+                    },
+                    "could not read resume record".into(),
+                )
+            })?
+            .ok_or((
+                StatusCode::NOT_FOUND,
+                "unknown, expired or reserved resume token".into(),
+            ))?;
+        let record = reservation.record();
+        let kind = record.kind;
+        let agent_session = record.agent_session.clone();
+        let model = record.model.clone();
+        let session = tmux::resume_session(record).map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+        if let Err(error) = reservation.complete() {
+            // Launch succeeded. Returning an error could encourage a duplicate
+            // resume; the store keeps a local tombstone for this token.
+            tracing::warn!(%error, "resumed session but could not remove disk record");
+        }
+        log_closed_store_recovery();
+        Ok::<_, (StatusCode, String)>((session, kind, agent_session, model))
+    })
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "worker join error; resume outcome unknown".into(),
+        )
+    })??;
     // OpenCode's TUI takes no --model: switch it through the server.
     if kind == AgentKind::Opencode
         && let Some(model) = model

@@ -238,6 +238,13 @@ const PATIENCE: Duration = Duration::from_secs(60);
 
 /// One request; the status code and the body.
 async fn http(sock: &Path, method: &str, path: &str, body: &str) -> (u16, String) {
+    let raw = http_raw(sock, method, path, body).await;
+    let (head, body) = raw.split_once("\r\n\r\n").unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (status, body.to_string())
+}
+
+async fn http_raw(sock: &Path, method: &str, path: &str, body: &str) -> String {
     let mut stream = UnixStream::connect(sock).await.unwrap();
     let request = format!(
         "{method} {path} HTTP/1.0\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
@@ -246,9 +253,7 @@ async fn http(sock: &Path, method: &str, path: &str, body: &str) -> (u16, String
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut raw = String::new();
     stream.read_to_string(&mut raw).await.unwrap();
-    let (head, body) = raw.split_once("\r\n\r\n").unwrap();
-    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
-    (status, body.to_string())
+    raw
 }
 
 async fn sessions(sock: &Path) -> Vec<Value> {
@@ -327,6 +332,185 @@ fn assert_window(env: &Env, pane: &str, expected: &str) {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+fn new_claude_pane(env: &Env) -> String {
+    env.tmux_ok(&[
+        "-f",
+        "/dev/null",
+        "new-session",
+        "-d",
+        "-s",
+        "main",
+        "sleep 600",
+    ]);
+    env.tmux_ok(&[
+        "new-window",
+        "-d",
+        "-t",
+        "main:",
+        "-c",
+        &env.dir.join("work").to_string_lossy(),
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "claude",
+    ])
+}
+
+/// Refuse the daemon's kill command, or hold it before/after applying the
+/// kill. Other tmux calls are unchanged. The held process exits when the test
+/// releases it or its temporary directory is removed during cleanup.
+fn install_kill_shim(env: &Env) {
+    let real_tmux = Command::new("sh")
+        .args(["-c", "command -v tmux"])
+        .output()
+        .unwrap();
+    assert!(real_tmux.status.success());
+    let real_tmux = String::from_utf8_lossy(&real_tmux.stdout);
+    let script = format!(
+        r#"#!/bin/sh
+for arg do
+  [ "$arg" = kill-pane ] || continue
+  if [ -f "{dir}/fail-kill" ]; then
+    echo 'injected kill failure' >&2
+    exit 1
+  fi
+  if [ -f "{dir}/hold-kill" ]; then
+    if [ -f "{dir}/kill-first" ]; then
+      "{tmux}" "$@" || exit $?
+    fi
+    printf '%s\n' "$$" > "{dir}/kill-entered"
+    while [ -d "{dir}" ] && [ ! -f "{dir}/release-kill" ]; do sleep 0.05; done
+    exit 1
+  fi
+  break
+done
+exec "{tmux}" "$@"
+"#,
+        dir = env.dir.display(),
+        tmux = real_tmux.trim()
+    );
+    let shim = env.dir.join("bin/tmux");
+    std::fs::write(&shim, script).unwrap();
+    assert!(
+        Command::new("chmod")
+            .arg("+x")
+            .arg(&shim)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+fn closed_records(env: &Env) -> Value {
+    serde_json::from_slice(&std::fs::read(env.dir.join("state/tmux-harness/closed.json")).unwrap())
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_kill_withdraws_saved_record() {
+    let mut env = Env::new();
+    install_kill_shim(&env);
+    std::fs::write(env.dir.join("fail-kill"), "").unwrap();
+    let pane = new_claude_pane(&env);
+    let sock = env.start_daemon();
+    let session = session_with_id(&sock, &pane).await;
+    let id = session["id"].as_str().unwrap();
+    let (status, _) = http(&sock, "POST", &format!("/v1/sessions/{id}/close"), "").await;
+    assert_eq!(status, 502);
+    assert_eq!(closed_records(&env), serde_json::json!([]));
+    assert!(
+        env.tmux_ok(&["list-panes", "-a", "-F", "#{pane_id}"])
+            .lines()
+            .any(|id| id == pane)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn daemon_stop_during_close_preserves_recovery_record() {
+    for kill_first in [false, true] {
+        let mut env = Env::new();
+        install_kill_shim(&env);
+        std::fs::write(env.dir.join("hold-kill"), "").unwrap();
+        if kill_first {
+            std::fs::write(env.dir.join("kill-first"), "").unwrap();
+        }
+        let pane = new_claude_pane(&env);
+        let sock = env.start_daemon();
+        let session = session_with_id(&sock, &pane).await;
+        let id = session["id"].as_str().unwrap().to_string();
+        let request = tokio::spawn({
+            let sock = sock.clone();
+            async move {
+                let mut stream = UnixStream::connect(sock).await.unwrap();
+                let request =
+                    format!("POST /v1/sessions/{id}/close HTTP/1.0\r\nContent-Length: 0\r\n\r\n");
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut bytes = Vec::new();
+                let _ = stream.read_to_end(&mut bytes).await;
+            }
+        });
+        wait_until("kill command entered", PATIENCE, || {
+            env.dir.join("kill-entered").exists()
+        });
+        let records = closed_records(&env);
+        assert_eq!(records.as_array().unwrap().len(), 1);
+        let token = records[0]["token"].as_str().unwrap();
+        assert_eq!(records[0]["agentSession"], CLAUDE_ID);
+        env.stop_daemon();
+        std::fs::write(env.dir.join("release-kill"), "").unwrap();
+        request.await.unwrap();
+        assert_eq!(closed_records(&env), records);
+        let still_live = env
+            .tmux_ok(&["list-panes", "-a", "-F", "#{pane_id}"])
+            .lines()
+            .any(|id| id == pane);
+        assert_eq!(still_live, !kill_first);
+        if kill_first {
+            // The close response was lost, but its record still works once the
+            // caller recovers the token. Never resume the still-live case.
+            let sock = env.start_daemon();
+            let (status, body) = http(
+                &sock,
+                "POST",
+                "/v1/sessions/resume",
+                &serde_json::json!({"token":token}).to_string(),
+            )
+            .await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(closed_records(&env), serde_json::json!([]));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn save_failure_does_not_prevent_close_or_volatile_resume() {
+    let mut env = Env::new();
+    let state = env.dir.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("tmux-harness"), "not a directory").unwrap();
+    let pane = new_claude_pane(&env);
+    let sock = env.start_daemon();
+    let session = session_with_id(&sock, &pane).await;
+    let id = session["id"].as_str().unwrap();
+    let raw = http_raw(&sock, "POST", &format!("/v1/sessions/{id}/close"), "").await;
+    assert!(raw.starts_with("HTTP/1.0 200"), "{raw}");
+    assert!(
+        raw.to_ascii_lowercase()
+            .contains("\r\nx-tmux-harness-resume-volatile: true\r\n"),
+        "{raw}"
+    );
+    let closed: Value = serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(closed["resumable"], true);
+    let token = closed["resume"].as_str().unwrap();
+    let body = serde_json::json!({"token":token}).to_string();
+    let (status, result) = http(&sock, "POST", "/v1/sessions/resume", &body).await;
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(
+        http(&sock, "POST", "/v1/sessions/resume", &body).await.0,
+        404
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
