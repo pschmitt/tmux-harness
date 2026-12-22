@@ -32,9 +32,8 @@ impl ModelOption {
     }
 }
 
-/// The models offered for a kind of agent whose entry lists none, without
-/// asking a CLI: Claude Code's aliases. The other agents' lists come from
-/// their CLIs (see [`crate::model_lists`]).
+/// The models offered for a kind of agent whose entry lists none and whose
+/// CLI could not be asked (see [`crate::model_lists`]): Claude Code's aliases.
 pub fn builtin_models(kind: AgentKind) -> Vec<ModelOption> {
     match kind {
         AgentKind::Claude => vec![
@@ -733,21 +732,32 @@ impl AgentConfig {
     /// The agents a client can start: entries with a known `kind` and a
     /// command, in file order (built-ins first).
     pub fn launchable(&self) -> Vec<AgentInfo> {
-        self.launchable_with(&builtin_models)
+        self.launchable_with(&|kind, _| builtin_models(kind))
+    }
+
+    /// The agents a client can start whose entry lists no models: their CLIs
+    /// are asked.
+    pub fn without_models(&self) -> Vec<(AgentKind, String)> {
+        self.entries
+            .iter()
+            .filter(|e| e.models.is_empty())
+            .filter_map(|e| Some((e.agent_kind()?, e.launch_command()?)))
+            .collect()
     }
 
     /// [`launchable`](Self::launchable) with `fallback` naming the models of
-    /// an entry that lists none.
+    /// an entry that lists none, by its kind and command.
     pub fn launchable_with(
         &self,
-        fallback: &dyn Fn(AgentKind) -> Vec<ModelOption>,
+        fallback: &dyn Fn(AgentKind, &str) -> Vec<ModelOption>,
     ) -> Vec<AgentInfo> {
         self.entries
             .iter()
             .filter_map(|e| {
                 let kind = e.agent_kind()?;
+                let command = e.launch_command()?;
                 let models = if e.models.is_empty() {
-                    fallback(kind)
+                    fallback(kind, &command)
                 } else {
                     e.models
                         .iter()
@@ -768,7 +778,7 @@ impl AgentConfig {
                     label: e.label.clone().unwrap_or_else(|| e.id.clone()),
                     icon: e.icon.clone(),
                     color: e.color.clone().filter(|c| is_color(c)),
-                    command: e.launch_command()?,
+                    command,
                     models,
                 })
             })
@@ -958,7 +968,7 @@ processes = ["mimo", "aider"]
     #[test]
     fn discovered_models_fill_in_where_the_entry_lists_none() {
         let c = AgentConfig::from_toml(FILE).unwrap();
-        let fallback = |kind: AgentKind| {
+        let fallback = |kind: AgentKind, _: &str| {
             if kind == AgentKind::Codex {
                 vec![ModelOption::new("gpt-x", "GPT X")]
             } else {

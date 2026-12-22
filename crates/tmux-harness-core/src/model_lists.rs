@@ -5,6 +5,7 @@
 //!
 //! | Agent | Source | Ids |
 //! |---|---|---|
+//! | Claude Code | the `initialize` control request (`stream-json`), per entry command | `opus`, `claude-opus-5-5` |
 //! | Codex | `codex debug models` (the catalog; entries shown in the picker) | `gpt-6.3-astra` |
 //! | OpenCode | `opencode models` | `provider/model` |
 //! | Antigravity | `agy models` | `gemini-4-neon-high` |
@@ -16,10 +17,13 @@
 //! asks.
 
 use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use claude_codes::{ClaudeOutput, ControlRequestMessage, ControlResponsePayload};
 use serde_json::Value;
 
 use crate::config::ModelOption;
@@ -125,12 +129,104 @@ fn run(argv: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Lists kept per kind, with the time they stop being valid.
+/// Whose list: the kind, and for Claude Code the command that starts it, since
+/// a wrapper may log in with another account. The other CLIs list the same
+/// whatever the entry's command is.
+pub type Key = (AgentKind, String);
+
+fn key(kind: AgentKind, command: &str) -> Key {
+    let command = if kind == AgentKind::Claude {
+        command
+    } else {
+        ""
+    };
+    (kind, command.trim().to_string())
+}
+
+/// Asks Claude Code for the rows of its `/model` picker, over the handshake
+/// the Agent SDK opens a session with (`supportedModels()` there): no prompt is
+/// sent and no session kept. Hooks and MCP servers stay off; they would make
+/// it take seconds, and a hook would report a session that is none.
+fn ask_claude(command: &str) -> Option<Value> {
+    const LIMIT: Duration = Duration::from_secs(20);
+    let mut request = serde_json::to_string(&ControlRequestMessage::initialize("models")).ok()?;
+    request.push('\n');
+    // `command` is a shell command line, as for a new window.
+    let script = format!("{command} \"$@\"");
+    let mut child = Command::new("sh")
+        .args(["-c", &script, "sh"])
+        .args(["--print", "--verbose", "--no-session-persistence"])
+        .args(["--input-format", "stream-json"])
+        .args(["--output-format", "stream-json"])
+        .args(["--strict-mcp-config", "--settings"])
+        .arg(r#"{"disableAllHooks":true}"#)
+        .current_dir(std::env::temp_dir())
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .ok()?;
+    let mut stdin = child.stdin.take()?;
+    let stdout = child.stdout.take()?;
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let answer = BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|line| initialized(&line));
+        let _ = send.send(answer);
+    });
+    let answer = stdin
+        .write_all(request.as_bytes())
+        .ok()
+        .and_then(|()| receive.recv_timeout(LIMIT).ok().flatten());
+    // It ends by itself when its input closes; the group also covers wrappers.
+    drop(stdin);
+    let _ = Command::new("kill")
+        .args(["-TERM", "--", &format!("-{}", child.id())])
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.wait();
+    answer
+}
+
+/// What a line of the CLI answers to `initialize`; `None` for any other line.
+fn initialized(line: &str) -> Option<Value> {
+    match serde_json::from_str(line).ok()? {
+        ClaudeOutput::ControlResponse(answer) => match answer.response {
+            ControlResponsePayload::Success { response, .. } => response,
+            ControlResponsePayload::Error { .. } => None,
+        },
+        _ => None,
+    }
+}
+
+/// The models in the answer to [`ask_claude`]. The row `default` is left out:
+/// clients offer that themselves, as no `--model` at all.
+fn parse_claude(answer: &Value) -> Vec<ModelOption> {
+    let text = |m: &Value, field: &str| m[field].as_str().unwrap_or_default().to_string();
+    clean(
+        answer["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| ModelOption {
+                id: text(m, "value"),
+                label: text(m, "displayName"),
+            })
+            .filter(|m| m.id != "default"),
+    )
+}
+
+/// Lists kept per [`Key`], with the time they stop being valid.
 #[derive(Default)]
 pub struct Cache {
-    lists: Mutex<HashMap<AgentKind, (Instant, Vec<ModelOption>)>>,
-    /// Kinds whose CLI runs right now, so a second caller does not start it again.
-    loading: Mutex<HashSet<AgentKind>>,
+    lists: Mutex<HashMap<Key, (Instant, Vec<ModelOption>)>>,
+    /// Those whose CLI runs right now, so a second caller does not start it again.
+    loading: Mutex<HashSet<Key>>,
     /// Signalled when a load ends.
     loaded: Condvar,
 }
@@ -146,9 +242,9 @@ pub enum Cached {
 
 impl Cache {
     /// The cached list of `kind`, without loading anything.
-    pub fn peek(&self, kind: AgentKind, now: Instant) -> Cached {
+    pub fn peek(&self, key: &Key, now: Instant) -> Cached {
         let lists = self.lists.lock().unwrap_or_else(|e| e.into_inner());
-        match lists.get(&kind) {
+        match lists.get(key) {
             Some((until, models)) if now < *until => Cached::Fresh(models.clone()),
             Some((_, models)) => Cached::Stale(models.clone()),
             None => Cached::Missing,
@@ -157,12 +253,12 @@ impl Cache {
 
     /// Runs `load` and stores its answer, unless a load of `kind` already runs.
     /// Returns whether it ran.
-    pub fn load(&self, kind: AgentKind, load: impl FnOnce() -> Vec<ModelOption>) -> bool {
+    pub fn load(&self, key: &Key, load: impl FnOnce() -> Vec<ModelOption>) -> bool {
         if !self
             .loading
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(kind)
+            .insert(key.clone())
         {
             return false;
         }
@@ -171,19 +267,19 @@ impl Cache {
         self.lists
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(kind, (Instant::now() + ttl, models));
+            .insert(key.clone(), (Instant::now() + ttl, models));
         self.loading
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&kind);
+            .remove(key);
         self.loaded.notify_all();
         true
     }
 
     /// Waits while a load of `kind` runs (one started by [`prefetch`], say).
-    pub fn wait_loaded(&self, kind: AgentKind) {
+    pub fn wait_loaded(&self, key: &Key) {
         let mut loading = self.loading.lock().unwrap_or_else(|e| e.into_inner());
-        while loading.contains(&kind) {
+        while loading.contains(key) {
             loading = self.loaded.wait(loading).unwrap_or_else(|e| e.into_inner());
         }
     }
@@ -191,19 +287,19 @@ impl Cache {
     /// The cached list of `kind`, else `load()`'s, which is then cached.
     pub fn get(
         &self,
-        kind: AgentKind,
+        key: &Key,
         now: Instant,
         load: impl FnOnce() -> Vec<ModelOption>,
     ) -> Vec<ModelOption> {
         let mut lists = self.lists.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((until, models)) = lists.get(&kind)
+        if let Some((until, models)) = lists.get(key)
             && now < *until
         {
             return models.clone();
         }
         let models = load();
         let ttl = if models.is_empty() { RETRY } else { TTL };
-        lists.insert(kind, (now + ttl, models.clone()));
+        lists.insert(key.clone(), (now + ttl, models.clone()));
         models
     }
 }
@@ -213,45 +309,39 @@ fn cache() -> &'static Cache {
     CACHE.get_or_init(Cache::default)
 }
 
-/// Asks `kind`'s CLI now and caches the answer (blocking while it runs).
-fn load(kind: AgentKind) {
-    if let Some((argv, parse)) = source(kind) {
-        cache().load(kind, || {
-            run(argv).map(|out| parse(&out)).unwrap_or_default()
-        });
-    }
+/// Asks the CLI now and caches the answer (blocking while it runs).
+fn load(key: &Key) {
+    cache().load(key, || match source(key.0) {
+        Some((argv, parse)) => run(argv).map(|out| parse(&out)).unwrap_or_default(),
+        None => ask_claude(&key.1)
+            .map(|out| parse_claude(&out))
+            .unwrap_or_default(),
+    });
 }
 
-/// The kinds whose models come from a CLI.
-const SOURCED: [AgentKind; 3] = [AgentKind::Codex, AgentKind::Opencode, AgentKind::Agy];
-
-/// Loads every list in the background, in parallel: the daemon calls it at
-/// startup so the first `GET /v1/agents` needs no CLI.
-pub fn prefetch() {
-    for kind in SOURCED {
-        std::thread::spawn(move || load(kind));
-    }
+/// Loads the lists of these agents (kind and command) in the background, in
+/// parallel: the daemon calls it at startup so the first `GET /v1/agents`
+/// needs no CLI.
+pub fn prefetch(agents: Vec<(AgentKind, String)>) {
+    std::thread::spawn(move || discovered_all(&agents));
 }
 
-/// The models `kind`'s CLI lists, from the cache; empty for Claude Code (its
-/// aliases are built in) and when the CLI is missing or fails. A stale list is
-/// returned as it is and refreshed in the background; only a list never
-/// loaded is waited for (all such kinds of one request load in parallel, see
-/// [`discovered_all`]).
-pub fn discovered(kind: AgentKind) -> Vec<ModelOption> {
-    if source(kind).is_none() {
-        return Vec::new();
-    }
-    match cache().peek(kind, Instant::now()) {
+/// The models that the CLI of this agent lists, from the cache; empty when it
+/// is missing or fails. A stale list is returned as it is and refreshed in the
+/// background; only a list never loaded is waited for (all of one request load
+/// in parallel, see [`discovered_all`]).
+pub fn discovered(kind: AgentKind, command: &str) -> Vec<ModelOption> {
+    let key = key(kind, command);
+    match cache().peek(&key, Instant::now()) {
         Cached::Fresh(models) => models,
         Cached::Stale(models) => {
-            std::thread::spawn(move || load(kind));
+            std::thread::spawn(move || load(&key));
             models
         }
         Cached::Missing => {
-            load(kind);
-            cache().wait_loaded(kind);
-            match cache().peek(kind, Instant::now()) {
+            load(&key);
+            cache().wait_loaded(&key);
+            match cache().peek(&key, Instant::now()) {
                 Cached::Fresh(m) | Cached::Stale(m) => m,
                 Cached::Missing => Vec::new(),
             }
@@ -259,19 +349,19 @@ pub fn discovered(kind: AgentKind) -> Vec<ModelOption> {
     }
 }
 
-/// Loads the lists of `kinds` that were never loaded, in parallel, so that a
+/// Loads the lists of `agents` that were never loaded, in parallel, so that a
 /// following [`discovered`] for each answers at once.
-pub fn discovered_all(kinds: &[AgentKind]) {
-    let missing: Vec<AgentKind> = kinds
+pub fn discovered_all(agents: &[(AgentKind, String)]) {
+    let missing: HashSet<Key> = agents
         .iter()
-        .copied()
-        .filter(|k| source(*k).is_some() && cache().peek(*k, Instant::now()) == Cached::Missing)
+        .map(|(kind, command)| key(*kind, command))
+        .filter(|k| cache().peek(k, Instant::now()) == Cached::Missing)
         .collect();
     std::thread::scope(|s| {
-        for kind in missing {
+        for key in &missing {
             s.spawn(move || {
-                load(kind);
-                cache().wait_loaded(kind);
+                load(key);
+                cache().wait_loaded(key);
             });
         }
     });
@@ -347,19 +437,27 @@ mod tests {
                 label: "A".into(),
             }]
         };
-        assert_eq!(cache.get(AgentKind::Codex, t0, one).len(), 1);
+        assert_eq!(cache.get(&key(AgentKind::Codex, ""), t0, one).len(), 1);
         // within the TTL the loader is not asked again
         let later = t0 + TTL - Duration::from_secs(1);
-        let got = cache.get(AgentKind::Codex, later, || panic!("cached"));
+        let got = cache.get(&key(AgentKind::Codex, ""), later, || panic!("cached"));
         assert_eq!(ids(&got), ["a"]);
         // after it, it is
         let after = t0 + TTL + Duration::from_secs(1);
-        assert!(cache.get(AgentKind::Codex, after, Vec::new).is_empty());
+        assert!(
+            cache
+                .get(&key(AgentKind::Codex, ""), after, Vec::new)
+                .is_empty()
+        );
         // an empty answer is retried after a minute, not ten
         let soon = after + RETRY + Duration::from_secs(1);
-        assert_eq!(cache.get(AgentKind::Codex, soon, one).len(), 1);
+        assert_eq!(cache.get(&key(AgentKind::Codex, ""), soon, one).len(), 1);
         // kinds are independent
-        assert!(cache.get(AgentKind::Agy, soon, Vec::new).is_empty());
+        assert!(
+            cache
+                .get(&key(AgentKind::Agy, ""), soon, Vec::new)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -372,22 +470,76 @@ mod tests {
             }]
         };
         assert_eq!(
-            cache.peek(AgentKind::Codex, Instant::now()),
+            cache.peek(&key(AgentKind::Codex, ""), Instant::now()),
             Cached::Missing
         );
-        assert!(cache.load(AgentKind::Codex, one));
+        assert!(cache.load(&key(AgentKind::Codex, ""), one));
         assert!(
-            matches!(cache.peek(AgentKind::Codex, Instant::now()), Cached::Fresh(m) if m.len() == 1)
+            matches!(cache.peek(&key(AgentKind::Codex, ""), Instant::now()), Cached::Fresh(m) if m.len() == 1)
         );
         let later = Instant::now() + TTL + Duration::from_secs(1);
-        assert!(matches!(cache.peek(AgentKind::Codex, later), Cached::Stale(m) if m.len() == 1));
+        assert!(
+            matches!(cache.peek(&key(AgentKind::Codex, ""), later), Cached::Stale(m) if m.len() == 1)
+        );
         // A second load while one runs is skipped
-        cache.loading.lock().unwrap().insert(AgentKind::Agy);
-        assert!(!cache.load(AgentKind::Agy, || panic!("runs once")));
+        cache
+            .loading
+            .lock()
+            .unwrap()
+            .insert(key(AgentKind::Agy, ""));
+        assert!(!cache.load(&key(AgentKind::Agy, ""), || panic!("runs once")));
     }
 
     #[test]
-    fn claude_has_no_cli_source() {
-        assert!(discovered(AgentKind::Claude).is_empty());
+    fn claude_lists_the_rows_of_its_picker() {
+        let answer = r#"{"type":"control_response","response":{"subtype":"success",
+            "request_id":"models","response":{"models":[
+            {"value":"default","displayName":"Default (recommended)"},
+            {"value":"opus","displayName":"Opus 5.6"},
+            {"value":"claude-opus-5-5","displayName":"Opus 5.5"},
+            {"value":"-x","displayName":"No flag"}]}}}"#;
+        let models = parse_claude(&initialized(&answer.replace('\n', "")).unwrap());
+        assert_eq!(ids(&models), ["opus", "claude-opus-5-5"]);
+        assert_eq!(models[0].label, "Opus 5.6");
+        assert!(parse_claude(&Value::Null).is_empty());
+        for line in [
+            "nonsense",
+            r#"{"type":"control_response"}"#,
+            r#"{"type":"control_response","response":{"subtype":"error","request_id":"models","error":"no"}}"#,
+        ] {
+            assert_eq!(initialized(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn claude_is_asked_through_its_own_command() {
+        let dir = std::env::temp_dir().join(format!("ask-claude-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("wrapper");
+        // Answers only a request on stdin, after some other line, and stays
+        // around like a CLI that waits for a prompt.
+        std::fs::write(
+            &script,
+            r#"read -r request
+case "$request" in *initialize*) ;; *) exit 1 ;; esac
+echo '{"type":"system"}'
+echo "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"models\",\"response\":{\"models\":[{\"value\":\"$ACCOUNT\"}]}}}"
+sleep 60
+"#,
+        )
+        .unwrap();
+        let start = Instant::now();
+        let command = format!("ACCOUNT=work sh {}", script.display());
+        let models = parse_claude(&ask_claude(&command).unwrap());
+        assert_eq!(ids(&models), ["work"]);
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert_eq!(ask_claude("false"), None);
+        // One list per command for Claude, one per kind for the others
+        assert_ne!(
+            key(AgentKind::Claude, "claude"),
+            key(AgentKind::Claude, "claude-work")
+        );
+        assert_eq!(key(AgentKind::Codex, "a"), key(AgentKind::Codex, "b"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

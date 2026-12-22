@@ -143,6 +143,24 @@ async fn post_hook(sock: &Path, pane: &str, event: Value) {
     assert!(raw.starts_with("HTTP/1.0 204"), "{raw}");
 }
 
+/// `POST /v1/windows/new`: the status line and the body.
+async fn new_window(sock: &Path, body: Value) -> (String, Value) {
+    let body = body.to_string();
+    let mut stream = UnixStream::connect(sock).await.unwrap();
+    let request = format!(
+        "POST /v1/windows/new HTTP/1.0\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).await.unwrap();
+    let (head, body) = raw.split_once("\r\n\r\n").unwrap();
+    (
+        head.lines().next().unwrap().to_string(),
+        serde_json::from_str(body).unwrap_or(Value::Null),
+    )
+}
+
 async fn get_sessions(sock: &Path) -> Value {
     let mut stream = UnixStream::connect(sock).await.unwrap();
     stream
@@ -229,6 +247,29 @@ async fn registry_follows_tmux_through_the_poll() {
     })
     .await;
     assert_eq!(typed["session"]["agent"], "claude");
+
+    // A shell window goes to the tmux session of the given pane, starts in the
+    // given directory and becomes the current window there.
+    env.tmux_ok(&["new-session", "-d", "-s", "other", "sleep 600"]);
+    let (status, window) = new_window(
+        &sock,
+        serde_json::json!({"cwd": "~/bin", "pane": pane.as_str()}),
+    )
+    .await;
+    assert!(status.contains("200"), "{status}");
+    let id = window["windowId"].as_str().unwrap();
+    assert_eq!(
+        env.tmux_ok(&["display-message", "-p", "-t", "main:", "#{window_id}"]),
+        id
+    );
+    assert_eq!(
+        env.tmux_ok(&["display-message", "-p", "-t", id, "#{pane_start_path}"]),
+        env.dir.join("bin").to_string_lossy()
+    );
+    let (status, _) = new_window(&sock, serde_json::json!({"pane": "%9999"})).await;
+    assert!(status.contains("400"), "{status}");
+    env.tmux_ok(&["kill-window", "-t", id]);
+    env.tmux_ok(&["kill-session", "-t", "other"]);
 
     // The daemon adds no session of its own to the server.
     let sessions = env.tmux_ok(&["list-sessions", "-F", "#{session_name}"]);

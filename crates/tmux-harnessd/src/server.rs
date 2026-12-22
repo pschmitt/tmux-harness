@@ -22,9 +22,10 @@ use crate::highlight;
 use crate::hub::HubEvent;
 use crate::images::ImageStore;
 use crate::model::{
-    AgentKind, AgentUsage, ChatItem, CreateSessionRequest, Dialog, DirEntryInfo, DirsResponse,
-    HealthResponse, ImageChip, MessagesResponse, PendingAttachment, RespondRequest, SendRequest,
-    SessionInfo, SessionsResponse, UploadResponse, UsageResponse,
+    AgentKind, AgentUsage, ChatItem, CreateSessionRequest, CreateWindowRequest, Dialog,
+    DirEntryInfo, DirsResponse, HealthResponse, ImageChip, MessagesResponse, PendingAttachment,
+    RespondRequest, SendRequest, SessionInfo, SessionsResponse, UploadResponse, UsageResponse,
+    WindowInfo,
 };
 use crate::tmux;
 use crate::transcript::TranscriptParser;
@@ -75,6 +76,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions", get(list_sessions))
         .route("/v1/sessions/new", post(create_session))
         .route("/v1/sessions/resume", post(resume_session))
+        .route("/v1/windows/new", post(create_window))
         .route("/v1/sessions/{id}/close", post(close_session))
         .route("/v1/sessions/{id}/move", post(move_session))
         .route("/v1/agents", get(list_agents))
@@ -198,23 +200,19 @@ async fn list_sessions(
 async fn list_agents() -> Json<AgentsResponse> {
     // One stat; the registry's poll normally keeps the copy current.
     tmux_harness_core::config::refresh(false);
-    // The model lists of Codex, OpenCode and Antigravity come from their
-    // CLIs: loaded at startup and served from the cache, a stale one is
-    // refreshed in the background. Only lists never loaded are waited for,
-    // all at once.
+    // The model lists come from the agents' CLIs: loaded at startup and served
+    // from the cache, a stale one is refreshed in the background. Only lists
+    // never loaded are waited for, all at once.
     let agents = tokio::task::spawn_blocking(|| {
-        use tmux_harness_core::model::AgentKind;
-        tmux_harness_core::model_lists::discovered_all(&[
-            AgentKind::Codex,
-            AgentKind::Opencode,
-            AgentKind::Agy,
-        ]);
-        tmux_harness_core::config::current().launchable_with(&|kind| {
-            let builtin = tmux_harness_core::config::builtin_models(kind);
-            if builtin.is_empty() {
-                tmux_harness_core::model_lists::discovered(kind)
+        use tmux_harness_core::{config, model_lists};
+        let config = config::current();
+        model_lists::discovered_all(&config.without_models());
+        config.launchable_with(&|kind, command| {
+            let models = model_lists::discovered(kind, command);
+            if models.is_empty() {
+                config::builtin_models(kind)
             } else {
-                builtin
+                models
             }
         })
     })
@@ -249,6 +247,21 @@ async fn create_session(
     // Show it in the registry (and to event subscribers) right away.
     state.hub.rescan().await;
     Ok(Json(state.hub.find(&session.pane_id).unwrap_or(session)))
+}
+
+async fn create_window(
+    Json(req): Json<CreateWindowRequest>,
+) -> Result<Json<WindowInfo>, (StatusCode, String)> {
+    tokio::task::spawn_blocking(move || tmux::create_shell_window(&req))
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "worker join error".into(),
+            )
+        })?
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))
 }
 
 /// The records of closed sessions (the state dir is read on first use).
@@ -2627,9 +2640,8 @@ mod agents_tests {
             agents[3].get("color").is_none(),
             "unknown colours are left out"
         );
-        // models: the entry's own (the id labels itself), else Claude's
-        // aliases, else what the agent's CLI lists (not asserted: it depends
-        // on the machine)
+        // models: the entry's own (the id labels itself), else what the
+        // agent's CLI lists (it depends on the machine), else Claude's aliases
         assert_eq!(
             team["models"],
             serde_json::json!([
@@ -2643,7 +2655,7 @@ mod agents_tests {
             .iter()
             .map(|m| m["id"].as_str().unwrap())
             .collect();
-        assert_eq!(claude_models, ["opus", "sonnet", "haiku"]);
+        assert!(claude_models.contains(&"opus"), "{claude_models:?}");
 
         // a rewritten file is picked up without a restart
         std::fs::write(&path, "[[agents]]\nid = \"claude\"\nlabel = \"Renamed\"\n").unwrap();

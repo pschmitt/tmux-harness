@@ -645,6 +645,25 @@ pub struct CreateSessionRequest {
     pub model: Option<String>,
 }
 
+/// `POST /v1/windows/new`: a window with the user's shell.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CreateWindowRequest {
+    pub cwd: Option<String>,
+    /// A pane of the tmux session that gets the window, e.g. the one a
+    /// terminal shows; without it, `tmux_session` or tmux's own choice.
+    pub pane: Option<String>,
+    pub tmux_session: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowInfo {
+    pub tmux_session: String,
+    pub window_id: String,
+    pub pane_id: String,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UploadResponse {

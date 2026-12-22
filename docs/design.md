@@ -1401,25 +1401,32 @@ stands in for an empty one, the new session gets the entry's look, and a
 
 **Models.** An entry's `models` are listed in `GET /v1/agents` as
 `"models": [{"id": "opus", "label": "Opus"}]` (left out when empty). An entry
-that lists none gets the built-in list of its kind: Claude Code's aliases
-`opus`, `sonnet` and `haiku`; the other kinds are asked their CLI, since
-their model names depend on the provider and the account:
+that lists none is asked its CLI, since the names depend on the provider and
+the account:
 
 | Kind | Source | Ids (label) |
 |---|---|---|
+| Claude Code | the control request `initialize` over `--input-format stream-json`, as the Agent SDK's `supportedModels()` does: the rows of `/model` without `default` (messages typed by the crate `claude-codes`) | `value` (`displayName`) |
 | Codex | `codex debug models`: the catalog entries with `visibility` `list`, by `priority` | `slug` (`display_name`) |
 | OpenCode | `opencode models` | `provider/model` |
 | Antigravity | `agy models` | the id before the tab (the label after it) |
 
-The daemon runs the three CLIs in parallel at startup and answers
+Claude Code is asked through each entry's own command, because a wrapper may
+use another account, with hooks and MCP servers off: about 0.2 s, no prompt
+and no saved session. When it does not answer within 20 s the entry offers the
+aliases `opus`, `sonnet` and `haiku`. A wrapper for a gateway should list its
+`models` itself: the gateway's raw list is long and repeats itself.
+
+The daemon runs the CLIs in parallel at startup and answers
 `GET /v1/agents` from that cache, so no request waits for a CLI (OpenCode's
 takes seconds, and one after another they could outlast a client's timeout).
 A list older than ten minutes (one minute when the CLI is missing, fails or
 lists nothing) is still served, and the request that found it starts one
 refresh in the background; nothing runs while nobody asks. The CLI runs
 without a session, so it costs no tokens. An entry's own
-`models` always win. Entries of one kind share the list (the CLI of the kind
-is run, not the entry's `command`). `pick` ignores `models`.
+`models` always win. Except for Claude Code, entries of one kind share the list
+(the CLI of the kind is run, not the entry's `command`). `pick` ignores
+`models`.
 `POST /v1/sessions/new` takes an optional `model`, a plain id (letters,
 digits and `._:/@+#-[]`, no leading `-`), which is appended to the launch
 command as `--model <id>`: Claude Code, Codex (also `-m`) and Antigravity take
@@ -1429,6 +1436,13 @@ for OpenCode the daemon runs `<command> --help` once and appends the flag
 only when it is listed; otherwise the model is left out and the session
 starts with OpenCode's default (switch it afterwards with
 `POST /v1/sessions/{id}/model`).
+
+**Shell windows.** `POST /v1/windows/new` opens a window with the user's shell
+and returns `{tmuxSession, windowId, paneId}`. All fields are optional: `cwd`
+(`~` works; the home directory when it does not exist), and where the window
+goes: `pane`, any pane of the wanted tmux session (a terminal knows the one it
+shows), or `tmuxSession`. The window becomes the current one of its tmux
+session, so a terminal attached there shows it. An unknown pane is a 400.
 
 **Reloading.** The registry stats the file on each poll (every 2 s) and loads
 it when its modification time or size changed, or on SIGHUP. When the agents

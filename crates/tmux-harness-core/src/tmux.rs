@@ -11,7 +11,8 @@ use crate::dialog::detect_dialog;
 pub use crate::gate::PaneStamp;
 use crate::images::ImageStore;
 use crate::model::{
-    AgentKind, AgentLook, Dialog, Panel, PanelKind, PendingAttachment, SessionInfo,
+    AgentKind, AgentLook, CreateWindowRequest, Dialog, Panel, PanelKind, PendingAttachment,
+    SessionInfo, WindowInfo,
 };
 
 /// One tmux pane as `list-panes` reports it, before any agent detection.
@@ -2260,6 +2261,83 @@ fn window_index_free(session: &str, index: u32) -> bool {
         })
 }
 
+/// The directory a new window starts in: `cwd` (`~` is the home directory),
+/// or the home directory when it is empty or does not exist.
+fn window_cwd(cwd: Option<&str>) -> String {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    let resolved = match cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) if raw.starts_with("~/") => format!("{home}/{}", &raw[2..]),
+        Some(raw) if raw != "~" => raw.to_string(),
+        _ => home.clone(),
+    };
+    if Path::new(&resolved).is_dir() {
+        resolved
+    } else {
+        home
+    }
+}
+
+/// Opens a window with the user's shell and makes it the current one of its
+/// tmux session, so that a terminal attached there shows it.
+pub fn create_shell_window(req: &CreateWindowRequest) -> Result<WindowInfo, String> {
+    const FORMAT: &str = "#{session_id}\t#{window_id}\t#{pane_id}";
+    fn given(value: &Option<String>) -> Option<&str> {
+        value.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+    fn run(args: &[&str]) -> Result<String, String> {
+        let out = Command::new("tmux")
+            .args(args)
+            .output()
+            .map_err(|e| format!("tmux {} failed: {e}", args[0]))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        } else {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            Err(format!("tmux {} failed: {}", args[0], stderr.trim()))
+        }
+    }
+    let cwd = window_cwd(req.cwd.as_deref());
+    let session = match (given(&req.pane), given(&req.tmux_session)) {
+        (Some(pane), _) => {
+            // tmux answers for a pane that is gone too, with an empty line.
+            let id = run(&["display-message", "-p", "-t", pane, "#{session_id}"])?;
+            if id.is_empty() {
+                return Err(format!("no pane {pane}"));
+            }
+            Some(id)
+        }
+        (None, session) => session.map(String::from),
+    };
+    let line = if let Some(session) = &session {
+        let target = format!("{session}:");
+        run(&["new-window", "-P", "-F", FORMAT, "-c", &cwd, "-t", &target])?
+    } else {
+        // Without a server there is no session yet: start one.
+        run(&["new-window", "-P", "-F", FORMAT, "-c", &cwd]).or_else(|_| {
+            run(&[
+                "new-session",
+                "-d",
+                "-s",
+                "main",
+                "-P",
+                "-F",
+                FORMAT,
+                "-c",
+                &cwd,
+            ])
+        })?
+    };
+    let mut fields = line.split('\t').map(String::from);
+    match (fields.next(), fields.next(), fields.next()) {
+        (Some(tmux_session), Some(window_id), Some(pane_id)) => Ok(WindowInfo {
+            tmux_session,
+            window_id,
+            pane_id,
+        }),
+        _ => Err(format!("unexpected tmux output: {line}")),
+    }
+}
+
 fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
     let Launch {
         agent,
@@ -2278,19 +2356,7 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
         .and_then(|id| config.entries().iter().find(|e| e.id == id));
     let entry_command = entry.and_then(|e| e.launch_command());
     let command = command.or(entry_command.as_deref());
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    let resolved_cwd = match cwd.map(str::trim).filter(|s| !s.is_empty()) {
-        Some("~") => home.clone(),
-        Some(raw) if raw.starts_with("~/") => format!("{home}/{}", &raw[2..]),
-        Some(raw) => raw.to_string(),
-        None => home.clone(),
-    };
-    let dir_path = Path::new(&resolved_cwd);
-    let final_cwd = if dir_path.is_dir() {
-        resolved_cwd
-    } else {
-        home
-    };
+    let final_cwd = window_cwd(cwd);
 
     let default_cmd = match agent {
         AgentKind::Claude => "claude",
