@@ -176,6 +176,36 @@ fn build(
     fresh
 }
 
+/// How often a pane without an agent is inspected before it counts as seen.
+const TRIES: u8 = 4;
+
+/// Notes the panes of a pass as seen, so that [`build`] inspects them again
+/// only when they change. A pane that just changed and shows no agent is not
+/// settled before a few passes: tmux names the command of a starting agent
+/// before its process can be recognised, and it would never be looked at again.
+fn settle(
+    seen: &mut HashMap<String, (u32, String)>,
+    misses: &mut HashMap<String, u8>,
+    rows: &[PaneRow],
+    sessions: &[SessionInfo],
+) {
+    let old = std::mem::take(seen);
+    let mut counts = HashMap::new();
+    for row in rows {
+        let now = (row.pane_pid, fingerprint(row));
+        let found = row.follow_owner.is_some() || sessions.iter().any(|s| s.pane_id == row.pane_id);
+        if !found && old.get(&row.pane_id) != Some(&now) {
+            let tries = misses.get(&row.pane_id).map_or(1, |n| n + 1);
+            if tries < TRIES {
+                counts.insert(row.pane_id.clone(), tries);
+                continue;
+            }
+        }
+        seen.insert(row.pane_id.clone(), now);
+    }
+    *misses = counts;
+}
+
 /// The panels of the sessions in `sessions`, by the pane of their agent: the
 /// panes of `rows` tagged with one of those panes (a tag naming an unknown
 /// pane makes no panel).
@@ -194,6 +224,9 @@ pub(crate) fn session_panels(
 struct Syncer {
     /// Pane id to (pid, current command) as of the last pass.
     seen: HashMap<String, (u32, String)>,
+    /// Panes in which no agent was found, and how often in a row they were
+    /// inspected for that (see [`settle`]).
+    misses: HashMap<String, u8>,
     /// Panes whose `waiting` state comes from a dialog on the screen, not
     /// from a hook.
     from_dialog: HashSet<String>,
@@ -259,11 +292,8 @@ impl Screen {
 }
 
 impl Syncer {
-    fn remember(&mut self, rows: &[PaneRow]) {
-        self.seen = rows
-            .iter()
-            .map(|r| (r.pane_id.clone(), (r.pane_pid, fingerprint(r))))
-            .collect();
+    fn remember(&mut self, rows: &[PaneRow], sessions: &[SessionInfo]) {
+        settle(&mut self.seen, &mut self.misses, rows, sessions);
     }
 
     /// The initial scan: the full `/proc` walk, once.
@@ -273,8 +303,8 @@ impl Syncer {
         };
         let sessions = tmux::discover_sessions();
         hub.set_panels(session_panels(&rows, &sessions));
+        self.remember(&rows, &sessions);
         hub.replace_sessions(sessions);
-        self.remember(&rows);
     }
 
     fn sync(&mut self, hub: &Hub, mode: Mode) {
@@ -284,7 +314,7 @@ impl Syncer {
         };
         let inspect = |row: &PaneRow| tmux::inspect_pane(row).map(|s| hub.overlay.apply(s));
         let fresh = build(&rows, &self.seen, &hub.sessions(), mode, inspect);
-        self.remember(&rows);
+        self.remember(&rows, &fresh);
         // The panels first: the sessions are decorated with them
         hub.set_panels(session_panels(&rows, &fresh));
         let owners = fresh.iter().map(|s| s.pane_id.clone()).collect();
@@ -991,6 +1021,28 @@ pub(crate) mod tests {
             pane_title: format!("follow: {title}"),
             ..row(pane, 50, "tail")
         }
+    }
+
+    #[test]
+    fn an_agent_missed_while_it_started_is_found_by_a_later_pass() {
+        let rows = [row("%1", 10, "claude"), row("%2", 20, "zsh")];
+        let (mut seen, mut misses) = (HashMap::new(), HashMap::new());
+        let mut inspected = Vec::new();
+        for pass in 0..10 {
+            let sessions = build(&rows, &seen, &[], Mode::Poll, |r| {
+                inspected.push((pass, r.pane_id.clone()));
+                (pass == 2 && r.pane_id == "%1").then(|| session(r, "s"))
+            });
+            settle(&mut seen, &mut misses, &rows, &sessions);
+            if pass == 2 {
+                assert_eq!(sessions.len(), 1);
+            }
+        }
+        // The agent until it was found, the shell a few times, then neither
+        let of = |pane: &str| inspected.iter().filter(|(_, p)| p == pane).count();
+        assert_eq!(of("%1"), 3);
+        assert_eq!(of("%2"), TRIES as usize);
+        assert!(misses.is_empty());
     }
 
     #[test]

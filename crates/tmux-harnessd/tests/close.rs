@@ -200,9 +200,7 @@ esac
                 .spawn()
                 .unwrap(),
         );
-        wait_until("the daemon socket", Duration::from_secs(10), || {
-            sock.exists()
-        });
+        wait_until("the daemon socket", PATIENCE, || sock.exists());
         sock
     }
 
@@ -234,6 +232,10 @@ fn wait_until(what: &str, timeout: Duration, mut f: impl FnMut() -> bool) {
     }
 }
 
+/// How long to wait for what happens in a second on an idle machine: builders
+/// run the tests next to other builds.
+const PATIENCE: Duration = Duration::from_secs(60);
+
 /// One request; the status code and the body.
 async fn http(sock: &Path, method: &str, path: &str, body: &str) -> (u16, String) {
     let mut stream = UnixStream::connect(sock).await.unwrap();
@@ -259,7 +261,7 @@ async fn sessions(sock: &Path) -> Vec<Value> {
 
 /// The session of a pane once its id is the agent's own, not `pane-N`.
 async fn session_with_id(sock: &Path, pane: &str) -> Value {
-    let end = Instant::now() + Duration::from_secs(15);
+    let end = Instant::now() + PATIENCE;
     loop {
         if let Some(s) = sessions(sock)
             .await
@@ -295,7 +297,7 @@ async fn next_event(ws: &mut Ws, what: &str, want: impl Fn(&Value) -> bool) -> V
         }
         panic!("stream ended while waiting for {what}");
     };
-    tokio::time::timeout(Duration::from_secs(15), wait)
+    tokio::time::timeout(PATIENCE, wait)
         .await
         .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
 }
@@ -382,7 +384,7 @@ async fn close_kills_the_window_and_resume_reopens_it() {
         assert_eq!(session["agent"], agent);
         if let Some(model) = model {
             // The daemon follows the transcript and reports its model.
-            let end = Instant::now() + Duration::from_secs(15);
+            let end = Instant::now() + PATIENCE;
             while !sessions(&sock)
                 .await
                 .iter()
@@ -444,7 +446,7 @@ async fn close_kills_the_window_and_resume_reopens_it() {
             &new_pane,
             &format!("main:{index}:{agent}-win:{work_s}"),
         );
-        wait_until("the resume command", Duration::from_secs(10), || {
+        wait_until("the resume command", PATIENCE, || {
             env.args_log().lines().any(|l| l == resumed)
         });
         let again = session_with_id(&sock, &new_pane).await;
@@ -505,7 +507,7 @@ async fn close_kills_the_window_and_resume_reopens_it() {
         "#{pane_id}",
         "opencode",
     ]);
-    let end = Instant::now() + Duration::from_secs(15);
+    let end = Instant::now() + PATIENCE;
     let id = loop {
         if let Some(s) = sessions(&sock)
             .await
@@ -670,7 +672,7 @@ async fn opencode_panes_of_one_directory_resume_their_own_sessions() {
     for (pane, id, index) in panes {
         // The terminal title names the session, so each pane has its own id.
         let want_id = format!("opencode:{id}");
-        let end = Instant::now() + Duration::from_secs(15);
+        let end = Instant::now() + PATIENCE;
         let session = loop {
             let found = sessions(&sock)
                 .await
@@ -709,7 +711,7 @@ async fn opencode_panes_of_one_directory_resume_their_own_sessions() {
         );
         // Its own session, and no --model: the TUI refuses it.
         let resumed = format!("opencode --session {id}");
-        wait_until("the resume command", Duration::from_secs(10), || {
+        wait_until("the resume command", PATIENCE, || {
             env.args_log().lines().any(|l| l == resumed)
         });
         // The model of the session is set through the server afterwards.
@@ -718,7 +720,7 @@ async fn opencode_panes_of_one_directory_resume_their_own_sessions() {
             _ => r#"{"model":{"id":"model-two","providerID":"fake"}}"#,
         };
         let want: Value = serde_json::from_str(want).unwrap();
-        wait_until("the model switch", Duration::from_secs(20), || {
+        wait_until("the model switch", PATIENCE, || {
             server
                 .switches
                 .lock()
@@ -755,7 +757,7 @@ async fn opencode_panes_of_one_directory_resume_their_own_sessions() {
         "#{pane_id}",
         "opencode",
     ]);
-    let end = Instant::now() + Duration::from_secs(15);
+    let end = Instant::now() + PATIENCE;
     let fresh = loop {
         if let Some(s) = sessions(&sock)
             .await
@@ -838,7 +840,7 @@ async fn opencode_panes_of_one_directory_resume_their_own_sessions() {
         "#{pane_id}",
         "opencode",
     ]);
-    let end = Instant::now() + Duration::from_secs(15);
+    let end = Instant::now() + PATIENCE;
     while sessions(&sock)
         .await
         .iter()

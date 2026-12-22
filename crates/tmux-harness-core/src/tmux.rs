@@ -2280,6 +2280,15 @@ fn window_index_free(session: &str, index: u32) -> bool {
         })
 }
 
+/// Whether a tmux session has exactly this name.
+fn session_exists(name: &str) -> bool {
+    Command::new("tmux")
+        .args(["has-session", "-t", &format!("={name}")])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 /// The directory a new window starts in: `cwd` (`~` is the home directory),
 /// or the home directory when it is empty or does not exist.
 fn window_cwd(cwd: Option<&str>) -> String {
@@ -2433,11 +2442,18 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
     let output = if output.status.success() {
         output
     } else {
-        // No tmux server/session running yet — bootstrap a detached "main" session automatically.
         let session_name = tmux_session
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.starts_with('$'))
             .unwrap_or("main");
+        // Only a missing session is made up for; any other error is the answer.
+        if session_exists(session_name) {
+            return Err(format!(
+                "tmux new-window failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        // No tmux server/session running yet — bootstrap a detached one.
         let fallback = Command::new("tmux")
             .args([
                 "new-session",
