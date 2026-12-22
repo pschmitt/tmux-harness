@@ -57,6 +57,15 @@ pub struct Output {
     pub truncated: bool,
 }
 
+/// The answer to several commands sent as one (`a ; b ; c`): tmux stops at the
+/// first one it refuses, what came before it has been done and printed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Batch {
+    pub output: Output,
+    /// tmux's message, when it stopped early.
+    pub refused: Option<String>,
+}
+
 /// One tmux command.
 pub struct Tmux {
     cmd: Command,
@@ -104,6 +113,16 @@ impl Tmux {
     }
 
     pub fn run(self) -> Result<Output, TmuxError> {
+        let batch = self.run_batch()?;
+        match batch.refused {
+            None => Ok(batch.output),
+            Some(message) => Err(TmuxError::Failed(message)),
+        }
+    }
+
+    /// Like [`run`](Self::run), but keeps what tmux printed before it refused
+    /// one of several commands; never [`TmuxError::Failed`].
+    pub fn run_batch(self) -> Result<Batch, TmuxError> {
         let deadline = Instant::now() + self.limit;
         let _slot = match self.slot {
             true => Some(BACKGROUND.take(deadline).ok_or(TmuxError::Busy)?),
@@ -113,13 +132,13 @@ impl Tmux {
             io::ErrorKind::TimedOut => TmuxError::TimedOut,
             kind => TmuxError::Spawn(kind),
         })?;
-        if done.status.success() {
-            return Ok(done.output);
-        }
         let message = done.stderr.trim();
-        Err(match says_no_server(message) {
-            true => TmuxError::NoServer,
-            false => TmuxError::Failed(message.to_string()),
+        if !done.status.success() && says_no_server(message) {
+            return Err(TmuxError::NoServer);
+        }
+        Ok(Batch {
+            output: done.output,
+            refused: (!done.status.success()).then(|| message.to_string()),
         })
     }
 }
@@ -394,6 +413,23 @@ mod tests {
         assert!(!says_no_server(
             "error connecting to /tmp/tmux-0/default (Permission denied)"
         ));
+    }
+
+    #[test]
+    fn a_batch_keeps_what_came_before_the_refusal() {
+        let sh = |script: &str| {
+            let mut tmux = Tmux::write([]);
+            tmux.cmd = Command::new("sh");
+            tmux.cmd.args(["-c", script]);
+            tmux
+        };
+        let refused = "echo one; echo \"can't find pane: %9\" >&2; exit 1";
+        let batch = sh(refused).run_batch().unwrap();
+        assert_eq!(batch.output.stdout, "one\n");
+        assert_eq!(batch.refused.as_deref(), Some("can't find pane: %9"));
+        assert!(matches!(sh(refused).run(), Err(TmuxError::Failed(_))));
+        assert_eq!(sh("echo one").run_batch().unwrap().refused, None);
+        assert_eq!(stub("no-server", &[]).run_batch(), Err(TmuxError::NoServer));
     }
 
     #[test]

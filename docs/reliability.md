@@ -105,6 +105,24 @@ the change concerns. Later milestones may be reordered; 1 and 2 come first.
 
   An operation with an unknown outcome is never replayed automatically.
 
+### History in the Chat View
+
+Independent of the other milestones, and visible every day: do it early. The app
+asks for the newest 60 items and never for more, although the daemon pages
+(`before`, `nextCursor`). In a Codex conversation most items are tool calls, so 60
+items can hold only a prompt or two. Each reload, reconnects included, starts over
+with those 60.
+
+- [ ] App: load the previous page when scrolling up, as the subagent sheet does.
+  The reading position stays, and the start of the conversation is marked.
+- [ ] App: pages already loaded survive a reload or reconnect; the fresh page is
+  merged into them by item id. When the two do not meet, the gap is loaded.
+- [ ] Daemon: a page can ask for a number of prompts instead of items (`turns=N`,
+  at most 500 items), so the first page always shows some conversation. Older apps
+  and daemons keep working with `limit`.
+- [ ] Decide what a cursor means after the transcript was replaced or shortened. A
+  stale one must not show wrong or duplicate items.
+
 ### 4. Trustworthy state
 
 - [ ] Record where each observation came from and how fresh it is. Reconcile
@@ -151,5 +169,6 @@ interfaces change. A scenario is tested in the milestone that makes it pass.
 | Disk full or daemon killed during close | Explicit failure, session can be resumed | 3 |
 | Agent API disappears | Reconnect with backoff or degrade | 4 |
 | Events dropped or reordered | Client converges to the current state | 4 |
+| Reconnect after scrolling far up | Loaded history and reading position stay | History |
 | Transcript truncated or rotated | History recovers without loss or duplicates | 4 |
 | Hundreds of panes, long soak | Stable memory, CPU and tmux responsiveness | 4 |

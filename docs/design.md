@@ -353,6 +353,8 @@ the listing of the panes is), which returns the output or a `TmuxError`:
 - A `query` that timed out may be repeated. A `write` may not: the server can have
   the command already. Its outcome is unknown, and the caller says so or looks at
   the pane first.
+- `run_batch` keeps what several commands sent as one printed before tmux refused
+  one of them, so only the rest is asked again.
 - Only `NoServer` means that there are no panes. After any other error they are
   unknown, and "could not ask" is never passed on as "not there". Nothing falls
   back to one process per pane after a timeout.
