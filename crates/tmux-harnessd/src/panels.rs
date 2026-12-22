@@ -713,8 +713,13 @@ mod tests {
             panels: Vec::new(),
         };
         hub.replace_sessions(vec![session.clone()]);
-        // Let the command print its first line
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        // Let the command print all its lines, however busy the machine is
+        for _ in 0..100 {
+            if tmux(&["capture-pane", "-p", "-t", &panel]).contains("line20") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         poll(&hub, &session);
 
         let sock = dir.path().join("p.sock");
