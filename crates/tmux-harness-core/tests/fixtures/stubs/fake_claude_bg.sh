@@ -1,5 +1,5 @@
 # A stand-in for Claude Code's foreground Bash tool line, for the background tests: run as
-# `sh fake_claude_bg.sh LOG MODE`. It shows the "ctrl+b to run in background" hint and reads
+# `bash fake_claude_bg.sh LOG MODE`. It shows the "ctrl+b to run in background" hint and reads
 # the terminal raw. Every Ctrl+B is logged (one line each). MODE:
 #   single  one press moves the command to the background
 #   twice   the hint reads "ctrl+b ctrl+b (twice)"; the first press only asks to press again
@@ -22,9 +22,9 @@ hint='Running… (3s · ctrl+b to run in background)'
 [ "$mode" = twice ] && hint='Running… (3s · ctrl+b ctrl+b (twice) to run in background)'
 draw "$hint"
 while :; do
-  key=$(dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')
-  [ -z "$key" ] && exit 0
-  [ "$key" = 02 ] || continue
+  # A builtin: starting processes for each key is too slow on a busy machine
+  IFS= read -r -N 1 key || exit 0
+  [ "$key" = $'\x02' ] || continue
   presses=$((presses + 1))
   echo pressed >>"$log"
   case $mode in

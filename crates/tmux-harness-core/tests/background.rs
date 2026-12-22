@@ -1,6 +1,6 @@
 //! "Run in background" against an isolated tmux server (`tmux -S`, never the user's own) and a
 //! stand-in for Claude's foreground tool line, `fixtures/stubs/fake_claude_bg.sh` (run with
-//! `sh`). `run_in_background` reaches tmux through `$TMUX`, so this file sets it once, to the
+//! `bash`). `run_in_background` reaches tmux through `$TMUX`, so this file sets it once, to the
 //! private server, before it starts any tmux command; the scenarios run in one test for that
 //! reason.
 
@@ -59,7 +59,7 @@ impl Server {
         self.count += 1;
         let log = self.dir.join(format!("log{}", self.count));
         let cmd = format!(
-            "sh {} {} {mode}",
+            "bash {} {} {mode}",
             self.dir.join("fake_claude_bg.sh").display(),
             log.display()
         );
