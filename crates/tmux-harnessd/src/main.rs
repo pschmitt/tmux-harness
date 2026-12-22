@@ -23,6 +23,7 @@ mod registry;
 mod screens;
 mod sending;
 mod server;
+mod socket;
 mod summaries;
 mod usage_pace;
 #[cfg(test)]
@@ -32,7 +33,6 @@ mod ws_tests;
 use tmux_harness_core::{activity, images, model, resume, tmux, transcript};
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -67,8 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let args = Args::parse();
-    // The agents' model lists, so the first client asking need not wait for their CLIs
-    tmux_harness_core::model_lists::prefetch(tmux_harness_core::config::current().without_models());
+    let private_dir = args.socket.is_none();
     let socket_path = match args.socket {
         Some(path) => path,
         None => {
@@ -80,6 +79,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    // Claim ownership before starting any agent discovery or other background work.
+    let (listener, _socket_lock) = socket::bind(&socket_path, private_dir).await?;
+    // The agents' model lists, so the first client asking need not wait for their CLIs
+    tmux_harness_core::model_lists::prefetch(tmux_harness_core::config::current().without_models());
     let upload_dir = args.upload_dir.unwrap_or_else(|| {
         let base = std::env::var("XDG_CACHE_HOME")
             .map(PathBuf::from)
@@ -116,13 +119,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     agy_log::spawn(state.hub.clone());
     agy_server::spawn(state.hub.clone());
     let app = server::router(state);
-    if let Some(parent) = socket_path.parent() {
-        fs::create_dir_all(parent)?;
-        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
-    }
-    let _ = fs::remove_file(&socket_path);
-    let listener = tokio::net::UnixListener::bind(&socket_path)?;
-    fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600))?;
     tracing::info!(%host, socket = %socket_path.display(), "tmux-harnessd listening");
     axum::serve(
         listener,

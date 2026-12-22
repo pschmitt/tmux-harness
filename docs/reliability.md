@@ -57,7 +57,7 @@ the change concerns. Later milestones may be reordered; 1 and 2 come first.
 
 ### 1. Contain faults
 
-- [ ] Exclusive Unix socket ownership and stale-socket recovery. The default
+- [x] Exclusive Unix socket ownership and stale-socket recovery. The default
   socket directory must end up 0700 also when it already exists.
 - [ ] Keep the shared OpenCode server out of the daemon's cgroup. When none runs,
   one started by the daemon (most likely through `opencode models`, which fills

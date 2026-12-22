@@ -83,6 +83,7 @@ To reach it from another machine, forward the socket over SSH
 | Topic | |
 | --- | --- |
 | [Design](docs/design.md) | Goals, architecture, event sources, adapters, schema, API and plan |
+| [Production readiness](docs/reliability.md) | Reliability, performance budgets and hardening roadmap |
 | [Claude hooks](docs/claude-hooks.md) | The settings entries, how permission requests are answered and cancelled |
 | [Session picker](docs/pick.md) | `tmux-harness pick`: layout, keys, agent icons and the tmux binding |
 

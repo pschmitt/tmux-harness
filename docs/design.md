@@ -267,6 +267,12 @@ harness schema uses it.
 - **`tmux-harness-core`** library: schema, agent adapters and transcript
   parsers, without the daemon's I/O, so they are tested on fixtures.
 
+See [Production readiness](reliability.md) for the hardening roadmap and
+performance acceptance criteria. The daemon takes an exclusive advisory lock
+beside its Unix socket before starting background work, and only removes a
+stale socket when no listener answers. The default socket directory is mode
+0700; an explicitly supplied socket path uses its existing parent permissions.
+
 ## Event sources
 
 ### tmux
