@@ -3,7 +3,7 @@
 #
 # Starts an isolated tmux server (own socket, empty config, cleared
 # environment) with stub agents, the daemon against it and a fake follower
-# (an SSE client of /v1/sessions/PANE/events, like the chat view), then counts
+# (a WebSocket client of /v1/sessions/PANE/ws, like the chat view), then counts
 # over DURATION seconds per phase:
 #
 #   idle        IDLE_AGENTS idle agent panes, nobody following
@@ -20,6 +20,7 @@
 # `display-message` and `set-option` commands they ran, and the CPU ticks (1/100 s, all threads) of the daemon and of the
 # tmux server. Nothing touches your own tmux server or daemon.
 #
+# Requires tmux, python3 and standard shell tools.
 # Usage: BIN=/path/to/tmux-harnessd scripts/bench-idle.sh
 #   DURATION=60 IDLE_AGENTS=7 BUSY_AGENTS=3 WARMUP=10 (seconds / counts)
 set -eu
@@ -31,6 +32,8 @@ BUSY_AGENTS=${BUSY_AGENTS:-3}
 WARMUP=${WARMUP:-10}
 
 REAL_TMUX=$(command -v tmux)
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+command -v python3 >/dev/null
 BIN=$(command -v "$BIN")
 DIR=$(mktemp -d "${TMPDIR:-/tmp}/th-bench.XXXXXX")
 SOCK=$DIR/tmux.sock
@@ -78,7 +81,11 @@ chmod +x "$DIR/shim/tmux"
 tm() { env -i PATH="$DIR/bin:$PATH" HOME="$DIR" SHELL=/bin/sh TERM=xterm "$REAL_TMUX" -S "$SOCK" -f /dev/null "$@"; }
 
 tm new-session -d -x 120 -y 30 -s bench 'sleep 100000'
-for i in $(seq "$IDLE_AGENTS"); do tm new-window -d -t bench claude idle; done
+idle_first=
+for i in $(seq "$IDLE_AGENTS"); do
+    p=$(tm new-window -d -t bench -P -F '#{pane_id}' claude idle)
+    idle_first=${idle_first:-$p}
+done
 
 env -i PATH="$DIR/shim:$DIR/bin:$PATH" HOME="$DIR" SHELL=/bin/sh \
     XDG_CACHE_HOME="$DIR/cache" TMUX="$SOCK,0,0" RUST_LOG=warn \
@@ -99,11 +106,15 @@ TMUXPID=$(tm display-message -p '#{pid}')
 count() { grep -o "$1" "$LOG" | wc -l; }
 
 phase() { # NAME
-    s0=$(wc -l < "$LOG"); c0=$(count capture-pane); l0=$(grep -c '^list-panes' "$LOG" || true)
+    s0=$(wc -l < "$LOG"); c0=$(count capture-pane); l0=$(count list-panes)
     m0=$(count display-message); o0=$(count set-option)
     d0=$(ticks "$DAEMON"); t0=$(ticks "$TMUXPID")
     sleep "$DURATION"
-    s1=$(wc -l < "$LOG"); c1=$(count capture-pane); l1=$(grep -c '^list-panes' "$LOG" || true)
+    if [ -n "${FOLLOWER:-}" ] && ! kill -0 "$FOLLOWER" 2>/dev/null; then
+        echo "session follower disconnected during $1" >&2
+        return 1
+    fi
+    s1=$(wc -l < "$LOG"); c1=$(count capture-pane); l1=$(count list-panes)
     m1=$(count display-message); o1=$(count set-option)
     d1=$(ticks "$DAEMON"); t1=$(ticks "$TMUXPID")
     threads=$(ls /proc/"$DAEMON"/task | wc -l)
@@ -113,8 +124,18 @@ phase() { # NAME
 }
 
 follow() { # PANE
-    curl -sN --unix-socket "$HSOCK" "http://localhost/v1/sessions/%25${1#%}/events" >/dev/null 2>&1 &
+    ready=$DIR/follower-ready-${1#%}
+    python3 "$SCRIPT_DIR/bench-follow.py" "$HSOCK" "$1" "$ready" &
     FOLLOWER=$!
+    waited=0
+    while [ ! -f "$ready" ]; do
+        if ! kill -0 "$FOLLOWER" 2>/dev/null || [ "$waited" -ge 100 ]; then
+            echo "session follower did not become ready" >&2
+            return 1
+        fi
+        waited=$((waited + 1))
+        sleep 0.1
+    done
     sleep 3
 }
 
@@ -123,7 +144,7 @@ echo "| phase           | spawns | captures | list-panes | disp-msg | set-option
 echo "|-----------------|--------|----------|------------|----------|------------|-------------|-------------|---------|"
 phase idle
 
-follow "$(tm list-panes -a -F '#{pane_id}' | sed -n 2p)"
+follow "$idle_first"
 phase follow-idle
 
 busy_first=
