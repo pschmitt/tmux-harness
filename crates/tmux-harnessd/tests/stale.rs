@@ -5,9 +5,19 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+
+/// Records its conversation as Claude does, so that it can be resumed.
+const CLAUDE: &str = r#"#!/bin/sh
+id=0b6d4a52-1111-4222-8333-444455556666
+mkdir -p "$HOME/.claude/sessions" "$HOME/.claude/projects/p"
+printf '{"type":"user","message":{"role":"user","content":"hi"}}\n' > "$HOME/.claude/projects/p/$id.jsonl"
+printf '{"sessionId":"%s"}' "$id" > "$HOME/.claude/sessions/$$.json"
+sleep 600
+"#;
 
 struct Env {
     dir: PathBuf,
@@ -17,7 +27,12 @@ struct Env {
 
 impl Env {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("ths-{}", std::process::id()));
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "ths-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         let tmux = std::env::split_paths(&std::env::var_os("PATH").unwrap())
@@ -30,7 +45,7 @@ impl Env {
         );
         std::os::unix::fs::symlink(stub, dir.join("bin/tmux")).unwrap();
         // The shell keeps the script's name, so discovery finds a "claude"
-        std::fs::write(dir.join("bin/claude"), "#!/bin/sh\nsleep 600\n").unwrap();
+        std::fs::write(dir.join("bin/claude"), CLAUDE).unwrap();
         let chmod = Command::new("chmod")
             .arg("+x")
             .arg(dir.join("bin/claude"))
@@ -57,6 +72,7 @@ impl Env {
             .arg(self.dir.join("tmux.sock"))
             .args(args)
             .env_remove("TMUX")
+            .env("HOME", &self.dir)
             .output()
             .unwrap()
             .status
@@ -73,6 +89,8 @@ impl Env {
             .env("TMUX_STUB_REAL", &self.tmux)
             .env("TMUX_STUB_SOCKET", self.dir.join("tmux.sock"))
             .env("HOME", &self.dir)
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env("TMUX_HARNESS_STATE_DIR", self.dir.join("state"))
             .env("XDG_CACHE_HOME", self.dir.join("cache"))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -83,8 +101,16 @@ impl Env {
 
     /// Status and JSON body (null when it is none).
     fn get(&self, path: &str) -> Option<(u16, Value)> {
+        self.ask("GET", path)
+    }
+
+    fn ask(&self, method: &str, path: &str) -> Option<(u16, Value)> {
         let mut stream = UnixStream::connect(self.dir.join("harness.sock")).ok()?;
-        write!(stream, "GET {path} HTTP/1.0\r\n\r\n").ok()?;
+        write!(
+            stream,
+            "{method} {path} HTTP/1.0\r\nContent-Length: 0\r\n\r\n"
+        )
+        .ok()?;
         let mut raw = String::new();
         stream.read_to_string(&mut raw).ok()?;
         let (head, body) = raw.split_once("\r\n\r\n")?;
@@ -166,4 +192,44 @@ fn sessions_survive_a_tmux_that_does_not_answer() {
     wait_until("no server", || env.tmux_state() == "none");
     wait_until("no sessions", || env.sessions() == 0);
     assert_eq!(env.get(missing).unwrap().0, 404);
+}
+
+#[test]
+fn a_shutdown_lets_a_close_finish_and_its_record_stays_when_the_outcome_is_unknown() {
+    let mut env = Env::new();
+    let agent = env.dir.join("bin/claude");
+    let new = ["-f", "/dev/null", "new-session", "-d", "-s", "main"];
+    assert!(env.tmux(&[&new[..], &[agent.to_str().unwrap()]].concat()));
+    let conversations = env.dir.join(".claude/sessions");
+    wait_until("the agent to name its conversation", || {
+        let mut files = std::fs::read_dir(&conversations).into_iter().flatten();
+        files.any(|f| f.unwrap().metadata().unwrap().len() > 0)
+    });
+    env.start_daemon();
+    wait_until("the session", || env.sessions() == 1);
+    let (_, sessions) = env.get("/v1/sessions").unwrap();
+    let id = sessions["sessions"][0]["id"].as_str().unwrap().to_string();
+
+    // The kill hangs, and meanwhile the daemon is told to end
+    env.mode("hang");
+    let records = env.dir.join("state/closed.json");
+    let started = Instant::now();
+    let path = format!("/v1/sessions/{id}/close");
+    let answer = std::thread::scope(|s| {
+        let closing = s.spawn(|| env.ask("POST", &path));
+        wait_until("the record", || records.exists());
+        let pid = env.daemon.as_ref().unwrap().id().to_string();
+        let kill = Command::new("kill").args(["-TERM", &pid]).status();
+        assert!(kill.unwrap().success());
+        closing.join().unwrap()
+    });
+    assert_eq!(answer.expect("an answer in spite of the shutdown").0, 502);
+    let status = env.daemon.take().unwrap().wait().unwrap();
+    assert!(status.success(), "{status}");
+    assert!(started.elapsed() < Duration::from_secs(12));
+    let records = std::fs::read_to_string(records).unwrap();
+    assert!(
+        records.contains("0b6d4a52-1111-4222-8333-444455556666"),
+        "the pane may still go: {records}"
+    );
 }

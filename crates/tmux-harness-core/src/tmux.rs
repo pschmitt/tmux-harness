@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -14,7 +14,7 @@ use crate::model::{
     AgentKind, AgentLook, CreateWindowRequest, Dialog, Panel, PanelKind, PendingAttachment,
     SessionInfo, WindowInfo,
 };
-use crate::run::{Tmux, TmuxError};
+use crate::run::{Answer, Tmux, TmuxError, Tool, failed};
 
 /// One tmux pane as `list-panes` reports it, before any agent detection.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -258,26 +258,21 @@ pub fn write_pane_state(
             "#{E:@harness-on-state-change}",
         ]);
     }
-    let _ = Command::new("tmux")
-        .args(&args)
-        .stdin(Stdio::null())
-        .output();
+    let _ = Tmux::write(args).run();
 }
 
 /// Remembers in the pane that the hooks of `session` reach the daemon: a
 /// restarted daemon knows it at once instead of suspecting them missing.
 pub fn write_hooks_seen(pane_id: &str, session: &str) {
-    let _ = Command::new("tmux")
-        .args([
-            "set-option",
-            "-p",
-            "-t",
-            pane_id,
-            "@harness_hooks_seen",
-            session,
-        ])
-        .stdin(Stdio::null())
-        .output();
+    let _ = Tmux::write([
+        "set-option",
+        "-p",
+        "-t",
+        pane_id,
+        "@harness_hooks_seen",
+        session,
+    ])
+    .run();
 }
 
 #[derive(Clone, Debug)]
@@ -465,10 +460,7 @@ pub fn run_in_background(pane_id: &str) -> Result<(), String> {
 /// Opens a `pipe-pane -O` of the pane's output to `command` unless the pane has a pipe already
 /// (`-o`: a pipe the user opened stays). Failures are ignored: the pane may be gone.
 pub fn tap_pane_output(pane_id: &str, command: &str) {
-    let _ = Command::new("tmux")
-        .args(["pipe-pane", "-o", "-O", "-t", pane_id, command])
-        .stdin(Stdio::null())
-        .output();
+    let _ = Tmux::write(["pipe-pane", "-o", "-O", "-t", pane_id, command]).run();
 }
 
 /// Placeholders an agent shows in its empty input line; never a draft.
@@ -1159,26 +1151,28 @@ fn launch_env(agent: AgentKind) -> Vec<&'static str> {
 
 /// Ends the pane's copy mode, if it is in one: while somebody has scrolled up, tmux takes the
 /// keys for itself (Enter copies, Escape clears the selection) and the agent never gets them.
-/// Without a mode this does nothing.
-pub fn leave_copy_mode(pane_id: &str) {
-    let _ = Command::new("tmux")
-        .args(["copy-mode", "-q", "-t", pane_id])
-        .stderr(std::process::Stdio::null())
-        .status();
+/// Without a mode this does nothing. An error only when tmux did not answer: then the keys that
+/// would follow are better not sent.
+pub fn leave_copy_mode(pane_id: &str) -> Result<(), TmuxError> {
+    match Tmux::write(["copy-mode", "-q", "-t", pane_id]).run_batch() {
+        Ok(_) | Err(TmuxError::NoServer) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Runs a tmux command that changes something; its output.
+fn write(args: &[&str]) -> Result<String, String> {
+    match Tmux::write(args.iter().copied()).run() {
+        Ok(out) => Ok(out.stdout),
+        Err(error) => Err(failed(args[0], &error)),
+    }
 }
 
 pub fn send_keys(pane_id: &str, keys: &[&str]) -> Result<(), String> {
-    leave_copy_mode(pane_id);
-    let mut cmd = Command::new("tmux");
-    cmd.args(["send-keys", "-t", pane_id]);
-    cmd.args(keys);
-    let status = cmd
-        .status()
-        .map_err(|e| format!("tmux send-keys failed: {e}"))?;
-    if !status.success() {
-        return Err("tmux send-keys returned non-zero".into());
-    }
-    Ok(())
+    leave_copy_mode(pane_id).map_err(|e| format!("no keys were sent: {e}"))?;
+    let mut args = vec!["send-keys", "-t", pane_id];
+    args.extend(keys);
+    write(&args).map(drop)
 }
 
 /// Fields 12 to 15 are [`PaneStamp::parse`]'s, 16 to 18 the panel's (`@follow_owner`, `pane_dead`,
@@ -2235,14 +2229,14 @@ fn opencode_takes_model(cmd: &str) -> bool {
     if let Some(&known) = seen.lock().unwrap_or_else(|e| e.into_inner()).get(cmd) {
         return known;
     }
-    let takes = Command::new("sh")
-        .arg("-c")
-        .arg(format!("{cmd} --help"))
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .map(|o| help_lists_model_flag(&String::from_utf8_lossy(&o.stdout)))
-        .unwrap_or(false);
+    let Ok(help) = Tool::new("sh", Duration::from_secs(10))
+        .args(["-c", &format!("{cmd} --help")])
+        .run()
+    else {
+        // No answer this time; ask again the next time
+        return false;
+    };
+    let takes = help_lists_model_flag(&String::from_utf8_lossy(&help.stdout));
     seen.lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(cmd.to_string(), takes);
@@ -2357,20 +2351,10 @@ pub fn panel_in_use(pane_id: &str, pid: u32) -> bool {
         || focused != "0"
 }
 
-/// Kills the pane (the window with it when it is the only pane).
-pub fn kill_pane(pane_id: &str) -> Result<(), String> {
-    let out = Command::new("tmux")
-        .args(["kill-pane", "-t", pane_id])
-        .output()
-        .map_err(|e| format!("tmux kill-pane failed: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "tmux kill-pane failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
-    }
+/// Kills the pane (the window with it when it is the only pane). After
+/// [`TmuxError::TimedOut`] it may still go.
+pub fn kill_pane(pane_id: &str) -> Result<(), TmuxError> {
+    Tmux::write(["kill-pane", "-t", pane_id]).run().map(drop)
 }
 
 /// Where [`move_window`] puts a window, among the windows of its tmux session.
@@ -2492,18 +2476,8 @@ pub fn move_window(
     if let Some(active) = &active {
         args.extend([";", "select-window", "-t", active].map(String::from));
     }
-    let out = Command::new("tmux")
-        .args(&args)
-        .output()
-        .map_err(|e| format!("tmux swap-window failed: {e}"))?;
-    if out.status.success() {
-        Ok(true)
-    } else {
-        Err(format!(
-            "tmux swap-window failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
-    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    write(&args).map(|_| true)
 }
 
 /// Whether window `index` of the tmux session named `session` is free.
@@ -2575,16 +2549,7 @@ pub fn create_shell_window(req: &CreateWindowRequest) -> Result<WindowInfo, Stri
         value.as_deref().map(str::trim).filter(|s| !s.is_empty())
     }
     fn run(args: &[&str]) -> Result<String, String> {
-        let out = Command::new("tmux")
-            .args(args)
-            .output()
-            .map_err(|e| format!("tmux {} failed: {e}", args[0]))?;
-        if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-        } else {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            Err(format!("tmux {} failed: {}", args[0], stderr.trim()))
-        }
+        write(args).map(|out| out.trim().to_string())
     }
     let cwd = window_cwd(req.cwd.as_deref());
     let session = match (given(&req.pane), given(&req.tmux_session)) {
@@ -2708,28 +2673,24 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
     }
     args.push(cmd.to_string());
 
-    let output = Command::new("tmux")
-        .args(&args)
-        .output()
-        .map_err(|e| format!("tmux new-window failed: {e}"))?;
-    let output = if output.status.success() {
-        output
-    } else {
-        let session_name = tmux_session
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.starts_with('$'))
-            .unwrap_or("main");
-        // Only a missing session is made up for; any other error is the answer.
-        if session_exists(session_name)? {
-            return Err(format!(
-                "tmux new-window failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
+    let output = match Tmux::write(args.iter().map(String::as_str)).run() {
+        Ok(output) => output,
+        // The window may be there already: do not make another one
+        Err(error @ (TmuxError::TimedOut | TmuxError::Busy | TmuxError::Spawn(_))) => {
+            return Err(failed("new-window", &error));
         }
-        // No tmux server/session running yet — bootstrap a detached one. A server
-        // it starts must outlive this daemon.
-        let fallback = crate::scope::command("tmux")
-            .args([
+        Err(error) => {
+            let session_name = tmux_session
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.starts_with('$'))
+                .unwrap_or("main");
+            // Only a missing session is made up for; any other error is the answer.
+            if session_exists(session_name)? {
+                return Err(failed("new-window", &error));
+            }
+            // No tmux server/session running yet — bootstrap a detached one. A server
+            // it starts must outlive this daemon.
+            let mut args = vec![
                 "new-session",
                 "-d",
                 "-s",
@@ -2741,18 +2702,15 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
                 &final_cwd,
                 "-n",
                 win_name,
-            ])
-            .args(env.iter().flat_map(|kv| ["-e", kv]))
-            .arg(cmd)
-            .output()
-            .map_err(|e| format!("tmux new-session failed: {e}"))?;
-        if !fallback.status.success() {
-            let stderr = String::from_utf8_lossy(&fallback.stderr);
-            return Err(format!("tmux new-session failed: {}", stderr.trim()));
+            ];
+            args.extend(env.iter().flat_map(|kv| ["-e", kv]));
+            args.push(cmd);
+            Tmux::starting_server(args)
+                .run()
+                .map_err(|e| failed("new-session", &e))?
         }
-        fallback
     };
-    let line = String::from_utf8_lossy(&output.stdout);
+    let line = output.stdout;
     let fields: Vec<&str> = line.trim().split('\t').collect();
     if fields.len() < 5 {
         return Err(format!("unexpected tmux output: {}", line.trim()));
@@ -2762,9 +2720,7 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
     let sid = format!("pane-{}", pane_id.trim_start_matches('%'));
     // Name the variant, as the wrappers do, so that detection finds it again.
     if let Some(variant) = entry.and_then(|e| e.pane_agent.as_deref()) {
-        let _ = Command::new("tmux")
-            .args(["set-option", "-p", "-t", &pane_id, "@agent", variant])
-            .output();
+        let _ = write(&["set-option", "-p", "-t", &pane_id, "@agent", variant]);
     }
     let look = match entry {
         Some(e) => e.look(),
@@ -2930,16 +2886,15 @@ fn query_opencode_sessions(db: &Path, cwd: &str) -> Vec<OpencodeSession> {
              replace(coalesce(title, ''), char(10), ' ') FROM {table} \
              WHERE parent_id IS NULL AND directory = '{escaped}' ORDER BY time_updated DESC;"
         );
-        let Ok(out) = Command::new("sqlite3")
+        let Some(out) = Tool::new("sqlite3", Duration::from_secs(10))
             .args(["-readonly", &db.to_string_lossy(), &sql])
-            .output()
+            .run()
+            .ok()
+            .and_then(Answer::complete)
         else {
             continue;
         };
-        if !out.status.success() {
-            continue;
-        }
-        let rows: Vec<OpencodeSession> = String::from_utf8_lossy(&out.stdout)
+        let rows: Vec<OpencodeSession> = String::from_utf8_lossy(&out)
             .lines()
             .filter_map(|l| {
                 let mut f = l.splitn(3, '\t');
@@ -3131,13 +3086,7 @@ pub fn opencode_exact_session(pane_id: &str, cwd: &str) -> Option<String> {
 /// If another pane in that window is currently zoomed (hiding `pane_id`), unzoom it first.
 pub fn focus_pane(window_id: &str, pane_id: &str) -> Result<(), String> {
     if !window_id.is_empty() {
-        let status = Command::new("tmux")
-            .args(["select-window", "-t", window_id])
-            .status()
-            .map_err(|e| format!("tmux select-window failed: {e}"))?;
-        if !status.success() {
-            return Err(format!("tmux select-window exited with {status}"));
-        }
+        write(&["select-window", "-t", window_id])?;
 
         // Check whether a *different* pane in this window is zoomed and hiding our target pane.
         if let Ok(out) = Tmux::query([
@@ -3156,21 +3105,13 @@ pub fn focus_pane(window_id: &str, pane_id: &str) -> Result<(), String> {
             let zoomed = parts.next().unwrap_or("0") == "1";
             let active_pane = parts.next().unwrap_or("");
             if zoomed && !pane_id.is_empty() && active_pane != pane_id {
-                let _ = Command::new("tmux")
-                    .args(["resize-pane", "-Z", "-t", window_id])
-                    .status();
+                let _ = write(&["resize-pane", "-Z", "-t", window_id]);
             }
         }
     }
 
     if !pane_id.is_empty() {
-        let status = Command::new("tmux")
-            .args(["select-pane", "-t", pane_id])
-            .status()
-            .map_err(|e| format!("tmux select-pane failed: {e}"))?;
-        if !status.success() {
-            return Err(format!("tmux select-pane exited with {status}"));
-        }
+        write(&["select-pane", "-t", pane_id])?;
     }
     Ok(())
 }
@@ -3616,7 +3557,10 @@ mod tests {
 
     #[test]
     fn subtree_of_this_process_contains_its_children() {
-        let mut child = Command::new("sleep").arg("5").spawn().unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
         // The other tests spawn and reap processes meanwhile; a build sandbox under load can show a
         // stale tree for a moment, so look again for a bit before failing.
         let found = (0..50).any(|_| {

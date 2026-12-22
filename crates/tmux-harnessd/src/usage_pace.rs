@@ -35,10 +35,9 @@ pub fn now_epoch() -> i64 {
 /// The local UTC offset at `epoch`, in seconds (from `date`, so DST of the
 /// day in question counts); `None` when it cannot be told.
 pub fn local_offset(epoch: i64) -> Option<i64> {
-    let out = std::process::Command::new("date")
-        .arg(format!("--date=@{epoch}"))
-        .arg("+%z")
-        .output()
+    let out = tmux_harness_core::run::Tool::new("date", Duration::from_secs(5))
+        .args([&format!("--date=@{epoch}"), "+%z"])
+        .run()
         .ok()?;
     parse_utc_offset(String::from_utf8_lossy(&out.stdout).trim())
 }

@@ -12,6 +12,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use tmux_harness_core::config::PanelsConfig;
 use tmux_harness_core::model::{Panel, PanelKind};
+use tmux_harness_core::run::failed;
 use tmux_harness_core::tmux::{self, PaneRow};
 
 /// Seconds between two looks at a running panel, and before a panel that was
@@ -85,7 +86,7 @@ impl Reaper {
             match tmux::kill_pane(&pane) {
                 Ok(()) => tracing::info!("closed panel {pane}: {why}"),
                 Err(e) => {
-                    tracing::warn!("panel {pane}: {e}");
+                    tracing::warn!("panel {pane}: {}", failed("kill-pane", &e));
                     self.postpone(&pane, now);
                 }
             }

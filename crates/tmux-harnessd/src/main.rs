@@ -23,6 +23,7 @@ mod registry;
 mod screens;
 mod sending;
 mod server;
+mod shutdown;
 mod socket;
 mod summaries;
 mod usage_pace;
@@ -124,12 +125,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     supervise(&state.hub, "agy", agy_server::spawn(state.hub.clone()));
     let app = server::router(state);
     tracing::info!(%host, socket = %socket_path.display(), "tmux-harnessd listening");
-    axum::serve(
+    let requests = shutdown::InFlight::new();
+    let app = app.layer(axum::middleware::from_fn_with_state(
+        requests.clone(),
+        shutdown::count,
+    ));
+    let serve = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<clients::PeerPid>(),
     )
-    .await?;
-    Ok(())
+    .with_graceful_shutdown(shutdown::requested());
+    tokio::select! {
+        result = serve => result?,
+        () = shutdown::finished(requests) => {}
+    }
+    tracing::info!("tmux-harnessd ends");
+    // Not by returning: that would wait for every background query
+    std::process::exit(0)
 }
 
 /// Record unexpected exits without taking down unrelated agent backends. The

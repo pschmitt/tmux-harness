@@ -81,20 +81,18 @@ the change concerns. Later milestones may be reordered; 1 and 2 come first.
 
 - [x] A tmux stub that can be slow, hang, fail or lose its server, for the tests of
   this and all later milestones.
-- [ ] Every subprocess has a wall-time and output limit. A child that exceeds it is
+- [x] Every subprocess has a wall-time and output limit. A child that exceeds it is
   killed and reaped; abandoning the thread that waits for it is not enough.
-  Done: the runner (`run` in the core library) and the listing of the panes.
-  Next: captures, then writes and launches, then git, sqlite3 and the agents' CLIs.
 - [x] Separate "no server" from "the query failed". A failed query keeps the last
   known sessions, marked stale, instead of removing them all.
-- [ ] Limit concurrent background commands; interactive writes go first.
+- [x] Limit concurrent background commands; interactive writes go first.
 
 ### 3. Safe interaction across restarts
 
 - [x] Crash-safe close: save the resume record before killing the pane, withdraw it
   when the kill fails, and report a failed write. Small and independent, so it
   may be done at any time.
-- [ ] Graceful shutdown: stop accepting, drain active requests within the limit.
+- [x] Graceful shutdown: stop accepting, drain active requests within the limit.
 - [ ] Fence actions by tmux server incarnation, pane process and conversation ID.
 - [ ] One order per session for all changes: sends, drafts, dialog answers, mode
   changes and closing.
@@ -113,9 +111,9 @@ asks for the newest 60 items and never for more, although the daemon pages
 items can hold only a prompt or two. Each reload, reconnects included, starts over
 with those 60.
 
-- [ ] App: load the previous page when scrolling up, as the subagent sheet does.
+- [x] App: load the previous page when scrolling up, as the subagent sheet does.
   The reading position stays, and the start of the conversation is marked.
-- [ ] App: pages already loaded survive a reload or reconnect; the fresh page is
+- [x] App: pages already loaded survive a reload or reconnect; the fresh page is
   merged into them by item id. When the two do not meet, the gap is loaded.
 - [x] Daemon: a page can ask for a number of prompts instead of items (`turns=N`,
   at most 500 items), so the first page always shows some conversation. Older apps

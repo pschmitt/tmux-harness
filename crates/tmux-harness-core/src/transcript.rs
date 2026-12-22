@@ -2,12 +2,14 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::Value;
 
 use crate::activity::{Activity, ActivityFold};
 use crate::images::ImageStore;
 use crate::model::{AgentKind, ChatItem, Dialog, ImageRef, QuickOption, SessionInfo, ToolStatus};
+use crate::run::Tool;
 use crate::send::message_chips;
 
 /// Incremental parser state for a single agent JSONL transcript.
@@ -219,12 +221,21 @@ impl TranscriptParser {
         );
         let mut rows: Vec<Value> = Vec::new();
         for sql in [sql_v2, sql_v1] {
-            if let Ok(output) = std::process::Command::new("sqlite3")
+            let answer = Tool::new("sqlite3", Duration::from_secs(20))
                 .args(["-readonly", "-json", &db_path.to_string_lossy(), &sql])
-                .output()
-                && output.status.success()
-            {
-                let parsed: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap_or_default();
+                .max_output(256 << 20)
+                .run();
+            let answer = match answer {
+                Ok(answer) => answer,
+                // No answer is no empty conversation: keep what is known and ask again
+                Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                    self.last_db_sig = None;
+                    return Err(error);
+                }
+                Err(_) => break,
+            };
+            if let Some(output) = answer.complete() {
+                let parsed: Vec<Value> = serde_json::from_slice(&output).unwrap_or_default();
                 if !parsed.is_empty() {
                     rows = parsed;
                     break;

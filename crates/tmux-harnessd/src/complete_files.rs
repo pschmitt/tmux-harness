@@ -11,11 +11,11 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
+use tmux_harness_core::run::Tool;
 
 /// Age after which the index is rebuilt (untracked files are invisible to
 /// the mtime of `.git/index`).
@@ -118,25 +118,19 @@ type GitIndexStamp = (PathBuf, Option<SystemTime>);
 
 /// The tracked and untracked, not ignored files under `cwd`, relative to it.
 fn git_files(cwd: &Path) -> Option<(Vec<String>, GitIndexStamp)> {
-    let gitdir = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
-        .args(["rev-parse", "--absolute-git-dir"])
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    let gitdir = PathBuf::from(String::from_utf8_lossy(&gitdir.stdout).trim());
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
-        .args(["ls-files", "-co", "--exclude-standard", "-z", "--", "."])
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
+    let git = |args: &[&str]| {
+        Tool::new("git", Duration::from_secs(10))
+            .args([Path::new("-C"), cwd])
+            .args(args)
+            .max_output(64 << 20)
+            .run()
+            .ok()?
+            .complete()
+    };
+    let gitdir = git(&["rev-parse", "--absolute-git-dir"])?;
+    let gitdir = PathBuf::from(String::from_utf8_lossy(&gitdir).trim());
+    let out = git(&["ls-files", "-co", "--exclude-standard", "-z", "--", "."])?;
     let files = out
-        .stdout
         .split(|&b| b == 0)
         .filter(|f| !f.is_empty())
         .take(MAX_ENTRIES)
@@ -261,7 +255,7 @@ fn subsequence(haystack: &str, needle: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
     use tempfile::TempDir;
 
     fn touch(root: &Path, rel: &str) {

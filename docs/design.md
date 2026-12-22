@@ -354,8 +354,8 @@ fork once per event, which is fine for structural changes.
 
 #### Asking tmux
 
-Every tmux command goes through `run::Tmux` in the core library (being moved over;
-pane listings and captures are), which returns the output or a `TmuxError`:
+Every tmux command goes through `run::Tmux` in the core library, which returns the
+output or a `TmuxError`:
 `NoServer`, `Failed` (tmux refused), `TimedOut`, `Busy` or `Spawn`.
 
 - A command may take 5 seconds. Then tmux is killed and reaped. Its output is
@@ -365,6 +365,12 @@ pane listings and captures are), which returns the output or a `TmuxError`:
 - A `query` that timed out may be repeated. A `write` may not: the server can have
   the command already. Its outcome is unknown, and the caller says so or looks at
   the pane first.
+  So a window whose `new-window` timed out is not made a second time, a close whose
+  `kill-pane` timed out answers 502 and keeps its resume record, and a paste that
+  timed out is remembered as the daemon's own text for the next send.
+- Other commands (git, sqlite3, `date`, the agents' CLIs) go through `run::Tool`
+  with a limit of their own (5 to 60 seconds). At the limit the whole process group
+  is killed, except for a CLI that may leave a server behind (`scope`).
 - `run_batch` keeps what several commands sent as one printed before tmux refused
   one of them, so only the rest is asked again.
 - Only `NoServer` means that there are no panes. After any other error they are
@@ -379,6 +385,12 @@ known. `/v1/health` says `tmux: "stale"` with `staleSeconds`, an explicit rescan
 fails (HTTP 503 for an unknown session, not 404), and the poll backs off from 2 to
 30 seconds. The first answer ends that; `NoServer` is an answer and removes the
 sessions.
+
+#### Shutdown
+
+On SIGTERM or Ctrl-C the daemon stops accepting and waits up to 10 seconds for the
+requests without an answer, so that a send does not end between its paste and its
+Enter (`shutdown`). Open streams do not count: their clients reconnect.
 
 ### Moving a window
 

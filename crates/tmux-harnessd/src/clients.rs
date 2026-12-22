@@ -12,7 +12,6 @@
 //! is read only when one of these routes is called.
 
 use std::collections::HashSet;
-use std::process::Command;
 
 use axum::Json;
 use axum::Router;
@@ -22,6 +21,8 @@ use axum::http::StatusCode;
 use axum::routing::post;
 use serde_json::{Value, json};
 use tokio::net::UnixListener;
+
+use tmux_harness_core::run::{Tmux, TmuxError};
 
 use crate::server::AppState;
 
@@ -105,7 +106,7 @@ fn is_ancestor(ancestor: u32, pid: u32, ppid: impl Fn(u32) -> Option<u32>) -> bo
 }
 
 fn list_clients() -> Result<Option<Vec<Client>>, String> {
-    match tmux_harness_core::run::Tmux::query([
+    match Tmux::query([
         "list-clients",
         "-F",
         "#{client_pid} #{client_tty} #{client_flags}",
@@ -121,7 +122,7 @@ fn list_clients() -> Result<Option<Vec<Client>>, String> {
             Ok(Some(clients))
         }
         Ok(_) => Err("tmux client listing truncated".into()),
-        Err(tmux_harness_core::run::TmuxError::NoServer) => Ok(None),
+        Err(TmuxError::NoServer) => Ok(None),
         Err(error) => Err(format!("tmux list-clients failed: {error}")),
     }
 }
@@ -141,11 +142,8 @@ fn callers_clients(peer: Option<u32>) -> Result<Vec<Client>, String> {
 fn do_suspend(peer: Option<u32>) -> Result<Vec<String>, String> {
     let mut done = Vec::new();
     for c in callers_clients(peer)?.into_iter().filter(|c| !c.suspended) {
-        let ok = Command::new("tmux")
-            .args(["suspend-client", "-t", &c.tty])
-            .output()
-            .is_ok_and(|o| o.status.success());
-        if ok {
+        let suspend = Tmux::write(["suspend-client", "-t", &c.tty]);
+        if suspend.run().is_ok() {
             done.push(c.tty);
         }
     }

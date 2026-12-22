@@ -206,7 +206,12 @@ async fn close(
                 "worker join error".into(),
             )
         })?
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                tmux_harness_core::run::failed("kill-pane", &e),
+            )
+        })?;
     Ok(StatusCode::NO_CONTENT)
 }
 

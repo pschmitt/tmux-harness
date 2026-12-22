@@ -31,6 +31,7 @@ use crate::tmux;
 use crate::transcript::TranscriptParser;
 use tmux_harness_core::config::{AgentConfig, AgentInfo};
 use tmux_harness_core::pace;
+use tmux_harness_core::run::{Answer, TmuxError, Tool, failed};
 use tmux_harness_core::send::{SendError, draft_chips};
 
 #[derive(Clone)]
@@ -363,13 +364,18 @@ async fn close_session(
             tracing::warn!(%error, "resume record could not be saved to disk; kept in memory");
         }
         if let Err(error) = tmux::kill_pane(&pane) {
+            let message = failed("kill-pane", &error);
+            if error == TmuxError::TimedOut {
+                // The pane may still go: its record stays
+                return Err(message);
+            }
             if let Some(record) = &saved
                 && let Err(discard_error) = closed_store().discard(&record.token)
             {
                 tracing::warn!(%discard_error, "could not withdraw failed close record");
             }
             log_closed_store_recovery();
-            return Err(error);
+            return Err(message);
         }
         Ok(saved)
     })
@@ -836,17 +842,18 @@ fn fetch_builtin_usage() -> Vec<AgentUsage> {
     by_id.into_values().collect()
 }
 
+/// How long a command that asks for an account's usage may take (they ask their servers).
+const USAGE_LIMIT: Duration = Duration::from_secs(60);
+
 fn fetch_agy_usage() -> Option<AgentUsage> {
     // Not into agy's own log directory: a log is named by the second and truncated at the
     // start, so this call would wipe the log of a window that started in the same second
-    let output = std::process::Command::new("agy")
+    let output = Tool::leaving_servers("agy", USAGE_LIMIT)
         .args(["--log-file", "/dev/null", "usage", "--json"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let val = serde_json::from_slice::<serde_json::Value>(&output.stdout).ok()?;
+        .run()
+        .ok()?
+        .complete()?;
+    let val = serde_json::from_slice::<serde_json::Value>(&output).ok()?;
     parse_agy_usage_json("agy", &val)
 }
 
@@ -923,14 +930,12 @@ fn parse_agy_usage_json(agent_id: &str, val: &serde_json::Value) -> Option<Agent
 }
 
 fn run_custom_usage_command(agent_id: &str, cmd: &str) -> Option<AgentUsage> {
-    let output = std::process::Command::new("sh")
+    let output = Tool::new("sh", USAGE_LIMIT)
         .args(["-c", cmd])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
+        .run()
+        .ok()?
+        .complete()?;
+    let text = String::from_utf8_lossy(&output);
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return None;
@@ -1064,16 +1069,15 @@ fn codexbar_weekly(
 }
 
 fn fetch_codexbar_usage() -> Vec<AgentUsage> {
-    let Ok(output) = std::process::Command::new("codexbar")
+    let Some(output) = Tool::new("codexbar", USAGE_LIMIT)
         .args(["usage", "--format", "json", "--json-only"])
-        .output()
+        .run()
+        .ok()
+        .and_then(Answer::complete)
     else {
         return Vec::new();
     };
-    if !output.status.success() {
-        return Vec::new();
-    }
-    let Ok(entries) = serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout) else {
+    let Ok(entries) = serde_json::from_slice::<Vec<serde_json::Value>>(&output) else {
         return Vec::new();
     };
     let mut out = Vec::new();

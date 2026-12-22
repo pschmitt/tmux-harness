@@ -5,6 +5,7 @@
 
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -74,6 +75,17 @@ pub struct Tmux {
     slot: bool,
 }
 
+/// What went wrong with `tmux <command>`, for the user.
+pub fn failed(command: &str, error: &TmuxError) -> String {
+    match error {
+        TmuxError::Failed(message) => format!("tmux {command} failed: {message}"),
+        TmuxError::TimedOut => {
+            format!("tmux {command} did not end in time; it may still have happened")
+        }
+        error => format!("tmux {command} failed: {error}"),
+    }
+}
+
 impl Tmux {
     /// A command that only reads. It waits for one of the background slots
     /// unless it is [`interactive`](Self::interactive).
@@ -94,6 +106,19 @@ impl Tmux {
     /// not simply be repeated after [`TmuxError::TimedOut`].
     pub fn write<'a>(args: impl IntoIterator<Item = &'a str>) -> Self {
         Self::query(args).interactive()
+    }
+
+    /// A write that may start the tmux server, which must outlive this process
+    /// (see [`crate::scope`]). A user's shell may take a while to start.
+    pub fn starting_server<'a>(args: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut cmd = crate::scope::command("tmux");
+        cmd.arg("-u").args(args);
+        Self {
+            cmd,
+            stdin: Vec::new(),
+            limit: LIMIT * 3,
+            slot: false,
+        }
     }
 
     /// Somebody is waiting for the answer: no slot needed.
@@ -128,7 +153,9 @@ impl Tmux {
             true => Some(BACKGROUND.take(deadline).ok_or(TmuxError::Busy)?),
             false => None,
         };
-        let done = finish(self.cmd, &self.stdin, deadline).map_err(|e| match e.kind() {
+        let child = Reaped::new(self.cmd, !self.stdin.is_empty(), false);
+        let done = child.and_then(|c| finish(c, &self.stdin, deadline, MAX_STDOUT));
+        let done = done.map_err(|e| match e.kind() {
             io::ErrorKind::TimedOut => TmuxError::TimedOut,
             kind => TmuxError::Spawn(kind),
         })?;
@@ -137,7 +164,10 @@ impl Tmux {
             return Err(TmuxError::NoServer);
         }
         Ok(Batch {
-            output: done.output,
+            output: Output {
+                stdout: String::from_utf8_lossy(&done.stdout).into_owned(),
+                truncated: done.truncated,
+            },
             refused: (!done.status.success()).then(|| message.to_string()),
         })
     }
@@ -150,6 +180,80 @@ fn says_no_server(stderr: &str) -> bool {
         || (stderr.starts_with("error connecting to ")
             && (stderr.ends_with("(No such file or directory)")
                 || stderr.ends_with("(Connection refused)")))
+}
+
+/// Another short command (git, sqlite3, an agent's CLI) with a time limit.
+/// At the limit it is killed with everything it started.
+pub struct Tool {
+    cmd: Command,
+    limit: Duration,
+    max: usize,
+    group: bool,
+}
+
+/// How a [`Tool`] ended, and what it printed.
+#[derive(Debug)]
+pub struct Answer {
+    pub success: bool,
+    pub stdout: Vec<u8>,
+    /// The end of `stdout` was dropped.
+    pub truncated: bool,
+}
+
+impl Answer {
+    /// All that a successful command printed.
+    pub fn complete(self) -> Option<Vec<u8>> {
+        (self.success && !self.truncated).then_some(self.stdout)
+    }
+}
+
+impl Tool {
+    pub fn new(program: &str, limit: Duration) -> Self {
+        Self::of(Command::new(program), limit, true)
+    }
+
+    /// For a program that may leave a server behind which has to outlive this
+    /// process (see [`crate::scope`]): only the program itself is killed.
+    pub fn leaving_servers(program: &str, limit: Duration) -> Self {
+        Self::of(crate::scope::command(program), limit, false)
+    }
+
+    fn of(cmd: Command, limit: Duration, group: bool) -> Self {
+        Self {
+            cmd,
+            limit,
+            max: MAX_STDOUT,
+            group,
+        }
+    }
+
+    pub fn args<S: AsRef<std::ffi::OsStr>>(mut self, args: impl IntoIterator<Item = S>) -> Self {
+        self.cmd.args(args);
+        self
+    }
+
+    /// Keeps up to `bytes` of the output instead of 8 MiB.
+    pub fn max_output(mut self, bytes: usize) -> Self {
+        self.max = bytes;
+        self
+    }
+
+    /// An error means there is no answer: it did not start, or not end in time
+    /// ([`io::ErrorKind::TimedOut`]).
+    pub fn run(self) -> io::Result<Answer> {
+        let deadline = Instant::now() + self.limit;
+        let done = finish(
+            Reaped::new(self.cmd, false, self.group)?,
+            &[],
+            deadline,
+            self.max,
+        )?;
+        Ok(Answer {
+            success: done.status.success(),
+            stdout: done.stdout,
+            truncated: done.truncated,
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -200,19 +304,46 @@ impl Drop for Slot<'_> {
 
 struct Done {
     status: ExitStatus,
-    output: Output,
+    stdout: Vec<u8>,
+    truncated: bool,
     stderr: String,
 }
 
 /// Kills and reaps the child unless it has ended: no zombie stays behind,
 /// however [`finish`] returns.
-struct Reaped(Child);
+struct Reaped {
+    child: Child,
+    /// It leads a process group of its own, which is killed with it.
+    group: bool,
+}
+
+impl Reaped {
+    fn new(mut cmd: Command, stdin: bool, group: bool) -> io::Result<Self> {
+        cmd.stdin(match stdin {
+            true => Stdio::piped(),
+            false => Stdio::null(),
+        });
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        if group {
+            cmd.process_group(0);
+        }
+        Ok(Self {
+            child: cmd.spawn()?,
+            group,
+        })
+    }
+}
 
 impl Drop for Reaped {
     fn drop(&mut self) {
-        if !matches!(self.0.try_wait(), Ok(Some(_))) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            if self.group {
+                // SAFETY: a plain system call. The child is not reaped yet, so its
+                // id, which is the group's, belongs to no other process.
+                unsafe { libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL) };
+            }
+            let _ = self.child.kill();
+            let _ = self.child.wait();
         }
     }
 }
@@ -220,16 +351,11 @@ impl Drop for Reaped {
 /// Runs the command to its end, or kills it at the deadline
 /// ([`io::ErrorKind::TimedOut`]). One thread serves all three pipes, so a
 /// command that fills one of them cannot block.
-fn finish(mut cmd: Command, stdin: &[u8], deadline: Instant) -> io::Result<Done> {
-    cmd.stdin(match stdin.is_empty() {
-        true => Stdio::null(),
-        false => Stdio::piped(),
-    });
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = Reaped(cmd.spawn()?);
-    let mut input = child.0.stdin.take();
-    let mut out = Pipe::new(child.0.stdout.take(), MAX_STDOUT)?;
-    let mut err = Pipe::new(child.0.stderr.take(), MAX_STDERR)?;
+fn finish(mut child: Reaped, stdin: &[u8], deadline: Instant, max: usize) -> io::Result<Done> {
+    let child = &mut child.child;
+    let mut input = child.stdin.take();
+    let mut out = Pipe::new(child.stdout.take(), max)?;
+    let mut err = Pipe::new(child.stderr.take(), MAX_STDERR)?;
     if let Some(input) = &input {
         nonblocking(input.as_raw_fd())?;
     }
@@ -239,7 +365,7 @@ fn finish(mut cmd: Command, stdin: &[u8], deadline: Instant) -> io::Result<Done>
     let mut nap = Duration::from_millis(1);
     let status = loop {
         // Before reading: what an ended child wrote is all in the pipes
-        let ended = child.0.try_wait()?;
+        let ended = child.try_wait()?;
         out.drain()?;
         err.drain()?;
         if let Some(pipe) = &mut input {
@@ -265,10 +391,8 @@ fn finish(mut cmd: Command, stdin: &[u8], deadline: Instant) -> io::Result<Done>
     };
     Ok(Done {
         status,
-        output: Output {
-            stdout: String::from_utf8_lossy(&out.kept).into_owned(),
-            truncated: out.truncated,
-        },
+        stdout: out.kept,
+        truncated: out.truncated,
         stderr: String::from_utf8_lossy(&err.kept).into_owned(),
     })
 }
@@ -489,6 +613,39 @@ mod tests {
         let (result, took) = short(tmux);
         assert_eq!(result.unwrap().stdout, "done\n");
         assert!(took < Duration::from_millis(600), "took {took:?}");
+    }
+
+    #[test]
+    fn a_tool_is_killed_with_what_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid = dir.path().join("pid");
+        let script = format!("sleep 60 & echo $! > {}; wait", pid.display());
+        let start = Instant::now();
+        let error = Tool::new("sh", Duration::from_millis(500))
+            .args(["-c", &script])
+            .run()
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(3));
+        let pid = std::fs::read_to_string(&pid).unwrap();
+        // Its new parent may take a moment to reap it
+        let stat = Path::new("/proc").join(pid.trim()).join("stat");
+        let gone = || std::fs::read_to_string(&stat).map_or(true, |s| s.contains(") Z "));
+        while !gone() {
+            assert!(start.elapsed() < Duration::from_secs(5), "still running");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn only_a_whole_answer_of_a_tool_counts() {
+        let sh = |script: &str| Tool::new("sh", LIMIT).args(["-c", script]).max_output(3);
+        assert_eq!(sh("printf abc").run().unwrap().complete().unwrap(), b"abc");
+        let cut = sh("printf abcd").run().unwrap();
+        assert!(cut.success && cut.truncated && cut.stdout == b"abc");
+        assert!(cut.complete().is_none());
+        assert!(sh("printf abc; exit 1").run().unwrap().complete().is_none());
+        assert!(Tool::new("/nonexistent/tool", LIMIT).run().is_err());
     }
 
     #[test]

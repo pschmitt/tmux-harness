@@ -12,9 +12,7 @@
 //! may clear.
 
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -24,6 +22,7 @@ use serde::Serialize;
 use crate::dialog::detect_dialog;
 use crate::images::ImageStore;
 use crate::model::{AgentKind, ImageChip, ImageRef};
+use crate::run::{Tmux, TmuxError, failed};
 use crate::tmux::{
     Composer, capture_with_cursor_rows, detect_open_modal_from_capture, detect_queued,
     read_composer, split_cursor, strip_ansi,
@@ -452,18 +451,14 @@ fn look(pane: &str) -> Option<Screen> {
 }
 
 fn tmux_ok(args: &[&str]) -> bool {
-    Command::new("tmux")
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    Tmux::write(args.iter().copied()).run().is_ok()
 }
 
 fn send_keys(pane: &str, keys: &[&str]) -> bool {
     // Checked for every key: the user may scroll up between the paste and the Enter
-    crate::tmux::leave_copy_mode(pane);
+    if crate::tmux::leave_copy_mode(pane).is_err() {
+        return false;
+    }
     let mut args = vec!["send-keys", "-t", pane];
     args.extend_from_slice(keys);
     tmux_ok(&args)
@@ -491,48 +486,25 @@ pub fn paste_text(pane: &str, text: &str) -> Result<(), SendError> {
 /// Pastes `text` into the pane as one bracketed paste, through a buffer of its own.
 fn paste(pane: &str, text: &str) -> Result<(), SendError> {
     let name = buffer_name();
-    let mut child = Command::new("tmux")
-        .args(["load-buffer", "-b", &name, "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            SendError::before_write(
-                "write_failed",
-                format!("failed to spawn tmux load-buffer: {e}"),
-            )
-        })?;
-    if let Some(mut stdin) = child.stdin.take()
-        && let Err(e) = stdin.write_all(text.as_bytes())
-    {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(SendError::before_write(
-            "write_failed",
-            format!("failed to write the tmux buffer: {e}"),
-        ));
-    }
-    let out = child.wait_with_output().map_err(|e| {
-        SendError::before_write("write_failed", format!("tmux load-buffer failed: {e}"))
-    })?;
-    if !out.status.success() {
-        return Err(SendError::before_write(
-            "write_failed",
-            format!(
-                "tmux load-buffer failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
-        ));
-    }
+    // The buffer is ours alone: whatever became of it, nothing reached the pane
+    Tmux::write(["load-buffer", "-b", &name, "-"])
+        .stdin(text)
+        .run()
+        .map_err(|e| SendError::before_write("write_failed", failed("load-buffer", &e)))?;
     // -p: bracketed paste, -r: keep the newlines as they are, -d: drop the buffer.
-    if !tmux_ok(&["paste-buffer", "-p", "-r", "-d", "-b", &name, "-t", pane]) {
-        let _ = tmux_ok(&["delete-buffer", "-b", &name]);
+    let pasted = Tmux::write(["paste-buffer", "-p", "-r", "-d", "-b", &name, "-t", pane]).run();
+    if let Err(error) = pasted {
+        if error == TmuxError::TimedOut {
+            // It may be in the composer: then the next send knows the text as ours
+            own_push(pane, text);
+        } else {
+            let _ = tmux_ok(&["delete-buffer", "-b", &name]);
+        }
         return Err(SendError::new(
             "write_failed",
             Phase::DuringWrite,
             false,
-            "tmux paste-buffer failed",
+            failed("paste-buffer", &error),
         ));
     }
     Ok(())
