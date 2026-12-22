@@ -249,6 +249,30 @@ struct File {
     agents: Vec<AgentEntry>,
     homeassistant: HomeAssistantConfig,
     osc: OscConfig,
+    panels: PanelsConfig,
+}
+
+/// The `[panels]` table: when the daemon closes the panels of agents, in
+/// seconds; 0 never does.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct PanelsConfig {
+    /// After the command ended with status 0 or the last step was done.
+    pub close_finished_after: u64,
+    /// After the command failed.
+    pub close_failed_after: u64,
+    /// After the last output of a command that still runs.
+    pub close_quiet_after: u64,
+}
+
+impl Default for PanelsConfig {
+    fn default() -> Self {
+        Self {
+            close_finished_after: 300,
+            close_failed_after: 3600,
+            close_quiet_after: 3600,
+        }
+    }
 }
 
 /// The `[osc]` table: the experimental tap of agy's OSC 7501 status.
@@ -383,6 +407,7 @@ pub struct AgentConfig {
     entries: Vec<AgentEntry>,
     homeassistant: HomeAssistantConfig,
     osc: OscConfig,
+    panels: PanelsConfig,
 }
 
 fn entry(id: &str, kind: &str, label: &str, icon: &str, color: Option<&str>) -> AgentEntry {
@@ -457,6 +482,7 @@ impl Default for AgentConfig {
             entries: builtin(),
             homeassistant: HomeAssistantConfig::default(),
             osc: OscConfig::default(),
+            panels: PanelsConfig::default(),
         }
     }
 }
@@ -501,6 +527,7 @@ impl AgentConfig {
             entries,
             homeassistant: file.homeassistant,
             osc: file.osc,
+            panels: file.panels,
         })
     }
 
@@ -551,6 +578,11 @@ impl AgentConfig {
 
     pub fn entries(&self) -> &[AgentEntry] {
         &self.entries
+    }
+
+    /// The `[panels]` table.
+    pub fn panels(&self) -> PanelsConfig {
+        self.panels
     }
 
     /// The `[osc]` table.
@@ -789,6 +821,18 @@ impl AgentConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_limits_have_defaults_and_can_be_turned_off() {
+        let config = AgentConfig::from_toml("[panels]\nclose-quiet-after = 0\n").unwrap();
+        assert_eq!(
+            config.panels(),
+            PanelsConfig {
+                close_quiet_after: 0,
+                ..PanelsConfig::default()
+            }
+        );
+    }
 
     #[test]
     fn the_osc_tap_is_off_unless_the_config_asks() {

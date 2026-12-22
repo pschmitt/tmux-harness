@@ -16,6 +16,7 @@ mod opencode;
 mod overlay;
 mod panels;
 mod permissions;
+mod reaper;
 mod registry;
 mod screens;
 mod sending;

@@ -217,6 +217,8 @@ struct Syncer {
     stamps: HashMap<String, PaneStamp>,
     /// When a stamp or the set of panes last changed.
     last_change: Option<Instant>,
+    /// Closes the panels nobody needs any more.
+    reaper: crate::reaper::Reaper,
 }
 
 /// The registry's capture gate: at most one capture of a pane per
@@ -285,7 +287,12 @@ impl Syncer {
         self.remember(&rows);
         // The panels first: the sessions are decorated with them
         hub.set_panels(session_panels(&rows, &fresh));
+        let owners = fresh.iter().map(|s| s.pane_id.clone()).collect();
         hub.replace_sessions(fresh);
+        if !cfg!(test) {
+            self.reaper
+                .run(&rows, &owners, hub.panel_streams_open(), unix_now());
+        }
         self.note_stamps(hub, &rows);
         self.observe_screens(hub);
         self.apply_canary(hub);
@@ -920,11 +927,11 @@ fn reload_config(force: bool) -> Mode {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::model::AgentKind;
 
-    fn row(pane: &str, pid: u32, command: &str) -> PaneRow {
+    pub(crate) fn row(pane: &str, pid: u32, command: &str) -> PaneRow {
         PaneRow {
             tmux_session: "$1".into(),
             tmux_session_name: "$1".into(),

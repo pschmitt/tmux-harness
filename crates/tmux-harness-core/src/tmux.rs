@@ -2094,6 +2094,25 @@ pub fn agent_command(kind: AgentKind, agent_id: Option<&str>) -> String {
     from_entry.unwrap_or_else(|| kind.as_str().to_string())
 }
 
+/// Whether somebody uses this panel right now: it has the focus in a window
+/// on a screen, or is scrolled (copy mode). Also true when the pane no longer
+/// runs the command of `pid`, or cannot be asked: then it is not to be closed.
+pub fn panel_in_use(pane_id: &str, pid: u32) -> bool {
+    const FORMAT: &str = "#{pane_dead} #{pane_pid} #{pane_in_mode} #{&&:#{pane_active},#{&&:#{window_active},#{session_attached}}}";
+    let Ok(out) = Command::new("tmux")
+        .args(["display-message", "-p", "-t", pane_id, FORMAT])
+        .output()
+    else {
+        return true;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let fields: Vec<&str> = text.trim_end().split(' ').collect();
+    let [dead, now, mode, focused] = fields[..] else {
+        return true;
+    };
+    (dead != "1" && now != pid.to_string()) || mode != "0" || focused != "0"
+}
+
 /// Kills the pane (the window with it when it is the only pane).
 pub fn kill_pane(pane_id: &str) -> Result<(), String> {
     let out = Command::new("tmux")

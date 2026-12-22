@@ -2002,7 +2002,32 @@ Decisions (2026-12-20):
 - Long-press a running log's chip for Stop: the chip asks for a second tap,
   which sends Ctrl-C to that pane only.
 - The panel disappears when its pane closes. A finished panel keeps its exit
-  status until the agent or the user closes it.
+  status until the agent, the user or its [lifecycle](#lifecycle) closes it.
+
+### Lifecycle
+
+Agents open panels and forget to close them, so the daemon does
+(`crates/tmux-harnessd/src/reaper.rs`), whatever agent opened them:
+
+| Panel | Closed |
+| --- | --- |
+| ended with status 0, or all steps done | after 5 minutes |
+| a log that was open when its agent's steps were done | together with the progress panel |
+| failed | after 1 hour |
+| still running (also a diff, image or file) without new output | after 1 hour |
+| its agent is gone | 1 minute after it finished, or after 5 minutes without output |
+
+- A progress panel with a running step stays, however long the step takes.
+- A panel in use waits: it has the focus, is scrolled, or a client streams a
+  panel.
+- A new command in the pane (`panel open` again) starts over.
+- The `[panels]` table of the config file sets `close-finished-after`,
+  `close-failed-after` and `close-quiet-after` in seconds; 0 turns one off.
+- Everything but the output comes from the listing the registry polls anyway.
+  For the output, the screens of all running panels are compared with one
+  `tmux` process a minute, and only when their window had activity since.
+- The times count from when the daemon first saw it; a restart starts them
+  over (not that of a progress panel, whose steps carry their times).
 
 ### Kinds
 
