@@ -757,13 +757,18 @@ fn frame_bytes(text: &str) -> String {
     format!("\x1b[?25l\x1b[H{body}\x1b[J")
 }
 
+fn is_ctrl_c(key: &ratatui::crossterm::event::KeyEvent) -> bool {
+    use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+    key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)
+}
+
 /// The program of a progress panel's pane: draws the state in
 /// `@harness_panel_progress` of its own pane and redraws when
 /// `tmux wait-for` says the state changed or the pane was resized (no
 /// polling). While a step runs it also redraws from the state it has: every
 /// 125 ms (8 fps) for the spinner and the elapsed times, or every 5 s without
 /// colour (`NO_COLOR`), where nothing animates. With nothing running it blocks
-/// and does not wake up.
+/// and does not wake up. Ctrl-C closes the pane.
 fn progress_view(tmux: &Tmux) -> Result<(), String> {
     use std::io::Write;
     let pane = std::env::var("TMUX_PANE").map_err(|_| "$TMUX_PANE is not set")?;
@@ -792,12 +797,22 @@ fn progress_view(tmux: &Tmux) -> Result<(), String> {
             }
         }
     });
-    // Blocks until the terminal says it was resized (SIGWINCH); no polling
+    // Raw mode: Ctrl-C arrives as a key instead of killing the view, which would
+    // leave a dead pane behind (`remain-on-exit`), and typed keys do not echo
+    // into the drawing
+    let _ = ratatui::crossterm::terminal::enable_raw_mode();
+    let closer = tmux.clone();
+    let own = pane.clone();
+    // Blocks until a key or a resize (SIGWINCH); no polling
     std::thread::spawn(move || {
         use ratatui::crossterm::event::{Event, read};
         while let Ok(event) = read() {
-            if matches!(event, Event::Resize(..)) && resizes.send(Msg::Resize).is_err() {
-                return;
+            match event {
+                Event::Resize(..) if resizes.send(Msg::Resize).is_err() => return,
+                Event::Key(key) if is_ctrl_c(&key) => {
+                    let _ = closer.run(&["kill-pane", "-t", &own]);
+                }
+                _ => {}
             }
         }
     });
@@ -839,7 +854,8 @@ fn progress_view(tmux: &Tmux) -> Result<(), String> {
         let _ = out.write_all(frame_bytes(&text).as_bytes());
         let _ = out.flush();
     }
-    // Give the cursor back
+    // Give the terminal back
+    let _ = ratatui::crossterm::terminal::disable_raw_mode();
     let _ = write!(out, "\x1b[?25h");
     Ok(())
 }
