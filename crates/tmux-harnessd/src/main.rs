@@ -15,6 +15,7 @@ mod hooks;
 mod hub;
 mod modes;
 mod opencode;
+mod order;
 mod overlay;
 mod panels;
 mod permissions;
@@ -125,11 +126,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     supervise(&state.hub, "agy", agy_server::spawn(state.hub.clone()));
     let app = server::router(state);
     tracing::info!(%host, socket = %socket_path.display(), "tmux-harnessd listening");
-    let requests = shutdown::InFlight::new();
-    let app = app.layer(axum::middleware::from_fn_with_state(
-        requests.clone(),
-        shutdown::count,
-    ));
+    let app = app.layer(axum::middleware::from_fn(shutdown::count));
     let serve = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<clients::PeerPid>(),
@@ -137,7 +134,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .with_graceful_shutdown(shutdown::requested());
     tokio::select! {
         result = serve => result?,
-        () = shutdown::finished(requests) => {}
+        () = shutdown::finished() => {}
     }
     tracing::info!("tmux-harnessd ends");
     // Not by returning: that would wait for every background query

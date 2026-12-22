@@ -80,6 +80,7 @@ fn session_for(kind: AgentKind, path: &Path, state: &str, prompt: Option<&str>) 
         look: Default::default(),
         live: Default::default(),
         panels: Vec::new(),
+        process: None,
     }
 }
 

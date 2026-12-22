@@ -2,12 +2,13 @@
 //!
 //! The daemon stops accepting and waits for the requests it is working on (a
 //! send between its paste and its Enter, a close), up to [`LIMIT`]. Streams do
-//! not count once they are open: their clients reconnect.
+//! not count once they are open (their clients reconnect), what was sent over
+//! them does.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use axum::extract::{Request, State};
+use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
 use tokio::signal::unix::{SignalKind, signal};
@@ -17,11 +18,19 @@ const LIMIT: Duration = Duration::from_secs(10);
 /// For the last answers to leave after their handlers have returned.
 const FLUSH: Duration = Duration::from_millis(200);
 
-/// The requests without an answer yet.
+/// The requests without an answer and the actions without an end.
 #[derive(Clone)]
-pub struct InFlight(Arc<watch::Sender<usize>>);
+struct InFlight(Arc<watch::Sender<usize>>);
 
-struct Counted(InFlight);
+/// Work a shutdown waits for, until it is dropped.
+pub struct Counted(InFlight);
+
+static WORK: LazyLock<InFlight> = LazyLock::new(InFlight::new);
+
+/// Counts a piece of work of the daemon.
+pub fn working() -> Counted {
+    WORK.enter()
+}
 
 impl Drop for Counted {
     fn drop(&mut self) {
@@ -30,7 +39,7 @@ impl Drop for Counted {
 }
 
 impl InFlight {
-    pub fn new() -> Self {
+    fn new() -> Self {
         Self(Arc::new(watch::channel(0).0))
     }
 
@@ -47,8 +56,8 @@ impl InFlight {
     }
 }
 
-pub async fn count(State(requests): State<InFlight>, request: Request, next: Next) -> Response {
-    let _counted = requests.enter();
+pub async fn count(request: Request, next: Next) -> Response {
+    let _counted = working();
     next.run(request).await
 }
 
@@ -64,9 +73,9 @@ pub async fn requested() {
 }
 
 /// Resolves once the process is told to end and the running requests are done.
-pub async fn finished(requests: InFlight) {
+pub async fn finished() {
     requested().await;
-    let left = requests.drain(LIMIT).await;
+    let left = WORK.drain(LIMIT).await;
     if left > 0 {
         tracing::warn!(left, "requests cut off by the shutdown");
     }

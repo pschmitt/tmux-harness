@@ -12,7 +12,7 @@ pub use crate::gate::PaneStamp;
 use crate::images::ImageStore;
 use crate::model::{
     AgentKind, AgentLook, CreateWindowRequest, Dialog, Panel, PanelKind, PendingAttachment,
-    SessionInfo, WindowInfo,
+    Process, SessionInfo, WindowInfo,
 };
 use crate::run::{Answer, Tmux, TmuxError, Tool, failed};
 
@@ -152,6 +152,11 @@ fn inspect_with_tree(pane: &PaneRow, tree: &HashMap<u32, Vec<u32>>) -> Option<Se
         look,
         live: Default::default(),
         panels: Vec::new(),
+        process: started(process.pid).map(|started| Process {
+            pane_pid: pane.pane_pid,
+            pid: process.pid,
+            started,
+        }),
     })
 }
 
@@ -204,6 +209,28 @@ pub fn list_pane_rows(only: Option<&str>) -> Result<Vec<PaneRow>, TmuxError> {
         return Err(TmuxError::Failed("the list of panes is too long".into()));
     }
     Ok(parse_pane_rows(&out.stdout))
+}
+
+/// Whether `process` still runs, in this pane.
+pub fn runs_in(pane_id: &str, process: Process) -> Result<bool, TmuxError> {
+    if started(process.pid) != Some(process.started) {
+        return Ok(false);
+    }
+    let filter = format!("#{{==:#{{pane_id}},{pane_id}}}");
+    let panes = Tmux::query(["list-panes", "-a", "-F", "#{pane_pid}", "-f", &filter]);
+    match panes.interactive().run() {
+        Ok(out) => Ok(out.stdout.trim() == process.pane_pid.to_string()),
+        Err(TmuxError::NoServer) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// `starttime` of a process, in clock ticks since the boot.
+fn started(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The 22nd field; the name before the 3rd may hold spaces and brackets
+    let (_, fields) = stat.rsplit_once(')')?;
+    fields.split_whitespace().nth(19)?.parse().ok()
 }
 
 /// True when the pane's window is the active one of an attached session: the
@@ -2761,6 +2788,7 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
         look,
         live: Default::default(),
         panels: Vec::new(),
+        process: None,
     })
 }
 

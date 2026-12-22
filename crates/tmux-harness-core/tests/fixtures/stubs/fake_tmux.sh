@@ -72,6 +72,15 @@ case "$mode" in
   echo-stdin)
     exec cat
     ;;
+  hang-kill)
+    # Everything works, but whether the pane was killed stays unknown.
+    case "$*" in
+      *kill-*)
+        exec sleep 600
+        ;;
+    esac
+    exec "${TMUX_STUB_REAL:?real tmux required}" -S "${TMUX_STUB_SOCKET:?private socket required}" "$@"
+    ;;
   real)
     # Real-server integration tests must explicitly supply a private socket.
     exec "${TMUX_STUB_REAL:?real tmux required}" -S "${TMUX_STUB_SOCKET:?private socket required}" "$@"

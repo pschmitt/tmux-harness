@@ -2945,6 +2945,7 @@ mod summary_tests {
             look: Default::default(),
             live: Default::default(),
             panels: Vec::new(),
+            process: None,
         };
         apply_summary(&mut session, Some(&summary));
         assert_eq!(session.last_snippet.as_deref(), Some("All done."));

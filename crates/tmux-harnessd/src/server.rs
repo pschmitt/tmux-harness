@@ -27,6 +27,7 @@ use crate::model::{
     RespondRequest, SendRequest, SessionInfo, SessionsResponse, UploadResponse, UsageResponse,
     WindowInfo,
 };
+use crate::order::{self, Place, Target};
 use crate::tmux;
 use crate::transcript::TranscriptParser;
 use tmux_harness_core::config::{AgentConfig, AgentInfo};
@@ -314,6 +315,22 @@ async fn close_session(
     let session = lookup_session(&state.hub, &id)
         .await
         .map_err(session_lookup_error)?;
+    let place = order::queue(&session.pane_id);
+    let target = Target::named(session, &id);
+    order::complete(close(state, place, target))
+        .await
+        .ok_or_else(|| {
+            let message = "worker join error; close outcome unknown";
+            (StatusCode::INTERNAL_SERVER_ERROR, message.to_string())
+        })?
+}
+
+async fn close(
+    state: AppState,
+    place: Place,
+    target: Target,
+) -> Result<(HeaderMap, Json<CloseResponse>), (StatusCode, String)> {
+    let (_turn, session) = order::admit(&state.hub, place, &target).await?;
     let label = session
         .title
         .as_deref()
@@ -1501,7 +1518,7 @@ async fn push_pane_view(
 async fn handle_ws(
     mut socket: WebSocket,
     state: AppState,
-    session: SessionInfo,
+    mut session: SessionInfo,
     initial_offset: u64,
 ) {
     let images = state.images.clone();
@@ -1613,11 +1630,16 @@ async fn handle_ws(
                                         .get("replaces")
                                         .and_then(|v| v.as_str())
                                         .map(str::to_string);
-                                    if let Err(e) = crate::sending::deliver(
-                                        &state, &session, &text, false, clear_first, replaces,
-                                    )
-                                    .await
-                                    {
+                                    let place = order::queue(&pane_id);
+                                    let (st, target) = (state.clone(), Target::shown(session.clone()));
+                                    let typed = order::complete(async move {
+                                        crate::sending::deliver(
+                                            &st, place, &target, &text, false, clear_first, replaces,
+                                        )
+                                        .await
+                                    })
+                                    .await;
+                                    if let Some(Err(e)) = typed {
                                         log_failed_send(&session, &e);
                                         let _ = send_frame(&mut socket, crate::sending::error_frame(&e)).await;
                                     }
@@ -1650,39 +1672,42 @@ async fn handle_ws(
                                         ignore_draft_until = Some(Instant::now() + Duration::from_millis(500));
                                         // Off the loop: the answer waits for the agent to take
                                         // the prompt, and the connection keeps serving meanwhile.
-                                        let (st, sess, tx) = (state.clone(), session.clone(), frames_tx.clone());
-                                        tokio::spawn(async move {
-                                            let frame = match crate::sending::deliver(&st, &sess, &combined, true, clear_first, replaces).await {
+                                        let (st, tx) = (state.clone(), frames_tx.clone());
+                                        let place = order::queue(&pane_id);
+                                        let target = Target::shown(session.clone());
+                                        tokio::spawn(order::complete(async move {
+                                            let frame = match crate::sending::deliver(&st, place, &target, &combined, true, clear_first, replaces).await {
                                                 Ok(d) => crate::sending::sent_frame(&d),
                                                 Err(e) => {
-                                                    log_failed_send(&sess, &e);
+                                                    log_failed_send(&target.session, &e);
                                                     crate::sending::error_frame(&e)
                                                 }
                                             };
                                             let _ = tx.send(frame);
-                                        });
+                                        }));
                                     }
                                 }
                                 "respond" => {
                                     // Off the loop: agy's form is answered key by key.
-                                    let (st, sess, tx) = (state.clone(), session.clone(), frames_tx.clone());
-                                    let pane = pane_id.clone();
-                                    tokio::spawn(async move {
+                                    let (st, tx) = (state.clone(), frames_tx.clone());
+                                    let place = order::queue(&pane_id);
+                                    let target = Target::shown(session.clone());
+                                    tokio::spawn(order::complete(async move {
                                         let outcome = match serde_json::from_value::<RespondRequest>(val) {
                                             Ok(req) if req.action.is_empty() => return,
-                                            Ok(req) => respond_any(&st.hub, &pane, sess.agent, &req).await,
-                                            Err(e) => crate::permissions::Respond::Refused(
+                                            Ok(req) => answer(&st.hub, place, &target, &req).await,
+                                            Err(e) => respond_error(crate::permissions::Respond::Refused(
                                                 format!("bad answer: {e}"),
-                                            ),
+                                            )),
                                         };
-                                        if let Some((code, _, message)) = respond_error(outcome) {
+                                        if let Some((code, _, message)) = outcome {
                                             let _ = tx.send(serde_json::json!({
                                                 "type": "error",
                                                 "code": code,
                                                 "message": message,
                                             }));
                                         }
-                                    });
+                                    }));
                                 }
                                 _ => {}
                             }
@@ -1738,6 +1763,13 @@ async fn handle_ws(
                 // The session's transcript changed (a new session in the pane).
                 if let Ok(HubEvent::SessionAdded { session: s } | HubEvent::SessionUpdated { session: s }) = event
                     && s.pane_id == pane_id
+                    && {
+                        // What the client sees from now on is what its actions mean
+                        if s.agent == session.agent {
+                            session = s.clone();
+                        }
+                        true
+                    }
                     && let Some((items, offset)) =
                         feed.retarget(PathBuf::from(&s.transcript_path), s.id.clone()).await
                     && !{
@@ -1824,23 +1856,29 @@ async fn send_message(
         return (StatusCode::BAD_REQUEST, Json(e.to_json())).into_response();
     }
     let combined = parts.join("\n");
-    match crate::sending::deliver(
-        &state,
-        &session,
-        &combined,
-        req.submit,
-        req.clear_first,
-        req.replaces.clone(),
-    )
-    .await
-    {
+    let place = order::queue(&session.pane_id);
+    let target = Target::named(session, &id);
+    let submit = req.submit;
+    let sent = order::complete(async move {
+        let (clear_first, replaces) = (req.clear_first, req.replaces);
+        crate::sending::deliver(
+            &state,
+            place,
+            &target,
+            &combined,
+            submit,
+            clear_first,
+            replaces,
+        )
+        .await
+        .inspect_err(|e| log_failed_send(&target.session, e))
+    });
+    match sent.await {
         // A draft has nothing to report.
-        Ok(_) if !req.submit => StatusCode::NO_CONTENT.into_response(),
-        Ok(delivery) => Json(delivery).into_response(),
-        Err(e) => {
-            log_failed_send(&session, &e);
-            send_error_response(&e)
-        }
+        Some(Ok(_)) if !submit => StatusCode::NO_CONTENT.into_response(),
+        Some(Ok(delivery)) => Json(delivery).into_response(),
+        Some(Err(e)) => send_error_response(&e),
+        None => send_error_response(&SendError::after_enter("send_failed", "worker join error")),
     }
 }
 
@@ -1875,6 +1913,23 @@ async fn set_model(
     let session = lookup_session(&state.hub, &id)
         .await
         .map_err(session_lookup_error)?;
+    let place = order::queue(&session.pane_id);
+    let target = Target::named(session, &id);
+    order::complete(switch_model(state, place, target, model))
+        .await
+        .unwrap_or_else(|| {
+            let message = "worker join error".to_string();
+            Err((StatusCode::INTERNAL_SERVER_ERROR, message))
+        })
+}
+
+async fn switch_model(
+    state: AppState,
+    place: Place,
+    target: Target,
+    model: String,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let (_turn, session) = order::admit(&state.hub, place, &target).await?;
     match session.agent {
         AgentKind::Claude => {
             // `/model <id>` typed into the composer: only while the agent
@@ -2178,6 +2233,21 @@ fn respond_error(
     }
 }
 
+/// Answers when it is this answer's turn. `None` when it was given.
+async fn answer(
+    hub: &crate::hub::Hub,
+    place: Place,
+    target: &Target,
+    req: &RespondRequest,
+) -> Option<(&'static str, StatusCode, String)> {
+    match order::admit(hub, place, target).await {
+        Ok((_turn, session)) => {
+            respond_error(respond_any(hub, &session.pane_id, session.agent, req).await)
+        }
+        Err(why) => Some((why.code(), why.status(), why.message().into())),
+    }
+}
+
 async fn respond_session(
     AxumPath(id): AxumPath<String>,
     Json(req): Json<RespondRequest>,
@@ -2186,10 +2256,15 @@ async fn respond_session(
     let hub = HUB
         .get()
         .ok_or((StatusCode::SERVICE_UNAVAILABLE, "daemon not ready".into()))?;
-    let outcome = respond_any(hub, &session.pane_id, session.agent, &req).await;
-    match respond_error(outcome) {
-        None => Ok(StatusCode::NO_CONTENT),
-        Some((_, status, message)) => Err((status, message)),
+    let place = order::queue(&session.pane_id);
+    let target = Target::named(session, &id);
+    match order::complete(async move { answer(hub, place, &target, &req).await }).await {
+        Some(None) => Ok(StatusCode::NO_CONTENT),
+        Some(Some((_, status, message))) => Err((status, message)),
+        None => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "worker join error".into(),
+        )),
     }
 }
 
@@ -2907,6 +2982,7 @@ mod upload_tests {
             look: Default::default(),
             live: Default::default(),
             panels: Vec::new(),
+            process: None,
         };
         s.id = "claude:s1".into();
         hub.upsert_session(s);
@@ -2978,6 +3054,7 @@ mod activity_tests {
             look: Default::default(),
             live: Default::default(),
             panels: Vec::new(),
+            process: None,
         }
     }
 

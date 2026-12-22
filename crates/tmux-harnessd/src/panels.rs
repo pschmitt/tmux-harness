@@ -756,6 +756,7 @@ mod tests {
             look: Default::default(),
             live: Default::default(),
             panels: Vec::new(),
+            process: None,
         };
         hub.replace_sessions(vec![session.clone()]);
         // Let the command print all its lines, however busy the machine is

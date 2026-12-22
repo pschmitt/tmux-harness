@@ -142,8 +142,6 @@ pub async fn respond_answers(
     answers: &[QuestionAnswer],
     seen: Option<&str>,
 ) -> Respond {
-    let lock = crate::sending::pane_lock(pane);
-    let _guard = lock.lock().await;
     let Some(dialog) = hub.agy.question(pane) else {
         return Respond::NoRequest;
     };

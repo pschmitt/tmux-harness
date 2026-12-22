@@ -137,6 +137,7 @@ async fn two_clients_get_each_appended_item_once() {
         look: Default::default(),
         live: Default::default(),
         panels: Vec::new(),
+        process: None,
     };
     let sock = dir.path().join("h.sock");
     let listener = UnixListener::bind(&sock).unwrap();

@@ -3,9 +3,7 @@
 //! prompt (the transcript shows it, or the `UserPromptSubmit` hook fired).
 //! See "Sending a prompt" in `docs/design.md`.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -15,6 +13,7 @@ use tmux_harness_core::send::{self, SendError, SendOptions};
 use crate::followers::{Replay, Subscription};
 use crate::hub::HubEvent;
 use crate::model::{AgentKind, ChatItem, SessionInfo};
+use crate::order::{self, Place, Target};
 use crate::server::AppState;
 use crate::tmux;
 
@@ -50,22 +49,6 @@ pub struct Delivery {
     pub steered: bool,
     /// The composer was seen holding exactly the prompt before Enter.
     pub verified: bool,
-}
-
-fn pane_locks() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
-    static LOCKS: std::sync::OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
-        std::sync::OnceLock::new();
-    LOCKS.get_or_init(Default::default)
-}
-
-/// Sends to one pane go one after the other: two pastes must not interleave.
-pub(crate) fn pane_lock(pane: &str) -> Arc<tokio::sync::Mutex<()>> {
-    pane_locks()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(pane.to_string())
-        .or_default()
-        .clone()
 }
 
 /// Why an agent's API did not take a request.
@@ -241,10 +224,12 @@ impl Confirmer {
 
 /// Sends `text` to the session's pane: through the agent's API when it has one attached,
 /// else typed into the composer and verified. With `submit` false the text is typed as a
-/// draft. Sends to one pane run one after the other.
+/// draft. It waits for its turn (see [`crate::order`]), which ends when the prompt left the
+/// composer: the next action does not wait for the agent to confirm it.
 pub async fn deliver(
     state: &AppState,
-    session: &SessionInfo,
+    place: Place,
+    target: &Target,
     text: &str,
     submit: bool,
     clear_first: bool,
@@ -252,6 +237,7 @@ pub async fn deliver(
 ) -> Result<Delivery, SendError> {
     let text = send::normalize_prompt(text);
     send::validate_prompt(&text)?;
+    let (turn, session) = order::admit(&state.hub, place, target).await?;
     let pane_id = session.pane_id.clone();
     // The screen is about to change: the registry looks fast for a while.
     state.hub.nudge();
@@ -288,7 +274,7 @@ pub async fn deliver(
     let command = text.starts_with(['/', '!']);
     let confirmer =
         if submit && !text.is_empty() && (session.agent == AgentKind::Claude || !command) {
-            Some(Confirmer::new(state, session, &text).await)
+            Some(Confirmer::new(state, &session, &text).await)
         } else {
             None
         };
@@ -298,8 +284,6 @@ pub async fn deliver(
         ..SendOptions::new(session.agent, submit, clear_first)
     };
     let report = {
-        let lock = pane_lock(&pane_id);
-        let _guard = lock.lock().await;
         let p = pane_id.clone();
         tokio::task::spawn_blocking(move || send::send_prompt(&p, &text, &opts))
             .await
@@ -312,6 +296,7 @@ pub async fn deliver(
                 )
             })??
     };
+    drop(turn);
 
     let mut delivery = Delivery {
         queued: report.queued,

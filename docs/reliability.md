@@ -44,10 +44,10 @@ Build on these; do not replace them.
 
 | Mechanism | Remaining gap |
 | --- | --- |
-| Responses name their dialog (`dialogId`), and a stale one is refused | Clients that omit it; a pane or tmux server replaced in between |
+| Responses name their dialog (`dialogId`), and a stale one is refused | Clients that omit it |
 | An event subscriber that lags gets a fresh snapshot | None known |
 | Failed sends carry `phase` and `duplicateRisk` | The outcome is lost when the client disconnects or the daemon restarts |
-| Sends to one pane are serialized | Dialog answers, mode changes and closing do not share that order |
+| All changes to one pane are serialized and checked against the agent they were meant for | None known |
 | Closed sessions are kept in `closed.json` for resuming | Written only after the pane is killed; write errors are ignored |
 
 ## Milestones
@@ -93,8 +93,8 @@ the change concerns. Later milestones may be reordered; 1 and 2 come first.
   when the kill fails, and report a failed write. Small and independent, so it
   may be done at any time.
 - [x] Graceful shutdown: stop accepting, drain active requests within the limit.
-- [ ] Fence actions by tmux server incarnation, pane process and conversation ID.
-- [ ] One order per session for all changes: sends, drafts, dialog answers, mode
+- [x] Fence actions by tmux server incarnation, pane process and conversation ID.
+- [x] One order per session for all changes: sends, drafts, dialog answers, mode
   changes and closing.
 - [ ] Idempotent sends with an operation ID from the client. Decide first:
   - whether outcomes survive a daemon restart, and for how long. Without that, a

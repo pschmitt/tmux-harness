@@ -125,6 +125,7 @@ mod tests {
             look: Default::default(),
             live: Default::default(),
             panels: Vec::new(),
+            process: None,
         });
         state.hub.set_pane_summary(
             "%1",

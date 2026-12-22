@@ -112,6 +112,51 @@ pub struct SessionInfo {
     /// (see `docs/design.md`, "Panels"); left out when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panels: Vec<Panel>,
+    /// The agent's process, when the registry found it itself.
+    #[serde(skip)]
+    pub process: Option<Process>,
+}
+
+/// The process an agent runs as in its pane. A pid alone can come back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Process {
+    /// What tmux started in the pane: the agent, or the shell it runs in.
+    pub pane_pid: u32,
+    pub pid: u32,
+    /// `starttime` of `/proc/PID/stat`.
+    pub started: u64,
+}
+
+impl SessionInfo {
+    /// A session of which only this much is known.
+    pub fn bare(agent: AgentKind, id: &str, pane_id: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            agent,
+            tmux_session: String::new(),
+            tmux_session_name: String::new(),
+            window_id: String::new(),
+            window_index: 0,
+            window_name: String::new(),
+            pane_id: pane_id.to_string(),
+            cwd: String::new(),
+            state: None,
+            since: None,
+            prompt: None,
+            transcript_path: String::new(),
+            title: None,
+            last_snippet: None,
+            options: Vec::new(),
+            dialog: None,
+            model: None,
+            tasks: Vec::new(),
+            artifacts: Vec::new(),
+            look: AgentLook::default(),
+            live: Live::default(),
+            panels: Vec::new(),
+            process: None,
+        }
+    }
 }
 
 /// What a panel shows (`@harness_panel_kind`; absent means a log).
@@ -806,6 +851,7 @@ mod tests {
             look,
             live: Default::default(),
             panels: Vec::new(),
+            process: None,
         }
     }
 

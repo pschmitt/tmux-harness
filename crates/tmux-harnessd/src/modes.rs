@@ -5,8 +5,6 @@
 //! counted blindly. Only while the agent is idle and no dialog or menu is
 //! open: Shift-Tab is also a key of those.
 
-use std::sync::Mutex;
-
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -20,6 +18,7 @@ use tmux_harness_core::mode::{ModePort, PermissionMode, cycle_to, screen_shows_w
 use tmux_harness_core::model::{AgentKind, Live, SessionInfo};
 
 use crate::hub::Hub;
+use crate::order::{self, Place, Target};
 use crate::server::AppState;
 use crate::tmux;
 
@@ -74,31 +73,6 @@ impl ModePort for StructuredPort<'_> {
     }
 }
 
-/// The panes with a switch under way: two cycles must not interleave.
-static RUNNING: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-struct Running(String);
-
-impl Running {
-    fn take(pane: &str) -> Option<Self> {
-        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-        if running.iter().any(|p| p == pane) {
-            return None;
-        }
-        running.push(pane.to_string());
-        Some(Self(pane.to_string()))
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        RUNNING
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|p| *p != self.0);
-    }
-}
-
 fn refuse(status: StatusCode, reason: &str) -> Response {
     (status, Json(json!({"error": reason}))).into_response()
 }
@@ -132,7 +106,7 @@ async fn set_mode(
     AxumPath(id): AxumPath<String>,
     Json(req): Json<ModeRequest>,
 ) -> Response {
-    let Some(target) = PermissionMode::parse(req.mode.trim()) else {
+    let Some(mode) = PermissionMode::parse(req.mode.trim()) else {
         return refuse(
             StatusCode::BAD_REQUEST,
             "unknown mode; one of default, acceptEdits, plan, bypassPermissions, auto",
@@ -153,6 +127,19 @@ async fn set_mode(
     let Some(session) = session else {
         return refuse(StatusCode::NOT_FOUND, "session not found");
     };
+    let place = order::queue(&session.pane_id);
+    let target = Target::named(session, &id);
+    order::complete(switch(state, place, target, mode))
+        .await
+        .unwrap_or_else(|| refuse(StatusCode::INTERNAL_SERVER_ERROR, "worker join error"))
+}
+
+async fn switch(state: AppState, place: Place, target: Target, mode: PermissionMode) -> Response {
+    let (_turn, session) = match order::admit(&state.hub, place, &target).await {
+        Ok(admitted) => admitted,
+        Err(why) => return refuse(why.status(), why.message()),
+    };
+    let target = mode;
     if session.agent == AgentKind::Codex {
         return match crate::codex::set_mode(&session.pane_id, target).await {
             Some(Ok(())) => (StatusCode::OK, Json(json!({"mode": target}))).into_response(),
@@ -172,29 +159,23 @@ async fn set_mode(
     if let Some(why) = busy_reason(&session) {
         return refuse(StatusCode::CONFLICT, why);
     }
-    let Some(guard) = Running::take(&session.pane_id) else {
-        return refuse(StatusCode::CONFLICT, "a mode switch is already running");
-    };
     let pane = session.pane_id.clone();
     let (hub, path) = (state.hub.clone(), session.transcript_path.clone());
-    let outcome = tokio::task::spawn_blocking(move || {
-        let _guard = guard;
-        match tmux::capture_plain(&pane, 60) {
-            None => Err(("tmux capture-pane failed".to_string(), None, true)),
-            Some(text) => match screen_reason(&text) {
-                Some(why) => Err((why, None, false)),
-                None => {
-                    let mut port = StructuredPort {
-                        inner: tmux::PaneModePort(&pane),
-                        mark: hub.claude.mode_records(&pane),
-                        hub,
-                        pane: pane.clone(),
-                        path,
-                    };
-                    cycle_to(&mut port, target).map_err(|e| (e.reason, e.reached, false))
-                }
-            },
-        }
+    let outcome = tokio::task::spawn_blocking(move || match tmux::capture_plain(&pane, 60) {
+        None => Err(("tmux capture-pane failed".to_string(), None, true)),
+        Some(text) => match screen_reason(&text) {
+            Some(why) => Err((why, None, false)),
+            None => {
+                let mut port = StructuredPort {
+                    inner: tmux::PaneModePort(&pane),
+                    mark: hub.claude.mode_records(&pane),
+                    hub,
+                    pane: pane.clone(),
+                    path,
+                };
+                cycle_to(&mut port, target).map_err(|e| (e.reason, e.reached, false))
+            }
+        },
     })
     .await;
     let Ok(outcome) = outcome else {

@@ -2561,8 +2561,7 @@ it fails. Ideas borrowed from the verified-delivery code of
    stdin of `load-buffer -b NAME -`, and `paste-buffer -p -r -d -b NAME` pastes
    it bracketed, without turning LF into CR, and drops the buffer. Enter is a
    separate `send-keys` about 50 ms later, so the TUI has finished with the
-   paste (Enter inside it would be a newline). Sends to one pane are
-   serialised in the daemon. Keys (these and the answers to dialogs) first end
+   paste (Enter inside it would be a newline). Keys (these and the answers to dialogs) first end
    the pane's copy mode: while the user has scrolled up, tmux would take them
    for itself.
 3. **Verified submit.** After the paste the pane is captured until the composer
@@ -2639,6 +2638,7 @@ true.
 | `invalid_prompt` | before_write | 400 | control byte in the text |
 | `empty_message` | before_write | 400 | nothing to send |
 | `session_not_found` | before_write | 404 | |
+| `session_changed`, `session_busy` | before_write | 409 | see [Order and identity](#order-and-identity) |
 | `registry_unavailable` | before_write | 503 | The registry could not complete a lookup rescan |
 | `modal_open` | before_write | 409 | a menu or dialog is open |
 | `foreign_draft` | before_write, or after_write_before_enter when it appeared during the paste | 409 | the composer holds text the daemon did not paste |
@@ -2652,6 +2652,37 @@ true.
 A successful `POST /sessions/{id}/send` answers 200 with `{"delivered":B,
 "confirmedBy":"transcript"|"hook"|"api","queued":B,"steered":B,"verified":B}`
 (a draft, `submit: false`, answers 204).
+
+## Order and identity
+
+Everything that changes an agent's terminal goes through one queue per pane
+(`order.rs` of the daemon): prompts, drafts, answers, interrupts, mode and
+model switches, closing. They run in the order in which the daemon got them,
+over HTTP and the WebSocket alike. An action waits up to 30 s for its turn
+(`session_busy` after that). A prompt holds its turn until it has left the
+composer, not until the agent has confirmed it. Moving a window and focusing a
+pane change no terminal and do not queue.
+
+When its turn comes, the daemon makes sure that the action reaches the agent
+it was meant for, before the first key:
+
+- The registry remembers the agent's process (pid and start time) and the
+  process tmux started in the pane. `/proc` says whether the agent still runs,
+  and one `list-panes` whether it is still in this pane. A pane id alone says
+  nothing: a new tmux server starts again at `%0`.
+- A client that named a conversation means that conversation. After `/clear`
+  or in another session of OpenCode the action is refused. The same
+  conversation in a new process (the agent was restarted) is fine.
+- A client that named a pane, or watches it over the WebSocket, means what the
+  pane showed it last: another conversation in the same process is fine.
+
+When the check fails, the sessions are read once more, as the registry can be a
+moment behind. Then the action is refused with `session_changed` (409) or
+`session_not_found` (404), or with `registry_unavailable` (503) when tmux does
+not answer. Nothing was written in any of these cases.
+
+An action runs to its end even when its client disconnects: a dropped request
+must not leave a prompt half typed or let the next action in between.
 
 ## Testing
 

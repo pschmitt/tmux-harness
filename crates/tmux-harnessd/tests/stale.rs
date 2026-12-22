@@ -12,11 +12,11 @@ use serde_json::Value;
 
 /// Records its conversation as Claude does, so that it can be resumed.
 const CLAUDE: &str = r#"#!/bin/sh
-id=0b6d4a52-1111-4222-8333-444455556666
+id="${CONVERSATION:-0b6d4a52-1111-4222-8333-444455556666}"
 mkdir -p "$HOME/.claude/sessions" "$HOME/.claude/projects/p"
 printf '{"type":"user","message":{"role":"user","content":"hi"}}\n' > "$HOME/.claude/projects/p/$id.jsonl"
 printf '{"sessionId":"%s"}' "$id" > "$HOME/.claude/sessions/$$.json"
-sleep 600
+cat
 "#;
 
 struct Env {
@@ -105,10 +105,15 @@ impl Env {
     }
 
     fn ask(&self, method: &str, path: &str) -> Option<(u16, Value)> {
+        self.ask_with(method, path, "")
+    }
+
+    fn ask_with(&self, method: &str, path: &str, body: &str) -> Option<(u16, Value)> {
         let mut stream = UnixStream::connect(self.dir.join("harness.sock")).ok()?;
         write!(
             stream,
-            "{method} {path} HTTP/1.0\r\nContent-Length: 0\r\n\r\n"
+            "{method} {path} HTTP/1.0\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
         )
         .ok()?;
         let mut raw = String::new();
@@ -211,7 +216,7 @@ fn a_shutdown_lets_a_close_finish_and_its_record_stays_when_the_outcome_is_unkno
     let id = sessions["sessions"][0]["id"].as_str().unwrap().to_string();
 
     // The kill hangs, and meanwhile the daemon is told to end
-    env.mode("hang");
+    env.mode("hang-kill");
     let records = env.dir.join("state/closed.json");
     let started = Instant::now();
     let path = format!("/v1/sessions/{id}/close");
@@ -232,4 +237,61 @@ fn a_shutdown_lets_a_close_finish_and_its_record_stays_when_the_outcome_is_unkno
         records.contains("0b6d4a52-1111-4222-8333-444455556666"),
         "the pane may still go: {records}"
     );
+}
+
+#[test]
+fn an_action_does_not_reach_another_agent_with_the_same_pane_id() {
+    let first = "0b6d4a52-1111-4222-8333-444455556666";
+    let mut env = Env::new();
+    let agent = env.dir.join("bin/claude");
+    let agent = agent.to_str().unwrap();
+    let start = |env: &Env, args: &[&str], conversation: &str| {
+        let variable = format!("CONVERSATION={conversation}");
+        assert!(env.tmux(&[args, &["-e", &variable, agent]].concat()));
+        let transcript = format!(".claude/projects/p/{conversation}.jsonl");
+        let transcript = env.dir.join(transcript);
+        wait_until("the agent", || transcript.exists());
+    };
+    let new = ["-f", "/dev/null", "new-session", "-d", "-s", "main"];
+    start(&env, &new, first);
+    env.start_daemon();
+    let shows = |env: &Env, conversation: &str| {
+        env.get("/v1/sessions").is_some_and(|(_, body)| {
+            body["sessions"][0]["id"] == format!("claude:{conversation}").as_str()
+        })
+    };
+    let refused = |env: &Env, conversation: &str| {
+        for (action, body) in [
+            ("send", r#"{"text":"not for you","submit":true}"#),
+            ("respond", r#"{"action":"interrupt"}"#),
+            ("close", ""),
+        ] {
+            let path = format!("/v1/sessions/claude:{conversation}/{action}");
+            let (status, answer) = env.ask_with("POST", &path, body).unwrap();
+            // 404 when the registry has seen the new agent before
+            assert!(matches!(status, 404 | 409), "{action}: {status} {answer}");
+        }
+        assert_eq!(env.sessions(), 1, "the other agent still runs");
+        let shown = Command::new(&env.tmux)
+            .arg("-S")
+            .arg(env.dir.join("tmux.sock"))
+            .args(["capture-pane", "-p", "-t", "%0"])
+            .output()
+            .unwrap();
+        let shown = String::from_utf8_lossy(&shown.stdout).into_owned();
+        assert!(!shown.contains("not for you"), "{shown}");
+    };
+    wait_until("the first agent", || shows(&env, first));
+
+    let second = "0b6d4a52-2222-4222-8333-444455556666";
+    start(&env, &["respawn-pane", "-k", "-t", "%0"], second);
+    refused(&env, first);
+
+    // A new tmux server starts again at %0
+    wait_until("the second agent", || shows(&env, second));
+    env.tmux(&["kill-server"]);
+    let third = "0b6d4a52-3333-4222-8333-444455556666";
+    start(&env, &new, third);
+    refused(&env, second);
+    wait_until("the third agent", || shows(&env, third));
 }

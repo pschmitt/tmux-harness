@@ -992,6 +992,7 @@ mod tests {
             look: Default::default(),
             live: Default::default(),
             panels: Vec::new(),
+            process: None,
         }
     }
 
