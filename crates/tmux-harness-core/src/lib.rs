@@ -24,6 +24,7 @@ pub mod pace;
 pub mod permission;
 pub mod questions;
 pub mod resume;
+pub mod scope;
 pub mod send;
 pub mod state;
 pub mod tmux;

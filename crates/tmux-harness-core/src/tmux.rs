@@ -2597,8 +2597,9 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
         }
-        // No tmux server/session running yet — bootstrap a detached one.
-        let fallback = Command::new("tmux")
+        // No tmux server/session running yet — bootstrap a detached one. A server
+        // it starts must outlive this daemon.
+        let fallback = crate::scope::command("tmux")
             .args([
                 "new-session",
                 "-d",

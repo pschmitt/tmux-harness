@@ -277,6 +277,15 @@ summary manager or structured backend manager is logged and exposed in the
 health response. Individual failed blocking passes are logged; other managers
 and later passes continue.
 
+**Servers the daemon starts outlive it.** `opencode models` (the model list)
+starts the user's shared OpenCode server when none runs, and opening the first
+window starts the tmux server. Under systemd both would stay in the cgroup of the
+daemon's service and be killed with it, agents included. Such commands therefore
+run in a scope of their own (`systemd-run --user --scope`) wherever systemd makes
+one. Elsewhere, e.g. on a TermuxPP host, whose services run under runit, they get
+a session of their own (`setsid`), out of reach of a signal to the daemon's
+process group. See `scope` in the core library.
+
 ## Event sources
 
 ### tmux

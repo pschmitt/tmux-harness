@@ -118,7 +118,7 @@ fn source(kind: AgentKind) -> Option<(&'static [&'static str], Parser)> {
 }
 
 fn run(argv: &[&str]) -> Option<String> {
-    let out = Command::new(argv[0])
+    let out = crate::scope::command(argv[0])
         .args(&argv[1..])
         .stdin(Stdio::null())
         .stderr(Stdio::null())

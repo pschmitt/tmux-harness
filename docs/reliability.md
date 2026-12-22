@@ -59,19 +59,16 @@ the change concerns. Later milestones may be reordered; 1 and 2 come first.
 
 - [x] Exclusive Unix socket ownership and stale-socket recovery. The default
   socket directory must end up 0700 also when it already exists.
-- [ ] Keep the shared OpenCode server out of the daemon's cgroup. When none runs,
-  one started by the daemon (most likely through `opencode models`, which fills
-  the model list at startup) stays in the service's cgroup, and with the default
-  `KillMode` stopping the daemon kills it together with its MCP servers. Start such
-  CLIs in a scope of their own. **Blocks** every item that exits or restarts the
-  daemon on purpose, and any memory limit on the unit.
+- [x] Keep the servers the daemon starts out of its cgroup: the shared OpenCode
+  server (`opencode models` starts it when none runs) and the tmux server. They get
+  a systemd scope of their own, or a session of their own without systemd. Not
+  covered: `agy … usage`, in case agy ever leaves a shared server behind.
 - [ ] Supervise the registry, summary manager and structured backends:
   - A panic in one pass is logged and counted, and the next pass runs.
   - A backend whose task ends is restarted alone, with backoff.
-  - Until the cgroup item is done, failures are logged and shown in health, and
-    the daemon does not exit. After that it exits only when the registry task
-    ends or fails several passes in a row, and the service must not restart
-    forever at a fixed interval.
+  - The daemon exits only when the registry task ends or fails several passes in
+    a row, and the service must not restart forever at a fixed interval. Every
+    other failure is logged and shown in health.
   - The same rules hold for Codex, OpenCode and agy.
 - [x] Coalesce explicit rescans and bound the wait. A user action (open, close,
   move, mode) does not wait out a full poll interval, and a timed-out wait is
