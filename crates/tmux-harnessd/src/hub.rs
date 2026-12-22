@@ -21,6 +21,7 @@ use crate::overlay::Overlay;
 use crate::permissions::Permissions;
 use crate::transcript::{TranscriptSummary, apply_summary};
 use tmux_harness_core::facts::AgentFacts;
+use tmux_harness_core::run::TmuxError;
 
 /// One event on the bus. Serialized as `{"type": "...", ...}` for the event
 /// stream clients subscribe to.
@@ -157,10 +158,80 @@ pub struct Hub {
     replaced: Mutex<HashMap<String, (String, Instant)>>,
     pulse: Pulse,
     registry_progress: Mutex<Option<Instant>>,
+    /// Whether tmux answers the registry's listing.
+    pub tmux_answer: TmuxAnswer,
     failed_workers: Mutex<std::collections::BTreeSet<&'static str>>,
     pass_failures: Mutex<std::collections::BTreeMap<&'static str, PassFailures>>,
     /// The latest capture of each pane somebody reads (see `screens`).
     pub screens: ScreenCache,
+}
+
+/// How tmux answered the registry's listings of the panes. While it does not,
+/// the sessions are the last known ones ("stale").
+#[derive(Default)]
+pub struct TmuxAnswer(Mutex<Answer>);
+
+#[derive(Default)]
+struct Answer {
+    /// `ok` or `none` (no server); nothing before the first answer.
+    last: Option<&'static str>,
+    stale_since: Option<Instant>,
+    failures: u32,
+}
+
+impl TmuxAnswer {
+    const MAX_RETRY: Duration = Duration::from_secs(30);
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Answer> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Notes the outcome of a listing.
+    pub fn note(&self, error: Option<&TmuxError>) {
+        let mut answer = self.lock();
+        let last = match error {
+            None => "ok",
+            Some(TmuxError::NoServer) => "none",
+            Some(error) => {
+                answer.failures = answer.failures.saturating_add(1);
+                if answer.stale_since.is_none() {
+                    answer.stale_since = Some(Instant::now());
+                    tracing::warn!(%error, "tmux does not answer: keeping the last known sessions");
+                }
+                return;
+            }
+        };
+        if let Some(since) = answer.stale_since {
+            tracing::info!(
+                stale_seconds = since.elapsed().as_secs(),
+                "tmux answers again"
+            );
+        }
+        *answer = Answer {
+            last: Some(last),
+            ..Answer::default()
+        };
+    }
+
+    /// `ok`, `none` or `stale`; `None` before the first listing.
+    pub fn state(&self) -> Option<&'static str> {
+        let answer = self.lock();
+        match answer.stale_since {
+            Some(_) => Some("stale"),
+            None => answer.last,
+        }
+    }
+
+    pub fn stale_for(&self) -> Option<Duration> {
+        self.lock().stale_since.map(|t| t.elapsed())
+    }
+
+    /// While stale: how long to wait before asking again (2, 4, 8 … 30 s).
+    pub fn retry_delay(&self) -> Option<Duration> {
+        let answer = self.lock();
+        answer.stale_since?;
+        Some(Duration::from_secs(1 << answer.failures.min(5)).min(Self::MAX_RETRY))
+    }
 }
 
 /// How long after the last publication the stamps still count as live.
@@ -239,6 +310,7 @@ impl Hub {
             replaced: Mutex::new(HashMap::new()),
             pulse: Pulse::default(),
             registry_progress: Mutex::new(None),
+            tmux_answer: TmuxAnswer::default(),
             failed_workers: Mutex::default(),
             pass_failures: Mutex::default(),
             screens: ScreenCache::default(),
@@ -1042,6 +1114,26 @@ mod tests {
         assert!(!second.await.unwrap());
         drop(requests);
         assert!(!hub.rescan().await);
+    }
+
+    #[test]
+    fn a_failed_listing_is_stale_and_no_server_is_an_answer() {
+        let tmux = TmuxAnswer::default();
+        assert_eq!((tmux.state(), tmux.retry_delay()), (None, None));
+        tmux.note(None);
+        assert_eq!((tmux.state(), tmux.retry_delay()), (Some("ok"), None));
+        let delays: Vec<u64> = (0..6)
+            .map(|_| {
+                tmux.note(Some(&TmuxError::TimedOut));
+                tmux.retry_delay().unwrap().as_secs()
+            })
+            .collect();
+        assert_eq!(delays, [2, 4, 8, 16, 30, 30]);
+        assert_eq!(tmux.state(), Some("stale"));
+        assert!(tmux.stale_for().is_some());
+        tmux.note(Some(&TmuxError::NoServer));
+        assert_eq!((tmux.state(), tmux.retry_delay()), (Some("none"), None));
+        assert!(tmux.stale_for().is_none());
     }
 
     #[test]

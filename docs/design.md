@@ -340,6 +340,29 @@ fork once per event, which is fine for structural changes.
    `#{window_activity}` (with the history size and the cursor) from the pane
    listing; see [Performance](#performance).
 
+#### Asking tmux
+
+Every tmux command goes through `run::Tmux` in the core library (being moved over;
+the listing of the panes is), which returns the output or a `TmuxError`:
+`NoServer`, `Failed` (tmux refused), `TimedOut`, `Busy` or `Spawn`.
+
+- A command may take 5 seconds. Then tmux is killed and reaped. Its output is
+  capped at 8 MiB; the rest is read and dropped, so the command cannot block on it.
+- At most four background queries run at a time. Waiting for a place counts against
+  the limit (`Busy`). Writes, and queries somebody waits for, need no place.
+- A `query` that timed out may be repeated. A `write` may not: the server can have
+  the command already. Its outcome is unknown, and the caller says so or looks at
+  the pane first.
+- Only `NoServer` means that there are no panes. After any other error they are
+  unknown, and "could not ask" is never passed on as "not there". Nothing falls
+  back to one process per pane after a timeout.
+
+While the registry's listing fails, the sessions, panels and dialogs stay as last
+known. `/v1/health` says `tmux: "stale"` with `staleSeconds`, an explicit rescan
+fails (HTTP 503 for an unknown session, not 404), and the poll backs off from 2 to
+30 seconds. The first answer ends that; `NoServer` is an answer and removes the
+sessions.
+
 ### Moving a window
 
 `POST /v1/sessions/{id}/move` with exactly one of `{"before": "<session id>"}`,
@@ -998,7 +1021,8 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   (null until the initial scan completes). `ok` indicates whether a registry
   pass completed in the last 30 seconds and all tracked workers are alive;
   `failedWorkers` names managers that ended unexpectedly and `passFailures`
-  gives total and consecutive counts of failed blocking passes. A host without a tmux server can
+  gives total and consecutive counts of failed blocking passes. `tmux` is `ok`,
+  `none` (no server) or `stale` (see "Asking tmux"). A host without a tmux server can
   still be healthy. The HTTP status stays 200 for older clients that use it
   to detect a reachable daemon. This endpoint reads in-memory state only.
 

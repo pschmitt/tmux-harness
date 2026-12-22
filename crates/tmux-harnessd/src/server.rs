@@ -166,6 +166,8 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         failed_workers,
         pass_failures: state.hub.pass_failures(),
         registry_age_seconds: age.map(|age| age.as_secs()),
+        tmux: state.hub.tmux_answer.state(),
+        stale_seconds: state.hub.tmux_answer.stale_for().map(|t| t.as_secs()),
         host: state.host,
         version: env!("CARGO_PKG_VERSION"),
         revision: option_env!("TMUX_HARNESS_REV"),
@@ -2215,7 +2217,7 @@ async fn get_pane_file(
                 "worker join error".into(),
             )
         })?
-        .ok_or((StatusCode::SERVICE_UNAVAILABLE, "tmux not available".into()))?;
+        .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?;
     let row = rows
         .first()
         .ok_or((StatusCode::NOT_FOUND, "pane not found".into()))?;

@@ -14,6 +14,7 @@ use crate::model::{
     AgentKind, AgentLook, CreateWindowRequest, Dialog, Panel, PanelKind, PendingAttachment,
     SessionInfo, WindowInfo,
 };
+use crate::run::{Tmux, TmuxError};
 
 /// One tmux pane as `list-panes` reports it, before any agent detection.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,8 +98,7 @@ pub fn panels_by_owner(rows: &[PaneRow]) -> HashMap<String, Vec<Panel>> {
 }
 
 /// Discover all live tmux panes running Claude Code, Codex, or Antigravity (`agy`).
-pub fn discover_sessions() -> Vec<SessionInfo> {
-    let panes = list_panes();
+pub fn discover_sessions(panes: &[PaneRow]) -> Vec<SessionInfo> {
     if panes.is_empty() {
         return Vec::new();
     }
@@ -185,23 +185,25 @@ fn agent_look(kind: AgentKind, process: &AgentProcess, agent_option: Option<&str
     }
 }
 
-/// All panes of the tmux server, or only the pane `only`. `None` when tmux
-/// could not be asked (no server, tmux missing), as opposed to `Some` of an
-/// empty list. Never starts a server.
-pub fn list_pane_rows(only: Option<&str>) -> Option<Vec<PaneRow>> {
+/// All panes of the tmux server, or only the pane `only` (then somebody waits
+/// for it). Only [`TmuxError::NoServer`] means that there are none; after any
+/// other error they are unknown. Never starts a server.
+pub fn list_pane_rows(only: Option<&str>) -> Result<Vec<PaneRow>, TmuxError> {
     let filter = only.map(|pane| format!("#{{==:#{{pane_id}},{pane}}}"));
-    // `-u`: without a UTF-8 locale (a service's environment) tmux prints the
-    // tabs between the fields as `_`
-    let out = Command::new("tmux")
-        .args(["-u", "list-panes", "-a"])
-        .args(filter.iter().flat_map(|f| ["-f", f.as_str()]))
-        .args(["-F", LIST_FORMAT])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+    let mut query = Tmux::query(
+        ["list-panes", "-a", "-F", LIST_FORMAT]
+            .into_iter()
+            .chain(filter.iter().flat_map(|f| ["-f", f.as_str()])),
+    );
+    if only.is_some() {
+        query = query.interactive();
     }
-    Some(parse_pane_rows(&String::from_utf8_lossy(&out.stdout)))
+    let out = query.run()?;
+    if out.truncated {
+        // The panes at the end would look closed
+        return Err(TmuxError::Failed("the list of panes is too long".into()));
+    }
+    Ok(parse_pane_rows(&out.stdout))
 }
 
 /// True when the pane's window is the active one of an attached session: the
@@ -1151,10 +1153,6 @@ pub fn send_keys(pane_id: &str, keys: &[&str]) -> Result<(), String> {
 /// `pane_dead_status`), 19 is the session name, 20 to 22 the panel's kind, source and progress
 /// (`@harness_panel_*`), 23 the session whose hooks were seen; the prompt comes last because it may hold tabs.
 const LIST_FORMAT: &str = "#{session_id}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{pane_current_command}\t#{@harness_state}\t#{@harness_since}\t#{@agent}\t#{pane_title}\t#{window_activity}\t#{history_size}\t#{cursor_x}\t#{cursor_y}\t#{@follow_owner}\t#{pane_dead}\t#{pane_dead_status}\t#{session_name}\t#{@harness_panel_kind}\t#{@harness_panel_src}\t#{@harness_panel_progress}\t#{@harness_hooks_seen}\t#{@harness_prompt}";
-
-fn list_panes() -> Vec<PaneRow> {
-    list_pane_rows(None).unwrap_or_default()
-}
 
 fn parse_pane_rows(text: &str) -> Vec<PaneRow> {
     let mut panes = Vec::new();
@@ -2898,13 +2896,16 @@ fn opencode_pid_under(pane_pid: u32) -> Option<u32> {
 }
 
 /// The other OpenCode TUIs in panes of the directory `cwd`.
-fn opencode_peers(cwd: &str, own_pane: &str) -> Vec<OpencodeTui> {
-    list_pane_rows(None)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|r| r.pane_id != own_pane && r.cwd == cwd)
-        .filter_map(|r| Some(opencode_tui(opencode_pid_under(r.pane_pid)?, &r.pane_title)))
-        .collect()
+/// `None` when tmux could not be asked.
+fn opencode_peers(cwd: &str, own_pane: &str) -> Option<Vec<OpencodeTui>> {
+    Some(
+        list_pane_rows(None)
+            .ok()?
+            .into_iter()
+            .filter(|r| r.pane_id != own_pane && r.cwd == cwd)
+            .filter_map(|r| Some(opencode_tui(opencode_pid_under(r.pane_pid)?, &r.pane_title)))
+            .collect(),
+    )
 }
 
 /// What a TUI's title and arguments say about its session.
@@ -2961,7 +2962,7 @@ const START_SLACK_MS: u64 = 1500;
 pub fn pick_opencode_session(
     me: &OpencodeTui,
     candidates: &[OpencodeSession],
-    peers: impl FnOnce() -> Vec<OpencodeTui>,
+    peers: impl FnOnce() -> Option<Vec<OpencodeTui>>,
 ) -> Option<String> {
     match shown_session(me, candidates) {
         Shown::Session(id) => return Some(id),
@@ -2970,7 +2971,8 @@ pub fn pick_opencode_session(
     }
     let started = me.started_ms?;
     let mut claimed = Vec::new();
-    for peer in peers() {
+    // Unknown peers may show the session just as well
+    for peer in peers()? {
         match shown_session(&peer, candidates) {
             Shown::Session(id) => claimed.push(id),
             _ => return None,
@@ -2986,7 +2988,7 @@ pub fn pick_opencode_session(
 /// The id of the OpenCode session shown in `pane_id`, resolved from the live
 /// pane (see [`pick_opencode_session`]); `None` when the pane has none.
 pub fn opencode_exact_session(pane_id: &str, cwd: &str) -> Option<String> {
-    let row = list_pane_rows(Some(pane_id))?.into_iter().next()?;
+    let row = list_pane_rows(Some(pane_id)).ok()?.into_iter().next()?;
     let pid = opencode_pid_under(row.pane_pid)?;
     let candidates = opencode_sessions_in(cwd);
     let me = opencode_tui(pid, &row.pane_title);
@@ -3141,7 +3143,7 @@ mod tests {
         candidates: &[OpencodeSession],
         peers: Vec<OpencodeTui>,
     ) -> Option<String> {
-        pick_opencode_session(me, candidates, || peers)
+        pick_opencode_session(me, candidates, || Some(peers))
     }
 
     #[test]

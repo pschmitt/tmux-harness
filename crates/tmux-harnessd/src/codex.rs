@@ -474,8 +474,13 @@ impl Backend {
                 return sock.clone();
             }
         }
-        let sock = tmux::list_pane_rows(Some(pane_id))
-            .and_then(|rows| rows.first().map(|r| r.pane_pid))
+        let Ok(rows) = tmux::list_pane_rows(Some(pane_id)) else {
+            // Unknown, not "none": the last answer stays, the next call asks again
+            return lock(&self.homes).get(pane_id).and_then(|(s, _)| s.clone());
+        };
+        let sock = rows
+            .first()
+            .map(|r| r.pane_pid)
             .and_then(codex_home_of_pane)
             .map(|home| socket_path(&home));
         lock(&self.homes).insert(pane_id.to_string(), (sock.clone(), Instant::now()));
@@ -495,11 +500,11 @@ impl Backend {
         let pane_pids: HashMap<String, u32> = if sessions.is_empty() {
             HashMap::new()
         } else {
-            tmux::list_pane_rows(None)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|r| (r.pane_id, r.pane_pid))
-                .collect()
+            let Ok(rows) = tmux::list_pane_rows(None) else {
+                // Nothing is known about the panes: the connections stay
+                return;
+            };
+            rows.into_iter().map(|r| (r.pane_id, r.pane_pid)).collect()
         };
         let mut by_sock: HashMap<PathBuf, Vec<PaneCand>> = HashMap::new();
         let mut pane_sock = HashMap::new();

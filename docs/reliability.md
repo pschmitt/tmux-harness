@@ -83,7 +83,9 @@ the change concerns. Later milestones may be reordered; 1 and 2 come first.
   this and all later milestones.
 - [ ] Every subprocess has a wall-time and output limit. A child that exceeds it is
   killed and reaped; abandoning the thread that waits for it is not enough.
-- [ ] Separate "no server" from "the query failed". A failed query keeps the last
+  Done: the runner (`run` in the core library) and the listing of the panes.
+  Next: captures, then writes and launches, then git, sqlite3 and the agents' CLIs.
+- [x] Separate "no server" from "the query failed". A failed query keeps the last
   known sessions, marked stale, instead of removing them all.
 - [ ] Limit concurrent background commands; interactive writes go first.
 

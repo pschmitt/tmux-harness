@@ -563,6 +563,12 @@ pub struct HealthResponse {
     pub ok: bool,
     /// Seconds since the registry last completed work; absent during startup.
     pub registry_age_seconds: Option<u64>,
+    /// How tmux answered last: `ok`, `none` (no server) or `stale` (no answer;
+    /// the sessions are the last known ones). Absent during startup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tmux: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale_seconds: Option<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub failed_workers: Vec<&'static str>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]

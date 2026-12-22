@@ -47,6 +47,7 @@ use tmux_harness_core::claude_registry::{ClaudeStatus, RegistryWatch};
 use tmux_harness_core::gate::{CaptureGate, PaneStamp};
 use tmux_harness_core::mode::{parse_permission_mode, screen_shows_working};
 use tmux_harness_core::model::AgentKind;
+use tmux_harness_core::run::TmuxError;
 use tmux_harness_core::state::{Action, State, action_for, summarize};
 
 use crate::fallback;
@@ -305,22 +306,39 @@ impl Syncer {
         settle(&mut self.seen, &mut self.misses, rows, sessions);
     }
 
+    /// All panes. `None` when tmux did not say: then nothing may change.
+    fn list(hub: &Hub) -> Option<Vec<PaneRow>> {
+        let listed = tmux::list_pane_rows(None);
+        hub.tmux_answer.note(listed.as_ref().err());
+        match listed {
+            // No server: no panes. The next tick asks again.
+            Err(TmuxError::NoServer) => Some(Vec::new()),
+            listed => listed.ok(),
+        }
+    }
+
     /// The initial scan: the full `/proc` walk, once.
-    fn initial(&mut self, hub: &Hub) {
-        let Some(rows) = tmux::list_pane_rows(None) else {
-            return;
+    fn initial(&mut self, hub: &Hub) -> bool {
+        let Some(rows) = Self::list(hub) else {
+            return false;
         };
-        let sessions = tmux::discover_sessions();
+        let sessions = tmux::discover_sessions(&rows);
         hub.set_panels(session_panels(&rows, &sessions));
         self.remember(&rows, &sessions);
         hub.replace_sessions(sessions);
+        true
     }
 
-    fn sync(&mut self, hub: &Hub, mode: Mode) {
-        let Some(rows) = tmux::list_pane_rows(None) else {
-            // No server: no sessions. The next tick asks again.
-            return self.clear(hub);
+    /// One pass; `false` when tmux could not be asked. Everything then stays
+    /// as it was last known.
+    fn sync(&mut self, hub: &Hub, mode: Mode) -> bool {
+        let Some(rows) = Self::list(hub) else {
+            return false;
         };
+        if hub.tmux_answer.state() == Some("none") {
+            self.clear(hub);
+            return true;
+        }
         let inspect = |row: &PaneRow| tmux::inspect_pane(row).map(|s| hub.overlay.apply(s));
         let fresh = build(&rows, &self.seen, &hub.sessions(), mode, inspect);
         self.remember(&rows, &fresh);
@@ -338,6 +356,7 @@ impl Syncer {
         self.apply_fallback(hub);
         self.scan_dialogs(hub);
         self.tap_osc(hub);
+        true
     }
 
     /// `[osc] tap` (default on): one `pipe-pane -O` per agy pane, read by
@@ -388,6 +407,9 @@ impl Syncer {
 
     /// How long to wait before the next poll.
     fn next_delay(&self, hub: &Hub) -> Duration {
+        if let Some(delay) = hub.tmux_answer.retry_delay() {
+            return delay;
+        }
         let quiet = self.last_change.map_or(Duration::ZERO, |t| t.elapsed());
         poll_delay(
             !hub.followed_panes().is_empty() || hub.panel_streams_open(),
@@ -880,7 +902,7 @@ impl Syncer {
     }
 
     fn reinspect(&mut self, hub: &Hub, pane_id: &str, known: bool) {
-        let Some(rows) = tmux::list_pane_rows(Some(pane_id)) else {
+        let Ok(rows) = tmux::list_pane_rows(Some(pane_id)) else {
             return;
         };
         match rows.first() {
@@ -1081,8 +1103,9 @@ fn event_name(event: &Value) -> Option<&str> {
 // ---------------------------------------------------------------------------
 // The loop
 
-/// A job for a blocking thread, with the syncer locked.
-type Work = Box<dyn FnOnce(&mut Syncer, &Hub) + Send>;
+/// A job for a blocking thread, with the syncer locked; `false` when tmux
+/// could not be asked.
+type Work = Box<dyn FnOnce(&mut Syncer, &Hub) -> bool + Send>;
 
 async fn run(hub: Arc<Hub>, mut rescans: watch::Receiver<RescanRequest>) {
     let syncer = Arc::new(Mutex::new(Syncer::default()));
@@ -1095,25 +1118,31 @@ async fn run(hub: Arc<Hub>, mut rescans: watch::Receiver<RescanRequest>) {
                 f(
                     &mut syncer.lock().unwrap_or_else(|e| e.into_inner()),
                     &worker_hub,
-                );
+                )
             })
             .await;
-            let successful = result.is_ok();
-            hub.note_pass_result("registry", result);
+            let successful = matches!(result, Ok(true));
+            hub.note_pass_result("registry", result.map(|_| ()));
             successful
         }
     };
     let sync = |mode: Mode| {
         work(Box::new(move |syncer, hub| {
-            syncer.sync(hub, mode);
-            hub.note_registry_progress();
+            let done = syncer.sync(hub, mode);
+            if done {
+                hub.note_registry_progress();
+            }
+            done
         }))
     };
 
     reload_config(true);
     work(Box::new(|syncer, hub| {
-        syncer.initial(hub);
-        hub.note_registry_progress();
+        let done = syncer.initial(hub);
+        if done {
+            hub.note_registry_progress();
+        }
+        done
     }))
     .await;
 
@@ -1138,7 +1167,11 @@ async fn run(hub: Arc<Hub>, mut rescans: watch::Receiver<RescanRequest>) {
             }
             event = hook_events.recv() => match event {
                 Ok(HubEvent::Hook { pane_id, event }) => {
-                    work(Box::new(move |syncer, hub| syncer.hook(hub, &pane_id, &event))).await;
+                    work(Box::new(move |syncer, hub| {
+                        syncer.hook(hub, &pane_id, &event);
+                        true
+                    }))
+                    .await;
                 }
                 Ok(_) => {}
                 Err(broadcast::error::RecvError::Lagged(_)) => { sync(Mode::Full).await; },
@@ -1155,7 +1188,11 @@ async fn run(hub: Arc<Hub>, mut rescans: watch::Receiver<RescanRequest>) {
             }
             // The ticker captured the panes this registry deferred to it
             _ = hub.screens.ready() => {
-                work(Box::new(|syncer, hub| syncer.react(hub))).await;
+                work(Box::new(|syncer, hub| {
+                    syncer.react(hub);
+                    true
+                }))
+                .await;
             }
             _ = sighup(&mut hangup) => { sync(reload_config(true)).await; },
         }

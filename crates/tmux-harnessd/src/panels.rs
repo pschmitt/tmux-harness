@@ -113,7 +113,8 @@ async fn find_panel(hub: &Arc<Hub>, pane: &str) -> Option<Panel> {
     let id = pane.to_string();
     let rows = tokio::task::spawn_blocking(move || tmux::list_pane_rows(Some(&id)))
         .await
-        .ok()??;
+        .ok()?
+        .ok()?;
     let (owner, panel) = tmux::panel_of(rows.first()?)?;
     hub.sessions()
         .iter()
