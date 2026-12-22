@@ -82,7 +82,7 @@ the change concerns. Later milestones may be reordered; 1 and 2 come first.
 
 ### 2. Bounded tmux
 
-- [ ] A tmux stub that can be slow, hang, fail or lose its server, for the tests of
+- [x] A tmux stub that can be slow, hang, fail or lose its server, for the tests of
   this and all later milestones.
 - [ ] Every subprocess has a wall-time and output limit. A child that exceeds it is
   killed and reaped; abandoning the thread that waits for it is not enough.

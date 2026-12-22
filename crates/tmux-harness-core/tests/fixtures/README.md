@@ -84,3 +84,27 @@ match a new format.
 `hooks/claude/*.json` are `PermissionRequest` hook payloads recorded from Claude Code 2.1.346
 (paths scrubbed to `/home/user`; the Edit, MCP and multi-select cases are derived from them).
 `tests/permission.rs` builds the dialog and the hook output from each.
+
+## tmux fault injection
+
+`stubs/fake_tmux.sh` is a controllable executable for runner and registry tests.
+Copy or symlink it as `tmux` in a test-private `PATH`. It never uses the user's
+server. Set `TMUX_STUB_MODE` for a single invocation or `TMUX_STUB_MODE_FILE` to
+a file containing a mode that can be changed while the daemon runs.
+
+| Mode | Behaviour |
+| --- | --- |
+| `success` | Exit successfully, output `TMUX_STUB_RESPONSE` file if set |
+| `slow` | Sleep `TMUX_STUB_DELAY` seconds (default 1), then succeed |
+| `hang` | Hold both output pipes open until killed |
+| `flood` | Write `TMUX_STUB_STDOUT_BYTES` (default 10 MiB) and `TMUX_STUB_STDERR_BYTES` (default 128 KiB) |
+| `flood-hang` | Flood both pipes, then hang |
+| `no-server`, `no-socket`, `refused` | tmux's different missing-server messages with exit 1 |
+| `fail` | Other tmux failure with exit 1 |
+| `write-then-hang` | Append invocation arguments to `TMUX_STUB_WRITE_FILE`, then hang |
+| `echo-stdin` | Echo bytes from stdin to stdout |
+| `real` | Delegate to `TMUX_STUB_REAL` using the required private `TMUX_STUB_SOCKET` |
+
+`TMUX_STUB_LOG` appends one tab-separated PID and argument line per invocation.
+`TMUX_STUB_PID_FILE` writes the latest PID, including for hanging invocations
+that `exec` a sleeping process, so tests can verify that the runner reaps it.
