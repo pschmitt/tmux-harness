@@ -209,16 +209,16 @@ pub fn list_pane_rows(only: Option<&str>) -> Result<Vec<PaneRow>, TmuxError> {
 /// True when the pane's window is the active one of an attached session: the
 /// user is looking at it.
 pub fn pane_looked_at(pane_id: &str) -> bool {
-    Command::new("tmux")
-        .args([
-            "display-message",
-            "-p",
-            "-t",
-            pane_id,
-            "#{&&:#{window_active},#{session_attached}}",
-        ])
-        .output()
-        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "1")
+    // Without an answer, we cannot mark the agent as seen by the user.
+    Tmux::query([
+        "display-message",
+        "-p",
+        "-t",
+        pane_id,
+        "#{&&:#{window_active},#{session_attached}}",
+    ])
+    .run()
+    .is_ok_and(|out| !out.truncated && out.stdout.trim() == "1")
 }
 
 /// Writes the pane's state options (`@harness_state`, `@harness_since`,
@@ -1575,8 +1575,8 @@ const PANEL_MARK: &str = "@@th-panel@@";
 
 /// Reads a panel's pane in one `tmux` process: its `history_size`, the newest
 /// `history_lines` lines of its history (`capture-pane -e -p -S -N -E -1`; none
-/// when 0) and the visible screen. `None` when the pane is gone.
-pub fn capture_panel(pane_id: &str, history_lines: usize) -> Option<PanelScreen> {
+/// when 0) and the visible screen. A failed capture retains its typed error.
+pub fn capture_panel(pane_id: &str, history_lines: usize) -> Result<PanelScreen, TmuxError> {
     let size = format!("{PANEL_MARK}size #{{history_size}}");
     let start = format!("-{history_lines}");
     let screen = format!("{PANEL_MARK}screen");
@@ -1609,8 +1609,9 @@ pub fn capture_panel(pane_id: &str, history_lines: usize) -> Option<PanelScreen>
         "-t",
         pane_id,
     ]);
-    let output = capture_text(&args, false).ok().flatten()?;
-    parse_panel_capture(&output)
+    let output = capture_text(&args, false)?
+        .ok_or_else(|| TmuxError::Failed("panel capture truncated".into()))?;
+    parse_panel_capture(&output).ok_or_else(|| TmuxError::Failed("malformed panel capture".into()))
 }
 
 /// [`capture_panel`]'s output: the size marker, the history, the screen marker, the screen.
@@ -2339,18 +2340,21 @@ pub fn agent_command(kind: AgentKind, agent_id: Option<&str>) -> String {
 /// runs the command of `pid`, or cannot be asked: then it is not to be closed.
 pub fn panel_in_use(pane_id: &str, pid: u32) -> bool {
     const FORMAT: &str = "#{pane_dead} #{pane_pid} #{pane_in_mode} #{&&:#{pane_active},#{&&:#{window_active},#{session_attached}}}";
-    let Ok(out) = Command::new("tmux")
-        .args(["display-message", "-p", "-t", pane_id, FORMAT])
-        .output()
-    else {
+    let Ok(out) = Tmux::query(["display-message", "-p", "-t", pane_id, FORMAT]).run() else {
         return true;
     };
-    let text = String::from_utf8_lossy(&out.stdout);
+    if out.truncated {
+        return true;
+    }
+    let text = out.stdout;
     let fields: Vec<&str> = text.trim_end().split(' ').collect();
     let [dead, now, mode, focused] = fields[..] else {
         return true;
     };
-    (dead != "1" && now != pid.to_string()) || mode != "0" || focused != "0"
+    !matches!(dead, "0" | "1")
+        || (dead != "1" && now != pid.to_string())
+        || mode != "0"
+        || focused != "0"
 }
 
 /// Kills the pane (the window with it when it is the only pane).
@@ -2423,33 +2427,35 @@ pub fn plan_window_swaps(
 /// The window ids of a tmux session in order of their index, and the id of its
 /// active window.
 fn window_order(tmux_session: &str) -> Result<(Vec<String>, Option<String>), String> {
-    let out = Command::new("tmux")
-        .args([
-            "list-windows",
-            "-t",
-            tmux_session,
-            "-F",
-            "#{window_index}\t#{window_id}\t#{window_active}",
-        ])
-        .output()
-        .map_err(|e| format!("tmux list-windows failed: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "tmux list-windows failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+    let out = Tmux::query([
+        "list-windows",
+        "-t",
+        tmux_session,
+        "-F",
+        "#{window_index}\t#{window_id}\t#{window_active}",
+    ])
+    .interactive()
+    .run()
+    .map_err(|e| format!("tmux list-windows failed: {e}"))?;
+    if out.truncated {
+        return Err("tmux list-windows output truncated".into());
     }
-    let mut rows: Vec<(u32, String, bool)> = String::from_utf8_lossy(&out.stdout)
+    let mut rows: Vec<(u32, String, bool)> = out
+        .stdout
         .lines()
-        .filter_map(|l| {
-            let mut f = l.split('\t');
-            Some((
-                f.next()?.parse().ok()?,
-                f.next()?.to_string(),
-                f.next()? == "1",
-            ))
+        .map(|line| {
+            let mut fields = line.split('\t');
+            let index = fields.next()?.parse().ok()?;
+            let id = fields.next()?.to_string();
+            let active = match fields.next()? {
+                "0" => false,
+                "1" => true,
+                _ => return None,
+            };
+            Some((index, id, active))
         })
-        .collect();
+        .collect::<Option<_>>()
+        .ok_or("tmux returned invalid window order")?;
     rows.sort();
     let active = rows.iter().find(|r| r.2).map(|r| r.1.clone());
     Ok((rows.into_iter().map(|(_, id, _)| id).collect(), active))
@@ -2501,32 +2507,48 @@ pub fn move_window(
 }
 
 /// Whether window `index` of the tmux session named `session` is free.
-fn window_index_free(session: &str, index: u32) -> bool {
-    Command::new("tmux")
-        .args([
-            "list-windows",
-            "-t",
-            &format!("={session}"),
-            "-F",
-            "#{window_index}",
-        ])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .is_some_and(|o| {
-            !String::from_utf8_lossy(&o.stdout)
+fn window_index_free(session: &str, index: u32) -> Result<bool, String> {
+    match Tmux::query([
+        "list-windows",
+        "-t",
+        &format!("={session}"),
+        "-F",
+        "#{window_index}",
+    ])
+    .interactive()
+    .run()
+    {
+        Ok(out) if !out.truncated => {
+            let indices = out
+                .stdout
                 .lines()
-                .any(|l| l.trim() == index.to_string())
-        })
+                .map(|line| line.trim().parse::<u32>())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| "tmux returned invalid window indices".to_string())?;
+            Ok(!indices.contains(&index))
+        }
+        Ok(_) => Err("tmux window indices truncated".into()),
+        Err(error) if session_missing(&error) => Ok(false),
+        Err(error) => Err(format!("tmux list-windows failed: {error}")),
+    }
 }
 
-/// Whether a tmux session has exactly this name.
-fn session_exists(name: &str) -> bool {
-    Command::new("tmux")
-        .args(["has-session", "-t", &format!("={name}")])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+/// Whether a tmux session has exactly this name. Only an explicit missing
+/// session/server permits creating a replacement; an unknown result does not.
+fn session_exists(name: &str) -> Result<bool, String> {
+    match Tmux::query(["has-session", "-t", &format!("={name}")])
+        .interactive()
+        .run()
+    {
+        Ok(_) => Ok(true),
+        Err(error) if session_missing(&error) => Ok(false),
+        Err(error) => Err(format!("tmux has-session failed: {error}")),
+    }
+}
+
+fn session_missing(error: &TmuxError) -> bool {
+    matches!(error, TmuxError::NoServer)
+        || matches!(error, TmuxError::Failed(message) if message.starts_with("can't find session: ") || message == "no sessions")
 }
 
 /// The directory a new window starts in: `cwd` (`~` is the home directory),
@@ -2568,7 +2590,14 @@ pub fn create_shell_window(req: &CreateWindowRequest) -> Result<WindowInfo, Stri
     let session = match (given(&req.pane), given(&req.tmux_session)) {
         (Some(pane), _) => {
             // tmux answers for a pane that is gone too, with an empty line.
-            let id = run(&["display-message", "-p", "-t", pane, "#{session_id}"])?;
+            let out = Tmux::query(["display-message", "-p", "-t", pane, "#{session_id}"])
+                .interactive()
+                .run()
+                .map_err(|e| format!("tmux display-message failed: {e}"))?;
+            if out.truncated {
+                return Err("tmux session id truncated".into());
+            }
+            let id = out.stdout.trim().to_string();
             if id.is_empty() {
                 return Err(format!("no pane {pane}"));
             }
@@ -2667,7 +2696,7 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
     if let Some(ts) = tmux_session.map(str::trim).filter(|s| !s.is_empty()) {
         args.push("-t".to_string());
         match resume {
-            Some(r) if window_index_free(ts, r.window_index) => {
+            Some(r) if window_index_free(ts, r.window_index)? => {
                 args.push(format!("={ts}:{}", r.window_index));
             }
             _ => args.push(ts.to_string()),
@@ -2691,7 +2720,7 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
             .filter(|s| !s.is_empty() && !s.starts_with('$'))
             .unwrap_or("main");
         // Only a missing session is made up for; any other error is the answer.
-        if session_exists(session_name) {
+        if session_exists(session_name)? {
             return Err(format!(
                 "tmux new-window failed: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
@@ -3111,18 +3140,18 @@ pub fn focus_pane(window_id: &str, pane_id: &str) -> Result<(), String> {
         }
 
         // Check whether a *different* pane in this window is zoomed and hiding our target pane.
-        if let Ok(out) = Command::new("tmux")
-            .args([
-                "display-message",
-                "-p",
-                "-t",
-                window_id,
-                "#{window_zoomed_flag}\t#{pane_id}",
-            ])
-            .output()
-            && out.status.success()
+        if let Ok(out) = Tmux::query([
+            "display-message",
+            "-p",
+            "-t",
+            window_id,
+            "#{window_zoomed_flag}\t#{pane_id}",
+        ])
+        .interactive()
+        .run()
+            && !out.truncated
         {
-            let text = String::from_utf8_lossy(&out.stdout);
+            let text = out.stdout;
             let mut parts = text.trim().split('\t');
             let zoomed = parts.next().unwrap_or("0") == "1";
             let active_pane = parts.next().unwrap_or("");

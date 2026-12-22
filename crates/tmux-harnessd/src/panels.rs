@@ -66,7 +66,7 @@ async fn content(
     }
     let panel = find_panel(&state.hub, &pane)
         .await
-        .ok_or((StatusCode::NOT_FOUND, "panel not found".into()))?;
+        .map_err(panel_lookup_error)?;
     let src = panel
         .src
         .clone()
@@ -106,20 +106,38 @@ fn confined_diff(dir: &std::path::Path, src: &str) -> Result<String, (StatusCode
 
 /// The panel on `pane`: the registry's last listing, else (a panel opened a
 /// moment ago) one look at tmux itself. The owner must be a known session.
-async fn find_panel(hub: &Arc<Hub>, pane: &str) -> Option<Panel> {
+async fn find_panel(hub: &Arc<Hub>, pane: &str) -> Result<Panel, StatusCode> {
     if let Some(panel) = hub.panel(pane) {
-        return Some(panel);
+        return Ok(panel);
+    }
+    if hub.tmux_answer.state() == Some("stale") {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     let id = pane.to_string();
-    let rows = tokio::task::spawn_blocking(move || tmux::list_pane_rows(Some(&id)))
+    let result = tokio::task::spawn_blocking(move || tmux::list_pane_rows(Some(&id)))
         .await
-        .ok()?
-        .ok()?;
-    let (owner, panel) = tmux::panel_of(rows.first()?)?;
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let rows = match result {
+        Ok(rows) => rows,
+        Err(tmux_harness_core::run::TmuxError::NoServer) => return Err(StatusCode::NOT_FOUND),
+        Err(_) => return Err(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let (owner, panel) =
+        tmux::panel_of(rows.first().ok_or(StatusCode::NOT_FOUND)?).ok_or(StatusCode::NOT_FOUND)?;
     hub.sessions()
         .iter()
         .any(|s| s.pane_id == owner)
         .then_some(panel)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+fn panel_lookup_error(status: StatusCode) -> (StatusCode, String) {
+    let message = if status == StatusCode::NOT_FOUND {
+        "panel not found"
+    } else {
+        "panel registry unavailable"
+    };
+    (status, message.into())
 }
 
 async fn stream(
@@ -130,9 +148,10 @@ async fn stream(
     if !is_pane_id(&pane) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let panel = find_panel(&state.hub, &pane)
-        .await
-        .ok_or(StatusCode::NOT_FOUND)?;
+    if state.hub.tmux_answer.state() == Some("stale") {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let panel = find_panel(&state.hub, &pane).await?;
     let hub = state.hub.clone();
     Ok(ws.on_upgrade(move |socket| serve(socket, hub, panel)))
 }
@@ -144,9 +163,12 @@ async fn stop(
     if !is_pane_id(&pane) {
         return Err((StatusCode::BAD_REQUEST, "invalid pane id".into()));
     }
+    if state.hub.tmux_answer.state() == Some("stale") {
+        return Err(panel_lookup_error(StatusCode::SERVICE_UNAVAILABLE));
+    }
     let panel = find_panel(&state.hub, &pane)
         .await
-        .ok_or((StatusCode::NOT_FOUND, "panel not found".into()))?;
+        .map_err(panel_lookup_error)?;
     if panel.running {
         tokio::task::spawn_blocking(move || tmux::send_interrupt(&panel.pane_id))
             .await
@@ -170,9 +192,12 @@ async fn close(
     if !is_pane_id(&pane) {
         return Err((StatusCode::BAD_REQUEST, "invalid pane id".into()));
     }
+    if state.hub.tmux_answer.state() == Some("stale") {
+        return Err(panel_lookup_error(StatusCode::SERVICE_UNAVAILABLE));
+    }
     let panel = find_panel(&state.hub, &pane)
         .await
-        .ok_or((StatusCode::NOT_FOUND, "panel not found".into()))?;
+        .map_err(panel_lookup_error)?;
     tokio::task::spawn_blocking(move || tmux::kill_pane(&panel.pane_id))
         .await
         .map_err(|_| {
@@ -220,12 +245,16 @@ async fn send(socket: &mut WebSocket, frame: Value) -> bool {
         .is_ok()
 }
 
-async fn capture(pane: &str, history: usize) -> Option<PanelScreen> {
+async fn capture(
+    pane: &str,
+    history: usize,
+) -> Result<PanelScreen, tmux_harness_core::run::TmuxError> {
     let pane = pane.to_string();
     tokio::task::spawn_blocking(move || tmux::capture_panel(&pane, history))
         .await
-        .ok()
-        .flatten()
+        .map_err(|_| {
+            tmux_harness_core::run::TmuxError::Failed("panel capture worker failed".into())
+        })?
 }
 
 /// The history lines a snapshot carries, the newest ones.
@@ -334,8 +363,12 @@ fn unix_now() -> u64 {
 }
 
 /// Reads the pane as `feed` needs (all of it when `full`) and applies it.
-/// `None` when the pane is gone.
-async fn read(feed: &mut Feed, pane: &str, hub: &Hub, full: bool) -> Option<Out> {
+async fn read(
+    feed: &mut Feed,
+    pane: &str,
+    hub: &Hub,
+    full: bool,
+) -> Result<Out, tmux_harness_core::run::TmuxError> {
     let listed = hub.stamp(pane).map(|s| s.history);
     let fetch = if full { Fetch::Full } else { feed.plan(listed) };
     let want = match fetch {
@@ -345,9 +378,9 @@ async fn read(feed: &mut Feed, pane: &str, hub: &Hub, full: bool) -> Option<Out>
     };
     let out = feed.take(fetch, capture(pane, want).await?);
     if out != Out::Inconsistent || fetch == Fetch::Full {
-        return Some(out);
+        return Ok(out);
     }
-    Some(feed.take(Fetch::Full, capture(pane, HISTORY_KEEP).await?))
+    Ok(feed.take(Fetch::Full, capture(pane, HISTORY_KEEP).await?))
 }
 
 /// One open stream. It wakes when the registry publishes the stamps of a
@@ -362,7 +395,7 @@ async fn serve(mut socket: WebSocket, hub: Arc<Hub>, first: Panel) {
     let mut gate = CaptureGate::new(SAFETY_REFRESH).with_min_gap(MIN_GAP);
 
     let mut feed = Feed::default();
-    let Some(Out::Snapshot(lines)) = read(&mut feed, &pane, &hub, true).await else {
+    let Ok(Out::Snapshot(lines)) = read(&mut feed, &pane, &hub, true).await else {
         let _ = socket.send(WsMessage::Close(None)).await;
         return;
     };
@@ -381,9 +414,13 @@ async fn serve(mut socket: WebSocket, hub: Arc<Hub>, first: Panel) {
                 if changed.is_err() {
                     break;
                 }
-                let Some(now) = find_panel(&hub, &pane).await else {
-                    // The pane is gone, or no longer a panel
-                    break;
+                if hub.tmux_answer.state() == Some("stale") {
+                    continue;
+                }
+                let now = match find_panel(&hub, &pane).await {
+                    Ok(panel) => panel,
+                    Err(StatusCode::NOT_FOUND) => break,
+                    Err(_) => continue,
                 };
                 let status_changed = now.running != panel.running
                     || now.exit_status != panel.exit_status;
@@ -395,8 +432,11 @@ async fn serve(mut socket: WebSocket, hub: Arc<Hub>, first: Panel) {
                 if gate.due(&pane, hub.stamp(&pane).as_ref(), Instant::now()) {
                     // A full read now and then keeps a missed history change from lasting
                     let full = last_full.elapsed() >= SAFETY_REFRESH;
-                    let Some(out) = read(&mut feed, &pane, &hub, full).await else {
-                        break;
+                    let out = match read(&mut feed, &pane, &hub, full).await {
+                        Ok(out) => out,
+                        Err(tmux_harness_core::run::TmuxError::NoServer) => break,
+                        Err(tmux_harness_core::run::TmuxError::Failed(message)) if message.starts_with("can't find pane: ") => break,
+                        Err(_) => continue,
                     };
                     if full {
                         last_full = Instant::now();

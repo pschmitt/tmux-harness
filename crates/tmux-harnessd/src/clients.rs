@@ -104,20 +104,26 @@ fn is_ancestor(ancestor: u32, pid: u32, ppid: impl Fn(u32) -> Option<u32>) -> bo
     false
 }
 
-fn list_clients() -> Result<Vec<Client>, String> {
-    let out = Command::new("tmux")
-        .args([
-            "list-clients",
-            "-F",
-            "#{client_pid} #{client_tty} #{client_flags}",
-        ])
-        .output()
-        .map_err(|e| format!("tmux list-clients failed: {e}"))?;
-    if !out.status.success() {
-        // no server: no clients
-        return Ok(Vec::new());
+fn list_clients() -> Result<Option<Vec<Client>>, String> {
+    match tmux_harness_core::run::Tmux::query([
+        "list-clients",
+        "-F",
+        "#{client_pid} #{client_tty} #{client_flags}",
+    ])
+    .interactive()
+    .run()
+    {
+        Ok(out) if !out.truncated => {
+            let clients = parse_clients(&out.stdout);
+            if clients.len() != out.stdout.lines().count() {
+                return Err("tmux client listing malformed".into());
+            }
+            Ok(Some(clients))
+        }
+        Ok(_) => Err("tmux client listing truncated".into()),
+        Err(tmux_harness_core::run::TmuxError::NoServer) => Ok(None),
+        Err(error) => Err(format!("tmux list-clients failed: {error}")),
     }
-    Ok(parse_clients(&String::from_utf8_lossy(&out.stdout)))
 }
 
 /// The clients of the connection behind `peer`.
@@ -126,6 +132,7 @@ fn callers_clients(peer: Option<u32>) -> Result<Vec<Client>, String> {
         return Ok(Vec::new());
     };
     Ok(list_clients()?
+        .unwrap_or_default()
         .into_iter()
         .filter(|c| is_ancestor(peer, c.pid, proc_ppid))
         .collect())
@@ -196,7 +203,10 @@ fn do_resume(peer: Option<u32>) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     };
     let mut done = Vec::new();
-    let listed: HashSet<u32> = list_clients()?.iter().map(|c| c.pid).collect();
+    let Some(clients) = list_clients()? else {
+        return Ok(Vec::new());
+    };
+    let listed: HashSet<u32> = clients.iter().map(|c| c.pid).collect();
     for (pid, tty) in suspended_clients(peer, &listed) {
         // SIGCONT makes the tmux client send its wake-up message; the server
         // then clears the flag and redraws the client.
