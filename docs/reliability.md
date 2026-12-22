@@ -117,11 +117,11 @@ with those 60.
   The reading position stays, and the start of the conversation is marked.
 - [ ] App: pages already loaded survive a reload or reconnect; the fresh page is
   merged into them by item id. When the two do not meet, the gap is loaded.
-- [ ] Daemon: a page can ask for a number of prompts instead of items (`turns=N`,
+- [x] Daemon: a page can ask for a number of prompts instead of items (`turns=N`,
   at most 500 items), so the first page always shows some conversation. Older apps
   and daemons keep working with `limit`.
-- [ ] Decide what a cursor means after the transcript was replaced or shortened. A
-  stale one must not show wrong or duplicate items.
+- [x] Decide what a cursor means after the transcript was replaced or shortened. A
+  stale one must not show wrong or duplicate items: `beforeId`, see the design.
 
 ### 4. Trustworthy state
 

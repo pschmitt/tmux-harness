@@ -1135,10 +1135,49 @@ fn fetch_codexbar_usage() -> Vec<AgentUsage> {
     out
 }
 
-#[derive(Deserialize)]
+/// The most items one page holds, whatever the client asks for.
+const MAX_PAGE: usize = 500;
+
+/// Which part of a transcript a client asks for. The defaults give the newest
+/// 50 items.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct MessagesQuery {
     limit: Option<usize>,
+    /// The `nextCursor` of the page after this one.
     before: Option<usize>,
+    /// The id of the item at `before`, the oldest one the client has. The
+    /// cursor is a position, which means something else once the transcript
+    /// was replaced or shortened; the id tells.
+    before_id: Option<String>,
+    /// Extend the page until it holds this many of the user's prompts.
+    turns: Option<usize>,
+}
+
+impl MessagesQuery {
+    /// The range of `items` to send; none when the item the client has is no
+    /// longer there, so its pages do not belong to this transcript.
+    fn range(&self, items: &[ChatItem]) -> Option<std::ops::Range<usize>> {
+        let at = self.before.unwrap_or(items.len()).min(items.len());
+        let end = match &self.before_id {
+            Some(id) if items.get(at).is_none_or(|i| i.id() != id) => {
+                items.iter().rposition(|i| i.id() == id)?
+            }
+            _ => at,
+        };
+        let mut start = end.saturating_sub(self.limit.unwrap_or(50).clamp(1, MAX_PAGE));
+        if let Some(turns) = self.turns.filter(|t| *t > 0) {
+            let oldest = items[..end]
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, i)| matches!(i, ChatItem::User { .. }))
+                .nth(turns - 1)
+                .map_or(0, |(at, _)| at);
+            start = start.min(oldest).max(end.saturating_sub(MAX_PAGE));
+        }
+        Some(start..end)
+    }
 }
 
 async fn get_messages(
@@ -1148,22 +1187,19 @@ async fn get_messages(
 ) -> Result<Json<MessagesResponse>, StatusCode> {
     let session = find_session(&id).await?;
     let path = PathBuf::from(&session.transcript_path);
-    let limit = query.limit.unwrap_or(50).clamp(1, 500);
-    let before = query.before;
 
     // From the live follower when a connection has the transcript open, else
     // from a one-off parse.
     let (items, next_cursor, total, byte_offset) = state
         .followers
         .snapshot(session.agent, &path, &session.id, move |all, offset| {
-            let total = all.len();
-            let end = before.map_or(total, |b| b.min(total));
-            let start = end.saturating_sub(limit);
-            let next_cursor = (start > 0).then_some(start);
-            (all[start..end].to_vec(), next_cursor, total, offset)
+            let range = query.range(all)?;
+            let next_cursor = (range.start > 0).then_some(range.start);
+            Some((all[range].to_vec(), next_cursor, all.len(), offset))
         })
         .await
-        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::GONE)?;
 
     // The draft comes from the pane's poller when one runs, else from a capture.
     let (pending_prompt, pending_attachments) = match state.panes.peek(&session.pane_id) {
@@ -1938,25 +1974,21 @@ async fn get_task_items(
     if !path.is_file() {
         return Err(StatusCode::NOT_FOUND);
     }
-    let limit = query.limit.unwrap_or(50).clamp(1, 500);
-    let before = query.before;
     let images = state.images.clone();
     let response = tokio::task::spawn_blocking(move || {
         let mut parser = TranscriptParser::new(AgentKind::Claude, images).with_sidechain(true);
         parser.read_new(&path).ok()?;
-        let total = parser.items.len();
-        let end = before.map_or(total, |b| b.min(total));
-        let start = end.saturating_sub(limit);
-        Some(TaskItemsResponse {
-            items: parser.items[start..end].to_vec(),
-            next_cursor: (start > 0).then_some(start),
-            total,
-        })
+        Some(query.range(&parser.items).map(|range| TaskItemsResponse {
+            next_cursor: (range.start > 0).then_some(range.start),
+            total: parser.items.len(),
+            items: parser.items[range].to_vec(),
+        }))
     })
     .await
     .ok()
     .flatten()
-    .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+    .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::GONE)?;
     Ok(Json(response))
 }
 
@@ -3070,6 +3102,84 @@ mod activity_tests {
         }
     }
 
+    /// `u` a prompt, `t` anything else; the id is the letter and the position.
+    fn items(kinds: &str) -> Vec<ChatItem> {
+        kinds
+            .chars()
+            .enumerate()
+            .map(|(n, k)| {
+                let id = format!("{k}{n}");
+                match k {
+                    'u' => ChatItem::User {
+                        id,
+                        timestamp: None,
+                        text: String::new(),
+                        images: Vec::new(),
+                        chips: Vec::new(),
+                    },
+                    _ => ChatItem::Thinking {
+                        id,
+                        timestamp: None,
+                        text: String::new(),
+                    },
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_page_reaches_back_to_the_prompts_asked_for() {
+        let all = items("uttutttttutt");
+        let page = |limit, turns, before| {
+            MessagesQuery {
+                limit: Some(limit),
+                before,
+                turns,
+                before_id: None,
+            }
+            .range(&all)
+            .unwrap()
+        };
+        assert_eq!(page(2, None, None), 10..12);
+        assert_eq!(page(2, Some(1), None), 9..12);
+        assert_eq!(page(2, Some(2), None), 3..12);
+        // The limit still counts when it reaches further
+        assert_eq!(page(10, Some(1), None), 2..12);
+        // An older page counts the prompts before it; fewer than asked: from the start
+        assert_eq!(page(2, Some(1), Some(9)), 3..9);
+        assert_eq!(page(2, Some(9), Some(9)), 0..9);
+        assert_eq!(page(2, Some(0), None), 10..12);
+        assert_eq!(page(2, Some(1), Some(0)), 0..0);
+
+        // One endless turn does not make an endless page
+        let long = items(&format!("u{}", "t".repeat(900)));
+        let query = MessagesQuery {
+            turns: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(query.range(&long).unwrap(), 401..901);
+    }
+
+    #[test]
+    fn a_cursor_of_another_transcript_is_noticed() {
+        let all = items("uttutt");
+        let page = |before, id: &str| {
+            MessagesQuery {
+                limit: Some(2),
+                before: Some(before),
+                before_id: Some(id.into()),
+                turns: None,
+            }
+            .range(&all)
+        };
+        assert_eq!(page(4, "t4"), Some(2..4));
+        // The item moved: go by the item, not by the position
+        assert_eq!(page(5, "u3"), Some(1..3));
+        assert_eq!(page(99, "u3"), Some(1..3));
+        // It is gone: the client has to start over
+        assert_eq!(page(4, "x"), None);
+    }
+
     #[tokio::test]
     async fn subagent_transcripts_are_served_read_only_and_paged() {
         let dir = tempfile::tempdir().unwrap();
@@ -3096,7 +3206,11 @@ mod activity_tests {
             get_task_items(
                 State(state.clone()),
                 AxumPath((id.clone(), tid.to_string())),
-                Query(MessagesQuery { limit, before }),
+                Query(MessagesQuery {
+                    limit,
+                    before,
+                    ..Default::default()
+                }),
             )
         };
         let Json(all) = get("ag1", None, None).await.unwrap();

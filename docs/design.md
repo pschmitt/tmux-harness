@@ -173,6 +173,18 @@ at most 500), `nextCursor` its start when above 0, plus `total`, `byteOffset`,
 `session`, `pendingPrompt`, `pendingAttachments` and `pendingChips` (the `chips`
 of the pending draft, see the `draft` frame; omitted when empty).
 
+- `turns=N` extends the page back to the N-th of the user's prompts, still at most
+  500 items: most items of a working agent are tool calls, so a fixed number of
+  items may hold no conversation at all. `limit` stays the least.
+- `beforeId=ID` names the item at `before`, the oldest one the client has. A cursor
+  is a position, and positions mean something else once the transcript was replaced
+  or shortened. If another item is there, the page ends before the item with that
+  id; if no item has it, the answer is `410` and the client starts over from the
+  newest page. Without `beforeId` the position is taken as it is.
+  Most ids are counted per transcript (`u-12`), so a rewritten file can hold the
+  same id again: a client that reloads also compares the items' timestamps.
+- Older daemons ignore both.
+
 **Image chips.** Claude Code shows an image in its composer as `[Image #N]`.
 Besides `images`, a `user` item whose `text` holds such chips and that carries
 images has `chips: [{"marker":"[Image #N]","image":ID|null}]`: the k-th
@@ -1183,7 +1195,7 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
 - **`GET /v1/sessions/{id}/tasks/{transcript}/items`**, implemented: the
   transcript of a subagent (a task's `transcript`), read-only, as
   `{"items": [...], "nextCursor": n, "total": n}` with the items of
-  `/messages` and the same `limit` and `before` paging (the newest page
+  `/messages` and the same paging parameters (the newest page
   first). Claude Code only; it is read from
   `<session>/subagents/agent-<id>.jsonl` next to the session's transcript,
   parsed per request (the file is not followed). `404` for anything else.
