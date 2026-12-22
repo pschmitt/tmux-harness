@@ -1187,7 +1187,8 @@ impl TranscriptParser {
     }
 
     /// Codex's `error` events (a turn failed) and `stream_error` events (the stream broke and
-    /// Codex reconnects: a retry), with `codex_error_info` as the classification.
+    /// Codex reconnects: a retry), with `codex_error_info` as the classification. Newer versions
+    /// (seen in 0.179.0) write no `error` event: the `error` of `task_complete` has it.
     fn ingest_codex_event(&mut self, v: &Value, changed: &mut Vec<ChatItem>) {
         let Some(p) = v.get("payload") else {
             return;
@@ -1195,7 +1196,15 @@ impl TranscriptParser {
         let status = match p.get("type").and_then(Value::as_str) {
             Some("error") => "error",
             Some("stream_error") => "retrying",
+            Some("task_complete" | "turn_complete") => "error",
             _ => return,
+        };
+        let p = match p.get("type").and_then(Value::as_str) {
+            Some("task_complete" | "turn_complete") => match p.get("error") {
+                Some(e) if e.is_object() => e,
+                _ => return,
+            },
+            _ => p,
         };
         let ts = v
             .get("timestamp")
@@ -1206,6 +1215,13 @@ impl TranscriptParser {
             Some(t) if !t.is_empty() => t.to_string(),
             _ => code.clone().unwrap_or_else(|| "Error".into()),
         };
+        // An `error` event and the `error` of the turn's end tell the same failure
+        if status == "error"
+            && matches!(self.items.last(), Some(ChatItem::System { text: last, status: Some(s), .. })
+                if s == "error" && *last == truncate(&text, 4000))
+        {
+            return;
+        }
         let id = self.next_id("err");
         self.push_error(id, ts, text, status, code, http_status, changed);
     }

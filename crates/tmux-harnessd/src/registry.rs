@@ -718,6 +718,7 @@ impl Syncer {
     fn scan_dialogs(&mut self, hub: &Hub) {
         let sessions = hub.sessions();
         self.scan_agy_quota(hub, &sessions);
+        self.scan_codex_quota(hub, &sessions);
         // A hook request of a pane that is gone can never be answered
         let live = sessions.iter().map(|s| s.pane_id.clone()).collect();
         hub.permissions.cancel_missing(&live);
@@ -790,6 +791,26 @@ impl Syncer {
             .any(|s| s.agent == AgentKind::Agy && s.state.as_deref() == Some("working"));
         if working || held.resets_at.is_some_and(|at| at <= unix_now()) {
             hub.set_agent_limit(AgentKind::Agy, None);
+        }
+    }
+
+    /// Ends the usage limit a failed Codex turn told (it has Codex's words; one from the
+    /// app-server ends with its next snapshot): a turn began since, or the reset has passed.
+    fn scan_codex_quota(&self, hub: &Hub, sessions: &[SessionInfo]) {
+        let Some(held) = hub
+            .agent_limit(AgentKind::Codex)
+            .filter(|l| l.detail.is_some())
+        else {
+            return;
+        };
+        let working = sessions.iter().any(|s| {
+            s.agent == AgentKind::Codex
+                && s.state.as_deref() == Some("working")
+                && s.since.is_some_and(|since| since > held.since)
+        });
+        let end = held.resets_at.unwrap_or(held.since + 5 * 3600);
+        if working || end <= unix_now() {
+            hub.set_agent_limit(AgentKind::Codex, None);
         }
     }
 

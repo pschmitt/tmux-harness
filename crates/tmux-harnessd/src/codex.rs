@@ -25,6 +25,7 @@ use tokio::net::UnixStream;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
+use tmux_harness_core::activity::FailedTurn;
 use tmux_harness_core::codex_appserver::{
     ClientCore, Effect, PaneCand, Plan, codex_home_of_pane, codex_thread_of_pane, hook_for_prompt,
     hook_for_status, socket_path,
@@ -240,6 +241,42 @@ impl Slot {
 
 /// The local UTC offset for the clock time of a limit's reset; asked of `date`
 /// at most every ten minutes.
+/// A turn ended with an error, says the rollout: no hook does (see `Activity::failed_turn`).
+/// The session stops working, and a usage limit holds for every Codex session.
+pub fn turn_failed(hub: &Hub, pane_id: &str, turn: &FailedTurn) {
+    let Some(session) = hub.find(pane_id) else {
+        return;
+    };
+    // A later turn may be running already
+    if matches!(session.state.as_deref(), Some("working" | "waiting"))
+        && session.since.is_none_or(|since| since <= turn.at)
+    {
+        hub.publish(HubEvent::Hook {
+            pane_id: pane_id.to_string(),
+            event: serde_json::json!({
+                "hook_event_name": "StopFailure",
+                "origin": "codex-rollout",
+            }),
+        });
+    }
+    if !turn.usage_limit {
+        return;
+    }
+    let resets_at = turn.resets_at(utc_offset().unwrap_or(0));
+    // Read again after a restart: an old one is over. Without a time, the longest short window
+    if resets_at.unwrap_or(turn.at + 5 * 3600) > unix_now() {
+        hub.set_agent_limit(
+            tmux_harness_core::model::AgentKind::Codex,
+            Some(tmux_harness_core::model::LimitInfo {
+                since: turn.at,
+                detail: Some(turn.text.clone()),
+                auto_resume: None,
+                resets_at,
+            }),
+        );
+    }
+}
+
 fn utc_offset() -> Option<i64> {
     static CACHE: Mutex<Option<(Instant, Option<i64>)>> = Mutex::new(None);
     let mut cache = lock(&CACHE);
@@ -435,11 +472,17 @@ impl Backend {
                     self.hub.set_pane_facts(&pane_id, *facts);
                 }
                 Effect::RateLimits { snapshot } => {
-                    // A window at 100 % is the usage limit: `live.limitHit` of every Codex session
-                    self.hub.set_agent_limit(
-                        tmux_harness_core::model::AgentKind::Codex,
-                        tmux_harness_core::facts::codex_limit(&snapshot, unix_now()),
-                    );
+                    // A window at 100 % is the usage limit: `live.limitHit` of every Codex session.
+                    // A snapshot without windows does not end the one a failed turn told
+                    let codex = tmux_harness_core::model::AgentKind::Codex;
+                    let limit = tmux_harness_core::facts::codex_limit(&snapshot, unix_now());
+                    let told = self
+                        .hub
+                        .agent_limit(codex)
+                        .is_some_and(|l| l.detail.is_some());
+                    if limit.is_some() || !told {
+                        self.hub.set_agent_limit(codex, limit);
+                    }
                     if let Some(usage) = codex_usage(&snapshot, utc_offset()) {
                         crate::server::push_usage(usage);
                     }

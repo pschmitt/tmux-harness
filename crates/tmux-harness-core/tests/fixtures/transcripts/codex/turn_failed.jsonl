@@ -1,0 +1,8 @@
+{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"00000000-0000-4000-8000-000000000003","cwd":"/home/user/project","cli_version":"0.179.0"}}
+{"timestamp":"2026-01-01T00:00:01Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}
+{"timestamp":"2026-01-01T00:00:02Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Explain main.rs"}]}}
+{"timestamp":"2026-01-01T00:00:03Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":null,"error":{"message":"You’ve hit your usage limit. Visit https://example.com/usage to purchase more credits or try again at Jan 2nd, 2026 3:42 AM.","codex_error_info":"usage_limit_exceeded"}}}
+{"timestamp":"2026-01-01T00:00:04Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"again"}]}}
+{"timestamp":"2026-01-01T00:00:05Z","type":"event_msg","payload":{"type":"error","message":"Something broke"}}
+{"timestamp":"2026-01-01T00:00:06Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t2","error":{"message":"Something broke","codex_error_info":null}}}
+{"timestamp":"2026-01-01T00:00:07Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t3","last_agent_message":"fine","error":null}}

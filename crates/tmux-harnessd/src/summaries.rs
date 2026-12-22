@@ -19,6 +19,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
+use crate::activity::FailedTurn;
 use crate::followers::{Followers, Replay};
 use crate::hub::{Hub, HubEvent};
 use crate::model::{AgentKind, SessionInfo};
@@ -155,6 +156,8 @@ async fn track(
     let mut activity = sub.activity.clone();
     fold.set_activity(activity.borrow_and_update().clone());
     hub.set_pane_summary(&pane_id, Some(fold.summary()));
+    let mut failed = None;
+    turn_failed(&hub, &pane_id, &activity.borrow().failed_turn, &mut failed);
     let mut last_publish = Instant::now();
     loop {
         // What arrives is the transcript's items, or a change of its model
@@ -177,7 +180,19 @@ async fn track(
         }
         fold.set_activity(activity.borrow_and_update().clone());
         hub.set_pane_summary(&pane_id, Some(fold.summary()));
+        turn_failed(&hub, &pane_id, &activity.borrow().failed_turn, &mut failed);
         last_publish = Instant::now();
+    }
+}
+
+/// Passes on a failed turn of the transcript once.
+fn turn_failed(hub: &Hub, pane_id: &str, now: &Option<FailedTurn>, told: &mut Option<FailedTurn>) {
+    if now == told {
+        return;
+    }
+    told.clone_from(now);
+    if let Some(turn) = now {
+        crate::codex::turn_failed(hub, pane_id, turn);
     }
 }
 
@@ -247,6 +262,66 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         panic!("timed out waiting for {what}: {:?}", hub.find("%1"));
+    }
+
+    #[tokio::test]
+    async fn a_codex_turn_that_hit_the_usage_limit_ends() {
+        crate::followers::isolate_tmux();
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("rollout.jsonl");
+        let end = unix_now();
+        let failed = serde_json::json!({
+            "timestamp": rfc3339(end),
+            "type": "event_msg",
+            "payload": {"type": "task_complete", "error": {
+                "message": "You\u{2019}ve hit your usage limit.",
+                "codex_error_info": "usage_limit_exceeded"}}
+        });
+        append(&transcript, &format!("{failed}\n"));
+        let hub = Arc::new(Hub::new());
+        let mut events = hub.subscribe();
+        let images = ImageStore::new(dir.path().join("images"));
+        let codex = |pane: &str, since| SessionInfo {
+            id: format!("codex:{pane}"),
+            agent: AgentKind::Codex,
+            state: Some("working".into()),
+            since: Some(since),
+            ..session(pane, &transcript.to_string_lossy())
+        };
+        // The second one works on a turn that began later
+        hub.replace_sessions(vec![codex("%1", end - 60), codex("%2", end + 60)]);
+        tokio::spawn(run(
+            hub.clone(),
+            Followers::new(images),
+            Duration::from_millis(20),
+        ));
+        let s = until(&hub, "the limit", |s| s.live.limit_hit.is_some()).await;
+        let limit = s.live.limit_hit.unwrap();
+        assert_eq!(limit.since, end);
+        assert!(limit.detail.unwrap().contains("usage limit"));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut told = Vec::new();
+        while let Ok(ev) = events.try_recv() {
+            if let HubEvent::Hook { pane_id, event } = ev {
+                told.push((pane_id, event["hook_event_name"].clone()));
+            }
+        }
+        assert_eq!(told, [("%1".to_string(), "StopFailure".into())]);
+    }
+
+    fn unix_now() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    fn rfc3339(secs: u64) -> String {
+        let out = std::process::Command::new("date")
+            .args(["-u", "-d", &format!("@{secs}"), "+%Y-%m-%dT%H:%M:%SZ"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
     #[tokio::test]

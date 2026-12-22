@@ -120,6 +120,92 @@ pub struct Activity {
     pub tokens: Option<crate::facts::TokenInfo>,
     pub tasks: Vec<Task>,
     pub artifacts: Vec<Artifact>,
+    /// Codex: the last turn ended with this error (the rollout's `task_complete`), and no turn
+    /// started since. No hook tells: `Stop` only fires for a turn that ended well.
+    pub failed_turn: Option<FailedTurn>,
+}
+
+/// A turn that ended with an error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailedTurn {
+    /// Unix seconds.
+    pub at: u64,
+    /// The agent's words.
+    pub text: String,
+    /// The account's usage limit was the reason.
+    pub usage_limit: bool,
+}
+
+impl FailedTurn {
+    fn from_codex(record: &Value) -> Option<Self> {
+        let error = record.pointer("/payload/error").filter(|e| e.is_object())?;
+        Some(Self {
+            at: parse_rfc3339_ms(record.get("timestamp")?.as_str()?)? / 1000,
+            text: error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("Error")
+                .trim()
+                .to_string(),
+            usage_limit: error.get("codex_error_info").and_then(Value::as_str)
+                == Some("usage_limit_exceeded"),
+        })
+    }
+
+    /// When the limit ends (Unix seconds), from Codex's words: `try again at 3:42 AM.` or, on
+    /// another day, `try again at Dec 23rd, 2026 3:42 AM.`, in local time (`utc_offset`, seconds).
+    pub fn resets_at(&self, utc_offset: i64) -> Option<u64> {
+        let (_, when) = self.text.rsplit_once("try again at ")?;
+        let when = when.trim().trim_end_matches('.');
+        let (rest, half) = when.rsplit_once(' ')?;
+        let (date, clock) = match rest.rsplit_once(' ') {
+            Some((date, clock)) => (Some(date), clock),
+            None => (None, rest),
+        };
+        let (hour, minute) = clock.split_once(':')?;
+        let (hour, minute): (i64, i64) = (hour.parse().ok()?, minute.parse().ok()?);
+        if !(1..=12).contains(&hour) || !(0..60).contains(&minute) {
+            return None;
+        }
+        let hour = hour % 12
+            + match half {
+                "AM" => 0,
+                "PM" => 12,
+                _ => return None,
+            };
+        let clock = hour * 3600 + minute * 60;
+        let local = i64::try_from(self.at).ok()? + utc_offset;
+        let end = match date {
+            Some(date) => midnight(date)? + clock,
+            None => {
+                let today = local - local.rem_euclid(86_400) + clock;
+                if today >= local {
+                    today
+                } else {
+                    today + 86_400
+                }
+            }
+        };
+        u64::try_from(end - utc_offset).ok()
+    }
+}
+
+/// `Dec 23rd, 2026` as Unix seconds, taken as UTC.
+fn midnight(date: &str) -> Option<i64> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mut words = date.split_whitespace();
+    let name = words.next()?;
+    let month = MONTHS.iter().position(|m| name.starts_with(m))? + 1;
+    let day: u32 = words
+        .next()?
+        .trim_end_matches(|c: char| !c.is_ascii_digit())
+        .parse()
+        .ok()?;
+    let year: u32 = words.next()?.parse().ok()?;
+    let ms = parse_rfc3339_ms(&format!("{year:04}-{month:02}-{day:02}T00:00:00Z"))?;
+    i64::try_from(ms / 1000).ok()
 }
 
 const ARTIFACT_OPS: [&str; 6] = [
@@ -219,6 +305,14 @@ impl ActivityFold {
                     if let Some(tokens) = payload.get("info").and_then(codex_tokens) {
                         self.activity.tokens = Some(tokens);
                     }
+                    None
+                }
+                Some("task_started" | "turn_started") => {
+                    self.activity.failed_turn = None;
+                    None
+                }
+                Some("task_complete" | "turn_complete") => {
+                    self.activity.failed_turn = FailedTurn::from_codex(v);
                     None
                 }
                 _ => None,
@@ -1079,6 +1173,50 @@ mod tests {
         // Other records change nothing
         f.observe_codex(&json!({"type": "response_item", "payload": {"model": "ignored"}}));
         assert_eq!(f.activity().model.as_deref(), Some("gpt-a"));
+    }
+
+    #[test]
+    fn a_codex_turn_that_failed() {
+        let mut f = ActivityFold::default();
+        let end = |error: Value| {
+            json!({"timestamp": "2026-12-22T22:55:47.443Z", "type": "event_msg",
+                "payload": {"type": "task_complete", "error": error}})
+        };
+        let words = "You\u{2019}ve hit your usage limit. Visit https://example.com or try again at";
+        f.observe_codex(&end(
+            json!({"message": format!("{words} Dec 23rd, 2026 3:42 AM."),
+            "codex_error_info": "usage_limit_exceeded"}),
+        ));
+        let failed = f.activity().failed_turn.clone().unwrap();
+        assert_eq!(failed.at, 1_797_980_147);
+        assert!(failed.usage_limit);
+        // 03:42 at UTC+1
+        assert_eq!(failed.resets_at(3600), Some(1_797_993_720));
+
+        let at = |when: &str| {
+            FailedTurn {
+                text: format!("{words} {when}"),
+                ..failed.clone()
+            }
+            .resets_at(3600)
+        };
+        // Without a date: the next time the clock shows it (it is 23:55 there)
+        assert_eq!(at("3:42 AM."), Some(1_797_993_720));
+        assert_eq!(at("11:59 PM."), Some(1_797_980_340));
+        assert_eq!(at("12:05 AM."), Some(1_797_980_700));
+        for odd in ["later.", "13:00 PM", "3:42", "Foo 1st, 2026 3:42 AM", ""] {
+            assert_eq!(at(odd), None, "{odd}");
+        }
+
+        // The next turn starts, and ends well
+        f.observe_codex(&json!({"type": "event_msg", "payload": {"type": "task_started"}}));
+        assert_eq!(f.activity().failed_turn, None);
+        f.observe_codex(&end(
+            json!({"message": "boom", "codex_error_info": "other"}),
+        ));
+        assert!(!f.activity().failed_turn.as_ref().unwrap().usage_limit);
+        f.observe_codex(&end(Value::Null));
+        assert_eq!(f.activity().failed_turn, None);
     }
 
     #[test]
