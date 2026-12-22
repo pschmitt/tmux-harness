@@ -1,12 +1,12 @@
-//! Follows agy's shared server for the windows attached to it (`agy --server`, or the setting
-//! "Shared Server"): their state and dialogs come from its stream, and answers and stops go
-//! through its API (see `tmux_harness_core::agy_server` and `docs/design.md`).
+//! Follows the servers inside agy: the own server of every window started with a token, and
+//! the shared server for the windows attached to it. State and dialogs come from their streams,
+//! and answers and stops go through their API (see `tmux_harness_core::agy_server` and
+//! `docs/design.md`).
 //!
-//! The daemon never starts the server, and connects only while such a window exists. What the
-//! server does not offer (prompts with the window's settings, a request of an unknown kind)
-//! stays with the terminal.
+//! The daemon never starts a server. What a server does not offer (prompts with the window's
+//! settings, a request of an unknown kind) stays with the terminal.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -14,9 +14,8 @@ use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 
-use tmux_harness_core::agy_log::is_client_conversation;
-use tmux_harness_core::agy_server::{Descriptor, Envelopes, Track, Tracker, envelope};
-use tmux_harness_core::model::{AgentKind, QuestionAnswer, SessionInfo};
+use tmux_harness_core::agy_server::{Envelopes, Server, Track, Tracker, envelope, server_of};
+use tmux_harness_core::model::{AgentKind, QuestionAnswer};
 use tmux_harness_core::state::{Action, State};
 
 use crate::followers::raw_session_id;
@@ -25,21 +24,17 @@ use crate::opencode::{exchange, open_stream};
 use crate::permissions::Respond;
 use crate::registry::apply_backend_state;
 
-/// How long to wait before looking for the server again while a window should have one.
+/// How long to wait before connecting to a server again while a window should have one.
 const RETRY: Duration = Duration::from_secs(5);
 
-type Discover = Box<dyn Fn() -> Option<Descriptor> + Send + Sync>;
-type IsClient = fn(&str) -> bool;
+/// Finds the server that runs a conversation for its window.
+type Find = Box<dyn Fn(&str) -> Option<Server> + Send + Sync>;
 
 static BACKEND: OnceLock<Arc<Backend>> = OnceLock::new();
 
 /// Starts the backend. Call once, from within the runtime.
 pub fn spawn(hub: Arc<Hub>) {
-    let backend = Arc::new(Backend::new(
-        hub,
-        Box::new(Descriptor::discover),
-        is_client_conversation,
-    ));
+    let backend = Arc::new(Backend::new(hub, Box::new(server_of)));
     if BACKEND.set(backend.clone()).is_ok() {
         tokio::spawn(backend.run());
     }
@@ -62,17 +57,15 @@ pub async fn respond(
 
 #[derive(Default)]
 struct Inner {
-    /// Set while the stream is connected.
-    server: Option<Descriptor>,
-    tracker: Tracker,
-    /// The panes whose state the server owns.
+    /// The servers with a connected stream.
+    trackers: HashMap<Server, Tracker>,
+    /// The panes whose state a server owns.
     attached: HashSet<String>,
 }
 
 struct Backend {
     hub: Arc<Hub>,
-    discover: Discover,
-    is_client: IsClient,
+    find: Find,
     inner: Mutex<Inner>,
 }
 
@@ -197,11 +190,10 @@ async fn agy_changed(events: &mut Receiver<HubEvent>) {
 }
 
 impl Backend {
-    fn new(hub: Arc<Hub>, discover: Discover, is_client: IsClient) -> Self {
+    fn new(hub: Arc<Hub>, find: Find) -> Self {
         Self {
             hub,
-            discover,
-            is_client,
+            find,
             inner: Mutex::new(Inner::default()),
         }
     }
@@ -210,53 +202,66 @@ impl Backend {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The windows attached to the shared server, with their conversations.
-    fn clients(&self) -> Vec<(String, SessionInfo)> {
+    /// The windows with a server to follow: the server, the conversation and the pane.
+    fn windows(&self) -> Vec<(Server, String, String)> {
         self.hub
             .sessions()
             .into_iter()
             .filter(|s| s.agent == AgentKind::Agy)
-            .filter_map(|s| Some((raw_session_id(&s.id)?, s)))
-            .filter(|(id, _)| (self.is_client)(id))
+            .filter_map(|s| {
+                let id = raw_session_id(&s.id)?;
+                Some(((self.find)(&id)?, id, s.pane_id))
+            })
             .collect()
     }
 
+    /// Keeps one connection to every server that a window uses.
     async fn run(self: Arc<Self>) {
         let mut events = self.hub.subscribe();
-        let mut announced = false;
+        let mut streams: HashMap<Server, tokio::task::JoinHandle<()>> = HashMap::new();
         loop {
-            if self.clients().is_empty() {
-                agy_changed(&mut events).await;
-                continue;
-            }
-            if let Some(server) = (self.discover)() {
-                let ended = self.stream(&server, &mut events, &mut announced).await;
-                {
-                    let mut inner = self.lock();
-                    inner.server = None;
-                    inner.tracker = Tracker::default();
+            let wanted: HashSet<Server> = self.windows().into_iter().map(|w| w.0).collect();
+            streams.retain(|server, stream| {
+                let keep = wanted.contains(server);
+                if !keep {
+                    stream.abort();
+                    self.lock().trackers.remove(server);
                 }
-                self.apply().await;
-                match ended {
-                    Ok(()) => tracing::debug!("agy: no window uses the shared server any more"),
-                    Err(e) if std::mem::take(&mut announced) => {
-                        tracing::info!("agy: shared server connection lost: {e}");
-                    }
-                    Err(e) => tracing::debug!("agy: no shared server connection: {e}"),
+                keep && !stream.is_finished()
+            });
+            for server in &wanted {
+                if !streams.contains_key(server) {
+                    let (me, to) = (self.clone(), server.clone());
+                    let stream = tokio::spawn(async move { me.follow(&to).await });
+                    streams.insert(server.clone(), stream);
                 }
             }
-            tokio::time::sleep(RETRY).await;
+            // A window opened or switched, or the registry's own pass wrote a state
+            self.apply().await;
+            let missing = self.lock().trackers.len() < wanted.len();
+            tokio::select! {
+                () = agy_changed(&mut events) => {}
+                () = tokio::time::sleep(RETRY), if missing => {}
+            }
         }
     }
 
-    /// One connection: until the stream ends or the last window of the server is gone. The
-    /// server sends nothing while nothing happens, so silence is no error.
-    async fn stream(
-        self: &Arc<Self>,
-        server: &Descriptor,
-        events: &mut Receiver<HubEvent>,
-        announced: &mut bool,
-    ) -> Result<(), String> {
+    /// Follows one server until its stream ends.
+    async fn follow(self: &Arc<Self>, server: &Server) {
+        if let Err(e) = self.stream(server).await {
+            tracing::debug!(?server, "agy: no server connection: {e}");
+        }
+        let was_connected = self.lock().trackers.remove(server).is_some();
+        if was_connected {
+            // Tells `run` too, through the session it gives back
+            self.apply().await;
+        }
+        // Not at once again
+        tokio::time::sleep(RETRY).await;
+    }
+
+    /// One connection. The server sends nothing while nothing happens, so silence is no error.
+    async fn stream(self: &Arc<Self>, server: &Server) -> Result<(), String> {
         let body = envelope(b"{}");
         let mut request = server
             .request_head(
@@ -267,41 +272,35 @@ impl Backend {
             .into_bytes();
         request.extend(body);
         let mut conn = open_stream(&server.address(), &request).await?;
-        self.lock().server = Some(server.clone());
-        if !std::mem::replace(announced, true) {
-            tracing::info!(port = server.port, "agy: following the shared server");
-        }
+        self.lock()
+            .trackers
+            .insert(server.clone(), Tracker::default());
+        tracing::debug!(?server, "agy: following");
         let mut envelopes = Envelopes::default();
         let mut buf = vec![0u8; 16 * 1024];
         let mut bytes = conn.decode(&[])?;
         loop {
             let mut changed = false;
             for message in envelopes.feed(&bytes)? {
-                changed |= self.lock().tracker.apply(&message);
+                if let Some(tracker) = self.lock().trackers.get_mut(server) {
+                    changed |= tracker.apply(&message);
+                }
             }
-            bytes.clear();
             if changed {
                 self.apply().await;
             }
             if conn.finished() {
                 return Err("the stream ended".into());
             }
-            tokio::select! {
-                read = conn.stream.read(&mut buf) => {
-                    let n = read.map_err(|e| e.to_string())?;
-                    if n == 0 {
-                        return Err("the connection closed".into());
-                    }
-                    bytes = conn.decode(&buf[..n])?;
-                }
-                () = agy_changed(events) => {
-                    if self.clients().is_empty() {
-                        return Ok(());
-                    }
-                    // A window opened or switched, or the registry's own pass wrote a state
-                    self.apply().await;
-                }
+            let n = conn
+                .stream
+                .read(&mut buf)
+                .await
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("the connection closed".into());
             }
+            bytes = conn.decode(&buf[..n])?;
         }
     }
 
@@ -312,14 +311,14 @@ impl Backend {
 
     /// Writes state and dialog of every attached pane. Blocking: it writes pane options.
     fn apply_all(&self) {
-        let clients = self.clients();
+        let windows = self.windows();
         let (plan, gone) = {
             let mut inner = self.lock();
-            let plan: Vec<(String, Track)> = clients
+            let plan: Vec<(String, Track)> = windows
                 .into_iter()
-                .filter_map(|(id, s)| {
-                    let track = inner.tracker.get(&id).filter(|t| t.supported())?;
-                    Some((s.pane_id, track.clone()))
+                .filter_map(|(server, id, pane)| {
+                    let track = inner.trackers.get(&server)?.get(&id)?;
+                    track.supported().then(|| (pane, track.clone()))
                 })
                 .collect();
             let now: HashSet<String> = plan.iter().map(|(p, _)| p.clone()).collect();
@@ -342,14 +341,10 @@ impl Backend {
         }
     }
 
-    fn target(&self, pane: &str) -> Option<(Descriptor, String, Track)> {
-        let (id, _) = self
-            .clients()
-            .into_iter()
-            .find(|(_, s)| s.pane_id == pane)?;
-        let inner = self.lock();
-        let track = inner.tracker.get(&id).filter(|t| t.supported())?.clone();
-        Some((inner.server.clone()?, id, track))
+    fn target(&self, pane: &str) -> Option<(Server, String, Track)> {
+        let (server, id, _) = self.windows().into_iter().find(|(_, _, p)| p == pane)?;
+        let track = self.lock().trackers.get(&server)?.get(&id)?.clone();
+        track.supported().then_some((server, id, track))
     }
 
     async fn respond(
@@ -391,7 +386,11 @@ impl Backend {
         };
         if matches!(result, Respond::Done | Respond::Stale) && open.is_some() {
             // Over at once instead of with the next message, unless that came first
-            if let Some(t) = self.lock().tracker.get_mut(&conversation)
+            if let Some(t) = self
+                .lock()
+                .trackers
+                .get_mut(&server)
+                .and_then(|t| t.get_mut(&conversation))
                 && t.dialog().and_then(|d| d.id) == open
             {
                 t.answered();
@@ -406,6 +405,7 @@ impl Backend {
 mod tests {
     use super::*;
     use std::time::Instant;
+    use tmux_harness_core::model::SessionInfo;
     use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
     use tokio::sync::mpsc;
@@ -539,14 +539,13 @@ mod tests {
         }))
         .unwrap();
         hub.upsert_session(session);
-        let server = Descriptor::parse(&format!(
+        let server = Server::parse(&format!(
             r#"{{"protocolVersion":1,"pid":1,"port":{port},"csrfToken":"made-up"}}"#
         ))
         .unwrap();
         let backend = Arc::new(Backend::new(
             hub.clone(),
-            Box::new(move || Some(server.clone())),
-            |id| id == CID,
+            Box::new(move |id| (id == CID).then(|| server.clone())),
         ));
         tokio::spawn(backend.clone().run());
         let state = |want: &'static str| {

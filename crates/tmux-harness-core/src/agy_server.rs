@@ -1,9 +1,12 @@
-//! agy's shared local server (`agy server`), for the windows that are attached to it
-//! (`agy --server` or the setting "Shared Server"). Pure parts; the connection is in the
+//! The server inside agy, which knows how every conversation stands. The connection is in the
 //! daemon's `agy_server`.
 //!
-//! The server speaks the Connect protocol in JSON on a loopback port, which it writes with its
-//! token to `~/.gemini/antigravity-cli/daemon/cli-server.json`. One stream,
+//! Every agy window runs one of its own and takes its token from the environment
+//! ([`TOKEN_VAR`]): a wrapper that sets it lets the daemon in. Windows attached to the shared
+//! server (`agy server`; `agy --server` or the setting "Shared Server") use that one, which
+//! writes port and token to `~/.gemini/antigravity-cli/daemon/cli-server.json`.
+//!
+//! It speaks the Connect protocol in JSON on a loopback port. One stream,
 //! `JetboxSubscribeToSummaries`, has everything the daemon needs of every conversation: whether
 //! it runs, why its last turn ended, and the steps that wait for the user with the full request
 //! (questions with their options, or what a permission is for).
@@ -15,20 +18,25 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::config::Probe;
 use crate::model::{Dialog, DialogOption, DialogQuestion, QuestionAnswer, QuestionOption};
 use crate::questions::{Picked, Rules, pick_all};
 
 /// The path all methods share.
 pub const SERVICE: &str = "/exa.language_server_pb.LanguageServerService";
 
-/// The running server, from its descriptor.
-#[derive(Clone, Deserialize)]
+/// The variable that sets the token of a window's own server.
+pub const TOKEN_VAR: &str = "ANTIGRAVITY_SERVER_CSRF_TOKEN";
+
+/// A running server; the shared one describes itself in this form.
+#[derive(Clone, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Descriptor {
+pub struct Server {
     pub protocol_version: u32,
     pub pid: u32,
     pub port: u16,
@@ -36,16 +44,16 @@ pub struct Descriptor {
 }
 
 // The token never shows up in logs.
-impl std::fmt::Debug for Descriptor {
+impl std::fmt::Debug for Server {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Descriptor")
+        f.debug_struct("Server")
             .field("pid", &self.pid)
             .field("port", &self.port)
             .finish_non_exhaustive()
     }
 }
 
-impl Descriptor {
+impl Server {
     pub fn parse(text: &str) -> Option<Self> {
         let d: Self = serde_json::from_str(text).ok()?;
         (d.protocol_version == 1).then_some(d)
@@ -56,8 +64,25 @@ impl Descriptor {
     pub fn discover() -> Option<Self> {
         let file = PathBuf::from(std::env::var_os("HOME")?)
             .join(".gemini/antigravity-cli/daemon/cli-server.json");
-        let d = Self::parse(&std::fs::read_to_string(file).ok()?)?;
-        Path::new(&format!("/proc/{}", d.pid)).exists().then_some(d)
+        Self::parse(&std::fs::read_to_string(file).ok()?).filter(Self::runs)
+    }
+
+    /// The own server of the window whose process is `pid`, listening on `port`, if it was
+    /// started with a token.
+    fn of_window(pid: u32, port: u16, probe: &Probe) -> Option<Self> {
+        let token = probe.env.get(TOKEN_VAR)?;
+        // It goes into a header line
+        let sound = !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic());
+        sound.then(|| Self {
+            protocol_version: 1,
+            pid,
+            port,
+            csrf_token: token.clone(),
+        })
+    }
+
+    fn runs(&self) -> bool {
+        Path::new(&format!("/proc/{}", self.pid)).exists()
     }
 
     pub fn address(&self) -> String {
@@ -74,6 +99,43 @@ impl Descriptor {
             self.csrf_token
         )
     }
+}
+
+/// The own servers of the windows, by the conversation each shows.
+static OWN: LazyLock<Mutex<HashMap<String, Server>>> = LazyLock::new(Default::default);
+
+fn own() -> std::sync::MutexGuard<'static, HashMap<String, Server>> {
+    OWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `conversation` is open in the window of process `pid`, whose own server listens on `port`
+/// (None when unknown, or when the window has none).
+pub fn note_window(conversation: &str, pid: u32, port: Option<u16>) {
+    let known = own()
+        .get(conversation)
+        .is_some_and(|s| s.pid == pid && Some(s.port) == port);
+    if known {
+        return;
+    }
+    let server = port.and_then(|port| Server::of_window(pid, port, &Probe::from_proc(pid)));
+    let mut own = own();
+    own.retain(|_, s| s.runs());
+    match server {
+        Some(server) => own.insert(conversation.to_string(), server),
+        None => own.remove(conversation),
+    };
+}
+
+/// The server that runs `conversation` for the window that shows it. Another server may list
+/// the conversation too, but does not know how it stands.
+pub fn server_of(conversation: &str) -> Option<Server> {
+    let known = own().get(conversation).cloned();
+    if known.is_some() {
+        return known.filter(Server::runs);
+    }
+    crate::agy_log::is_client_conversation(conversation)
+        .then(Server::discover)
+        .flatten()
 }
 
 /// A message larger than this is a framing error.
@@ -656,8 +718,8 @@ mod tests {
     }
 
     #[test]
-    fn the_descriptor_hides_its_token() {
-        let d = Descriptor::parse(
+    fn a_server_hides_its_token() {
+        let d = Server::parse(
             r#"{"schemaVersion":1,"protocolVersion":1,"pid":7,"port":4,"csrfToken":"made-up"}"#,
         )
         .unwrap();
@@ -667,8 +729,43 @@ mod tests {
                 .contains("made-up")
         );
         assert!(
-            Descriptor::parse(r#"{"protocolVersion":2,"pid":7,"port":4,"csrfToken":"x"}"#)
-                .is_none()
+            Server::parse(r#"{"protocolVersion":2,"pid":7,"port":4,"csrfToken":"x"}"#).is_none()
         );
+    }
+
+    #[test]
+    fn a_window_brings_its_token() {
+        let probe = |token: Option<&str>| Probe {
+            env: token
+                .map(|t| (TOKEN_VAR.to_string(), t.to_string()))
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let server = Server::of_window(7, 4, &probe(Some("made-up"))).unwrap();
+        assert_eq!((server.pid, server.port), (7, 4));
+        assert_eq!(server.csrf_token, "made-up");
+        for bad in [None, Some(""), Some("a\r\nHost: b")] {
+            assert!(Server::of_window(7, 4, &probe(bad)).is_none());
+        }
+    }
+
+    #[test]
+    fn a_conversation_belongs_to_the_server_of_its_window() {
+        let server = |pid| Server {
+            protocol_version: 1,
+            pid,
+            port: 4,
+            csrf_token: "x".into(),
+        };
+        let me = std::process::id();
+        own().insert("test-own".into(), server(me));
+        note_window("test-own", me, Some(4));
+        assert_eq!(server_of("test-own"), Some(server(me)));
+        note_window("test-own", me, None);
+        assert_eq!(server_of("test-own"), None);
+        // A window that is gone
+        own().insert("test-gone".into(), server(u32::MAX));
+        assert_eq!(server_of("test-gone"), None);
     }
 }

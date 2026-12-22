@@ -22,7 +22,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use tmux_harness_core::agy_server::Descriptor;
+use tmux_harness_core::agy_server::Server;
 
 use serde_json::{Value, json};
 
@@ -57,7 +57,7 @@ pub fn run(opts: Options) {
         let above = ancestors();
         let nested = is_nested(&above)
             || above.iter().any(|p| agent_of(p) == Some("agy"))
-                && runs_in_agy_server(&above, Descriptor::discover().map(|d| d.pid));
+                && runs_in_agy_server(&above, Server::discover().map(|d| d.pid));
         let asks = matches!(
             event["hook_event_name"].as_str(),
             Some("PermissionRequest" | "Elicitation")

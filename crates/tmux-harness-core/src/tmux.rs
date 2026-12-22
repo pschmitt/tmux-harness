@@ -1445,10 +1445,11 @@ fn resolve_agy(pid: u32) -> Option<(String, PathBuf)> {
     }
     // Attached to the shared server, which holds the files (the window opens one only for a
     // moment): the window's own log says what it shows
-    if let Some(log) = log
-        && let Some(client) = crate::agy_log::client(&log, pid)
+    if let Some(log) = &log
+        && let Some(client) = crate::agy_log::client(log, pid)
     {
         let sid = client.conversation?;
+        crate::agy_server::note_window(&sid, pid, None);
         let transcript = log
             .parent()?
             .parent()?
@@ -1459,6 +1460,8 @@ fn resolve_agy(pid: u32) -> Option<(String, PathBuf)> {
     }
     let open = open?;
     crate::agy_log::not_a_client(&open.0);
+    let port = log.and_then(|log| crate::agy_log::own_port(&log, pid));
+    crate::agy_server::note_window(&open.0, pid, port);
     Some(open)
 }
 

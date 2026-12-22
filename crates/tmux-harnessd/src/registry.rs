@@ -794,8 +794,18 @@ impl Syncer {
         let Some(session) = hub.find(pane_id) else {
             return;
         };
-        // A structured backend outranks hooks.
+        // A structured backend outranks hooks. (agy's server does not tell the prompt.)
         if hub.is_backend(pane_id) {
+            if session.agent == AgentKind::Agy
+                && let Action::Begin(prompt) = action_for(event)
+                && !prompt.is_empty()
+                && session.prompt.as_ref() != Some(&prompt)
+            {
+                hub.upsert_session(tmux_harness_core::model::SessionInfo {
+                    prompt: Some(prompt),
+                    ..session
+                });
+            }
             return;
         }
         if watches_hooks(hub, &session) {

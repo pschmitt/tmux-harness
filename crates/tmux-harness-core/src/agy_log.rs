@@ -143,6 +143,15 @@ fn started_pid(line: &str) -> Option<u32> {
         .ok()
 }
 
+/// The port of the window's own server.
+fn listening_port(line: &str) -> Option<u16> {
+    line.split_once("] Language server listening on random port at ")?
+        .1
+        .strip_suffix(" for HTTP")?
+        .parse()
+        .ok()
+}
+
 /// What the log of one window said so far.
 #[derive(Default)]
 struct Window {
@@ -150,6 +159,7 @@ struct Window {
     /// The processes that write it: agy names its log by the second, so two that start
     /// together share one, and nothing tells their lines apart.
     pids: Vec<u32>,
+    port: Option<u16>,
     attached: bool,
     conversation: Option<String>,
 }
@@ -159,6 +169,7 @@ impl Window {
         for line in text.lines() {
             self.pids.extend(started_pid(line));
             self.attached |= attaches(line);
+            self.port = listening_port(line).or(self.port);
             if let Some(id) = shown_conversation(line) {
                 self.conversation = Some(id.to_string());
             }
@@ -203,6 +214,13 @@ pub fn client(log: &Path, pid: u32) -> Option<Client> {
     (window.attached && window.pids == [pid]).then(|| Client {
         conversation: window.conversation.clone(),
     })
+}
+
+/// The port of the own server of process `pid`, as far as [`client`] has read its log.
+pub fn own_port(log: &Path, pid: u32) -> Option<u16> {
+    let windows = windows();
+    let window = windows.get(log)?;
+    window.port.filter(|_| window.pids == [pid])
 }
 
 /// Whether a window attached to the shared server shows `conversation`: only then does the
@@ -288,10 +306,13 @@ mod tests {
         let other = log.with_extension("own");
         std::fs::write(&other, own.join("\n") + "\n").unwrap();
         assert_eq!(client(&other, PID), None);
+        assert_eq!(own_port(&other, PID), Some(37043));
+        assert_eq!(own_port(&other, 77), None);
         // Two windows that started in the same second share a log
         let shared = log.with_extension("shared");
         std::fs::write(&shared, recorded.replace("1583901", "77") + recorded).unwrap();
         assert_eq!(client(&shared, PID), None);
+        assert_eq!(own_port(&shared, PID), None);
         for f in [log, other, shared] {
             std::fs::remove_file(f).unwrap();
         }
