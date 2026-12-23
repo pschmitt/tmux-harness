@@ -1,8 +1,11 @@
 use std::error::Error;
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use clap::Parser;
 use tmux_harness_web::auth::Login;
+use tmux_harness_web::remote::Remote;
 use tmux_harness_web::{Config, listen, router};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
@@ -41,6 +44,17 @@ struct Args {
     /// The scope that puts the groups into the ID token
     #[arg(long, value_name = "SCOPE", default_value = "groups")]
     oidc_group_scope: String,
+    /// Show the agents and terminals of this host too (repeatable). DESTINATION
+    /// is what ssh takes, by default the name
+    #[arg(long = "remote", value_name = "NAME[=DESTINATION]")]
+    remotes: Vec<String>,
+    /// Open the terminals of this --remote through mosh, which has to be
+    /// installed on both ends (repeatable). All else still goes through ssh
+    #[arg(long, value_name = "NAME")]
+    mosh: Vec<String>,
+    /// The ssh program for them, with arguments, split at spaces
+    #[arg(long, value_name = "COMMAND", default_value = "ssh")]
+    ssh: String,
     /// The key that signs the sessions, made if missing [default: $STATE_DIRECTORY/session.key]
     #[arg(long, value_name = "PATH")]
     session_key: Option<PathBuf>,
@@ -80,6 +94,27 @@ async fn run() -> Result<(), Box<dyn Error>> {
         }
         _ => None,
     };
+    let ssh: Vec<String> = args.ssh.split_whitespace().map(String::from).collect();
+    let mut remotes = Vec::new();
+    if !args.remotes.is_empty() {
+        let dir = match std::env::var_os("RUNTIME_DIRECTORY") {
+            Some(dir) => PathBuf::from(dir),
+            None => runtime("tmux-harness-web", "RUNTIME_DIRECTORY")?,
+        };
+        std::fs::create_dir_all(&dir)?;
+        std::fs::set_permissions(&dir, Permissions::from_mode(0o700))?;
+        for spec in &args.remotes {
+            let mosh = args.mosh.iter().any(|m| spec.split('=').next() == Some(m));
+            remotes.push(Remote::new(spec, &ssh, mosh, dir.clone())?);
+        }
+        if let Some(name) = args
+            .mosh
+            .iter()
+            .find(|m| remotes.iter().all(|r| r.name != **m))
+        {
+            return Err(format!("--mosh {name}: there is no such --remote").into());
+        }
+    }
     let config = Config {
         daemon: match args.daemon {
             Some(path) => path,
@@ -89,6 +124,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         hosts: args.hosts,
         users: args.users,
         login,
+        remotes,
     };
     let listener = match listen::from_systemd()? {
         Some(listener) => listener,

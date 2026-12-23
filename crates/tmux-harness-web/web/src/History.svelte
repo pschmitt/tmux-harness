@@ -1,14 +1,17 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
+  import HostPicker from './HostPicker.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import { ApiError, call, reason } from './lib/api'
+  import { at, daemon } from './lib/hosts'
   import { sessions } from './lib/sessions.svelte'
   import { ago, shortPath } from './lib/timeline'
   import type { Recorded, Session } from './lib/types'
 
-  let { onclose, onopen }: { onclose: () => void; onopen: (id: string) => void } = $props()
+  let { host: first, onclose, onopen }: { host: string; onclose: () => void; onopen: (id: string) => void } = $props()
 
   let box: HTMLDialogElement
+  let host = $state(untrack(() => first))
   let query = $state('')
   let items = $state.raw<Recorded[]>([])
   let next = $state.raw<number>()
@@ -26,7 +29,7 @@
     const params = new URLSearchParams({ q, limit: '30' })
     if (before !== undefined) params.set('before', String(before))
     try {
-      const page = await call<{ items: Recorded[]; next?: number }>('GET', `history?${params}`)
+      const page = await call<{ items: Recorded[]; next?: number }>('GET', daemon(host, `history?${params}`))
       if (!wanted()) return
       items = before === undefined ? page.items : [...items, ...page.items]
       next = page.next
@@ -38,19 +41,20 @@
 
   $effect(() => {
     const q = query.trim()
+    void host
     let current = true
     const timer = setTimeout(() => void load(q, undefined, () => current), q ? 250 : 0)
     return () => { current = false; clearTimeout(timer) }
   })
 
   async function open(item: Recorded, force = false) {
-    if (item.session) return onopen(item.session)
+    if (item.session) return onopen(at(host, item.session))
     opening = item.id
     problem = ''
     elsewhere = undefined
     try {
-      const session = await call<Session>('POST', 'history/resume', { agent: item.agent, id: item.id, force })
-      sessions.put(session)
+      const answer = await call<Session>('POST', daemon(host, 'history/resume'), { agent: item.agent, id: item.id, force })
+      const session = sessions.put(host, answer)
       onopen(session.id)
     } catch (error) {
       if (error instanceof ApiError && error.code === 'open_elsewhere') elsewhere = item
@@ -62,6 +66,7 @@
 
 <dialog bind:this={box} {onclose}>
   <h2>History</h2>
+  <div class="hosts"><HostPicker bind:host onchange={() => { items = []; next = elsewhere = undefined }} /></div>
   <input type="search" bind:value={query} placeholder="Search titles and folders" aria-label="Search recorded conversations" />
   {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
   {#if elsewhere}
@@ -86,6 +91,7 @@
 </dialog>
 
 <style>
+  .hosts :global(fieldset) { margin-bottom: 0.75rem; }
   .list { display: grid; gap: 0.15rem; height: 24rem; max-height: 55dvh; margin-top: 0.75rem; align-content: start; overflow-y: auto; }
   .list .plain { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 0.75rem; justify-content: stretch; padding: 0.6rem 0.8rem; text-align: left; }
   .title, .where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

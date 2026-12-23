@@ -1,0 +1,356 @@
+//! Other hosts, over `ssh`: their daemon's socket through a forwarding, and
+//! their tmux by running it there. See `docs/web.md`, "Other hosts".
+//!
+//! A host has one connection, made when somebody looks at it and dropped
+//! once nobody did for a while. All else (requests, tmux, terminals) shares it.
+
+use std::io;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use axum::Json;
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::Mutex;
+use tokio::time::{Instant, sleep, timeout};
+
+use crate::Config;
+
+const CONNECT: Duration = Duration::from_secs(20);
+/// Requests that come together fail together, not one timeout after the other.
+const RETRY: Duration = Duration::from_secs(3);
+const IDLE: Duration = Duration::from_secs(300);
+/// Tells our line from what a login shell may print.
+const HELLO: &str = "tmux-harness-web ";
+
+pub struct Remote {
+    pub name: String,
+    destination: String,
+    ssh: Vec<String>,
+    /// Its terminals come through mosh, which bears a bad line better.
+    pub mosh: bool,
+    dir: PathBuf,
+    state: Mutex<Link>,
+}
+
+#[derive(Default)]
+struct Link {
+    open: Option<Open>,
+    failed: Option<(Instant, String)>,
+}
+
+struct Open {
+    /// Killed when dropped, and all that shares the connection with it.
+    master: Child,
+    used: Instant,
+    lease: Lease,
+}
+
+/// Keeps the connection open for as long as it is held.
+pub type Lease = Arc<()>;
+
+/// The host a request is for; `None`: this one.
+#[derive(Clone)]
+pub struct At(pub Option<Arc<Remote>>);
+
+impl At {
+    pub async fn ready(&self) -> Result<Option<Lease>, Response> {
+        let Some(remote) = &self.0 else {
+            return Ok(None);
+        };
+        remote.ready().await.map(Some).map_err(|why| {
+            let message = format!("{} does not answer: {why}", remote.name);
+            let body = serde_json::json!({ "code": "host_unreachable", "message": message });
+            (StatusCode::BAD_GATEWAY, Json(body)).into_response()
+        })
+    }
+}
+
+/// Takes `/h/HOST` off the path. An unknown host is left for the routes to
+/// refuse, after the checks: strangers do not learn which ones there are.
+pub async fn route(State(config): State<Arc<Config>>, mut req: Request, next: Next) -> Response {
+    let mut at = At(None);
+    let path = req.uri().path_and_query().map_or("", |p| p.as_str());
+    if let Some((name, rest)) = path.strip_prefix("/h/").and_then(|p| p.split_once('/'))
+        && (rest.starts_with("v1/") || rest.starts_with("term/"))
+        && let Some(remote) = config.remotes.iter().find(|r| r.name == name)
+        && let Ok(uri) = format!("/{rest}").parse()
+    {
+        at = At(Some(remote.clone()));
+        *req.uri_mut() = uri;
+    }
+    req.extensions_mut().insert(at);
+    next.run(req).await
+}
+
+pub async fn list(State(config): State<Arc<Config>>) -> Response {
+    let names: Vec<&str> = config.remotes.iter().map(|r| r.name.as_str()).collect();
+    Json(names).into_response()
+}
+
+impl Remote {
+    /// `spec`: `NAME` or `NAME=DESTINATION`. `ssh`: the program and its first
+    /// arguments. `dir`: where the sockets go, ours alone.
+    pub fn new(spec: &str, ssh: &[String], mosh: bool, dir: PathBuf) -> Result<Arc<Self>, String> {
+        let (name, destination) = spec.split_once('=').unwrap_or((spec, spec));
+        let plain = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+        if name.is_empty() || !name.chars().all(plain) || name.starts_with('.') {
+            return Err(format!(
+                "{spec}: a host's name is made of letters, digits, . _ -"
+            ));
+        }
+        if destination.is_empty() || destination.starts_with('-') || ssh.is_empty() {
+            return Err(format!("{spec}: no ssh destination"));
+        }
+        Ok(Arc::new(Self {
+            name: name.into(),
+            destination: destination.into(),
+            ssh: ssh.to_vec(),
+            mosh,
+            dir,
+            state: Mutex::default(),
+        }))
+    }
+
+    /// The daemon's socket over there, once `ready`.
+    pub fn socket(&self) -> PathBuf {
+        self.dir.join(format!("{}.sock", self.name))
+    }
+
+    fn control(&self) -> PathBuf {
+        self.dir.join(format!("{}.ctl", self.name))
+    }
+
+    fn ssh_line(&self) -> Vec<String> {
+        let mut line = self.ssh.clone();
+        let control = format!("ControlPath={}", self.control().display());
+        line.extend(["-o".into(), control]);
+        for option in [
+            "BatchMode=yes",
+            "ConnectTimeout=10",
+            "ServerAliveInterval=15",
+            "ForwardAgent=no",
+            "ForwardX11=no",
+            "RemoteCommand=none",
+            // Else "~." typed into a terminal ends it
+            "EscapeChar=none",
+        ] {
+            line.extend(["-o".into(), option.into()]);
+        }
+        line
+    }
+
+    fn ssh(&self) -> Command {
+        let line = self.ssh_line();
+        let mut command = Command::new(&line[0]);
+        command.args(&line[1..]).kill_on_drop(true);
+        command
+    }
+
+    /// Runs `args` in a terminal over there through mosh. The connection that
+    /// is open only starts it; then it speaks UDP. Its server outlives a
+    /// client that is killed, so what runs in it has to be ended as well.
+    pub fn mosh(&self, args: &[&str]) -> Command {
+        let ssh: Vec<String> = self.ssh_line().iter().map(|word| quote(word)).collect();
+        let mut command = Command::new("mosh");
+        command
+            .arg(format!("--ssh={}", ssh.join(" ")))
+            .arg("--server=env MOSH_SERVER_NETWORK_TMOUT=600 mosh-server")
+            // Its usual way to the address is a ProxyCommand, which a shared
+            // connection has no use for
+            .args(["--experimental-remote-ip=remote", "--"])
+            .arg(&self.destination)
+            .args(args)
+            .env("LC_ALL", "C.UTF-8")
+            // Ctrl-^ is tmux's and the programs'
+            .env("MOSH_ESCAPE_KEY", "")
+            .kill_on_drop(true);
+        command
+    }
+
+    /// `line` for the shell over there, over the connection that is open.
+    pub fn command(&self, tty: bool, line: &str) -> Command {
+        let mut command = self.ssh();
+        command.args(["-q", "-o", "ControlMaster=no"]);
+        command.args([if tty { "-tt" } else { "-T" }, "--"]);
+        command.args([&self.destination, line]);
+        if !tty {
+            command.stdin(Stdio::null());
+        }
+        command
+    }
+
+    pub async fn ready(self: &Arc<Self>) -> Result<Lease, String> {
+        let mut state = self.state.lock().await;
+        if let Some(open) = &mut state.open
+            && matches!(open.master.try_wait(), Ok(None))
+        {
+            open.used = Instant::now();
+            return Ok(open.lease.clone());
+        }
+        state.open = None;
+        if let Some((when, why)) = &state.failed
+            && when.elapsed() < RETRY
+        {
+            return Err(why.clone());
+        }
+        let connected = timeout(CONNECT, self.connect())
+            .await
+            .unwrap_or_else(|_| Err("ssh took too long".into()));
+        match connected {
+            Ok(master) => {
+                let lease = Lease::default();
+                tokio::spawn(idle(Arc::downgrade(self), Arc::downgrade(&lease)));
+                state.failed = None;
+                state.open = Some(Open {
+                    master,
+                    used: Instant::now(),
+                    lease: lease.clone(),
+                });
+                tracing::info!(host = self.name, "connected");
+                Ok(lease)
+            }
+            Err(why) => {
+                tracing::debug!(host = self.name, why, "not connected");
+                state.failed = Some((Instant::now(), why.clone()));
+                Err(why)
+            }
+        }
+    }
+
+    async fn connect(&self) -> Result<Child, String> {
+        for old in [self.control(), self.socket()] {
+            match std::fs::remove_file(&old) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    return Err(format!("{}: {e}", old.display()));
+                }
+                _ => {}
+            }
+        }
+        // Tells where the daemon's socket is, then stays until our end closes
+        let hello = format!(
+            "exec sh -c {}",
+            quote(&format!(
+                r#"echo "{HELLO}${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}"; exec cat >/dev/null"#
+            ))
+        );
+        let mut master = self
+            .ssh()
+            .args(["-T", "-o", "LogLevel=ERROR", "-o", "ControlMaster=yes"])
+            .args(["-o", "ControlPersist=no", "--", &self.destination, &hello])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{}: {e}", self.ssh[0]))?;
+        let complaint = tokio::spawn(last_line(master.stderr.take().expect("piped")));
+        let mut lines = BufReader::new(master.stdout.take().expect("piped")).lines();
+        let runtime = loop {
+            match lines.next_line().await {
+                Ok(Some(line)) => {
+                    if let Some(dir) = line.strip_prefix(HELLO) {
+                        break dir.to_string();
+                    }
+                }
+                _ => {
+                    let why = complaint.await.unwrap_or_default();
+                    return Err(if why.is_empty() {
+                        "ssh ended".into()
+                    } else {
+                        why
+                    });
+                }
+            }
+        };
+        let forward = format!(
+            "{}:{runtime}/tmux-harness/default.sock",
+            self.socket().display()
+        );
+        let output = self
+            .ssh()
+            .args(["-O", "forward", "-L", &forward, "--", &self.destination])
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .map_err(|e| format!("{}: {e}", self.ssh[0]))?;
+        if !output.status.success() {
+            return Err(tidy(&String::from_utf8_lossy(&output.stderr)));
+        }
+        Ok(master)
+    }
+}
+
+async fn idle(remote: Weak<Remote>, lease: Weak<()>) {
+    loop {
+        sleep(IDLE / 5).await;
+        let Some(remote) = remote.upgrade() else {
+            return;
+        };
+        let mut state = remote.state.lock().await;
+        let Some(open) = &mut state.open else { return };
+        if !Weak::ptr_eq(&lease, &Arc::downgrade(&open.lease)) {
+            return;
+        }
+        let unused = Arc::strong_count(&open.lease) == 1 && open.used.elapsed() > IDLE;
+        if unused || !matches!(open.master.try_wait(), Ok(None)) {
+            tracing::info!(host = remote.name, unused, "disconnected");
+            state.open = None;
+            return;
+        }
+    }
+}
+
+/// Reads all of it, so that the writer never blocks.
+async fn last_line(from: impl AsyncRead + Unpin) -> String {
+    let mut lines = BufReader::new(from).lines();
+    let mut last = String::new();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let line = tidy(&line);
+        if !line.is_empty() {
+            last = line;
+        }
+    }
+    last
+}
+
+fn tidy(text: &str) -> String {
+    let text = text.trim().replace(|c: char| c.is_control(), " ");
+    text.chars().take(200).collect()
+}
+
+/// One word for a POSIX shell.
+pub fn quote(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosts_from_the_command_line() {
+        let remote = |spec: &str| Remote::new(spec, &["ssh".into()], false, "/run/x".into());
+        let plain = remote("build").unwrap();
+        assert_eq!((&*plain.name, &*plain.destination), ("build", "build"));
+        let other = remote("nas=me@nas.example.org").unwrap();
+        assert_eq!(
+            (&*other.name, &*other.destination),
+            ("nas", "me@nas.example.org")
+        );
+        for bad in ["", "a/b", "..", "a=", "a=-oProxyCommand=x", "a b"] {
+            assert!(remote(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn words_stay_words() {
+        assert_eq!(quote("a b"), "'a b'");
+        assert_eq!(quote("it's $(x)"), r"'it'\''s $(x)'");
+    }
+}

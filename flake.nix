@@ -95,6 +95,8 @@
             (python3.withPackages (ps: [ ps.playwright ]))
             jq
             socat
+            openssh
+            mosh
           ];
           PLAYWRIGHT_BROWSERS_PATH = pkgs.playwright-driver.browsers;
         };

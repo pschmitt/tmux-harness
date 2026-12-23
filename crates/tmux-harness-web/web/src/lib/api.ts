@@ -1,4 +1,5 @@
 import { account } from './account.svelte'
+import { daemon, split } from './hosts'
 
 /** An answer of the daemon that is no success. */
 export class ApiError extends Error {
@@ -24,8 +25,7 @@ export async function call<T>(method: 'GET' | 'POST', path: string, body?: unkno
   let response: Response
   let text: string
   try {
-    // The daemon's API; the gateway's own has its full path
-    response = await fetch(path.startsWith('/') ? path : `/v1/${path}`, {
+    response = await fetch(path, {
       method,
       redirect: 'error',
       headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
@@ -53,7 +53,11 @@ export async function call<T>(method: 'GET' | 'POST', path: string, body?: unkno
   )
 }
 
-export const session = (id: string) => `sessions/${encodeURIComponent(id)}`
+/** The path of a conversation. */
+export function session(id: string) {
+  const [host, own] = split(id)
+  return daemon(host, `sessions/${encodeURIComponent(own)}`)
+}
 
 export const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -67,7 +71,7 @@ export const newId = () =>
  */
 export function listen(path: string, onFrame: (frame: any) => void, signal: AbortSignal): Promise<{ opened: boolean }> {
   return new Promise((resolve) => {
-    const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/v1/${path}`)
+    const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}${path}`)
     let opened = false
     let hiddenAt = 0
     // A phone or laptop that slept keeps a dead socket that looks open
@@ -112,4 +116,4 @@ export function pause(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
-export const backoff = (failures: number) => Math.min(15_000, 500 * 2 ** failures) * (0.75 + Math.random() / 2)
+export const backoff = (failures: number, longest = 15_000) => Math.min(longest, 500 * 2 ** failures) * (0.75 + Math.random() / 2)

@@ -17,11 +17,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use axum::Json;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::io::unix::AsyncFd;
@@ -29,6 +29,7 @@ use tokio::process::{Child, Command};
 use tokio::time::{interval, timeout};
 
 use crate::Config;
+use crate::remote::{At, quote};
 
 const PING: Duration = Duration::from_secs(30);
 /// A browser that is gone without a word must not stay attached.
@@ -38,17 +39,30 @@ const MAX_INPUT: usize = 1 << 20;
 const FEATURES: &str = "256,RGB,clipboard,focus,hyperlinks,strikethrough,sync,usstyle";
 const NOT_VIEWERS: &str = "#{?@harness_viewer,0,1}";
 
-fn tmux(config: &Config) -> Command {
-    let mut command = Command::new("tmux");
+fn tmux(config: &Config, at: &At, tty: bool, args: &[&str]) -> Command {
+    // -N: never starts a server, which would live in this service's sandbox.
     // -u: without a UTF-8 locale tmux turns the tabs of our formats into "_"
-    command.env_remove("TMUX").env_remove("TMUX_PANE").arg("-u");
-    // Never starts a server: it would live in this service's sandbox
-    command.arg("-N");
-    if let Some(socket) = &config.tmux {
-        command.arg("-S").arg(socket);
+    let Some(remote) = &at.0 else {
+        let mut command = Command::new("tmux");
+        command
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .args(["-N", "-u"]);
+        if let Some(socket) = &config.tmux {
+            command.arg("-S").arg(socket);
+        }
+        command.args(args).kill_on_drop(true);
+        return command;
+    };
+    if tty && remote.mosh {
+        return remote.mosh(&[&["env", "COLORTERM=truecolor", "tmux", "-N", "-u"], args].concat());
     }
-    command.kill_on_drop(true);
-    command
+    let mut line = String::from("exec env COLORTERM=truecolor tmux -N -u");
+    for arg in args {
+        line.push(' ');
+        line.push_str(&quote(arg));
+    }
+    remote.command(tty, &line)
 }
 
 async fn run(mut command: Command) -> Result<String, String> {
@@ -57,12 +71,20 @@ async fn run(mut command: Command) -> Result<String, String> {
         .map_err(|_| "tmux does not answer".to_string())?
         .map_err(|error| format!("tmux: {error}"))?;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        let error = String::from_utf8_lossy(&output.stderr);
+        let error = error.trim();
+        return Err(if error.is_empty() {
+            "tmux failed"
+        } else {
+            error
+        }
+        .into());
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn failed(message: String) -> Response {
+    tracing::warn!(message, "tmux");
     let body = serde_json::json!({ "message": message });
     (StatusCode::BAD_GATEWAY, Json(body)).into_response()
 }
@@ -109,10 +131,9 @@ fn parse_windows(out: &str) -> Vec<Window> {
     windows
 }
 
-async fn windows(config: &Config) -> Result<Vec<Window>, String> {
-    let mut command = tmux(config);
-    command.args(["list-windows", "-a", "-f", NOT_VIEWERS, "-F", FORMAT]);
-    match run(command).await {
+async fn windows(config: &Config, at: &At) -> Result<Vec<Window>, String> {
+    let args = ["list-windows", "-a", "-f", NOT_VIEWERS, "-F", FORMAT];
+    match run(tmux(config, at, false, &args)).await {
         Ok(out) => Ok(parse_windows(&out)),
         Err(error)
             if error.starts_with("no server running") || error.starts_with("error connecting") =>
@@ -123,8 +144,12 @@ async fn windows(config: &Config) -> Result<Vec<Window>, String> {
     }
 }
 
-pub async fn list(State(config): State<Arc<Config>>) -> Response {
-    match windows(&config).await {
+pub async fn list(State(config): State<Arc<Config>>, Extension(at): Extension<At>) -> Response {
+    let _lease = match at.ready().await {
+        Ok(lease) => lease,
+        Err(answer) => return answer,
+    };
+    match windows(&config, &at).await {
         Ok(windows) => Json(windows).into_response(),
         Err(error) => failed(error),
     }
@@ -136,14 +161,21 @@ pub struct New {
 }
 
 /// Opens a shell in a new window; the user's clients stay where they are.
-pub async fn create(State(config): State<Arc<Config>>, Json(new): Json<New>) -> Response {
+pub async fn create(
+    State(config): State<Arc<Config>>,
+    Extension(at): Extension<At>,
+    Json(new): Json<New>,
+) -> Response {
     let number = new.session.strip_prefix('$').unwrap_or_default();
     if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    let _lease = match at.ready().await {
+        Ok(lease) => lease,
+        Err(answer) => return answer,
+    };
     let target = format!("{}:", new.session);
-    let mut command = tmux(&config);
-    command.args([
+    let args = [
         "new-window",
         "-d",
         "-P",
@@ -151,8 +183,8 @@ pub async fn create(State(config): State<Arc<Config>>, Json(new): Json<New>) -> 
         "#{window_id}",
         "-t",
         &target,
-    ]);
-    match run(command).await {
+    ];
+    match run(tmux(&config, &at, false, &args)).await {
         Ok(id) => Json(serde_json::json!({ "id": id.trim() })).into_response(),
         Err(error) => failed(error),
     }
@@ -175,12 +207,17 @@ enum Control {
 
 pub async fn attach(
     State(config): State<Arc<Config>>,
+    Extension(at): Extension<At>,
     Path(window): Path<u32>,
     Query(size): Query<Size>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     let id = format!("@{window}");
-    let window = match windows(&config).await {
+    let lease = match at.ready().await {
+        Ok(lease) => lease,
+        Err(answer) => return answer,
+    };
+    let window = match windows(&config, &at).await {
         Ok(windows) => windows.into_iter().find(|w| w.id == id),
         Err(error) => return failed(error),
     };
@@ -190,37 +227,68 @@ pub async fn attach(
     upgrade
         .max_message_size(MAX_INPUT)
         .on_upgrade(move |socket| async move {
-            if let Err(error) = serve(&config, &window, size, socket).await {
+            let _lease = lease;
+            let name = viewer_name();
+            if let Err(error) = serve(&config, &at, &window, &name, size, socket).await {
                 tracing::warn!(%error, "terminal");
+            }
+            if at.0.as_ref().is_some_and(|remote| remote.mosh) {
+                // Fails when it has ended by itself
+                let session = format!("={name}");
+                let _ = run(tmux(&config, &at, false, &["kill-session", "-t", &session])).await;
             }
         })
 }
 
-fn viewer(config: &Config, window: &Window, pty: &Pty) -> io::Result<Child> {
+/// A name for the session of a new viewer.
+fn viewer_name() -> String {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
-    let name = format!("web-{}-{count}", std::process::id());
-    let mut command = tmux(config);
-    command
-        .args(["-T", FEATURES])
+    format!("web-{}-{count}", std::process::id())
+}
+
+fn viewer(config: &Config, at: &At, window: &Window, name: &str, pty: &Pty) -> io::Result<Child> {
+    let target = format!("={name}:{}", window.id);
+    #[rustfmt::skip]
+    let args = [
+        "-T", FEATURES,
         // -E: our environment is none for the windows it may open
-        .args(["new-session", "-E", "-f", "ignore-size"])
-        .args(["-t", &window.session, "-s", &name])
-        .args(["-c", &window.session_path])
+        "new-session", "-E", "-f", "ignore-size",
+        "-t", &window.session, "-s", name, "-c", &window.session_path,
         // Only now that it is attached: tmux ends unattached ones at once
-        .args([";", "set-option", "destroy-unattached", "on"])
-        .args([";", "set-option", "@harness_viewer", "1"])
-        .args([";", "select-window", "-t"])
-        .arg(format!("={name}:{}", window.id))
+        ";", "set-option", "destroy-unattached", "on",
+        ";", "set-option", "@harness_viewer", "1",
+        ";", "select-window", "-t", &target,
+    ];
+    let mut command = tmux(config, at, true, &args);
+    // ssh passes TERM on
+    command
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor");
     pty.spawn(command)
 }
 
-async fn serve(config: &Config, window: &Window, size: Size, socket: WebSocket) -> io::Result<()> {
+/// Whether the viewer's size counts for the size of the window.
+async fn set_fit(config: &Config, at: &At, name: &str, fit: bool) -> Result<(), String> {
+    let session = format!("={name}");
+    let args = ["list-clients", "-t", &session, "-F", "#{client_name}"];
+    let client = run(tmux(config, at, false, &args)).await?;
+    let flag = if fit { "!ignore-size" } else { "ignore-size" };
+    let args = ["refresh-client", "-t", client.trim(), "-f", flag];
+    run(tmux(config, at, false, &args)).await.map(drop)
+}
+
+async fn serve(
+    config: &Config,
+    at: &At,
+    window: &Window,
+    name: &str,
+    size: Size,
+    socket: WebSocket,
+) -> io::Result<()> {
     let pty = Pty::open(size)?;
     // Killed when this returns; tmux then drops the viewer's session
-    let _client = viewer(config, window, &pty)?;
+    let _client = viewer(config, at, window, name, &pty)?;
     let (mut to_page, mut from_page) = socket.split();
 
     let output = async {
@@ -251,11 +319,7 @@ async fn serve(config: &Config, window: &Window, size: Size, socket: WebSocket) 
                 Message::Text(text) => match serde_json::from_str(&text) {
                     Ok(Control::Resize(size)) => pty.resize(size)?,
                     Ok(Control::Fit(fit)) => {
-                        let flag = if fit { "!ignore-size" } else { "ignore-size" };
-                        let mut command = tmux(config);
-                        command.args(["refresh-client", "-t"]).arg(&pty.name);
-                        command.args(["-f", flag]);
-                        if let Err(error) = run(command).await {
+                        if let Err(error) = set_fit(config, at, name, fit).await {
                             tracing::warn!(error, "refresh-client");
                         }
                     }
@@ -276,7 +340,6 @@ async fn serve(config: &Config, window: &Window, size: Size, socket: WebSocket) 
 /// The near side of a pseudo-terminal. Dropping it hangs up on the client.
 struct Pty {
     master: AsyncFd<OwnedFd>,
-    name: PathBuf,
     slave: File,
 }
 
@@ -311,15 +374,11 @@ impl Pty {
             .read(true)
             .write(true)
             .custom_flags(libc::O_NOCTTY)
-            .open(&name)?;
+            .open(name)?;
         // SAFETY: an OwnedFd stays the same open descriptor until it is dropped,
         // and the AsyncFd owns it from here on.
         let master = unsafe { AsyncFd::register(master) }?;
-        let pty = Self {
-            master,
-            name,
-            slave,
-        };
+        let pty = Self { master, slave };
         pty.resize(size)?;
         Ok(pty)
     }

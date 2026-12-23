@@ -11,6 +11,7 @@ pub mod auth;
 mod guard;
 pub mod listen;
 mod proxy;
+pub mod remote;
 mod term;
 
 use std::path::PathBuf;
@@ -32,11 +33,14 @@ pub struct Config {
     /// `login`, a login proxy names them in `Remote-User`.
     pub users: Vec<String>,
     pub login: Option<Arc<auth::Login>>,
+    /// Other hosts whose agents and terminals the page shows too.
+    pub remotes: Vec<Arc<remote::Remote>>,
 }
 
 pub fn router(config: Config) -> Router {
     let config = Arc::new(config);
-    Router::new()
+    let routes = Router::new()
+        .route("/hosts", get(remote::list))
         .route("/v1/{*rest}", any(proxy::forward))
         .route("/term/windows", get(term::list).post(term::create))
         .route("/term/{window}/ws", any(term::attach))
@@ -48,5 +52,9 @@ pub fn router(config: Config) -> Router {
         .route("/auth/style.css", get(auth::style))
         .fallback(get(assets::serve))
         .layer(from_fn_with_state(config.clone(), guard::check))
-        .with_state(config)
+        .with_state(config.clone());
+    // Around the routes, which are chosen by what this leaves of the path
+    Router::new()
+        .fallback_service(routes)
+        .layer(from_fn_with_state(config, remote::route))
 }

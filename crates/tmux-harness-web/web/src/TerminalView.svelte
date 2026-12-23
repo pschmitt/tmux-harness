@@ -1,16 +1,17 @@
 <script lang="ts">
-  import { AArrowDown, AArrowUp, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronLeft, Folder, MessagesSquare, Scaling } from '@lucide/svelte'
+  import { AArrowDown, AArrowUp, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronLeft, Folder, MessagesSquare, Scaling, Server } from '@lucide/svelte'
   import { onMount, untrack } from 'svelte'
   import ProgramIcon from './ProgramIcon.svelte'
+  import { hostOf, windowId } from './lib/hosts'
   import type { Link, WindowTerminal } from './lib/terminal'
   import { sessions } from './lib/sessions.svelte'
   import { shortPath } from './lib/timeline'
   import { windows } from './lib/windows.svelte'
 
-  let { window: number, onopen }: { window: number; onopen: (id: string) => void } = $props()
+  let { window: key, onopen }: { window: string; onopen: (id: string) => void } = $props()
 
-  let shown = $derived(windows.find(number))
-  let talk = $derived(sessions.all.find((s) => s.windowId === `@${number}`))
+  let shown = $derived(windows.find(key))
+  let talk = $derived(sessions.all.find((s) => s.windowId === windowId(key)))
   let name = $derived(shown?.name ?? talk?.windowName ?? 'Terminal')
 
   let box: HTMLElement
@@ -28,7 +29,7 @@
     untrack(() => (link = 'connecting'))
     void Promise.all([import('./lib/terminal'), document.fonts.load("14px 'Atkinson Hyperlegible Mono Variable'").catch(() => [])]).then(([{ WindowTerminal }]) => {
       if (gone) return
-      terminal = new WindowTerminal(box, untrack(() => number), untrack(() => size), (now) => (link = now))
+      terminal = new WindowTerminal(box, untrack(() => key), untrack(() => size), (now) => (link = now))
       terminal.onCtrl = () => (ctrl = false)
       if (untrack(() => fit)) terminal.fit = true
       if (matchMedia('(pointer: fine)').matches) terminal.focus()
@@ -67,6 +68,7 @@
     <div class="about">
       <h2>{name}</h2>
       <p>
+        {#if sessions.several}<span><Server />{sessions.on(hostOf(key))?.label}</span>{/if}
         {#if shown}<span class="mono">{shown.sessionName}:{shown.index}</span><span><Folder />{shortPath(shown.cwd)}</span>{/if}
       </p>
     </div>

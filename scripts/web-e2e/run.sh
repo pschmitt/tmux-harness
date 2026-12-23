@@ -20,10 +20,12 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
 dir=$(mktemp -d)
+far=$dir/far
 pids=()
 cleanup() {
   ((${#pids[@]})) && kill "${pids[@]}" 2>/dev/null
   tmux -S "$dir/tmux.sock" kill-server 2>/dev/null
+  tmux -S "$far/tmux-$UID/default" kill-server 2>/dev/null
   rm -rf "$dir"
 }
 trap cleanup EXIT
@@ -46,5 +48,50 @@ pids+=($!)
 socat "TCP-LISTEN:$port,bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$dir/w.sock" &
 pids+=($!)
 
+# Another "host": an sshd whose sessions find a tmux and a daemon of their own.
+# Conversation and windows have the same ids as here, so mix-ups show.
+mkdir -p "$far"/{tmux-harness,work/far-app} "$dir/run"
+chmod 700 "$far"
+cp "$dir/seed.jsonl" "$far/"
+farenv=(env -u TMUX HOME="$far" TMUX_TMPDIR="$far" XDG_RUNTIME_DIR="$far" XDG_STATE_HOME="$far/state" XDG_DATA_HOME="$far/data" XDG_CACHE_HOME="$far/cache")
+"${farenv[@]}" tmux -f /dev/null new-session -d -s main -x 120 -y 40 -c "$far/work/far-app" claude
+"${farenv[@]}" tmux new-window -d -n far-shell -c "$far/work" "PS1='$ ' sh"
+"${farenv[@]}" TMUX="$far/tmux-$UID/default,0,0" "$target/debug/tmux-harnessd" --socket "$far/tmux-harness/default.sock" 2>"$out/far-daemon.log" &
+pids+=($!)
+ssh-keygen -q -t ed25519 -N '' -f "$dir/key"
+ssh-keygen -q -t ed25519 -N '' -f "$dir/hostkey"
+cat >"$dir/sshd_config" <<EOF
+ListenAddress 127.0.0.1:$((port + 2))
+HostKey $dir/hostkey
+AuthorizedKeysFile $dir/key.pub
+StrictModes no
+UsePAM no
+PidFile none
+# The last one keeps the shell of a NixOS machine from setting PATH anew
+SetEnv PATH=$PATH TMUX_TMPDIR=$far XDG_RUNTIME_DIR=$far __NIXOS_SET_ENVIRONMENT_DONE=1
+EOF
+cat >"$dir/ssh_config" <<EOF
+Host far*
+  HostName 127.0.0.1
+  Port $((port + 2))
+  IdentityFile $dir/key
+  IdentitiesOnly yes
+Host asleep
+  ProxyCommand sh -c 'echo "No route to host" >&2; exit 1'
+Host *
+  StrictHostKeyChecking no
+  UserKnownHostsFile $dir/known_hosts
+EOF
+"$(readlink -f "$(command -v sshd)")" -D -e -f "$dir/sshd_config" 2>"$out/sshd.log" &
+pids+=($!)
+RUNTIME_DIRECTORY=$dir/run RUST_LOG=debug "$target/debug/tmux-harness-web" --daemon "$dir/d.sock" --tmux "$dir/tmux.sock" --socket "$dir/w2.sock" \
+  --ssh "ssh -F $dir/ssh_config" --remote far --remote far-mosh --mosh far-mosh --remote asleep 2>"$out/web2.log" &
+pids+=($!)
+socat "TCP-LISTEN:$((port + 1)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$dir/w2.sock" &
+pids+=($!)
+
 cd "$out"
+timeout 100 python3 "$here/e2e.py" hosts "http://127.0.0.1:$((port + 1))/" "$far" &
+hosts=$!
 timeout 120 python3 "$here/e2e.py" test "http://127.0.0.1:$port/" "$dir"
+wait "$hosts"

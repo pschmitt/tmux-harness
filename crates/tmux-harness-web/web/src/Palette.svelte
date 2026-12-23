@@ -16,7 +16,7 @@
   let found = $derived.by(() => {
     const talks = sessions.all.map((s) => ({
       key: s.id, session: s, command: undefined, name: s.title || s.windowName,
-      hint: `${s.label ?? s.agent} in ${shortPath(s.cwd)}`, keys: s.state ? stateLabel[s.state] : '', run: () => onopen(s.id),
+      hint: `${s.label ?? s.agent} in ${shortPath(s.cwd)}${sessions.several ? ` on ${sessions.on(s.host)?.label}` : ''}`, keys: s.state ? stateLabel[s.state] : '', run: () => onopen(s.id),
     }))
     const rest = commands.map((c) => ({ key: c.key ?? c.name, session: undefined, command: c, name: c.name, hint: c.hint ?? '', keys: c.keys ?? '', run: c.run }))
     return [...talks, ...rest]

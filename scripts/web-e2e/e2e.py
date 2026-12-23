@@ -1,11 +1,15 @@
 """The browser side of run.sh: `seed DIR` prints the transcript the stub starts
 with, `test URL` drives the page."""
 
+import base64
 import json
+import os
 import pathlib
 import re
+import struct
 import sys
 import time
+import zlib
 
 CONVERSATION = "0b6d4a52-1111-4222-8333-444455556666"
 ANSWER = """The test compares **local time** with UTC, and CI runs in UTC.
@@ -26,6 +30,20 @@ let zone = utc();
 <img src=x onerror="window.pwned=1"><script>window.pwned=1</script> and [bad](javascript:window.pwned=1)"""
 
 
+def picture(width, height, colour):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    rows = b"".join(
+        b"\0" + b"".join(bytes(colour) if (x // 50 + y // 50) % 2 else b"\xf2\xf2\xf2" for x in range(width))
+        for y in range(height)
+    )
+    head = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+    source = {"type": "base64", "media_type": "image/png", "data": base64.b64encode(png).decode()}
+    return {"type": "image", "source": source}
+
+
 def seed(cwd):
     edit = {
         "file_path": "/home/me/app/src/login.rs",
@@ -38,7 +56,10 @@ def seed(cwd):
             ("user", f"Older question {i}"),
             ("assistant", [{"type": "text", "text": f"Older answer {i}."}]),
         ]
+    pictures = [picture(2400, 1200, (70, 120, 210)), picture(300, 500, (210, 110, 70))]
     turns += [
+        ("user", [{"type": "text", "text": "Compare these two."}, *pictures]),
+        ("assistant", [{"type": "text", "text": "The second one is taller."}]),
         ("user", "Why does the login test fail on CI?\nIt passes here."),
         (
             "assistant",
@@ -140,6 +161,63 @@ def test(url):
         expect(g.locator(".plus").first).to_contain_text("utc")
         step("steps expand in full")
         shot("steps.png")
+        pictures = g.locator(".images a")
+        expect(pictures).to_have_count(2)
+        pictures.first.click()
+        viewer = g.get_by_role("dialog", name="Images")
+        expect(viewer.locator("header")).to_contain_text("1 of 2")
+        expect(viewer.locator("header")).to_contain_text("2400 × 1200")
+        shown = viewer.locator(".stage img")
+        width = lambda: shown.evaluate("e=>e.getBoundingClientRect().width")
+        time.sleep(0.4)
+        whole = width()
+        assert 900 < whole <= 1280, whole
+        shot("viewer.png")
+        g.mouse.move(400, 400)
+        g.mouse.wheel(0, -400)
+        time.sleep(0.4)
+        assert width() > whole * 1.3, (whole, width())
+        left = shown.evaluate("e=>e.getBoundingClientRect().left")
+        g.mouse.down()
+        g.mouse.move(460, 400, steps=4)
+        g.mouse.up()
+        time.sleep(0.4)
+        assert shown.evaluate("e=>e.getBoundingClientRect().left") > left + 20
+        g.keyboard.press("0")
+        time.sleep(0.4)
+        assert abs(width() - whole) < 2
+        g.mouse.dblclick(640, 400)
+        time.sleep(0.4)
+        assert abs(width() - 2400) < 5, width()
+        g.keyboard.press("ArrowRight")
+        expect(viewer.locator("header")).to_contain_text("2 of 2")
+        time.sleep(0.4)
+        assert abs(width() - 300) < 2, width()
+        with g.expect_download():
+            viewer.get_by_role("link", name="Download").click()
+        g.set_viewport_size({"width": 390, "height": 780})
+        shot("viewer-phone.png")
+        g.set_viewport_size({"width": 1280, "height": 860})
+        g.keyboard.press("Escape")
+        expect(viewer).to_have_count(0)
+        step("images")
+        # Wherever the pointer is, the copy button is either there or not
+        copy = g.get_by_role("button", name="Copy answer").last
+        copy.scroll_into_view_if_needed()
+        area = copy.bounding_box()
+        for y in range(int(area["y"]) - 6, int(area["y"] + area["height"]) + 12, 5):
+            g.mouse.move(area["x"] + 20, y)
+            g.wait_for_timeout(250)
+            seen = set()
+            for _ in range(5):
+                g.mouse.move(area["x"] + 20 + _ % 2, y)
+                g.wait_for_timeout(20)
+                seen.add(copy.evaluate("e=>getComputedStyle(e).opacity"))
+            assert len(seen) == 1, (y, seen)
+        g.mouse.move(area["x"] + 10, area["y"] + 4)
+        time.sleep(0.3)
+        shot("copy.png")
+        step("copy button is steady")
         k = g.locator(".user").count()
         s.evaluate("e=>e.scrollTop=0")
         g.get_by_role("button", name="Show earlier").click()
@@ -277,5 +355,115 @@ def test(url):
         sys.exit(bool(errs))
 
 
+def hosts(url):
+    """Three other hosts: `far` and `far-mosh` are the same machine, `asleep` never answers."""
+    import subprocess
+
+    from playwright.sync_api import expect, sync_playwright
+
+    expect.set_options(timeout=20000)
+    far = pathlib.Path(sys.argv[3])
+    errs = []
+
+    def step(name):
+        print("ok hosts:", name, flush=True)
+
+    def viewers():
+        env = {**os.environ, "TMUX_TMPDIR": str(far)}
+        env.pop("TMUX", None)
+        out = subprocess.run(["tmux", "list-sessions", "-F", "#{session_name}"], env=env, capture_output=True, text=True)
+        return [name for name in out.stdout.split() if name.startswith("web-")]
+
+    def settle(count):
+        for _ in range(100):
+            if len(viewers()) == count:
+                return
+            time.sleep(0.1)
+        raise AssertionError((count, viewers()))
+
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        g = b.new_page(viewport={"width": 1280, "height": 860}, color_scheme="dark")
+        g.on("pageerror", lambda e: errs.append(str(e)))
+        g.goto(url)
+        # Here, and twice the machine that goes by two names
+        expect(g.locator("nav a.row[href^='#/s/']")).to_have_count(3)
+        expect(g.locator("nav .away")).to_have_count(1)
+        expect(g.locator("nav .away")).to_contain_text("No route to host")
+        expect(g.locator("nav a.row[href^='#/t/']")).to_have_count(3)
+        expect(g.locator("[data-plug]")).to_have_count(4)
+        time.sleep(0.8)
+        g.screenshot(path="hosts-board.png")
+        step("listed, and the one that does not answer")
+
+        g.locator("nav a.row[href^='#/s/far%2F']").click()
+        expect(g.locator(".answer").last).to_contain_text("What changed")
+        box = g.get_by_label("Prompt", exact=True)
+        box.fill("hello far")
+        box.press("Enter")
+        expect(g.locator(".answer").last).to_contain_text("Echo: hello far")
+        g.screenshot(path="hosts-chat.png")
+        # Its images come from there too
+        g.wait_for_function("[...document.querySelectorAll('.images img')].some(i=>i.src.includes('/h/far/') && i.naturalWidth)")
+        g.locator("nav a.row[href^='#/s/claude']").click()
+        expect(g.locator(".about")).not_to_contain_text("far-app")
+        expect(g.locator(".answer").last).to_be_visible()
+        assert g.locator(".user", has_text="hello far").count() == 0
+        step("a prompt goes to the right host")
+
+        for name in ["far", "far-mosh"]:
+            g.locator(f"nav a.row[href='#/t/{name}/1']").click()
+            expect(g.locator(".xterm-screen")).to_be_visible()
+            settle(1)
+            time.sleep(2)
+            expect(g.locator(".over")).to_have_count(0)
+            g.keyboard.type(f"touch {name}-$((40+2)); printf '~.\\n'; echo $COLUMNS\n")
+            g.keyboard.type("~.")
+            time.sleep(1)
+            assert (far / f"work/{name}-42").exists(), f"{name}: the shell did not get the keys"
+            expect(g.locator(".over")).to_have_count(0)
+            g.get_by_role("button", name="Fit window").click()
+            time.sleep(1)
+            g.screenshot(path=f"hosts-terminal-{name}.png")
+            g.keyboard.press("Control+u")
+            g.locator(".home").click()
+            settle(0)
+            step(f"terminal on {name}, and nothing left of it")
+
+        g.keyboard.press("Control+k")
+        g.get_by_role("combobox").fill("new terminal on far")
+        g.keyboard.press("Enter")
+        expect(g.locator("nav a.row[href^='#/t/far/']", has_text="main:2")).to_be_visible()
+        g.get_by_role("button", name="New", exact=True).click()
+        expect(g.get_by_role("radio", name="far", exact=True)).to_be_checked()
+        expect(g.get_by_role("radio", name="asleep")).to_be_disabled()
+        expect(g.locator(".entries button").first).to_be_visible()
+        g.screenshot(path="hosts-new.png")
+        g.get_by_role("button", name="Cancel").click()
+        g.get_by_role("button", name="History", exact=True).click()
+        expect(g.locator("dialog .list button").first).to_be_visible()
+        g.get_by_role("button", name="Done").click()
+        step("new terminal, new conversation, history")
+        g.set_viewport_size({"width": 390, "height": 780})
+        g.locator(".back").click()
+        time.sleep(0.6)
+        g.screenshot(path="hosts-phone.png")
+        assert g.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        g.set_viewport_size({"width": 1280, "height": 860})
+        # The conversation goes on after the connection was cut
+        g.goto(url + "#/s/" + "far%2Fclaude%3A" + CONVERSATION)
+        expect(g.locator(".answer").last).to_contain_text("Echo: hello far")
+        subprocess.run(["pkill", "-f", "ControlMaster=yes"], check=False)
+        time.sleep(1)
+        expect(g.locator("nav a.row[href^='#/s/far%2F']")).to_be_visible()
+        box.fill("again")
+        box.press("Enter")
+        expect(g.locator(".answer").last).to_contain_text("Echo: again")
+        step("reconnects")
+        print("page errors:", errs)
+        b.close()
+        sys.exit(bool(errs))
+
+
 if __name__ == "__main__":
-    {"seed": seed, "test": test}[sys.argv[1]](sys.argv[2])
+    {"seed": seed, "test": test, "hosts": hosts}[sys.argv[1]](sys.argv[2])

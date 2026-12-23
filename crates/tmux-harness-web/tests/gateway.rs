@@ -11,6 +11,7 @@ use axum::http::HeaderMap;
 use axum::routing::{any, get, post};
 use futures_util::{SinkExt, StreamExt};
 use tmux_harness_web::auth::Login;
+use tmux_harness_web::remote::Remote;
 use tmux_harness_web::{Config, listen, router};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -49,6 +50,27 @@ struct Gateway {
     dir: tempfile::TempDir,
 }
 
+/// `other` answers through a stand-in for ssh, `asleep` does not.
+fn remotes(dir: &Path) -> Vec<Arc<Remote>> {
+    let script = dir.join("ssh");
+    let text = format!(
+        r#"case "$*" in *asleep*) echo "No route to host" >&2; exit 255;; esac
+while [ $# -gt 1 ]; do
+  [ "$1" = -L ] && {{ ln -s {}/daemon.sock "${{2%%:*}}"; exit; }}
+  shift
+done
+echo "Welcome!"
+exec sh -c "$1"
+"#,
+        dir.display()
+    );
+    std::fs::write(&script, text).unwrap();
+    let ssh = ["sh".to_string(), script.display().to_string()];
+    ["other", "asleep"]
+        .map(|name| Remote::new(name, &ssh, false, dir.into()).unwrap())
+        .into()
+}
+
 impl Gateway {
     fn start(with_daemon: bool) -> Self {
         Self::start_with(with_daemon, None)
@@ -67,6 +89,7 @@ impl Gateway {
             hosts: vec!["agents.example.org".into()],
             users: vec!["alice".into()],
             login,
+            remotes: remotes(dir.path()),
         };
         let listener = listen::bind(&dir.path().join("web.sock")).unwrap();
         tokio::spawn(async { axum::serve(listener, router(config)).await });
@@ -548,4 +571,54 @@ async fn signs_in_with_openid_connect() {
         header(&answer, "set-cookie")[0].contains("=; Max-Age=0;"),
         "{answer}"
     );
+}
+
+#[tokio::test]
+async fn reaches_other_hosts() {
+    let g = Gateway::start(true);
+    let get = async |path: &str| g.ask(&format!("GET {path} HTTP/1.1{ALICE}"), "").await;
+    assert!(get("/hosts").await.ends_with(r#"["other","asleep"]"#));
+    // Twice: the second one finds the connection open
+    for _ in 0..2 {
+        let answer = get("/h/other/v1/health").await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    }
+    let head = format!("POST /h/other/v1/sessions/%2512/send HTTP/1.1{ALICE}{OURS}");
+    let answer = g.ask(&head, "hello").await;
+    assert!(answer.ends_with("%12 hello"), "{answer}");
+
+    let answer = get("/h/asleep/v1/health").await;
+    assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
+    assert!(answer.contains("host_unreachable"), "{answer}");
+    assert!(answer.contains("No route to host"), "{answer}");
+
+    // The same checks as here
+    for path in [
+        "/h/nowhere/v1/health",
+        "/h/other/hosts",
+        "/h/other/v1/panes/1/file",
+    ] {
+        let answer = get(path).await;
+        assert!(answer.starts_with("HTTP/1.1 404"), "{path}: {answer}");
+    }
+    for path in ["/h/other/v1/health", "/h/nowhere/v1/health", "/hosts"] {
+        let answer = g.ask(&format!("GET {path} HTTP/1.1"), "").await;
+        assert!(answer.starts_with("HTTP/1.1 403"), "{path}: {answer}");
+    }
+    let head =
+        format!("POST /h/other/v1/sessions/1/send HTTP/1.1{ALICE}\r\nOrigin: https://evil.example");
+    assert!(g.ask(&head, "x").await.starts_with("HTTP/1.1 403"));
+
+    let request = tungstenite::ClientRequestBuilder::new(
+        "ws://agents.example.org/h/other/v1/events".parse().unwrap(),
+    )
+    .with_header("Origin", "https://agents.example.org")
+    .with_header("Remote-User", "alice");
+    let stream = UnixStream::connect(g.socket()).await.unwrap();
+    let (mut socket, _) = tokio_tungstenite::client_async(request, stream)
+        .await
+        .unwrap();
+    socket.send("hi".into()).await.unwrap();
+    let answer = socket.next().await.unwrap().unwrap();
+    assert_eq!(answer.into_text().unwrap().as_str(), "got hi");
 }

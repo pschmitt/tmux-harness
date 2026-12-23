@@ -33,6 +33,9 @@ could open:
 | --- | --- |
 | `--daemon PATH` | the daemon's socket (default `$XDG_RUNTIME_DIR/tmux-harness/default.sock`) |
 | `--tmux PATH` | the tmux server's socket, for terminals (default: tmux's own default) |
+| `--remote NAME[=DESTINATION]` | another host to show, reached with `ssh DESTINATION`; repeatable ([below](#other-hosts)) |
+| `--mosh NAME` | open the terminals of this remote host with mosh; repeatable |
+| `--ssh COMMAND` | the ssh command, split at spaces (default `ssh`) |
 | `--host NAME` | a host name the page is opened under; repeatable. Loopback names always work |
 | `--user NAME` | let in only this user; repeatable |
 | `--oidc-issuer URL` | sign in with this OpenID Connect provider ([below](#sign-in)) |
@@ -62,6 +65,30 @@ closes.
 `Remote-User`. The proxy must set that header itself, so that no client can.
 
 **With neither**, whoever can open the socket is let in.
+
+## Other hosts
+
+With `--remote`, the page shows the conversations and terminals of other
+machines too, each of which runs its own `tmux-harnessd`. The gateway keeps one
+SSH connection per host, opened when the page first needs it and closed after
+five idle minutes. Through it go the forwarded socket of the daemon there, the
+tmux commands and the terminals. The control and forwarded sockets are in
+`$RUNTIME_DIRECTORY`, else `$XDG_RUNTIME_DIR/tmux-harness-web`.
+
+- SSH must work without a question: a key that needs no agent or passphrase,
+  and a known host key.
+- A host that does not answer is shown as such and tried again, less and less
+  often. The others are not affected.
+- Under `/h/NAME/` the same routes are allowed as for this host. Only names
+  given with `--remote` exist.
+
+**Mosh** carries only a screen, so with `--mosh` the terminals of that host use
+it and everything else stays on SSH. A terminal then survives a bad link
+between the gateway and the host. It needs `mosh` on both sides and UDP ports
+60000 to 61000 open on the host. The browser's own connection to the gateway is
+a WebSocket either way.
+
+**Whoever reaches the page can run commands on all of these hosts.**
 
 ## What the gateway checks
 
@@ -141,5 +168,4 @@ pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
 `npm run check` and `npm test` check the page, and `scripts/web-e2e/run.sh`
 drives all of it in a browser against a stub agent.
 
-Not built yet: more than one host, panels, uploads,
-completion, and switching model and mode.
+Not built yet: panels, uploads, completion, and switching model and mode.

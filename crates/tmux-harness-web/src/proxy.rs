@@ -1,7 +1,9 @@
 //! Passes the page's requests on to the daemon, WebSockets included.
 
+use std::path::Path;
 use std::sync::Arc;
 
+use axum::Extension;
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, Method, StatusCode, header};
@@ -12,6 +14,7 @@ use tokio::io::copy_bidirectional;
 use tokio::net::UnixStream;
 
 use crate::Config;
+use crate::remote::{At, Lease};
 
 /// What the page needs, and nothing else: the daemon also takes agent hooks
 /// and tmux client commands, which are none of a browser's business. `*` is one
@@ -70,11 +73,23 @@ fn allowed(method: &Method, path: &str) -> bool {
     })
 }
 
-pub async fn forward(State(config): State<Arc<Config>>, req: Request) -> Response {
+pub async fn forward(
+    State(config): State<Arc<Config>>,
+    Extension(at): Extension<At>,
+    req: Request,
+) -> Response {
     if !allowed(req.method(), req.uri().path()) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    match pass_on(&config, req).await {
+    let lease = match at.ready().await {
+        Ok(lease) => lease,
+        Err(answer) => return answer,
+    };
+    let socket = match &at.0 {
+        Some(remote) => remote.socket(),
+        None => config.daemon.clone(),
+    };
+    match pass_on(&socket, lease, req).await {
         Ok(response) => response,
         Err(error) => {
             tracing::warn!(%error, "the daemon did not answer");
@@ -92,8 +107,8 @@ pub async fn forward(State(config): State<Arc<Config>>, req: Request) -> Respons
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
-async fn pass_on(config: &Config, mut req: Request) -> Result<Response, Error> {
-    let stream = UnixStream::connect(&config.daemon).await?;
+async fn pass_on(socket: &Path, lease: Option<Lease>, mut req: Request) -> Result<Response, Error> {
+    let stream = UnixStream::connect(socket).await?;
     let (mut daemon, connection) = http1::handshake(TokioIo::new(stream)).await?;
     tokio::spawn(connection.with_upgrades());
 
@@ -123,6 +138,7 @@ async fn pass_on(config: &Config, mut req: Request) -> Result<Response, Error> {
         let browser = browser.ok_or("the daemon switched protocols unasked")?;
         let daemon = hyper::upgrade::on(&mut response);
         tokio::spawn(async move {
+            let _lease = lease;
             // Either side may be gone by now; then the other one is dropped too
             if let Ok((browser, daemon)) = tokio::try_join!(browser, daemon) {
                 let (mut browser, mut daemon) = (TokioIo::new(browser), TokioIo::new(daemon));

@@ -1,4 +1,5 @@
 import { ApiError, Unreachable, backoff, call, listen, newId, pause, reason, session } from './api'
+import { adoptItem, at, daemon, hostOf } from './hosts'
 import { merge, samePrompt } from './timeline'
 import type { Delivery, Dialog, Item, Page, State } from './types'
 
@@ -33,6 +34,7 @@ export class Conversation {
   terminalDraft = $state('')
   outgoing = $state<Outgoing[]>([])
 
+  #host: string
   #stop = new AbortController()
   #gone = false
   #incoming: Item[] = []
@@ -45,6 +47,7 @@ export class Conversation {
     readonly id: string,
     readonly onReplaced: (now: string) => void,
   ) {
+    this.#host = hostOf(id)
     void this.#follow()
   }
 
@@ -80,7 +83,7 @@ export class Conversation {
         if (!opened || restarted) loaded = false
       } catch (error) {
         if (signal.aborted) return
-        if (error instanceof ApiError && error.replacedBy) return this.onReplaced(error.replacedBy)
+        if (error instanceof ApiError && error.replacedBy) return this.onReplaced(at(this.#host, error.replacedBy))
         this.problem = reason(error)
         this.loading = false
         if (error instanceof ApiError && error.status === 404) {
@@ -96,7 +99,7 @@ export class Conversation {
     const page = await call<Page>('GET', `${session(this.id)}/messages?limit=60&turns=2&${COMPACT}`)
     if (this.#stop.signal.aborted) return
     this.#incoming = []
-    this.items = page.items
+    this.items = page.items.map((i) => adoptItem(this.#host, i))
     this.older = page.nextCursor
     this.#offset = this.#arriving = page.byteOffset
     this.loading = false
@@ -111,7 +114,7 @@ export class Conversation {
       const path = `${session(this.id)}/messages?limit=60&before=${this.older}&beforeId=${encodeURIComponent(first.id)}`
       const page = await call<Page>('GET', `${path}&${COMPACT}`)
       const known = new Set(this.items.map((i) => i.id))
-      this.items = [...page.items.filter((i) => !known.has(i.id)), ...this.items]
+      this.items = [...page.items.filter((i) => !known.has(i.id)).map((i) => adoptItem(this.#host, i)), ...this.items]
       this.older = page.nextCursor
     } catch (error) {
       if (error instanceof ApiError && error.status === 410) await this.#load().catch(() => {})
@@ -128,7 +131,7 @@ export class Conversation {
           this.#offset = this.#arriving
           this.#arriving = frame.byteOffset
         }
-        this.#incoming.push(frame.item)
+        this.#incoming.push(adoptItem(this.#host, frame.item))
         this.#flush ||= setTimeout(() => {
           this.#flush = 0
           const items = this.#incoming
@@ -184,7 +187,7 @@ export class Conversation {
     for (let tries = 0; !signal.aborted; tries++) {
       await pause(backoff(tries), signal)
       try {
-        const found = await call<any>('GET', `operations/${id}`)
+        const found = await call<any>('GET', daemon(this.#host, `operations/${id}`))
         if (found.state === 'sent') return void this.#sent(id, found.result)
         if (found.state === 'failed') {
           const { message, code, duplicateRisk } = found.error

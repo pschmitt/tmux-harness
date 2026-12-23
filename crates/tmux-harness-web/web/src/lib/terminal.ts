@@ -4,6 +4,7 @@ import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { account } from './account.svelte'
+import { split, term } from './hosts'
 import { backoff, pause } from './api'
 
 export type Link = 'connecting' | 'live' | 'lost' | 'ended'
@@ -58,7 +59,7 @@ export class WindowTerminal {
   ctrl = false
   onCtrl: () => void = () => {}
 
-  constructor(readonly box: HTMLElement, readonly window: number, fontSize: number, readonly onLink: (link: Link) => void) {
+  constructor(readonly box: HTMLElement, readonly window: string, fontSize: number, readonly onLink: (link: Link) => void) {
     this.#term = new Terminal({
       fontFamily: FONT, fontSize, theme: THEME, cursorBlink: true, scrollback: 0, allowProposedApi: true, macOptionIsMeta: true,
       linkHandler: { activate: (_, uri) => openLink(uri) },
@@ -170,7 +171,8 @@ export class WindowTerminal {
   #connect(): Promise<{ opened: boolean; ended: boolean }> {
     return new Promise((resolve) => {
       const { cols, rows } = this.#term
-      const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/term/${this.window}/ws?cols=${cols}&rows=${rows}`)
+      const [host, number] = split(this.window)
+      const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}${term(host, `${number}/ws`)}?cols=${cols}&rows=${rows}`)
       this.#socket = socket
       socket.binaryType = 'arraybuffer'
       let opened = false

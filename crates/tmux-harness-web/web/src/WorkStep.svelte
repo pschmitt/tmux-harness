@@ -1,9 +1,12 @@
 <script lang="ts">
   import { Brain, Pencil, SquareTerminal, Wrench } from '@lucide/svelte'
   import { call, reason, session } from './lib/api'
+  import { adoptItem, hostOf } from './lib/hosts'
   import type { ToolItem } from './lib/types'
+  import { getViewer, viewing } from './ImageViewer.svelte'
 
   let { item, conversation }: { item: ToolItem; conversation: string } = $props()
+  const view = getViewer()
   let open = $state(false)
   let full = $state.raw<ToolItem>()
   let problem = $state('')
@@ -20,7 +23,7 @@
     if (!open || !cut) return
     const { id } = item
     let current = true
-    call<ToolItem>('GET', `${session(conversation)}/items/${encodeURIComponent(id)}`)
+    call<ToolItem>('GET', `${session(conversation)}/items/${encodeURIComponent(id)}`).then((item) => adoptItem(hostOf(conversation), item))
       .then((answer) => { if (current) full = answer })
       .catch((error) => { if (current) problem = reason(error) })
     return () => (current = false)
@@ -42,7 +45,7 @@
         {#if shown.input}<pre>{shown.input}</pre>{/if}
         {#if shown.output}<pre class="output">{shown.output}</pre>{/if}
         {#each shown.images ?? [] as image (image.id)}
-          <a href={image.url} target="_blank" rel="noopener"><img src={image.url} alt={image.alt ?? 'Image of this step'} loading="lazy" /></a>
+          <a href={image.url} target="_blank" rel="noopener" onclick={viewing(view, image)}><img src={image.url} alt={image.alt ?? 'Image of this step'} /></a>
         {/each}
       {:else if shown.kind === 'diff'}
         <pre class="diff">{#each shown.diff.trimEnd().split('\n') as line}<span class={kind(line)}>{line}{'\n'}</span>{/each}</pre>
@@ -71,5 +74,5 @@
   .minus { background: color-mix(in oklab, var(--failed) 16%, transparent); color: var(--failed); }
   .place { color: var(--working); }
   .thought { white-space: pre-wrap; overflow-wrap: anywhere; }
-  img { display: block; max-width: 100%; max-height: 20rem; border-radius: 14px; }
+  img { display: block; cursor: zoom-in; max-width: 100%; max-height: 20rem; border-radius: 14px; }
 </style>

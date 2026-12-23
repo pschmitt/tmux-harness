@@ -1,13 +1,15 @@
 <script lang="ts">
-  import { ArrowDown, ChevronLeft, Folder, SquareTerminal, X } from '@lucide/svelte'
+  import { ArrowDown, ChevronLeft, Folder, Server, SquareTerminal, X } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import AgentMark from './AgentMark.svelte'
   import Composer from './Composer.svelte'
   import DialogCard from './DialogCard.svelte'
+  import ImageViewer, { setViewer } from './ImageViewer.svelte'
   import Message from './Message.svelte'
   import Work from './Work.svelte'
   import { call, reason, session as path } from './lib/api'
+  import { daemon, hostOf, windowKey } from './lib/hosts'
   import { Conversation } from './lib/conversation.svelte'
   import { motion } from './lib/prefs.svelte'
   import { sessions, stateLabel } from './lib/sessions.svelte'
@@ -34,12 +36,17 @@
     }
   })
 
+  let viewed = $state.raw('')
+  setViewer((image) => (viewed = image.url))
+  let images = $derived([...new Map(talk.items.flatMap((i) => ('images' in i ? (i.images ?? []) : [])).map((i) => [i.url, i])).values()])
+
   let session = $derived(sessions.find(id))
   $effect(() => { if (session) talk.listed() })
   let phase = $derived(talk.pane?.state ?? session?.state)
   let dialog = $derived(talk.pane ? talk.pane.dialog : session?.dialog)
   let list = $derived(blocks(talk.items))
-  let ended = $derived(sessions.link === 'live' && !session)
+  let host = $derived(sessions.on(hostOf(id)))
+  let ended = $derived(host?.link === 'live' && !session)
 
   let scroller: HTMLElement
   let atEnd = $state.raw(true)
@@ -52,6 +59,13 @@
   function toEnd() {
     atEnd = true
     scroller?.scrollTo({ top: scroller.scrollHeight })
+  }
+  let top = 0
+  /** Only going up leaves the end: an image that grew below may be noticed here first. */
+  function scrolled() {
+    const up = scroller.scrollTop < top
+    top = scroller.scrollTop
+    if (up || !atEnd) measure()
   }
   function measure() {
     atEnd = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80
@@ -126,14 +140,15 @@
 
   async function reopen(token: string) {
     try {
-      const back = await call<Session>('POST', 'sessions/resume', { token })
-      sessions.put(back)
+      const back = sessions.put(hostOf(id), await call<Session>('POST', daemon(hostOf(id), 'sessions/resume'), { token }))
       onopen(back.id)
     } catch (error) {
       toast(`Not reopened: ${reason(error)}`)
     }
   }
 </script>
+
+{#if viewed}<ImageViewer {images} first={viewed} onclose={() => (viewed = '')} />{/if}
 
 <article>
   <header class={phase}>
@@ -142,19 +157,20 @@
     <div class="about">
       <h2>{session?.title || session?.windowName || 'Conversation'}</h2>
       <p>
+        {#if sessions.several}<span><Server />{host?.label}</span>{/if}
         {#if session}
           <span class="window"><SquareTerminal />{session.tmuxSessionName || session.tmuxSession}:{session.windowIndex} {session.windowName}</span>
           <span><Folder />{shortPath(session.cwd)}</span>
           {#if session.model}<span>{session.model}</span>{/if}
-        {:else if ended}<span>No longer in tmux</span>{/if}
+        {:else if ended}<span>No longer in tmux</span>{:else if host?.problem}<span>{host.problem}</span>{/if}
       </p>
     </div>
     <span class="state">{talk.pane?.compacting ? 'Compacting' : phase ? stateLabel[phase] : ''}</span>
-    {#if session?.windowId}<a class="to-terminal" href="#/t/{session.windowId.slice(1)}" title="Open the terminal of this window"><SquareTerminal /><span>Terminal</span></a>{/if}
+    {#if session?.windowId}<a class="to-terminal" href="#/t/{windowKey(session.windowId)}" title="Open the terminal of this window"><SquareTerminal /><span>Terminal</span></a>{/if}
     {#if session}<button class="plain close" title="Close this conversation" onclick={() => asking.showModal()}><X /><span>Close</span></button>{/if}
   </header>
 
-  <div class="scroll" bind:this={scroller} onscroll={measure} ontogglecapture={measure}>
+  <div class="scroll" bind:this={scroller} onscroll={scrolled} ontogglecapture={measure} onloadcapture={() => { if (atEnd) toEnd() }}>
     <div class="column">
       {#if talk.older !== undefined}
         <button class="plain older" disabled={talk.loadingOlder} onclick={older}>{talk.loadingOlder ? 'Loading' : 'Show earlier messages'}</button>
@@ -241,7 +257,7 @@
   .state:empty { display: none; }
   .scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; mask: linear-gradient(transparent, #000 1.25rem calc(100% - 1.5rem), transparent); }
   .column { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.3rem; max-width: 54rem; margin-inline: auto; padding: 1.75rem 1.5rem 2rem; }
-  .block { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; scroll-margin-top: 1.5rem; }
+  .block { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; scroll-margin-top: 1.5rem; }
   .older { justify-self: center; color: var(--link); }
   .outgoing { justify-self: end; max-width: 85%; padding: 0.7rem 1.1rem; border: 1.5px dashed color-mix(in oklab, var(--link) 60%, transparent); border-radius: 20px 20px 6px 20px; }
   .outgoing p { white-space: pre-wrap; overflow-wrap: anywhere; }

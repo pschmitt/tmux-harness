@@ -1,47 +1,65 @@
 <script lang="ts">
   import ProgramIcon from './ProgramIcon.svelte'
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
+  import HostPicker from './HostPicker.svelte'
   import { call, reason } from './lib/api'
+  import { daemon, split } from './lib/hosts'
   import { sessions } from './lib/sessions.svelte'
   import { shortPath } from './lib/timeline'
   import type { Agent, Dirs, Session } from './lib/types'
 
-  let { onclose, onopen }: { onclose: () => void; onopen: (id: string) => void } = $props()
+  let { host: first, onclose, onopen }: { host: string; onclose: () => void; onopen: (id: string) => void } = $props()
 
   let box: HTMLDialogElement
+  let host = $state(untrack(() => first))
+  const folderKey = () => (host ? `folder ${host}` : 'folder')
   let agents = $state.raw<Agent[]>([])
   let agentId = $state('')
   let model = $state('')
   let tmux = $state('')
-  let folder = $state(localStorage.getItem('folder') ?? '~')
+  let folder = $state(untrack(() => localStorage.getItem(folderKey())) ?? '~')
   let filter = $state('')
   let dirs = $state.raw<Dirs>()
   let problem = $state('')
   let busy = $state(false)
 
   let agent = $derived(agents.find((a) => a.id === agentId))
-  let tmuxSessions = $derived([...new Map(sessions.all.map((s) => [s.tmuxSession, s.tmuxSessionName || s.tmuxSession]))])
+  let here = $derived(sessions.all.filter((s) => s.host === host))
+  let tmuxSessions = $derived([...new Map(here.map((s) => [s.tmuxSession, s.tmuxSessionName || s.tmuxSession]))])
   // Where work goes on already is where a new conversation most often belongs
-  let recent = $derived([...new Set(sessions.all.map((s) => s.cwd))].filter(Boolean).sort().slice(0, 8))
+  let recent = $derived([...new Set(here.map((s) => s.cwd))].filter(Boolean).sort().slice(0, 8))
 
-  onMount(async () => {
-    box.showModal()
+  onMount(() => box.showModal())
+
+  $effect(() => {
+    const from = host
+    void untrack(() => load(from))
+  })
+  async function load(from: string) {
     try {
-      const answer = await call<Agent[] | { agents: Agent[] }>('GET', 'agents')
+      const answer = await call<Agent[] | { agents: Agent[] }>('GET', daemon(from, 'agents'))
+      if (from !== host) return
       agents = Array.isArray(answer) ? answer : answer.agents
       const last = localStorage.getItem('agent')
       agentId = agents.find((a) => a.id === last)?.id ?? agents[0]?.id ?? ''
     } catch (error) {
-      problem = reason(error)
+      if (from === host) problem = reason(error)
     }
-  })
+  }
+  /** Agents, folders and tmux sessions are others there. */
+  function moved() {
+    agents = []
+    dirs = undefined
+    model = tmux = filter = problem = ''
+    folder = localStorage.getItem(folderKey()) ?? '~'
+  }
 
   $effect(() => {
-    const query = new URLSearchParams({ path: folder, q: filter })
+    const path = daemon(host, `dirs?${new URLSearchParams({ path: folder, q: filter })}`)
     let current = true
     const timer = setTimeout(async () => {
       try {
-        const answer = await call<Dirs>('GET', `dirs?${query}`)
+        const answer = await call<Dirs>('GET', path)
         if (current) dirs = answer
       } catch (error) {
         if (current) problem = reason(error)
@@ -61,11 +79,10 @@
     busy = true
     problem = ''
     try {
-      const body = { agent: agent.kind, agentId: agent.id, cwd: dirs.current, model: model || undefined, tmuxSession: tmux || undefined }
-      const session = await call<Session>('POST', 'sessions/new', body)
+      const body = { agent: agent.kind, agentId: agent.id, cwd: dirs.current, model: model || undefined, tmuxSession: split(tmux)[1] || undefined }
+      const session = sessions.put(host, await call<Session>('POST', daemon(host, 'sessions/new'), body))
       localStorage.setItem('agent', agent.id)
-      localStorage.setItem('folder', dirs.current)
-      sessions.put(session)
+      localStorage.setItem(folderKey(), dirs.current)
       onopen(session.id)
     } catch (error) {
       problem = `Not started: ${reason(error)}`
@@ -77,6 +94,7 @@
 <dialog bind:this={box} {onclose}>
   <h2>New conversation</h2>
   <form onsubmit={start}>
+    <HostPicker bind:host onchange={moved} />
     <fieldset>
       <legend>Agent</legend>
       {#each agents as a (a.id)}

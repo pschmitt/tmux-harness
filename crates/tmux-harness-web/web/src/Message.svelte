@@ -1,9 +1,23 @@
 <script lang="ts">
+  import { Check, Copy } from '@lucide/svelte'
   import { copyButton } from './lib/copy'
   import { render } from './lib/markdown'
   import type { Item, ToolItem } from './lib/types'
+  import { getViewer, viewing } from './ImageViewer.svelte'
+  import { toast } from './lib/toasts.svelte'
 
   let { item }: { item: Exclude<Item, ToolItem> } = $props()
+  const view = getViewer()
+  let copied = $state(false)
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(item.kind === 'assistant' ? item.markdown : '')
+    } catch {
+      return toast('This browser did not let the answer be copied')
+    }
+    copied = true
+    setTimeout(() => (copied = false), 1600)
+  }
   let html = $derived(item.kind === 'assistant' ? render(item.markdown) : '')
   let failed = $derived(item.kind === 'system' && ['error', 'failed', 'retrying'].includes(item.status ?? ''))
 </script>
@@ -16,18 +30,14 @@
     void html
     for (const block of node.querySelectorAll('.code')) block.append(copyButton('Copy code', () => block.querySelector('code')!.textContent))
   }}>{@html html}</div>
-  <div class="tools" {@attach (node) => {
-    const button = copyButton('Copy answer', () => (item.kind === 'assistant' ? item.markdown : ''))
-    node.append(button)
-    return () => button.remove()
-  }}></div>
+  <button class={["copy", { copied }]} aria-label={copied ? 'Copied' : 'Copy answer'} title="Copy answer" onclick={copy}>{#if copied}<Check />{:else}<Copy />{/if}</button>
 {:else}
   <p class={["system", { problem: failed }]}>{item.text}{item.status === 'retrying' ? ' (trying again)' : ''}</p>
 {/if}
 {#if item.kind !== 'system' && item.images?.length}
   <div class="images">
     {#each item.images as image (image.id)}
-      <a href={image.url} target="_blank" rel="noopener"><img src={image.url} alt={image.alt ?? 'Attached image'} loading="lazy" /></a>
+      <a href={image.url} target="_blank" rel="noopener" onclick={viewing(view, image)}><img src={image.url} alt={image.alt ?? 'Attached image'} /></a>
     {/each}
   </div>
 {/if}
@@ -37,7 +47,7 @@
   .system { justify-self: center; color: var(--quiet); font-size: 0.9rem; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }
   .system.problem { color: var(--failed); }
   .images { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-  .images img { display: block; max-width: 100%; max-height: 14rem; border-radius: 14px; }
+  .images img { display: block; cursor: zoom-in; max-width: 100%; max-height: 14rem; border-radius: 14px; }
   .answer { overflow-wrap: anywhere; }
   .answer :global(> * + *) { margin-top: 0.8rem; }
   .answer :global(:is(h1, h2, h3, h4)) { margin-top: 1.5rem; font-size: 1.22rem; line-height: 1.3; }
@@ -57,7 +67,12 @@
   .answer :global(th) { background: color-mix(in oklab, var(--quiet) 12%, transparent); font-weight: 650; }
   .answer :global(td) { border-top: 1px solid var(--edge); }
   .answer :global(hr) { border: 0; border-top: 1px solid var(--edge); }
-  .tools { height: 0; }
-  .tools :global(button) { min-height: 1.8rem; margin-left: -0.6rem; padding: 0 0.6rem; color: var(--quiet); font-size: 0.86rem; opacity: 0; }
-  :global(.block:hover) .tools :global(button), .tools :global(button:focus-visible) { opacity: 1; }
+  /* On the corner of its own answer, clear of the next block. Always on top: were
+     that to change with the opacity, showing it could take the pointer off it. */
+  .copy { position: absolute; z-index: 1; right: 0; bottom: -0.95rem; display: grid; place-items: center; width: 2.1rem; min-height: 1.9rem; padding: 0; border: 1px solid var(--edge); border-radius: 10px; background: var(--solid); box-shadow: var(--shadow); color: var(--quiet); opacity: 0; transition: opacity 0.15s, color 0.15s, border-color 0.15s; }
+  .copy :global(svg) { width: 1rem; height: 1rem; }
+  .copy:hover { border-color: var(--link); color: var(--text); }
+  .copy.copied { border-color: var(--done); color: var(--done); }
+  :global(.block:hover) > .copy, .copy:focus-visible, .copy.copied { opacity: 1; }
+  @media (hover: none) { .copy { opacity: 0.7; } }
 </style>

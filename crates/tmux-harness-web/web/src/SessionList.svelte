@@ -1,16 +1,17 @@
 <script lang="ts">
-  import { Bell, BellOff, History, Plus, Search } from '@lucide/svelte'
+  import { Bell, BellOff, History, Plus, Search, Unplug } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import AgentMark from './AgentMark.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
+  import { windowKey } from './lib/hosts'
   import { motion, prefs } from './lib/prefs.svelte'
   import { grouped, sessions, stateLabel } from './lib/sessions.svelte'
   import { ago, shortPath } from './lib/timeline'
-  import { windowNumber, windows } from './lib/windows.svelte'
+  import { windows } from './lib/windows.svelte'
 
   let { current, terminal, onterminal, onnew, onhistory, onpalette, onbell }: {
     current: string
-    terminal: number
+    terminal: string
     onterminal: () => void
     onnew: () => void
     onhistory: () => void
@@ -24,7 +25,8 @@
     return () => clearInterval(timer)
   })
   let shells = $derived(windows.plain(sessions.all))
-  let groups = $derived(grouped(sessions.all))
+  let groups = $derived(grouped(sessions.all, sessions.hosts.map((h) => h.name)))
+  let away = $derived(sessions.hosts.filter((h) => h.name && h.link !== 'live'))
   const command = /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘ K' : 'Ctrl K'
 </script>
 
@@ -42,9 +44,9 @@
     <p class="lost" role="status">Connection lost. Trying again. If it stays away, reload to sign in.</p>
   {/if}
   <div class="scroll">
-    {#each groups as group (group.name + group.urgent)}
+    {#each groups as group (`${group.host}/${group.name}/${group.urgent}`)}
       <section>
-        <h2 class={{ urgent: group.urgent }}>{group.name}</h2>
+        <h2 class={{ urgent: group.urgent }}>{#if sessions.several && !group.urgent}<b>{sessions.on(group.host)?.label}</b>{/if}{group.name}</h2>
         {#each group.sessions as s (s.id)}
           <a href="#/s/{encodeURIComponent(s.id)}" class={["row", s.state]} aria-current={s.id === current ? 'page' : undefined} animate:flip={{ duration: motion(350) }}>
             {#if s.id === current}<span class="picked"></span>{/if}
@@ -53,7 +55,7 @@
             <span class="when">{s.since ? ago(s.since, now) : ''}</span>
             <span class="snippet">{s.dialog?.question || s.lastSnippet || shortPath(s.cwd)}</span>
             <span class="meta">
-              <span>{s.label ?? s.agent} in {shortPath(s.cwd).split('/').at(-1)}</span>
+              <span>{s.label ?? s.agent} in {shortPath(s.cwd).split('/').at(-1)}{group.urgent && sessions.several ? ` on ${sessions.on(s.host)?.label}` : ''}</span>
               <span class="state">{s.state ? stateLabel[s.state] : ''}</span>
             </span>
           </a>
@@ -66,16 +68,19 @@
       <section>
         <div class="heading"><h2>Terminals</h2><button class="plain icon" aria-label="New terminal" title="New terminal" onclick={onterminal}><Plus /></button></div>
         {#each shells as w (w.id)}
-          <a class="row" href="#/t/{windowNumber(w.id)}" aria-current={windowNumber(w.id) === terminal ? 'page' : undefined}>
-            {#if windowNumber(w.id) === terminal}<span class="picked"></span>{/if}
+          <a class="row" href="#/t/{windowKey(w.id)}" aria-current={windowKey(w.id) === terminal ? 'page' : undefined}>
+            {#if windowKey(w.id) === terminal}<span class="picked"></span>{/if}
             <span class="glyph"><ProgramIcon of={w.command} /></span>
             <span class="title">{w.name}</span>
             <span class="when">{w.sessionName}:{w.index}</span>
-            <span class="snippet">{w.command} in {shortPath(w.cwd)}</span>
+            <span class="snippet">{w.command}{sessions.several ? ` on ${sessions.on(w.host)?.label}` : ''} in {shortPath(w.cwd)}</span>
           </a>
         {/each}
       </section>
     {/if}
+    {#each away as h (h.name)}
+      <p class="away" title={h.problem}><Unplug />{h.link === 'connecting' ? `Connecting to ${h.label}` : (h.problem ?? `Lost ${h.label}. Trying again.`)}</p>
+    {/each}
   </div>
 </nav>
 
@@ -95,6 +100,9 @@
   h2 { padding: 0.8rem 0.6rem 0.35rem; color: var(--quiet); font-size: 0.88rem; font-weight: 600; letter-spacing: 0; }
   .heading { display: flex; align-items: center; justify-content: space-between; margin-top: 0.3rem; }
   .glyph { display: grid; grid-row: 1 / 3; place-items: center; width: 2.4rem; height: 2.4rem; border-radius: 13px; background: var(--well); color: var(--link); }
+  h2 b { margin-right: 0.5rem; padding: 0.1rem 0.5rem; border-radius: 7px; background: color-mix(in oklab, var(--link) 16%, transparent); color: var(--text); font-weight: 650; }
+  .away { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.4rem; padding: 0.35rem 0.7rem; color: var(--quiet); font-size: 0.875rem; overflow-wrap: anywhere; }
+  .away :global(svg) { flex: none; }
   h2.urgent { color: var(--waiting); }
   .row {
     position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 0.75rem; align-items: center; isolation: isolate;

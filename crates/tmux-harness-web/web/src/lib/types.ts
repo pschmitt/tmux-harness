@@ -22,6 +22,8 @@ export interface Dialog {
 }
 
 export interface Session {
+  /** The host it is on; empty: the one that serves this page. Added by the page. */
+  host: string
   id: string
   agent: string
   tmuxSession: string
@@ -44,6 +46,8 @@ export interface Session {
 
 /** A tmux window as the gateway lists it, with an agent or without. */
 export interface TmuxWindow {
+  /** As for sessions. */
+  host: string
   id: string
   index: number
   session: string
