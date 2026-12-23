@@ -10,6 +10,10 @@
 //! when the peer pid is one of its ancestors. Without peer credentials, or when
 //! the peer is no ancestor of any client, nothing is touched. The process tree
 //! is read only when one of these routes is called.
+//!
+//! `POST /v1/clients/ignore-size` and `/v1/clients/use-size` set and clear
+//! tmux's `ignore-size` flag on the same clients: a phone that shows a chat
+//! over its terminal then does not size the windows of everybody else.
 
 use std::collections::HashSet;
 
@@ -47,6 +51,8 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/clients/suspend", post(suspend))
         .route("/v1/clients/resume", post(resume))
+        .route("/v1/clients/ignore-size", post(ignore_size))
+        .route("/v1/clients/use-size", post(use_size))
 }
 
 /// A tmux client as `list-clients` reports it.
@@ -148,6 +154,28 @@ fn do_suspend(peer: Option<u32>) -> Result<Vec<String>, String> {
         }
     }
     Ok(done)
+}
+
+/// Sets or clears `ignore-size` on the caller's clients; answers with those
+/// that are now in the wanted state, so a caller can tell "no client yet" from
+/// "already done". tmux sizes the windows again by itself.
+fn set_ignore_size(peer: Option<u32>, flag: &str) -> Result<Vec<String>, String> {
+    let mut done = Vec::new();
+    for c in callers_clients(peer)? {
+        let set = Tmux::write(["refresh-client", "-t", &c.tty, "-f", flag]);
+        if set.run().is_ok() {
+            done.push(c.tty);
+        }
+    }
+    Ok(done)
+}
+
+fn do_ignore_size(peer: Option<u32>) -> Result<Vec<String>, String> {
+    set_ignore_size(peer, "ignore-size")
+}
+
+fn do_use_size(peer: Option<u32>) -> Result<Vec<String>, String> {
+    set_ignore_size(peer, "!ignore-size")
 }
 
 /// Suspended tmux clients below `peer`. tmux leaves a suspended client out of
@@ -252,6 +280,20 @@ async fn resume(
     req: Request,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     run(req, "resumed", do_resume).await
+}
+
+async fn ignore_size(
+    State(_): State<AppState>,
+    req: Request,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    run(req, "clients", do_ignore_size).await
+}
+
+async fn use_size(
+    State(_): State<AppState>,
+    req: Request,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    run(req, "clients", do_use_size).await
 }
 
 #[cfg(test)]

@@ -2130,7 +2130,22 @@ that is not a Unix stream: an empty list, and no other client is touched.
 
 tmux leaves a suspended client out of `list-clients`, so resume finds them in
 `/proc`: processes named `tmux: client` below the peer that the server does
-not list. Both walks happen only on these two calls; nothing polls.
+not list. Both walks happen only on these calls; nothing polls.
+
+Two more routes, for the same clients, keep a phone from sizing the windows of
+other terminals while a chat covers its own (with `window-size latest`, a
+client that attaches again, as after a lost connection, becomes the latest and
+shrinks the window):
+
+- `POST /v1/clients/ignore-size` sets tmux's `ignore-size` client flag.
+- `POST /v1/clients/use-size` clears it; the window gets that client's size.
+
+Both answer `{"clients":["/dev/pts/9",...]}` with every client of the caller
+that is now in that state, also when it was before. An empty list means there
+is no client (yet): the socket forward is up before the shell attaches, so ask
+again. tmux ignores the flag when no other client is attached. A new client
+starts without the flag. A tmux client under `mosh-server` is not below the
+caller's sshd process and is not found.
 
 ## Errors
 

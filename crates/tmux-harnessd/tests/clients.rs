@@ -251,6 +251,23 @@ async fn only_the_clients_below_the_caller_are_suspended_and_resumed() {
         .unwrap()
         .1;
 
+    // ignore-size: only our client gets the flag, and it is cleared again
+    let ignoring = |env: &Env| -> Vec<String> {
+        env.tmux_ok(&["list-clients", "-F", "#{client_tty} #{client_flags}"])
+            .lines()
+            .filter(|l| l.contains("ignore-size"))
+            .map(|l| l.split(' ').next().unwrap().to_string())
+            .collect()
+    };
+    for _ in 0..2 {
+        let out = post(&sock, "/v1/clients/ignore-size").await;
+        assert_eq!(out, serde_json::json!({"clients": [ours_tty]}));
+        assert_eq!(ignoring(&env).join(" "), ours_tty);
+    }
+    let out = post(&sock, "/v1/clients/use-size").await;
+    assert_eq!(out, serde_json::json!({"clients": [ours_tty]}));
+    assert!(ignoring(&env).is_empty());
+
     // output flows
     wait_until("output", Duration::from_secs(20), || {
         ours_pty.bytes.load(Ordering::Relaxed) > 0

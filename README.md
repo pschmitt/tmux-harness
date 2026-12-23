@@ -46,7 +46,8 @@ the [design](docs/design.md).
   entity, and `usage.updated` pushes changes.
 - **Background clients.** `POST /v1/clients/suspend` and `/resume` stop and
   restart the tmux clients of the caller's own SSH connection, so a phone in the
-  background gets no redraws (see the design doc).
+  background gets no redraws; `/ignore-size` and `/use-size` keep it from
+  sizing the windows of other terminals (see the design doc).
 - **Panels.** `tmux-harness panel open -- CMD` opens a live pane (a log, a
   build) next to the agent's own; clients list it on the session and stream
   its screen read-only, with a Stop that sends Ctrl-C. `panel diff`, `image`,
