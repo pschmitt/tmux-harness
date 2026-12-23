@@ -25,6 +25,7 @@ use crate::images::ImageStore;
 use crate::model::{AgentKind, ChatItem, Dialog, PendingAttachment};
 use crate::registry::SAFETY_REFRESH;
 use crate::screens::{Capture, Want};
+use crate::supervise::until_done;
 use crate::tmux;
 use crate::transcript::TranscriptParser;
 
@@ -445,7 +446,10 @@ impl Followers {
                             refs: 1,
                         },
                     );
-                    tokio::spawn(run_follower(follower.clone(), Arc::downgrade(&self.shared)));
+                    let (f, shared) = (follower.clone(), Arc::downgrade(&self.shared));
+                    tokio::spawn(until_done("follower", move || {
+                        run_follower(f.clone(), shared.clone())
+                    }));
                     if let Some(dir) = key.path.parent() {
                         let dir = dir.to_path_buf();
                         let fresh = !registry.dirs.contains_key(&dir);
@@ -688,15 +692,15 @@ impl PaneWatchers {
                     let (tx, rx) = watch::channel(PaneView::default());
                     self.shared.hub.set_followed(pane_id, true);
                     if panes.is_empty() {
-                        *lock(&self.shared.ticker) =
-                            Some(tokio::spawn(tick_panes(self.shared.hub.clone())).abort_handle());
+                        let hub = self.shared.hub.clone();
+                        let ticker = until_done("screens", move || tick_panes(hub.clone()));
+                        *lock(&self.shared.ticker) = Some(tokio::spawn(ticker).abort_handle());
                     }
-                    let task = tokio::spawn(poll_pane(
-                        pane_id.to_string(),
-                        self.shared.images.clone(),
-                        self.shared.hub.clone(),
-                        tx,
-                    ))
+                    let (pane, images) = (pane_id.to_string(), self.shared.images.clone());
+                    let hub = self.shared.hub.clone();
+                    let task = tokio::spawn(until_done("pane", move || {
+                        poll_pane(pane.clone(), images.clone(), hub.clone(), tx.clone())
+                    }))
                     .abort_handle();
                     panes.insert(
                         pane_id.to_string(),

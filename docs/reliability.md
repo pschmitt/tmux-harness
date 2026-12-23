@@ -127,7 +127,7 @@ with those 60.
   ownership on disconnection and pane reuse.
 - [ ] Budgets for memory, uploads, watchers and clients. Free state when a session
   or subscriber disappears.
-- [ ] Supervise child connections, followers and log watchers with backoff.
+- [x] Supervise child connections, followers and log watchers with backoff.
 
 ### 5. Operations
 

@@ -19,7 +19,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -185,12 +185,34 @@ fn ask_claude(command: &str) -> Option<Value> {
         .and_then(|()| receive.recv_timeout(LIMIT).ok().flatten());
     // It ends by itself when its input closes; the group also covers wrappers.
     drop(stdin);
-    let _ = Command::new("kill")
-        .args(["-TERM", "--", &format!("-{}", child.id())])
-        .stderr(Stdio::null())
-        .status();
-    let _ = child.wait();
+    end_group(&mut child, Duration::from_secs(2));
     answer
+}
+
+/// Ends a child that leads a process group, and the group: asked first, killed
+/// when it is still there after `grace`.
+fn end_group(child: &mut Child, grace: Duration) {
+    let group = -(child.id() as libc::pid_t);
+    // SAFETY: plain system calls. The child is not reaped before `wait`, so its id,
+    // which is the group's, belongs to no other process.
+    unsafe { libc::kill(group, libc::SIGTERM) };
+    let deadline = Instant::now() + grace;
+    while ended(child) == Some(false) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    unsafe { libc::kill(group, libc::SIGKILL) };
+    let _ = child.wait();
+}
+
+/// Whether the child has ended, without reaping it.
+fn ended(child: &Child) -> Option<bool> {
+    // SAFETY: `info` is a valid place for the answer; all zeroes is a valid value of it.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        let done = libc::waitid(libc::P_PID, child.id() as libc::id_t, &mut info, flags);
+        (done == 0).then(|| info.si_pid() != 0)
+    }
 }
 
 /// What a line of the CLI answers to `initialize`; `None` for any other line.
@@ -373,6 +395,27 @@ mod tests {
 
     fn ids(models: &[ModelOption]) -> Vec<&str> {
         models.iter().map(|m| m.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_cli_that_ignores_the_signal_is_killed() {
+        let start = |script: &str| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]).stdout(Stdio::piped());
+            let mut child = cmd.process_group(0).spawn().unwrap();
+            let mut line = String::new();
+            let out = child.stdout.take().unwrap();
+            BufReader::new(out).read_line(&mut line).unwrap();
+            child
+        };
+        let began = Instant::now();
+        let mut deaf = start("trap '' TERM; echo ready; while :; do sleep 1; done");
+        end_group(&mut deaf, Duration::from_millis(200));
+        assert!(began.elapsed() < Duration::from_secs(10));
+        // One that listens does not use up the grace
+        let began = Instant::now();
+        end_group(&mut start("echo ready; sleep 60"), Duration::from_secs(30));
+        assert!(began.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

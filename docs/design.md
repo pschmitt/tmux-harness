@@ -306,6 +306,9 @@ without systemd.
   is started again alone, after 1 s, then 2, 4, up to 60 s, and after 1 s again once
   it ran for five minutes. Until then `failedWorkers` names it, and
   `workerRestarts` counts.
+- The follower of a transcript, the poller of a pane or its screen, the watcher of the
+  usage: it alone is started again with the same delays, and its subscribers stay.
+  agy's log directory is watched again when it is made anew, or once there is one.
 - The registry, on which everything else builds: when it ends, or after five
   passes in a row that panicked, the daemon finishes the actions it is working on
   and exits with status 1. The service manager starts a new one, and should do so with

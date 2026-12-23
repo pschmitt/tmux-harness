@@ -252,7 +252,10 @@ pub fn client_connected(state: &AppState) -> ClientGuard {
         !std::mem::replace(&mut c.watcher_running, true)
     };
     if start {
-        tokio::spawn(watch(state.clone()));
+        let state = state.clone();
+        tokio::spawn(crate::supervise::until_done("usage", move || {
+            watch(state.clone())
+        }));
     }
     ClientGuard(state.usage_cache.clone())
 }

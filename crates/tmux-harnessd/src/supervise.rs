@@ -75,6 +75,25 @@ pub async fn contained<T: Send + 'static>(
     set.join_next().await.expect("one task was started")
 }
 
+/// Runs one task of many (a follower, a pane's poller) to its end; after a panic
+/// it is started again with a growing delay. It ends with the caller.
+pub async fn until_done<F>(name: &'static str, start: impl Fn() -> F)
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let mut delay = None;
+    loop {
+        let started = Instant::now();
+        let Err(error) = contained(start()).await else {
+            return;
+        };
+        let wait = next_delay(FIRST_DELAY, delay, started.elapsed());
+        delay = Some(wait);
+        tracing::error!(task = name, %error, ?wait, "task panicked, starting it again");
+        tokio::time::sleep(wait).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -110,6 +129,19 @@ mod tests {
         until(&|| hub.worker_restarts() == [("test", 2)].into()).await;
         assert_eq!(starts.load(Ordering::SeqCst), 3);
         assert!(hub.failed_workers().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_task_runs_to_its_end_in_spite_of_a_panic() {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let count = starts.clone();
+        let task = until_done("test", move || {
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            async move { assert!(n > 0, "on purpose") }
+        });
+        let limit = Duration::from_secs(10);
+        tokio::time::timeout(limit, task).await.unwrap();
+        assert_eq!(starts.load(Ordering::SeqCst), 2);
     }
 
     #[test]
