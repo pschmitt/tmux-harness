@@ -149,6 +149,11 @@ pub struct AgentEntry {
     pub env: BTreeMap<String, String>,
     /// The command that starts the agent in a new window.
     pub command: Option<String>,
+    /// Where the agent keeps its recorded conversations (Claude Code's
+    /// configuration directory, `$CODEX_HOME`, the directories of Antigravity's
+    /// and OpenCode's databases). Unset: the usual one, only for the plain
+    /// entry of a kind.
+    pub config_dir: Option<PathBuf>,
     /// A Nerd Font glyph.
     pub icon: Option<String>,
     /// `#rrggbb`.
@@ -510,6 +515,7 @@ impl AgentConfig {
                     o.label = e.label.or(o.label.take());
                     o.pane_agent = e.pane_agent.or(o.pane_agent.take());
                     o.command = e.command.or(o.command.take());
+                    o.config_dir = e.config_dir.or(o.config_dir.take());
                     o.icon = e.icon.or(o.icon.take());
                     o.color = e.color.or(o.color.take());
                     if !e.processes.is_empty() {

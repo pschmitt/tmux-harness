@@ -35,6 +35,8 @@
             };
             cargoLock.lockFile = ./Cargo.lock;
             env.TMUX_HARNESS_REV = self.shortRev or self.dirtyShortRev or "unknown";
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = [ pkgs.sqlite ];
             # The integration tests drive isolated tmux servers; the completion
             # tests build git repositories
             nativeCheckInputs = [
@@ -61,6 +63,8 @@
             rustc
             rustfmt
             clippy
+            pkg-config
+            sqlite
             tmux
             util-linux
             git

@@ -1,0 +1,20 @@
+[package]
+name = "resume"
+description = "Find and resume recorded agent conversations"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+tmux-harness-core = { path = "../tmux-harness-core" }
+tmux-harness-history = { path = "../tmux-harness-history" }
+anyhow = "1"
+chrono = "0.4"
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.29"
+fuzzy-matcher = "0.3"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache"] }
+regex = "1"
+unicode-width = "0.2"

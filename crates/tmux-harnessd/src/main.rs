@@ -11,6 +11,7 @@ mod failure_log;
 mod fallback;
 mod followers;
 mod highlight;
+mod history;
 mod homeassistant;
 mod hooks;
 mod hub;

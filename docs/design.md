@@ -1380,6 +1380,37 @@ so the TermuxPP app keeps working before it moves to the event stream.
 Payloads are JSON with camelCase keys, versioned by a `hello` frame on the
 stream.
 
+### Recorded conversations
+
+`/v1/history` lists what the agents recorded on disk, whether or not it runs:
+the crate `tmux-harness-history` reads it, for the daemon and for the
+[`resume`](resume.md) command alike. The daemon does nothing for it until a
+client asks; it remembers what an unchanged transcript says about itself (id,
+folder, title), so a second listing only looks at modification times. At most
+two listings or searches run at a time, and one stops when its client goes away.
+
+- **`GET /v1/history?q=&messages=&agent=&cwd=&limit=&before=`** answers
+  `{"items":[...],"next":T}`, the latest conversation first. The words of `q`
+  must all be in the title, folder, agent or id. With `messages=true`, a
+  message that contains `q` as a whole counts too, and `match`
+  (`{"role","text"}`) is the part around it. `agent` is a configured id, `cwd`
+  an absolute folder (exact) or a part of one. `limit` is 30 by default, 100 at
+  most. `next` is the `before` of the next page, absent at the end; a message
+  search answers after about 3 seconds with what it found so far, possibly
+  nothing, and `next`.
+- An item has `agent`, `kind`, `id`, `title`, `cwd`, `updatedAt` (Unix seconds),
+  `session` (the open session that shows it), `missing` (its folder is gone) and
+  `remote` (recorded on another machine and synced by Atuin).
+- **`GET /v1/history/{agent}/{id}`** adds `messages`, the last ones, oldest first.
+- **`POST /v1/history/resume {"agent","id","tmuxSession"?,"force"?}`** opens it
+  in a new tmux window and answers with the session, or with the one that shows
+  it already. A second request within a minute finds the first one's window.
+  409 with `code` `directory_gone`, or `open_elsewhere` when a process outside
+  tmux has the conversation open: two agents writing to one transcript damage
+  it, so that needs `force`. 404 `unknown_conversation`, 502 `not_started`.
+
+The health capability `history` tells a client that these exist.
+
 ## Input and approvals
 
 - **Prompts** go through the structured backend when there is one, otherwise
@@ -1632,6 +1663,7 @@ pane-agent = "claude-team"      # match: the pane's @agent option equals this
 args = ["--profile=*"]          # match: each pattern fits one argument
 env = { CLAUDE_CONFIG_DIR = "*/team" }   # match: each variable fits its pattern
 command = "claude-team"         # how a client starts it in a new window
+config-dir = "~/.config/claude-team"   # where its conversations are, for `resume`
 icon = "..."                    # a Nerd Font glyph
 color = "#8b5cf6"
 models = [                      # what a client offers for `--model` and `/model`

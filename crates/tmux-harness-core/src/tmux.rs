@@ -2328,7 +2328,8 @@ pub fn create_session(
 #[derive(Clone, Copy)]
 pub struct ResumeAt<'a> {
     pub agent_session: &'a str,
-    pub window_index: u32,
+    /// `None`: the next free one.
+    pub window_index: Option<u32>,
     /// The model to resume with (see [`crate::resume::resume_command`]).
     pub model: Option<&'a str>,
 }
@@ -2359,8 +2360,36 @@ pub fn resume_session(record: &crate::resume::ClosedRecord) -> Result<SessionInf
         model: None,
         resume: Some(ResumeAt {
             agent_session: &record.agent_session,
-            window_index: record.window_index,
+            window_index: Some(record.window_index),
             model: record.model.as_deref(),
+        }),
+    })
+}
+
+/// Opens a window running the resume command of the recorded conversation
+/// `id` of the configured agent `agent_id`, in its directory.
+pub fn resume_conversation(
+    kind: AgentKind,
+    agent_id: &str,
+    id: &str,
+    cwd: &str,
+    tmux_session: Option<&str>,
+) -> Result<SessionInfo, String> {
+    if !crate::resume::is_plain_id(id) {
+        return Err("not a conversation id".into());
+    }
+    launch_window(Launch {
+        agent: kind,
+        command: None,
+        cwd: Some(cwd),
+        tmux_session,
+        window_name: None,
+        agent_id: Some(agent_id),
+        model: None,
+        resume: Some(ResumeAt {
+            agent_session: id,
+            window_index: None,
+            model: None,
         }),
     })
 }
@@ -2709,9 +2738,9 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
     ];
     if let Some(ts) = tmux_session.map(str::trim).filter(|s| !s.is_empty()) {
         args.push("-t".to_string());
-        match resume {
-            Some(r) if window_index_free(ts, r.window_index)? => {
-                args.push(format!("={ts}:{}", r.window_index));
+        match resume.and_then(|r| r.window_index) {
+            Some(index) if window_index_free(ts, index)? => {
+                args.push(format!("={ts}:{index}"));
             }
             _ => args.push(ts.to_string()),
         }

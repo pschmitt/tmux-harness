@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 tmux-harness-core = { path = "../tmux-harness-core" }
+tmux-harness-history = { path = "../tmux-harness-history" }
 axum = { version = "0.8", features = ["ws"] }
 clap = { version = "4", features = ["derive", "env"] }
 futures-core = "0.3"

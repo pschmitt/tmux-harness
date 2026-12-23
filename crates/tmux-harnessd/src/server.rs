@@ -106,6 +106,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::panels::routes())
         .merge(crate::clients::routes())
         .merge(crate::events_api::routes())
+        .merge(crate::history::routes())
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             replaced_hint,

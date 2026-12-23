@@ -33,6 +33,10 @@ the [design](docs/design.md).
   full-screen terminal UI, for `tmux display-popup`: sorted by who needs you,
   with a preview of the last reply, a filter and a way to send a line. It
   lists the sessions of other hosts too, over plain `ssh`.
+- **Resume.** `resume` finds a recorded conversation of any agent, also a
+  closed one, by title, folder or message text and opens it again with the
+  agent it belongs to. Clients of the daemon do the same through
+  `GET /v1/history` (see [Resume](docs/resume.md)).
 - **Agent variants.** One config file names variants of an agent (a Claude
   with another config directory, a wrapper) by process, arguments,
   environment or pane option, with a label, icon and colour that the
@@ -85,6 +89,7 @@ To reach it from another machine, forward the socket over SSH
 | [Design](docs/design.md) | Goals, architecture, event sources, adapters, schema, API and plan |
 | [Production readiness](docs/reliability.md) | Reliability, performance budgets and hardening roadmap |
 | [Claude hooks](docs/claude-hooks.md) | The settings entries, how permission requests are answered and cancelled |
+| [Resume](docs/resume.md) | The `resume` command: picker, filters, options and where conversations are found |
 | [Session picker](docs/pick.md) | `tmux-harness pick`: layout, keys, agent icons and the tmux binding |
 
 ## License

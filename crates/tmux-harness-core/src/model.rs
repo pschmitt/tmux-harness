@@ -607,7 +607,7 @@ pub struct PassFailures {
 /// "Versions" in `docs/design.md`.
 pub const PROTOCOL: u32 = 1;
 /// What a client may ask before it relies on it. A name is never reused.
-pub const CAPABILITIES: &[&str] = &["operations", "status"];
+pub const CAPABILITIES: &[&str] = &["operations", "status", "history"];
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
