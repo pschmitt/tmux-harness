@@ -7,6 +7,7 @@ mod codex;
 mod complete_commands;
 mod complete_files;
 mod events_api;
+mod failure_log;
 mod fallback;
 mod followers;
 mod highlight;
@@ -44,6 +45,8 @@ use std::sync::Arc;
 
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::followers::{Followers, PaneWatchers};
 use crate::images::ImageStore;
@@ -66,10 +69,11 @@ struct Args {
 // to the blocking pool, which only grows when something runs.
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer())
+        .with(failure_log::Limit)
+        .with(filter)
         .init();
 
     let args = Args::parse();

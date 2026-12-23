@@ -180,6 +180,8 @@ pub(crate) fn health_of(state: &AppState) -> HealthResponse {
         host: state.host.clone(),
         version: env!("CARGO_PKG_VERSION"),
         revision: option_env!("TMUX_HARNESS_REV"),
+        protocol: crate::model::PROTOCOL,
+        capabilities: crate::model::CAPABILITIES,
         unknown_codex_methods: crate::codex::unknown_methods(),
     }
 }

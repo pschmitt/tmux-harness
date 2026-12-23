@@ -36,6 +36,7 @@ struct Status {
     threads: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     open_files: Option<usize>,
+    logged: Vec<crate::failure_log::Logged>,
 }
 
 #[derive(Default, Serialize)]
@@ -75,6 +76,7 @@ async fn status(State(state): State<AppState>) -> Json<Status> {
         memory_bytes: field(&proc, "VmRSS").map(|kib| kib * 1024),
         threads: field(&proc, "Threads"),
         open_files: std::fs::read_dir("/proc/self/fd").ok().map(Iterator::count),
+        logged: crate::failure_log::logged(),
         health: crate::server::health_of(&state),
     })
 }

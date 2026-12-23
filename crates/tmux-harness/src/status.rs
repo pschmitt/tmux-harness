@@ -87,6 +87,13 @@ pub fn render(s: &Value) -> (bool, String) {
         let (total, row) = (number(&f["total"]), number(&f["consecutive"]));
         line("failures", format!("{name}: {total}, {row} in a row now"));
     }
+    for l in s["logged"].as_array().into_iter().flatten() {
+        let (level, at) = (text(&l["level"]).to_lowercase(), text(&l["at"]));
+        line(
+            "logged",
+            format!("{} times {level} at {at}", number(&l["count"])),
+        );
+    }
     if let Some(methods) = s["unknownCodexMethods"].as_array() {
         let names: Vec<String> = methods.iter().map(text).collect();
         line(
@@ -134,6 +141,7 @@ mod tests {
         status["staleSeconds"] = 12.into();
         status["failedWorkers"] = json!(["codex"]);
         status["workerRestarts"] = json!({"codex": 3});
+        status["logged"] = json!([{"at": "src/a.rs:7", "level": "WARN", "count": 9}]);
         status["passFailures"] = json!({"agy": {"total": 4, "consecutive": 0}});
         let (ok, text) = render(&status);
         assert!(!ok);
@@ -142,6 +150,7 @@ mod tests {
             "NO ANSWER for 12s",
             "codex does not run",
             "codex, 3 times",
+            "9 times warn at src/a.rs:7",
             "agy: 4, 0 in a row now",
         ] {
             assert!(text.contains(part), "{part} in {text}");

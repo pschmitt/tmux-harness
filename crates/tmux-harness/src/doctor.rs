@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tmux_harness_core::config::AgentConfig;
 use tmux_harness_core::run::Tool;
 
@@ -115,6 +115,77 @@ pub fn run(socket: Option<PathBuf>) -> bool {
     !findings
         .iter()
         .any(|f| matches!(f, Finding::Problem { .. }))
+}
+
+/// What of the daemon's status goes into a report: named one by one, so that a new
+/// field stays out until somebody has thought about it.
+const REPORTED: [&str; 19] = [
+    "ok",
+    "version",
+    "revision",
+    "protocol",
+    "capabilities",
+    "uptimeSeconds",
+    "registryAgeSeconds",
+    "tmux",
+    "staleSeconds",
+    "failedWorkers",
+    "workerRestarts",
+    "passFailures",
+    "unknownCodexMethods",
+    "agents",
+    "eventClients",
+    "memoryBytes",
+    "threads",
+    "openFiles",
+    "logged",
+];
+
+pub fn report(socket: Option<PathBuf>) -> Value {
+    let client = socket.map(Client::new);
+    let status = client.as_ref().map(Client::status);
+    let sessions = client.and_then(|c| c.sessions_raw().ok());
+    let versions = versions().into_iter().map(|(name, v)| {
+        let said = match v {
+            None => "not installed".into(),
+            Some(Ok(version)) => version,
+            Some(Err(_)) => "fails".into(),
+        };
+        (name.to_string(), Value::from(said))
+    });
+    let tmux = Tool::new("tmux", VERSION_LIMIT).args(["-V"]).run().ok();
+    let tmux = tmux.and_then(tmux_harness_core::run::Answer::complete);
+    json!({
+        "command": env!("CARGO_PKG_VERSION"),
+        "daemon": match &status {
+            Some(Ok(status)) => reported(status),
+            _ => "no answer".into(),
+        },
+        "sessions": reported_sessions(&sessions.unwrap_or_default()),
+        "versions": versions.collect::<serde_json::Map<_, _>>(),
+        "tmux": tmux.map(|v| String::from_utf8_lossy(&v).trim().to_string()),
+    })
+}
+
+fn reported(status: &Value) -> Value {
+    let fields = REPORTED.iter().filter_map(|name| {
+        let value = status.get(*name)?;
+        Some((name.to_string(), value.clone()))
+    });
+    Value::Object(fields.collect())
+}
+
+fn reported_sessions(answer: &Value) -> Vec<Value> {
+    let sessions = answer["sessions"].as_array().into_iter().flatten();
+    let one = |s: &Value| {
+        json!({
+            "agent": s["agent"],
+            "state": s["state"],
+            "hooks": s["hooks"],
+            "transcript": s["transcriptPath"].as_str().is_some_and(|p| !p.is_empty()),
+        })
+    };
+    sessions.map(one).collect()
 }
 
 pub fn render(findings: &[Finding]) -> String {
@@ -303,8 +374,6 @@ fn version(program: &str) -> Version {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     fn problems(findings: &[Finding]) -> usize {
@@ -376,6 +445,18 @@ mod tests {
         assert!(matches!(check(session("unknown", ""))[..], [Note(_)]));
         assert_eq!(problems(&check(session("missing", "/good"))), 1);
         assert_eq!(problems(&check(session("active", "/gone"))), 1);
+    }
+
+    #[test]
+    fn a_report_names_nothing_private() {
+        let status = json!({"ok": true, "host": "secret", "pid": 7, "threads": 3, "new": "secret"});
+        assert_eq!(reported(&status), json!({"ok": true, "threads": 3}));
+        let sessions = json!({"host": "secret", "sessions": [{"agent": "claude", "state": "idle",
+            "hooks": "active", "title": "secret", "cwd": "/secret", "prompt": "secret",
+            "transcriptPath": "/secret/a.jsonl", "paneId": "%1"}]});
+        let text = json!(reported_sessions(&sessions)).to_string();
+        assert!(!text.contains("secret"), "{text}");
+        assert!(text.contains("\"transcript\":true"), "{text}");
     }
 
     #[test]

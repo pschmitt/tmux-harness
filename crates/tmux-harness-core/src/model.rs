@@ -602,10 +602,19 @@ pub struct PassFailures {
     pub consecutive: u64,
 }
 
+/// Goes up only when an older client would misread an answer or do harm. What it
+/// can ignore (a field, an endpoint, an event) is a capability at most: see
+/// "Versions" in `docs/design.md`.
+pub const PROTOCOL: u32 = 1;
+/// What a client may ask before it relies on it. A name is never reused.
+pub const CAPABILITIES: &[&str] = &["operations", "status"];
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HealthResponse {
     pub ok: bool,
+    pub protocol: u32,
+    pub capabilities: &'static [&'static str],
     /// Seconds since the registry last completed work; absent during startup.
     pub registry_age_seconds: Option<u64>,
     /// How tmux answered last: `ok`, `none` (no server) or `stale` (no answer;

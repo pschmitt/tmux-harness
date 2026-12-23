@@ -137,8 +137,9 @@ with those 60.
   transcript discovery, with a suggested fix for each finding.
 - [x] Watchdog that detects a blocked registry as well as a crash. Needs milestones
   1 and 2, or it turns one slow tmux into a restart loop.
-- [ ] Protocol version and capabilities for clients and daemons upgraded separately.
-- [ ] Rate-limited, structured failure logs. Diagnostic bundles without prompts,
+- [x] Protocol version and capabilities for clients and daemons upgraded separately.
+- [ ] App: say so when a daemon speaks a newer `protocol` than it knows.
+- [x] Rate-limited, structured failure logs. Diagnostic bundles without prompts,
   credentials, tool inputs or private paths.
 
 ## Not planned

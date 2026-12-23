@@ -317,6 +317,23 @@ without systemd.
 
 A tmux that does not answer is none of these: see "Asking tmux".
 
+**Warnings and errors** (`failure_log`) are counted by their place in the code. One
+place writes at most five a minute, the count goes on (`logged` in `GET /status`).
+`tmux-harness doctor --report` prints a report for somebody else from a fixed list of
+fields: states, counts and versions, no host names, paths, titles, prompts or messages.
+
+**Versions.** The app, the CLI on other hosts and the daemon are upgraded separately,
+so each has to work with an older and a newer other side:
+
+- New fields, events and endpoints may come at any time. A client ignores what it
+  does not know and does without what is missing.
+- What a client must know before it relies on it gets a name in `capabilities` of
+  `GET /health`. An older daemon has no such list: it has none of them. Where a
+  wrong guess does harm the answer itself is unambiguous too: an unknown send is a 404
+  with `operation_unknown`, a daemon without `/operations` gives a 404 without it.
+- `protocol` (now 1) goes up only when an older client would misread an answer or do
+  harm. A client that meets a higher number than it knows says that it needs an update.
+
 **Servers the daemon starts outlive it.** `opencode models` (the model list)
 starts the user's shared OpenCode server when none runs, and opening the first
 window starts the tmux server. Under systemd both would stay in the cgroup of the

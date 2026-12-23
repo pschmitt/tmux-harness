@@ -61,6 +61,10 @@ pub struct StatusArgs {
 pub struct DoctorArgs {
     #[command(flatten)]
     daemon: Daemon,
+    /// Print a report to give to somebody else instead, as JSON: states, counts and
+    /// versions, without host names, paths, titles, prompts or messages.
+    #[arg(long)]
+    report: bool,
 }
 
 #[derive(ClapArgs)]
@@ -134,6 +138,11 @@ pub fn status(args: StatusArgs) -> i32 {
 }
 
 pub fn doctor(args: DoctorArgs) -> i32 {
+    if args.report {
+        let report = crate::doctor::report(args.daemon.path());
+        println!("{report:#}");
+        return 0;
+    }
     i32::from(!crate::doctor::run(args.daemon.path()))
 }
 
