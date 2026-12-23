@@ -72,14 +72,16 @@ closes.
 With `--remote`, the page shows the conversations and terminals of other
 machines too, each of which runs its own `tmux-harnessd`. The gateway keeps one
 SSH connection per host, opened when the page first needs it and closed after
-five idle minutes. Through it go the forwarded socket of the daemon there, the
+an idle hour. Through it go the forwarded socket of the daemon there, the
 tmux commands and the terminals. The control and forwarded sockets are in
 `$RUNTIME_DIRECTORY`, else `$XDG_RUNTIME_DIR/tmux-harness-web`.
 
 - SSH must work without a question: a key that needs no agent or passphrase,
   and a known host key.
-- A host that does not answer is shown as such and tried again, less and less
-  often. The others are not affected.
+- A host whose connection ends is shown as lost only after ten seconds in view;
+  until then its conversations stay. One that was there is tried again every 15
+  seconds or sooner, one that is off less and less often, down to once a minute.
+  The others are not affected.
 - Under `/h/NAME/` the same routes are allowed as for this host. Only names
   given with `--remote` exist.
 

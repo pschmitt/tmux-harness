@@ -53,8 +53,8 @@
 {/if}
 
 <style>
-  .chips { display: flex; flex-wrap: wrap; gap: 0.45rem; min-width: 0; padding: 2px; margin: -2px; }
-  .chip { position: relative; flex: none; max-width: min(24rem, 85%); min-height: 2.35rem; padding: 0.25rem 0.85rem 0.25rem 0.7rem; overflow: hidden; border-radius: 12px; background: color-mix(in oklab, var(--raised) 70%, transparent); font-size: 0.92rem; white-space: nowrap; animation: arrive 0.4s var(--spring); }
+  .chips { display: flex; flex-wrap: wrap; gap: 0.35rem; min-width: 0; }
+  .chip { position: relative; flex: none; max-width: min(24rem, 85%); min-height: 2rem; padding: 0.15rem 0.75rem; overflow: hidden; border-radius: 999px; background: color-mix(in oklab, var(--raised) 70%, transparent); font-size: 0.92rem; white-space: nowrap; animation: arrive 0.4s var(--spring); }
   .chip.running { --state: var(--working); }
   .chip.done { --state: var(--done); }
   .chip.failed { --state: var(--failed); }
@@ -66,7 +66,7 @@
   .step { max-width: 10rem; overflow: hidden; color: var(--quiet); text-overflow: ellipsis; }
   .dot { flex: none; width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--state); animation: pulse 1.6s ease-out infinite; }
   @keyframes pulse { from { box-shadow: 0 0 0 0 color-mix(in oklab, var(--state) 70%, transparent); } to { box-shadow: 0 0 0 0.5rem transparent; } }
-  .bar { position: absolute; inset: auto 0.6rem 0; display: flex; gap: 2px; height: 3px; }
+  .bar { position: absolute; inset: auto 0.9rem 0; display: flex; gap: 2px; height: 3px; }
   .bar span { flex: 1; border-radius: 2px 2px 0 0; background: var(--edge); }
   .bar .past { background: var(--done); }
   .bar .now { background: var(--working); animation: breathe 1.4s ease-in-out infinite alternate; }
@@ -75,6 +75,8 @@
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   @media (max-width: 50rem) {
     .step { display: none; }
+    /* As in TermuxPP: what it is and how it goes. The name is in the drawer */
+    .title { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
     .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   }
 </style>

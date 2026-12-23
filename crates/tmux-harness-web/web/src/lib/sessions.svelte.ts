@@ -1,4 +1,5 @@
 import { ApiError, backoff, call, listen, pause } from './api'
+import { grace } from './grace'
 import { adoptSession, at, daemon } from './hosts'
 import type { Dialog, Session, State } from './types'
 import { usage } from './usage.svelte'
@@ -13,6 +14,9 @@ export interface Host {
   problem?: string
 }
 
+/** A connection that comes back within this was never gone. A phone drops it whenever the page is left. */
+const GRACE = 10_000
+
 /** The sessions of all hosts, kept current by their event streams. */
 class Sessions {
   all = $state.raw<Session[]>([])
@@ -20,6 +24,8 @@ class Sessions {
   /** Whether it needs saying which host something is on. */
   several = $derived(this.hosts.length > 1)
   onReplaced: (old: string, now: string) => void = () => {}
+  /** Calls off saying that a host is lost. */
+  #doubts = new Map<string, () => void>()
 
   get host() { return this.hosts[0]!.label }
   get link() { return this.hosts[0]!.link }
@@ -45,24 +51,45 @@ class Sessions {
   async #follow(host: Host, signal: AbortSignal) {
     const { name } = host
     let failures = 0
+    let known = false
     while (!signal.aborted) {
       const { opened } = await listen(daemon(name, 'events'), (frame) => {
         failures = 0
+        known = true
         this.#take(host, frame)
       }, signal)
       if (signal.aborted) return
+      this.#doubt(host)
+      let off = false
       if (name && !opened) {
         // A refused socket does not say why
         const problem = await call('GET', daemon(name, 'health')).then(() => undefined, (error) => error)
         if (problem instanceof ApiError && problem.status !== 401) {
+          off = true
           host.problem = problem.message
-          this.all = this.all.filter((s) => s.host !== name)
+          if (host.link === 'lost') this.#forget(host)
         }
       }
-      host.link = 'lost'
-      // A laptop may sleep for days
-      await pause(backoff(failures++, name ? 60_000 : undefined), signal)
+      // A laptop may sleep for days. One that was there a moment ago is likely back soon,
+      // and without a network here nothing is known about it
+      await pause(backoff(failures++, off && (!known || failures > 12) ? 60_000 : undefined), signal)
     }
+  }
+
+  /** Its stream has ended. What was live stays as it was for a while. */
+  #doubt(host: Host) {
+    if (host.link !== 'live') host.link = 'lost'
+    else if (!this.#doubts.has(host.name)) {
+      this.#doubts.set(host.name, grace(GRACE, () => {
+        this.#doubts.delete(host.name)
+        host.link = 'lost'
+        if (host.problem) this.#forget(host)
+      }))
+    }
+  }
+
+  #forget(host: Host) {
+    this.all = this.all.filter((s) => s.host !== host.name)
   }
 
   find(id: string) {
@@ -92,6 +119,8 @@ class Sessions {
       case 'snapshot':
         if (!name) host.label = frame.host
         this.all = [...this.all.filter((s) => s.host !== name), ...frame.sessions.map((s: Session) => adoptSession(name, s))]
+        this.#doubts.get(name)?.()
+        this.#doubts.delete(name)
         host.link = 'live'
         host.problem = undefined
         void usage.load(name)

@@ -845,10 +845,23 @@ def talk(b, url, errs):
             state("working")
             stop = g.get_by_role("button", name="Stop", exact=True)
             expect(stop).to_be_visible()
-            queue = g.get_by_role("button", name="Queue")
-            assert queue.bounding_box()["x"] - stop.bounding_box()["x"] - stop.bounding_box()["width"] >= (12 if touch else 11)
             shot("working")
+            # One round button: with something to send it queues, else it stops, and only when pressed twice
+            field = g.get_by_label("Prompt", exact=True)
+            field.fill("and then")
+            expect(g.get_by_role("button", name="Queue")).to_be_enabled()
+            expect(stop).to_have_count(0)
+            field.fill("")
+            count = len(answered)
             stop.click()
+            again = g.get_by_role("button", name="Stop: press again")
+            expect(again).to_be_visible()
+            time.sleep(0.3)
+            shot("stop")
+            expect(stop).to_be_visible(timeout=5000)
+            assert len(answered) == count, "one press stopped the agent"
+            stop.click()
+            again.click()
             expect(g.get_by_role("button", name="Stopping")).to_be_disabled()
             state("done")
             expect(g.get_by_role("button", name=re.compile("Stop"))).to_have_count(0)
@@ -1108,6 +1121,40 @@ def hosts(url):
         time.sleep(0.8)
         g.screenshot(path="hosts-board.png")
         step("listed, and the one that does not answer")
+
+        # A connection that ends: nothing is said of one that is back soon
+        d = b.new_page(viewport={"width": 1280, "height": 860})
+        d.on("pageerror", lambda e: errs.append(str(e)))
+        cut, streams = [], []
+
+        def stream(ws):
+            if cut:
+                return ws.close()
+            streams.append(ws)
+            ws.connect_to_server()
+
+        d.route_web_socket("**/h/far/v1/events", stream)
+        d.goto(url)
+        rows = d.locator("nav a.row[href^='#/s/far%2F']")
+        lost = d.locator("nav .away", has_text=re.compile(r"Lost far\."))
+        expect(rows).to_have_count(1)
+        expect(d.locator("nav .away")).to_have_count(1)
+        streams[-1].close()
+        for _ in range(30):
+            assert d.locator("nav .away").count() == 1 and rows.count() == 1
+            time.sleep(0.1)
+        assert len(streams) == 2, streams
+        cut.append(True)
+        gone = time.monotonic()
+        streams[-1].close()
+        expect(lost).to_be_visible()
+        assert time.monotonic() - gone > 9
+        expect(rows).to_have_count(1)
+        cut.clear()
+        expect(lost).to_have_count(0)
+        assert len(streams) == 3, streams
+        d.close()
+        step("a lost connection is said late, and its conversations stay")
 
         g.locator("nav a.row[href^='#/s/far%2F']").click()
         expect(g.locator(".answer").last).to_contain_text("What changed")

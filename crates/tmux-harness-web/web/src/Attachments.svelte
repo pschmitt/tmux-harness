@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { File as FileIcon, Paperclip, RotateCw, X } from '@lucide/svelte'
+  import { File as FileIcon, Plus, RotateCw, X } from '@lucide/svelte'
   import { size } from './lib/attachment'
   import { context } from './lib/menu.svelte'
   import { attachmentMenu } from './lib/menus'
@@ -35,7 +35,7 @@
     {/each}
   </ul>
 {/if}
-<button type="button" class="attach plain icon" aria-label="Attach files" title="Attach files (or drop or paste them)" onclick={() => picker.click()}><Paperclip /></button>
+<button type="button" class="attach plain icon" aria-label="Attach files" title="Attach files (or drop or paste them)" onclick={() => picker.click()}><Plus /></button>
 <input bind:this={picker} type="file" multiple hidden onchange={picked} />
 
 <style>
@@ -60,5 +60,7 @@
     li { flex: none; max-width: 11rem; gap: 0.4rem; }
     img, .kind { width: 2.25rem; height: 2.25rem; }
   }
-  .attach { color: var(--quiet); }
+  /* Filled, so that it reads as a button and not as text */
+  .attach { background: var(--knob); }
+  .attach:hover { background: color-mix(in oklab, var(--text) 10%, var(--knob)); }
 </style>

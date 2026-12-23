@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { ArrowUp, ListPlus, Square } from '@lucide/svelte'
-  import { onMount, tick, untrack } from 'svelte'
+  import { ArrowUp, Square } from '@lucide/svelte'
+  import { onMount, tick, untrack, type Snippet } from 'svelte'
   import Attachments from './Attachments.svelte'
   import Completions from './Completions.svelte'
   import { complete, edit as insertion, type Choice } from './lib/completion'
@@ -8,9 +8,10 @@
   import type { Conversation } from './lib/conversation.svelte'
   import { composer } from './lib/menus'
   import type { QuickOption, Session } from './lib/types'
+  import { program } from './lib/programs'
   import { tray as trayOf } from './lib/uploads.svelte'
 
-  let { talk, session, working, blocked, answered, onrespond, onsend }: {
+  let { talk, session, working, blocked, answered, onrespond, onsend, children }: {
     talk: Conversation
     session: Session
     working: boolean
@@ -18,6 +19,8 @@
     answered: boolean
     onsend: () => void
     onrespond: (action: string) => Promise<boolean>
+    /** Goes into the tab on top of the prompt. */
+    children?: Snippet
   } = $props()
 
   const key = untrack(() => `draft:${session.id}`)
@@ -46,7 +49,18 @@
   let stopping = $state(false)
   let patience: ReturnType<typeof setTimeout>
   $effect(() => { if (!working) stopping = false })
-  $effect(() => () => clearTimeout(patience))
+  $effect(() => () => { clearTimeout(patience); clearTimeout(disarm) })
+  /** Stopping takes a second press: the button is where Send was a moment ago. */
+  let armed = $state(false)
+  let disarm: ReturnType<typeof setTimeout>
+  let filled = $derived(!!text.trim() || tray.items.length > 0)
+  $effect(() => { if (!working || filled) armed = false })
+  function press() {
+    clearTimeout(disarm)
+    armed = !armed
+    if (armed) disarm = setTimeout(() => (armed = false), 3000)
+    else void stop()
+  }
   async function stop() {
     stopping = true
     clearTimeout(patience)
@@ -55,7 +69,7 @@
     else stopping = false
   }
 
-  let ready = $derived(!blocked && (!!text.trim() || tray.items.length > 0) && tray.ready)
+  let ready = $derived(!blocked && filled && tray.ready)
   let quick = $derived(!working && !blocked && !answered && !text && !tray.items.length ? (session.options ?? []) : [])
 
   async function send(prompt = text) {
@@ -156,32 +170,45 @@
 {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
 <!-- A press on a button leaves the focus, and with it a phone's keyboard, where it is -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<form class={{ live: working }} onmousedown={(event) => { if (event.target !== field && document.activeElement === field) event.preventDefault() }} onsubmit={(event) => { event.preventDefault(); void send() }}>
+<div class="pill">
+<div class="tab">{@render children?.()}</div>
+<form style:--agent={session.color ?? program(session.agent)?.color} onmousedown={(event) => { if (event.target !== field && document.activeElement === field) event.preventDefault() }} onsubmit={(event) => { event.preventDefault(); void send() }}>
   <Completions {completer} id={listId} onchoose={choose_completion} />
   <Attachments {tray} />
   <textarea bind:this={field} bind:value={text} {onkeydown} {onpaste} oninput={look} onselectionchange={look} onblur={() => completer.close()}
     role="combobox" aria-autocomplete="list" aria-expanded={completer.open} aria-controls={completer.open ? listId : undefined}
     aria-activedescendant={completer.open ? `${listId}-${completer.active}` : undefined}
-    rows="1" aria-label="Prompt" placeholder={blocked ? 'Answer the question first' : `Write to ${session.label ?? session.agent}`}></textarea>
-  {#if working}<button type="button" class={['icon', 'stop', { stopping }]} aria-label={stopping ? 'Stopping' : 'Stop'} title="Stop the agent" disabled={stopping} onclick={stop}>{#if stopping}Stopping{:else}<Square />{/if}</button>{/if}
-  <button class="primary icon" aria-label={working ? 'Queue' : 'Send'} title={tray.failed ? 'Remove or retry the failed upload first' : !tray.ready ? 'Uploading' : working ? 'Send once this turn is over' : 'Send'} disabled={!ready}>{#if working}<ListPlus />{:else}<ArrowUp />{/if}</button>
+    rows="1" aria-label="Prompt" placeholder={blocked ? 'Answer the question first' : `Message ${session.label ?? session.agent}…`}></textarea>
+  {#if working && !filled}
+    <button type="button" class={['icon', 'stop', { armed, stopping }]} aria-label={stopping ? 'Stopping' : armed ? 'Stop: press again' : 'Stop'} title={armed ? 'Press again to stop the agent' : 'Stop the agent'} disabled={stopping} onclick={press}><Square fill="currentColor" />{#if stopping}Stopping{:else if armed}Stop{/if}</button>
+  {:else}
+    <button class="icon send" aria-label={working ? 'Queue' : 'Send'} title={tray.failed ? 'Remove or retry the failed upload first' : !tray.ready ? 'Uploading' : working ? 'Send once this turn is over' : 'Send'} disabled={!ready}><ArrowUp /></button>
+  {/if}
 </form>
+</div>
 
 <style>
-  @property --angle { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
-  form { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.25rem; padding: 0.25rem; border: 1.5px solid transparent; border-radius: 18px; background: linear-gradient(var(--solid), var(--solid)) padding-box, linear-gradient(var(--edge), var(--edge)) border-box; box-shadow: var(--shadow); }
-  form:focus-within { background: linear-gradient(var(--solid), var(--solid)) padding-box, linear-gradient(120deg, var(--link), var(--blue)) border-box; }
-  form.live { background: linear-gradient(var(--solid), var(--solid)) padding-box, conic-gradient(from var(--angle), var(--edge) 55%, var(--link), var(--blue), var(--edge)) border-box; animation: orbit 3.5s linear infinite; }
-  @keyframes orbit { to { --angle: 360deg; } }
-  textarea { flex: 1 1 0; min-width: 0; max-height: min(14rem, 32dvh); min-height: 2.25rem; padding: 0.35rem 0.4rem; line-height: 1.5rem; border: 0; background: none; outline: none; resize: none; field-sizing: content; }
-  form > :global(button.icon) { width: 2.25rem; min-height: 2.25rem; border-radius: 13px; }
+  /* TermuxPP's prompt: a flat pill, and on its right end a tab for the panels that runs into it with a small curve */
+  .pill { --fill: light-dark(color-mix(in oklab, var(--text) 6%, var(--solid)), color-mix(in oklab, var(--text) 8%, var(--solid))); --knob: color-mix(in oklab, var(--text) 13%, var(--solid)); display: grid; min-width: 0; }
+  .tab { display: none; }
+  .tab:has(> :global(.chips)) { position: relative; display: block; justify-self: end; max-width: calc(100% - 3rem); padding: 0.4rem 0.5rem 0.15rem; border-radius: 1.4rem 1.4rem 0 0; background: var(--fill); }
+  .tab::before { content: ''; position: absolute; bottom: 0; left: -0.85rem; width: 0.85rem; height: 0.85rem; background: radial-gradient(circle at 0 0, transparent 0.83rem, var(--fill) 0.87rem); }
+  .tab:has(> :global(.chips)) + form { border-top-right-radius: 0; }
+  form { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.15rem; padding: 4px; border-radius: 1.5rem; background: var(--fill); }
+  textarea { flex: 1 1 0; min-width: 0; max-height: min(14rem, 32dvh); min-height: 2.5rem; padding: 0.5rem 0.4rem; line-height: 1.5rem; border: 0; background: none; outline: none; resize: none; field-sizing: content; }
+  textarea::placeholder { overflow: hidden; color: var(--quiet); text-overflow: ellipsis; white-space: nowrap; opacity: 1; }
+  form > :global(button.icon) { width: 2.5rem; min-height: 2.5rem; padding: 0; border: 0; border-radius: 1.25rem; }
+  form > .send { --on: var(--agent, var(--link)); background: var(--on); color: oklch(from var(--on) clamp(0, (0.72 - l) * 1000, 1) 0 h); }
+  form > .send:disabled { opacity: 0.4; }
+  form > .stop { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; background: #d9534f; color: #fff; font-weight: 650; transition: width 0.16s ease-out; }
+  form > .stop :global(svg) { width: 0.95rem; height: 0.95rem; }
+  form > .stop.armed { width: 6.5rem; }
+  form > .stop.stopping { width: 7.5rem; opacity: 0.6; }
   @media (pointer: coarse) {
-    form > :global(button.icon) { width: 2.5rem; min-height: 2.5rem; }
-    textarea { min-height: 2.5rem; padding-block: 0.5rem; }
+    form > :global(button.icon) { width: 2.75rem; min-height: 2.75rem; border-radius: 1.4rem; }
+    textarea { min-height: 2.75rem; padding-block: 0.625rem; }
   }
-  /* Not to be hit when meaning to queue */
-  form > .stop { margin-right: 0.5rem; }
-  form > .stop.stopping { width: auto; padding-inline: 0.6rem; font-size: 0.85rem; }
+  @media (forced-colors: active) { form { border: 1px solid; } }
   .quick { display: flex; flex-wrap: wrap; gap: 0.45rem; }
   .quick button { border-radius: 999px; }
   @media (max-width: 50rem) {

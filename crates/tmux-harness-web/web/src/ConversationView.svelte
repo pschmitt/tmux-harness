@@ -254,9 +254,10 @@
           <button onclick={() => respond('escape')}>Close the menu</button>
         </div>
       {/if}
-      <PanelChips dock={panels} {session} />
       <div class="compose">
-        <Composer {talk} {session} working={phase === 'working'} blocked={!!dialog || !!talk.pane?.modal} {answered} onrespond={respond} onsend={toEnd} />
+        <Composer {talk} {session} working={phase === 'working'} blocked={!!dialog || !!talk.pane?.modal} {answered} onrespond={respond} onsend={toEnd}>
+          <PanelChips dock={panels} {session} />
+        </Composer>
       </div>
       <Controls {session} {phase} />
     </footer>
@@ -336,7 +337,7 @@
     footer { gap: 0.25rem; padding: 0.2rem 0.5rem 0.35rem; }
     footer.asking { max-height: 85%; }
     /* A question has the room; what was being written comes back after it */
-    footer.asking > .compose, footer.asking > :global(.controls) { display: none; }
+    footer.asking > .compose > :global(:not(.pill)), footer.asking > .compose :global(form), footer.asking > :global(.controls) { display: none; }
   }
   /* The keyboard leaves no room for it */
   @media (max-width: 50rem) and (pointer: coarse) { :global(footer:has(textarea:focus) > .controls) { display: none; } }

@@ -25,7 +25,9 @@ use crate::Config;
 const CONNECT: Duration = Duration::from_secs(20);
 /// Requests that come together fail together, not one timeout after the other.
 const RETRY: Duration = Duration::from_secs(3);
-const IDLE: Duration = Duration::from_secs(300);
+/// Long enough to put the phone away and come back to a host that is there.
+const IDLE: Duration = Duration::from_secs(3600);
+const LOOK: Duration = Duration::from_secs(60);
 /// Tells our line from what a login shell may print.
 const HELLO: &str = "tmux-harness-web ";
 
@@ -288,7 +290,7 @@ impl Remote {
 
 async fn idle(remote: Weak<Remote>, lease: Weak<()>) {
     loop {
-        sleep(IDLE / 5).await;
+        sleep(LOOK).await;
         let Some(remote) = remote.upgrade() else {
             return;
         };
