@@ -176,6 +176,10 @@ Agents and the programs in terminals have the icons TermuxPP gives them
 
 - With a mouse the prompt has the focus when a conversation opens, and again
   after an answer.
+- An image opens in the viewer. Wheel, pinch, `+` and `-` zoom; a double click
+  or double tap shows that spot at the image's real size (on a touch screen at
+  least 2.5 times as large as before), and another one all of it. A finger that
+  trembles still taps (`lib/zoom.ts`). Swipes and arrow keys turn the page.
 - A dialog ignores presses for 600 ms after it appears, so a double tap cannot
   answer the next one, and after an answer stays off until it changes (4 s
   at most). *Stop* says *Stopping* until the state changes.

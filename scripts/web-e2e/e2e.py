@@ -353,6 +353,8 @@ def test(url):
         g.keyboard.press("Escape")
         expect(viewer).to_have_count(0)
         step("images")
+        zoom_by_finger(b, g.url, errs)
+        step("phone: a double tap zooms")
         # Wherever the pointer is, the copy button is either there or not
         copy = g.get_by_role("button", name="Copy answer").last
         copy.scroll_into_view_if_needed()
@@ -718,6 +720,91 @@ def test(url):
         print("console errors:", errs)
         b.close()
         sys.exit(bool(errs))
+
+
+def zoom_by_finger(b, url, errs):
+    """The image viewer with real touches, which tremble as fingers do."""
+    from playwright.sync_api import expect
+
+    c = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
+    m = c.new_page()
+    m.on("pageerror", lambda e: errs.append(str(e)))
+    m.goto(url)
+    m.locator(".images a").first.tap()
+    viewer = m.get_by_role("dialog", name="Images")
+    head = viewer.locator("header")
+    expect(head).to_contain_text("2400 × 1200")
+    shown = viewer.locator(".stage img")
+    box = lambda: shown.evaluate("e=>e.getBoundingClientRect().toJSON()")
+    # Past the time in which a dialog that just came up ignores presses
+    time.sleep(0.8)
+    cdp = c.new_cdp_session(m)
+
+    def touch(kind, *points):
+        cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [{"x": x, "y": y, "id": i} for i, (x, y) in enumerate(points)]})
+
+    def tap(x, y, shake=7, hold=0.03):
+        touch("touchStart", (x, y))
+        touch("touchMove", (x + shake, y - shake))
+        time.sleep(hold)
+        touch("touchEnd")
+
+    def drag(x, y, to_x, to_y):
+        touch("touchStart", (x, y))
+        for i in range(1, 9):
+            touch("touchMove", (x + (to_x - x) * i / 8, y + (to_y - y) * i / 8))
+        touch("touchEnd")
+        time.sleep(0.5)
+
+    def double(x, y, dx=6, pause=0.08):
+        tap(x, y)
+        time.sleep(pause)
+        tap(x + dx, y + 4)
+        time.sleep(0.5)
+
+    whole = box()
+    assert abs(whole["width"] - 390) < 2, whole
+    x, y = 290, whole["y"] + 120
+    at = lambda r: ((x - r["x"]) / r["width"], (y - r["y"]) / r["height"])
+    before = at(whole)
+    tap(x, y)
+    time.sleep(0.7)
+    assert box() == whole, "one tap is none"
+    double(x, y, pause=0.7)
+    assert box() == whole, "nor are two far apart in time"
+    time.sleep(0.5)
+    double(x, y, dx=-180)
+    assert box() == whole, "nor in place"
+    time.sleep(0.5)
+    double(x, y)
+    near = box()
+    assert abs(near["width"] - 2400) < 5, near
+    assert all(abs(p - q) < 0.03 for p, q in zip(before, at(near))), (before, at(near))
+    m.screenshot(path="viewer-phone-zoomed.png")
+    drag(200, 400, 120, 400)
+    assert abs(box()["x"] - near["x"] + 80) < 16, (near, box())
+    double(200, 400)
+    assert abs(box()["width"] - whole["width"]) < 2, box()
+    # Two fingers, from 100 px apart to 200
+    y = 400
+    touch("touchStart", (145, y), (245, y))
+    for i in range(1, 11):
+        touch("touchMove", (145 - i * 5, y), (245 + i * 5, y))
+    touch("touchEnd")
+    time.sleep(0.5)
+    assert 1.8 < box()["width"] / whole["width"] < 2.2, box()
+    double(200, 400)
+    assert abs(box()["width"] - whole["width"]) < 2, box()
+    drag(300, 400, 120, 405)
+    expect(head).to_contain_text("2 of 2")
+    expect(head).to_contain_text("300 ×")
+    time.sleep(0.4)
+    double(195, 380)
+    assert abs(box()["width"] - 750) < 3, ("a small one gets larger than it is", box())
+    double(195, 380)
+    drag(120, 400, 300, 405)
+    expect(head).to_contain_text("1 of 2")
+    c.close()
 
 
 def talk(b, url, errs):

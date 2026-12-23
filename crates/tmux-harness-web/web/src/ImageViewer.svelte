@@ -18,7 +18,7 @@
 <script lang="ts">
   import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Maximize, X, ZoomIn, ZoomOut } from '@lucide/svelte'
   import { onMount } from 'svelte'
-  import { fit, held, zoomed, type View } from './lib/zoom'
+  import { closer, fit, held, paired, strays, zoomed, type Tap, type View } from './lib/zoom'
   import { copyImage } from './lib/copy'
   import { context } from './lib/menu.svelte'
   import { imageMenu } from './lib/menus'
@@ -72,9 +72,9 @@
     own = [naturalWidth, naturalHeight]
   }
   const whole = () => (view = fit)
-  function toggle(x: number, y: number) {
+  function toggle(x: number, y: number, touch: boolean) {
     if (view.scale > 1) whole()
-    else zoom(base < 0.8 ? 1 / base : 2.5, x, y)
+    else zoom(closer(base, touch), x, y)
   }
   const inStage = (event: { clientX: number; clientY: number }) => {
     const { left, top } = stage.getBoundingClientRect()
@@ -84,15 +84,16 @@
   // One finger or the mouse moves the image, or turns the page when all of it
   // is in view; two fingers zoom
   const fingers = new Map<number, readonly [number, number]>()
-  let from = 0
+  let from: Tap = { at: 0, x: 0, y: 0 }
   let moved = false
-  let tapped = 0
+  let tapped: Tap | undefined
+  const tap = (event: PointerEvent): Tap => ({ at: event.timeStamp, x: event.clientX, y: event.clientY })
   function down(event: PointerEvent) {
     if (event.button) return
     stage.setPointerCapture(event.pointerId)
     fingers.set(event.pointerId, inStage(event))
     if (fingers.size === 1) {
-      from = event.clientX
+      from = tap(event)
       moved = false
     }
     moving = true
@@ -100,30 +101,33 @@
   function move(event: PointerEvent) {
     const was = fingers.get(event.pointerId)
     if (!was) return
+    // A finger never lies quite still: a tap is no drag, also where a drag would move the image
+    if (fingers.size > 1 || strays(from, tap(event), event.pointerType !== 'mouse')) moved = true
     const now = inStage(event)
     fingers.set(event.pointerId, now)
-    if (Math.abs(event.clientX - from) > 6 || fingers.size > 1) moved = true
+    if (!moved) return
     if (fingers.size === 2) {
       const [other] = [...fingers].filter(([id]) => id !== event.pointerId).map(([, p]) => p)
       const apart = (p: readonly [number, number]) => Math.hypot(p[0] - other![0], p[1] - other![1])
       zoom(apart(now) / Math.max(1, apart(was)), (now[0] + other![0]) / 2, (now[1] + other![1]) / 2)
     } else if (view.scale > 1) {
       view = held({ ...view, x: view.x + now[0] - was[0], y: view.y + now[1] - was[1] }, shown, room)
-      moved = true
     }
   }
   function up(event: PointerEvent) {
     if (!fingers.delete(event.pointerId) || fingers.size) return
     moving = false
-    const far = event.clientX - from
-    if (event.type === 'pointercancel') return
+    const now = tap(event)
+    const far = now.x - from.x
+    const before = tapped
+    tapped = undefined
+    if (event.type !== 'pointerup') return
     if (view.scale <= 1 && event.pointerType !== 'mouse' && Math.abs(far) > 60) return go(far < 0 ? 1 : -1)
-    if (moved) return
-    // Two taps or clicks; the browser's own double click does not come from touch here
-    if (event.timeStamp - tapped < 350) {
-      toggle(...inStage(event))
-      tapped = 0
-    } else tapped = event.timeStamp
+    // Nor is a long press a tap
+    if (moved || now.at - from.at > 350) return
+    // Counted here for mouse and finger alike, and nothing listens to the browser's own double click
+    if (paired(before, now)) toggle(...inStage(event), event.pointerType !== 'mouse')
+    else tapped = now
   }
   function wheel(event: WheelEvent) {
     event.preventDefault()
@@ -160,7 +164,7 @@
     <button class="plain icon" aria-label="Close images" title="Close" onclick={() => box.close()}><X /></button>
   </header>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class={["stage", { moving, zoomed: view.scale > 1 }]} bind:this={stage} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onwheel={wheel} {@attach context(() => image && imageMenu(image.url))}>
+  <div class={["stage", { moving, zoomed: view.scale > 1 }]} bind:this={stage} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onlostpointercapture={up} onwheel={wheel} {@attach context(() => image && imageMenu(image.url))}>
     {#if failed}<p class="problem">This image did not load.</p>
     {:else if image}
       {#key image.url}
