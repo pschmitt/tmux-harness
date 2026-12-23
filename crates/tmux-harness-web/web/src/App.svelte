@@ -6,7 +6,7 @@
   import ContextMenu from './ContextMenu.svelte'
   import ConversationView from './ConversationView.svelte'
   import Harness from './Harness.svelte'
-  import History from './History.svelte'
+  import Resume from './Resume.svelte'
   import Move from './Move.svelte'
   import Moving from './Moving.svelte'
   import NewSession from './NewSession.svelte'
@@ -170,7 +170,7 @@
     { name: 'New conversation', keys: 'Alt N', icon: Plus, run: () => start('new') },
     { name: 'New terminal', hint: 'A shell in a new tmux window', icon: SquareTerminal, run: () => void newTerminal() },
     ...sessions.hosts.filter((h) => h.name !== here && h.link === 'live').map((h) => ({ name: `New terminal on ${h.label}`, icon: SquareTerminal, run: () => void newTerminal(h.name) })),
-    { name: 'History', hint: 'Reopen a recorded conversation', keys: 'Alt H', icon: Clock, run: () => start('history') },
+    { name: 'Resume a conversation', hint: 'Search what was recorded', keys: 'Alt H', icon: Clock, run: () => start('history') },
     ...keyed([{ name: folded() ? 'Expand the sidebar' : 'Collapse the sidebar', keys: 'Alt B', icon: PanelLeft, run: () => void setSlim(!prefs.slim) }]),
     { name: 'Overview', hint: 'All windows on one board', icon: Network, run: () => open('') },
     ...(account.user ? [{ name: 'Sign out', hint: `${account.user}, in this browser`, icon: LogOut, run: () => void account.signOut() }] : []),
@@ -212,7 +212,7 @@
   }
   const shortcuts = [
     ['Ctrl K', 'Go to or do'], ['Ctrl Shift Space', 'The same from a terminal'], ['Alt ↑ ↓', 'The conversation above or below'], ['↑ ↓', 'From row to row in the list'], ['Alt T', 'Terminal and chat'],
-    ['Alt N', 'New conversation'], ['Alt H', 'History'], ['Alt B', 'Fold the sidebar'], ['/', 'The prompt'], ['Esc', 'Leave the empty prompt'], ['1 to 9', 'Answer an open dialog'], ['M', 'Move a focused card or row'],
+    ['Alt N', 'New conversation'], ['Alt H', 'Resume a conversation'], ['Alt B', 'Fold the sidebar'], ['/', 'The prompt'], ['Esc', 'Leave the empty prompt'], ['1 to 9', 'Answer an open dialog'], ['M', 'Move a focused card or row'],
     ['Ctrl Enter', 'Start, in the new conversation sheet'], ['?', 'This sheet'],
   ]
 
@@ -262,9 +262,9 @@
 </div>
 
 {#if sheet === 'new'}
-  <NewSession host={place} onclose={() => (sheet = undefined)} onopen={open} />
+  <NewSession host={place} onclose={() => (sheet = undefined)} onopen={open} onresume={(host) => start('history', host)} />
 {:else if sheet === 'history'}
-  <History host={place} onclose={() => (sheet = undefined)} onopen={open} />
+  <Resume host={place} onclose={() => (sheet = undefined)} onopen={open} />
 {:else if sheet === 'palette'}
   <Palette {commands} onclose={() => { if (sheet === 'palette') sheet = undefined }} onopen={open} />
 {:else if sheet === 'keys'}

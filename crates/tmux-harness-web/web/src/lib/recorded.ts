@@ -1,0 +1,30 @@
+import type { Recorded } from './types'
+
+export const keyOf = (item: Recorded) => `${item.agent} ${item.id}`
+
+/** Both lists as one, the latest first. What was found in a message replaces the same one without it. */
+export function merge(have: Recorded[], more: Recorded[]): Recorded[] {
+  const all = new Map(have.map((item) => [keyOf(item), item]))
+  for (const item of more) all.set(keyOf(item), { ...all.get(keyOf(item)), ...item })
+  return [...all.values()].sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+/** The text in pieces, every second one being what was searched for. */
+export function pieces(text: string, query: string): string[] {
+  const words = query.trim().split(/\s+/).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  if (!words.length) return [text]
+  // The whole text first: with a phrase, its single words are noise
+  const whole = new RegExp(`(${words.join('\\s+')})`, 'gi')
+  return text.split(whole.test(text) ? new RegExp(whole.source, 'gi') : new RegExp(`(${words.join('|')})`, 'gi'))
+}
+
+/** What to call the days of a list, by the calendar and not by hours. */
+export function day(seconds: number, now = new Date()): string {
+  const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  // Rounded, as a day may have 23 or 25 hours
+  const days = Math.round((midnight(now) - midnight(new Date(seconds * 1000))) / 86_400_000)
+  if (days <= 0) return 'Today'
+  if (days === 1) return 'Yesterday'
+  if (days < 7) return 'The last seven days'
+  return days < 31 ? 'The last month' : 'Older'
+}

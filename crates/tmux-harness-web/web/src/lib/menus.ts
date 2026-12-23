@@ -115,7 +115,7 @@ export function pageMenu(): MenuItem[] {
     [
       { label: 'New conversation', icon: Plus, keys: 'Alt N', run: () => app.start('new') },
       { label: 'New terminal', icon: SquareTerminal, run: () => app.newTerminal() },
-      { label: 'History', icon: History, keys: 'Alt H', run: () => app.start('history') },
+      { label: 'Resume a conversation', icon: History, keys: 'Alt H', run: () => app.start('history') },
     ],
     [{ label: prefs.bell ? 'Turn the bell off' : 'Turn the bell on', icon: prefs.bell ? BellOff : Bell, run: () => app.bell() }],
     !phone.current && [{ label: folded() ? 'Expand the sidebar' : 'Collapse the sidebar', icon: PanelLeft, keys: 'Alt B', run: () => void setSlim(!prefs.slim) }],
@@ -131,7 +131,7 @@ export function hostMenu(host: string): MenuItem[] {
   return join([
     { label: `New conversation${where}`, icon: Plus, disabled, run: () => app.start('new', host) },
     { label: `New terminal${where}`, icon: SquareTerminal, disabled, run: () => app.newTerminal(host) },
-  ], [{ label: 'History', icon: History, run: () => app.start('history', host) }])
+  ], [{ label: 'Resume a conversation', icon: History, run: () => app.start('history', host) }])
 }
 
 function linkItems(target: Element): MenuItem[] {

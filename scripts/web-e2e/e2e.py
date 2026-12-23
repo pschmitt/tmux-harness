@@ -175,7 +175,7 @@ def layouts(b, url, errs):
 
     g = page(390, 844, True)
     expect(g.get_by_role("button", name="New", exact=True)).to_have_count(1)
-    expect(g.get_by_role("button", name="History", exact=True)).to_have_count(1)
+    expect(g.get_by_role("button", name="Resume", exact=True)).to_have_count(1)
     expect(g.locator("nav .find")).to_have_count(0)
     g.get_by_role("button", name="Terminals", exact=True).tap()
     g.wait_for_timeout(500)
@@ -419,8 +419,8 @@ def test(url):
         shot("new.png")
         g.get_by_role("button", name="Cancel").click()
         expect(g.locator("dialog[open]")).to_have_count(0)
-        g.get_by_role("button", name="History", exact=True).click()
-        expect(g.locator("dialog .list button").first).to_be_visible()
+        g.get_by_role("button", name="Resume", exact=True).click()
+        expect(g.locator("dialog .list .row").first).to_be_visible()
         shot("history.png")
         g.get_by_role("button", name="Done").click()
         g.get_by_role("button", name="Close", exact=True).click()
@@ -1209,8 +1209,8 @@ def hosts(url):
         expect(g.locator(".entries button").first).to_be_visible()
         g.screenshot(path="hosts-new.png")
         g.get_by_role("button", name="Cancel").click()
-        g.get_by_role("button", name="History", exact=True).click()
-        expect(g.locator("dialog .list button").first).to_be_visible()
+        g.get_by_role("button", name="Resume", exact=True).click()
+        expect(g.locator("dialog .list .row").first).to_be_visible()
         g.get_by_role("button", name="Done").click()
         step("new terminal, new conversation, history")
         g.set_viewport_size({"width": 390, "height": 780})
@@ -1235,23 +1235,111 @@ def hosts(url):
 
 
 MOVABLE = ["alpha", "beta", "gamma", "delta", "echo"]
+# Not open; the folder of the second is gone
+RECORDED = ["archive", "lost"]
 
 
 def conversation(name):
-    return f"00000000-0000-4000-8000-00000000000{MOVABLE.index(name) + 1}"
+    return f"00000000-0000-4000-8000-00000000000{[*MOVABLE, *RECORDED].index(name) + 1}"
 
 
 def move_seed(home):
     project = pathlib.Path(home) / ".claude/projects/p"
     project.mkdir(parents=True)
-    for name in MOVABLE:
+    for name in [*MOVABLE, *RECORDED]:
         turns = [("user", f"Work on {name}"), ("assistant", [{"type": "text", "text": f"Looking into {name} now."}])]
+        if name == "archive":
+            turns += [("user", "Where is the marmalade?"), ("assistant", [{"type": "text", "text": "In the **cellar**.\n\n```sh\nls cellar\n```"}])]
         lines = [
-            {"type": role, "uuid": f"{name}-{n}", "timestamp": "2026-01-01T10:00:00.000Z", "cwd": f"{home}/work/app",
+            {"type": role, "uuid": f"{name}-{n}", "timestamp": "2026-01-01T10:00:00.000Z", "cwd": f"{home}/{'gone' if name == 'lost' else 'work/app'}",
              "sessionId": conversation(name), "message": {"role": role, "content": content}}
             for n, (role, content) in enumerate(turns)
         ]
         (project / f"{conversation(name)}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+
+def resume(b, url, watch, step):
+    """Recorded conversations: searched, read, and opened again."""
+    from playwright.sync_api import expect
+
+    phone = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="light")
+    m = phone.new_page()
+    watch(m)
+    m.goto(url)
+    m.get_by_role("button", name="New", exact=True).tap()
+    m.get_by_role("button", name="Resume one").tap()
+    sheet = m.get_by_role("dialog", name="Resume a conversation")
+    rows = sheet.locator(".row")
+    expect(rows).to_have_count(7)
+    time.sleep(0.6)
+    m.screenshot(path="resume-phone-list.png")
+    assert m.evaluate("document.activeElement.tagName") == "DIALOG"
+    rows.filter(has_text="lost").tap()
+    expect(sheet.locator(".said")).to_contain_text("Looking into lost")
+    expect(sheet).to_contain_text("can only be read")
+    expect(sheet.get_by_role("button", name="Resume", exact=True)).to_have_count(0)
+    # Escape is what the back gesture sends: to the list first
+    m.keyboard.press("Escape")
+    expect(rows.first).to_be_visible()
+    rows.filter(has_text="archive").tap()
+    expect(sheet.locator(".said")).to_contain_text("cellar")
+    time.sleep(0.4)
+    m.screenshot(path="resume-phone.png")
+    go = sheet.get_by_role("button", name="Resume", exact=True).bounding_box()
+    assert go["height"] >= 44 and go["y"] + go["height"] <= 780, go
+    assert m.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    sheet.get_by_role("button", name="Back to the list").tap()
+    expect(rows.first).to_be_visible()
+    phone.close()
+    step("phone: recorded conversations are read before they are resumed")
+
+    g = b.new_page(viewport={"width": 1440, "height": 900}, color_scheme="dark")
+    watch(g)
+    g.goto(url)
+    expect(g.locator("nav a.row").first).to_be_visible()
+    g.keyboard.press("Alt+h")
+    sheet = g.get_by_role("dialog", name="Resume a conversation")
+    rows = sheet.locator(".row")
+    expect(rows).to_have_count(7)
+    expect(sheet.locator(".said")).to_contain_text("Looking into")
+    assert sheet.bounding_box()["width"] >= 1000, sheet.bounding_box()
+    search = sheet.get_by_role("searchbox")
+    expect(search).to_be_focused()
+    # One that is open is gone to
+    search.fill("work on beta")
+    expect(rows).to_have_count(1)
+    expect(sheet.get_by_role("button", name="Go to it")).to_be_visible()
+    # Only a message has this word
+    search.fill("marmalade")
+    expect(rows).to_have_count(1)
+    expect(rows.locator(".match mark")).to_have_text("marmalade")
+    expect(sheet.locator(".said strong")).to_have_text("cellar")
+    time.sleep(0.6)
+    g.screenshot(path="resume-search.png")
+    search.fill("no such thing")
+    expect(sheet).to_contain_text("No recorded conversation matches")
+    search.fill("")
+    expect(rows).to_have_count(7)
+    folder = sheet.get_by_role("combobox", name="Folder", exact=True)
+    folder.select_option(index=1)
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("lost")
+    folder.select_option("")
+    expect(rows).to_have_count(7)
+    first = sheet.locator(".row.picked").inner_text()
+    search.press("ArrowDown")
+    expect(sheet.locator(".row.picked")).not_to_have_text(first, use_inner_text=True)
+    time.sleep(0.6)
+    g.screenshot(path="resume.png")
+    rows.filter(has_text="archive").click()
+    sheet.get_by_role("combobox", name="tmux session").select_option(label="solo")
+    sheet.get_by_role("button", name="Resume", exact=True).click()
+    expect(sheet).to_have_count(0)
+    expect(g.locator(".answer").last).to_contain_text("cellar")
+    assert "00000006" in g.url, g.url
+    expect(g.locator("header .window")).to_contain_text("solo:")
+    g.close()
+    step("recorded conversations are searched, filtered and resumed in a tmux session")
 
 
 def move(url):
@@ -1527,6 +1615,7 @@ def move(url):
         assert m.evaluate("document.documentElement.scrollWidth<=innerWidth")
         phone.close()
         step("phone: the sheet from the conversation")
+        resume(b, url, watch, step)
         print("console errors:", errs)
         b.close()
         sys.exit(bool(errs))

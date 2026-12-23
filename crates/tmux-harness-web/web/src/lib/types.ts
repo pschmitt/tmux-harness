@@ -139,6 +139,11 @@ export interface Recorded {
   updatedAt: number
   session?: string
   missing?: boolean
+  kind?: string
+  /** Recorded on another machine. */
+  remote?: boolean
+  /** The message in which the searched text was found. */
+  match?: { role: 'user' | 'assistant'; text: string }
 }
 
 export interface Delivery { delivered: boolean; queued: boolean }

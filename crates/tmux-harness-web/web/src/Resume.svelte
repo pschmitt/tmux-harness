@@ -1,0 +1,370 @@
+<script lang="ts">
+  import { ArrowLeft, Folder, Search } from '@lucide/svelte'
+  import { onMount, untrack } from 'svelte'
+  import HostPicker from './HostPicker.svelte'
+  import { setViewer } from './ImageViewer.svelte'
+  import Message from './Message.svelte'
+  import ProgramIcon from './ProgramIcon.svelte'
+  import { ApiError, call, pause, reason } from './lib/api'
+  import { at, daemon, split } from './lib/hosts'
+  import { phone, touch } from './lib/layout'
+  import { day, keyOf, merge, pieces } from './lib/recorded'
+  import { sessions } from './lib/sessions.svelte'
+  import { ago, shortPath } from './lib/timeline'
+  import type { Agent, Item, Recorded, Session } from './lib/types'
+
+  let { host: first, onclose, onopen }: { host: string; onclose: () => void; onopen: (id: string) => void } = $props()
+
+  type Said = NonNullable<Recorded['match']>
+  type Page = { items: Recorded[]; next?: number }
+  /** Rounds of a search through the messages, of about 3 seconds each, before one has to ask for more. */
+  const ROUNDS = 5
+  const PAGE = 30
+
+  // Recorded messages come without their images
+  setViewer(() => {})
+
+  let box: HTMLDialogElement
+  let search: HTMLInputElement
+  let list: HTMLElement
+  let host = $state(untrack(() => first))
+  let query = $state('')
+  let agents = $state.raw<Agent[]>([])
+  let agent = $state('')
+  let folder = $state('')
+  let folders = $state.raw<string[]>([])
+  let items = $state.raw<Recorded[]>([])
+  let next = $state.raw<number>()
+  let loading = $state(true)
+  let problem = $state('')
+
+  let picked = $state('')
+  /** On a phone the conversation takes the place of the list. */
+  let reading = $state(false)
+  let item = $derived(items.find((i) => keyOf(i) === picked) ?? (phone.current ? undefined : items[0]))
+  let key = $derived(item && keyOf(item))
+  let said = $state.raw<{ key: string; messages: Said[]; problem?: string }>()
+  let tmux = $state('')
+  let opening = $state(false)
+  let refused = $state('')
+  /** It is open outside tmux, so opening it asks again. */
+  let elsewhere = $state('')
+
+  let here = $derived(sessions.all.filter((s) => s.host === host))
+  let tmuxSessions = $derived([...new Map(here.map((s) => [s.tmuxSession, s.tmuxSessionName || s.tmuxSession]))])
+  let days = $derived(Map.groupBy(items, (i) => day(i.updatedAt)))
+  const nameOf = (id: string) => agents.find((a) => a.id === id)?.label ?? id
+  const kindOf = (i: Recorded) => i.kind ?? i.agent
+
+  onMount(() => {
+    box.showModal()
+    if (touch()) box.focus()
+    else search.focus()
+  })
+
+  $effect(() => {
+    const from = host
+    call<Agent[] | { agents: Agent[] }>('GET', daemon(from, 'agents')).then(
+      (answer) => { if (from === host) agents = Array.isArray(answer) ? answer : answer.agents },
+      // Their ids do for names
+      () => {},
+    )
+  })
+  function moved() {
+    agents = []
+    folders = []
+    agent = folder = tmux = picked = ''
+    reading = false
+  }
+
+  let stop = new AbortController()
+  $effect(() => {
+    const q = query.trim()
+    void [host, agent, folder]
+    const mine = new AbortController()
+    stop = mine
+    untrack(() => void find(q, mine.signal))
+    return () => mine.abort()
+  })
+
+  const page = (signal: AbortSignal, more: Record<string, string>) =>
+    call<Page>('GET', daemon(host, `history?${new URLSearchParams({ limit: String(PAGE), ...(agent && { agent }), ...(folder && { cwd: folder }), ...more })}`), undefined, signal)
+
+  async function find(q: string, signal: AbortSignal) {
+    loading = true
+    problem = ''
+    if (q) await pause(200, signal)
+    if (signal.aborted) return
+    await attempt(signal, async () => {
+      // Titles and folders at once, then what was said
+      const titles = await page(signal, { q })
+      if (signal.aborted) return
+      items = titles.items
+      next = q ? undefined : titles.next
+      learn(titles.items)
+      list.scrollTop = 0
+      if (q) await messages(q, signal)
+    })
+  }
+  async function more() {
+    const { signal } = stop
+    const q = query.trim()
+    loading = true
+    problem = ''
+    await attempt(signal, async () => {
+      if (q) return messages(q, signal)
+      const older = await page(signal, { before: String(next) })
+      if (signal.aborted) return
+      items = merge(items, older.items)
+      next = older.next
+      learn(older.items)
+    })
+  }
+  async function messages(q: string, signal: AbortSignal) {
+    const enough = items.length + PAGE
+    for (let round = 0; round < ROUNDS && items.length < enough; round++) {
+      const found = await page(signal, { q, messages: 'true', ...(next !== undefined && { before: String(next) }) })
+      if (signal.aborted) return
+      items = merge(items, found.items)
+      next = found.next
+      if (next === undefined) return
+    }
+  }
+  async function attempt(signal: AbortSignal, run: () => Promise<void>) {
+    try {
+      await run()
+    } catch (error) {
+      if (!signal.aborted) problem = reason(error)
+    }
+    if (!signal.aborted) loading = false
+  }
+  /** The folders to choose from are those seen so far. */
+  function learn(seen: Recorded[]) {
+    folders = [...new Set([...folders, ...seen.map((i) => i.cwd ?? '')])].filter(Boolean).sort()
+  }
+
+  // The end of the picked conversation
+  $effect(() => {
+    const now = key
+    const from = host
+    refused = elsewhere = ''
+    if (!now) return
+    const { agent, id } = untrack(() => item!)
+    const mine = new AbortController()
+    void (async () => {
+      // Not for each one that the arrow keys pass
+      await pause(120, mine.signal)
+      if (mine.signal.aborted) return
+      try {
+        const { messages } = await call<{ messages: Said[] }>('GET', daemon(from, `history/${encodeURIComponent(agent)}/${encodeURIComponent(id)}`), undefined, mine.signal)
+        if (!mine.signal.aborted) said = { key: now, messages }
+      } catch (error) {
+        if (!mine.signal.aborted) said = { key: now, messages: [], problem: reason(error) }
+      }
+    })()
+    return () => mine.abort()
+  })
+  const line = (m: Said, i: number): Extract<Item, { kind: 'user' | 'assistant' }> =>
+    m.role === 'user' ? { id: String(i), kind: 'user', text: m.text } : { id: String(i), kind: 'assistant', markdown: m.text }
+
+  function pick(i: Recorded) {
+    picked = keyOf(i)
+    reading = true
+  }
+  function keys(event: KeyboardEvent) {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key]
+    if (step) {
+      event.preventDefault()
+      const ordered = [...days.values()].flat()
+      const to = ordered[Math.max(0, Math.min(ordered.length - 1, ordered.findIndex((i) => keyOf(i) === key) + step))]
+      if (!to) return
+      picked = keyOf(to)
+      list.querySelectorAll('.row')[ordered.indexOf(to)]?.scrollIntoView({ block: 'nearest' })
+    } else if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault()
+      if (item && !item.missing) void open(item)
+    }
+  }
+  /** Back, on a phone, is the way from the conversation to the list first. */
+  function cancel(event: Event) {
+    if (!phone.current || !reading) return
+    event.preventDefault()
+    reading = false
+  }
+
+  async function open(which: Recorded, force = false) {
+    if (which.session) return onopen(at(host, which.session))
+    if (opening) return
+    opening = true
+    refused = elsewhere = ''
+    try {
+      const body = { agent: which.agent, id: which.id, force, tmuxSession: split(tmux)[1] || undefined }
+      const session = sessions.put(host, await call<Session>('POST', daemon(host, 'history/resume'), body))
+      onopen(session.id)
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'open_elsewhere') elsewhere = keyOf(which)
+      else refused = `Not resumed: ${reason(error)}`
+    }
+    opening = false
+  }
+</script>
+
+{#snippet marked(text: string)}{#each pieces(text, query) as piece, i (i)}{#if i % 2}<mark>{piece}</mark>{:else}{piece}{/if}{/each}{/snippet}
+
+<dialog bind:this={box} {onclose} oncancel={cancel} tabindex="-1" aria-labelledby="resume-title" class={{ reading: phone.current && reading && item }}>
+  <div class="top">
+    <h2 id="resume-title">Resume a conversation</h2>
+    <button class="plain" onclick={() => box.close()}>Done</button>
+  </div>
+  <div class="find">
+    <HostPicker bind:host onchange={moved} />
+    <label class="search"><Search /><input type="search" bind:this={search} bind:value={query} onkeydown={keys} oninput={() => (picked = '')} placeholder="Search titles, folders and messages" aria-label="Search recorded conversations" /></label>
+    <select bind:value={agent} aria-label="Agent" class={{ set: agent }}>
+      <option value="">Every agent</option>
+      {#each agents as a (a.id)}<option value={a.id}>{a.label}</option>{/each}
+    </select>
+    <select bind:value={folder} aria-label="Folder" class={{ set: folder }}>
+      <option value="">Every folder</option>
+      {#each folders as path (path)}<option value={path}>{shortPath(path)}</option>{/each}
+    </select>
+  </div>
+
+  <div class="panes">
+    <div class="list" bind:this={list} aria-busy={loading}>
+      {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+      {#each days as [name, those] (name)}
+        <h3>{name}</h3>
+        {#each those as i (keyOf(i))}
+          <button class={['plain', 'row', { picked: keyOf(i) === key, missing: i.missing }]} aria-pressed={keyOf(i) === key} onclick={() => pick(i)} ondblclick={() => { if (!i.missing) void open(i) }}>
+            <ProgramIcon of={kindOf(i)} />
+            <span class="title">{@render marked(i.title || 'Untitled')}</span>
+            <span class={['when', { open: i.session }]}>{i.session ? 'Open' : ago(i.updatedAt)}</span>
+            <span class="where">{@render marked(shortPath(i.cwd ?? ''))}</span>
+            {#if i.match}<span class="match">{@render marked(i.match.text)}</span>{/if}
+          </button>
+        {/each}
+      {:else}
+        {#if !loading && !problem}<p class="none">{query || agent || folder ? 'No recorded conversation matches.' : 'No agent has recorded a conversation here yet.'}</p>{/if}
+      {/each}
+      {#if loading}<p class="none" role="status">{query && items.length ? 'Searching the messages' : 'Looking'}</p>
+      {:else if next !== undefined}<button class="more" onclick={more}>{query ? 'Search older ones' : 'Show older ones'}</button>{/if}
+    </div>
+
+    {#if item}
+      <section aria-label="The picked conversation">
+        <header>
+          {#if phone.current}<button class="plain icon" aria-label="Back to the list" onclick={() => (reading = false)}><ArrowLeft /></button>{/if}
+          <div>
+            <h3>{item.title || 'Untitled'}</h3>
+            <p><span><ProgramIcon of={kindOf(item)} />{nameOf(item.agent)}</span><span><Folder />{shortPath(item.cwd ?? '')}</span><span>{new Date(item.updatedAt * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span></p>
+          </div>
+        </header>
+        {#if said?.key === key}
+          {#key key}
+            <!-- What it came to is at the end -->
+            <div class="said" {@attach (node) => { node.scrollTop = node.scrollHeight }}>
+              {#if said!.problem}<p class="problem" role="alert">{said!.problem}</p>
+              {:else}
+                {#each said!.messages as m, i (i)}<div class="block"><Message item={line(m, i)} /></div>
+                {:else}<p class="none">Nothing was said in it.</p>{/each}
+              {/if}
+            </div>
+          {/key}
+        {:else}<div class="said" aria-busy="true"></div>{/if}
+        <footer>
+          {#if elsewhere === key}
+            <p class="warn" role="alert">It is open outside tmux. Two agents writing to one conversation can damage it.</p>
+          {:else if refused}<p class="problem" role="alert">{refused}</p>
+          {:else if item.missing}<p>Its folder is gone, so it can only be read.</p>
+          {:else if item.remote}<p>Recorded on another machine. It is fetched first.</p>{/if}
+          {#if tmuxSessions.length > 1 && !item.session && !item.missing}
+            <label>in <select bind:value={tmux} aria-label="tmux session">
+              <option value="">any tmux session</option>
+              {#each tmuxSessions as [id, name] (id)}<option value={id}>{name}</option>{/each}
+            </select></label>
+          {/if}
+          {#if elsewhere === key}<button class="danger" disabled={opening} onclick={() => open(item!, true)}>Resume it anyway</button>
+          {:else if !item.missing}<button class="primary" disabled={opening} onclick={() => open(item!)}>{item.session ? 'Go to it' : opening ? 'Resuming' : 'Resume'}</button>{/if}
+        </footer>
+      </section>
+    {/if}
+  </div>
+</dialog>
+
+<style>
+  dialog { width: min(76rem, calc(100vw - 3rem)); max-width: none; height: min(54rem, calc(100dvh - 3rem)); max-height: none; padding: 0; outline: none; overflow: hidden; }
+  dialog[open] { display: flex; flex-direction: column; }
+  .top { display: flex; align-items: center; justify-content: space-between; padding: 1.1rem 1rem 0.7rem 1.6rem; }
+  h2 { margin: 0; font-size: 1.5rem; font-weight: 700; line-height: 1.2; letter-spacing: -0.02em; }
+  .find { display: flex; flex-wrap: wrap; align-items: end; gap: 0.6rem; padding: 0 1.6rem 1rem; border-bottom: 1px solid var(--edge); }
+  .find > :global(fieldset) { flex-basis: 100%; }
+  .search { position: relative; flex: 1 1 18rem; }
+  .search :global(svg) { position: absolute; top: 50%; left: 0.85rem; width: 1.1rem; height: 1.1rem; color: var(--quiet); transform: translateY(-50%); pointer-events: none; }
+  .search input { width: 100%; padding-left: 2.6rem; }
+  .find select { flex: 0 1 12rem; min-width: 0; width: auto; text-overflow: ellipsis; }
+  .find select.set { border-color: var(--link); }
+
+  .panes { display: grid; flex: 1; grid-template-columns: minmax(20rem, 5fr) minmax(0, 7fr); min-height: 0; }
+  .list { min-width: 0; padding: 0 0.75rem 1rem; overflow-y: auto; border-right: 1px solid var(--edge); background: var(--well); }
+  .list h3 { position: sticky; z-index: 1; top: 0; margin: 0 -0.75rem; padding: 0.9rem 1.6rem 0.35rem; background: color-mix(in oklab, var(--well), var(--solid) 60%); color: var(--quiet); font-size: 0.85rem; font-weight: 600; line-height: 1.3; }
+  .row {
+    display: grid; grid-template-columns: 1.35rem minmax(0, 1fr) auto; gap: 0.1rem 0.75rem; justify-content: stretch; align-items: center;
+    width: 100%; padding: 0.55rem 0.85rem; border-radius: 12px; font-weight: 400; line-height: 1.35; text-align: left;
+  }
+  .row :global(svg) { width: 1.35rem; height: 1.35rem; }
+  .row.picked { background: color-mix(in oklab, var(--link) 18%, var(--solid)); }
+  .title, .where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .title { font-size: 1.02rem; font-weight: 600; }
+  .when { color: var(--quiet); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+  .when.open { color: var(--done); font-weight: 600; }
+  .where, .match { grid-column: 2 / -1; font-size: 0.87rem; }
+  .where { color: var(--quiet); }
+  .match { display: -webkit-box; overflow: hidden; margin-top: 0.15rem; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; }
+  .missing .title { color: var(--quiet); }
+  mark { border-radius: 3px; background: color-mix(in oklab, var(--yellow) 35%, transparent); color: inherit; }
+  .none { padding: 1rem 0.85rem; color: var(--quiet); }
+  .list > .problem { padding: 1rem 0.85rem 0; }
+  .more { display: block; margin: 0.75rem auto 0; }
+
+  section { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  section header { display: flex; gap: 0.5rem; align-items: start; padding: 1.1rem 1.6rem 0.9rem; }
+  section header > div { min-width: 0; }
+  section h3 { display: -webkit-box; overflow: hidden; margin: 0; font-size: 1.25rem; font-weight: 700; line-height: 1.3; letter-spacing: -0.01em; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; text-wrap: pretty; }
+  section header p { display: flex; flex-wrap: wrap; gap: 0.1rem 1.1rem; margin: 0.35rem 0 0; color: var(--quiet); font-size: 0.9rem; }
+  section header span { display: inline-flex; align-items: center; gap: 0.4rem; min-width: 0; overflow-wrap: anywhere; }
+  section header span :global(svg) { flex: none; width: 1rem; height: 1rem; }
+  .said { display: flex; flex: 1; flex-direction: column; gap: 1rem; min-height: 0; padding: 0.5rem 1.6rem 1.4rem; overflow-y: auto; line-height: 1.55; }
+  /* A short one stands at the end too, as in the conversation itself */
+  .said > :global(:first-child) { margin-top: auto; }
+  .block { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); }
+  footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.6rem 0.9rem; padding: 0.8rem 1.6rem; border-top: 1px solid var(--edge); }
+  footer p { flex: 1 1 14rem; margin: 0; color: var(--quiet); font-size: 0.92rem; line-height: 1.4; }
+  footer .problem { color: var(--failed); }
+  footer .warn { color: var(--text); }
+  footer label { display: flex; align-items: center; gap: 0.5rem; color: var(--quiet); font-size: 0.92rem; }
+  footer select { width: auto; max-width: 14rem; }
+
+  :global(:root[data-phone]) dialog { width: 100%; max-width: 100%; height: 100dvh; margin: 0; border: 0; border-radius: 0; }
+  :global(:root[data-phone]) .top { padding: max(0.6rem, env(safe-area-inset-top)) 0.4rem 0.4rem 1rem; }
+  :global(:root[data-phone]) h2 { font-size: 1.3rem; }
+  :global(:root[data-phone]) .find { gap: 0.5rem; padding: 0 1rem 0.7rem; }
+  :global(:root[data-phone]) .search { flex-basis: 100%; }
+  :global(:root[data-phone]) .find select { flex: 1 1 0; }
+  :global(:root[data-phone]) .panes { grid-template-columns: minmax(0, 1fr); }
+  :global(:root[data-phone]) .list { padding: 0 0.25rem max(1rem, env(safe-area-inset-bottom)); border: 0; }
+  :global(:root[data-phone]) .list h3 { margin: 0 -0.25rem; padding-inline: 1rem; }
+  :global(:root[data-phone]) .row { padding-inline: 0.75rem; }
+  /* The list stays where it was scrolled to */
+  :global(:root[data-phone]) dialog:not(.reading) section { display: none; }
+  :global(:root[data-phone]) .reading :is(.top, .find) { display: none; }
+  :global(:root[data-phone]) .reading .panes { grid-template-rows: minmax(0, 1fr); }
+  :global(:root[data-phone]) .reading .list { visibility: hidden; grid-area: 1 / 1; }
+  :global(:root[data-phone]) .reading section { z-index: 1; grid-area: 1 / 1; background: var(--solid); }
+  :global(:root[data-phone]) section header { padding: max(0.6rem, env(safe-area-inset-top)) 1rem 0.6rem 0.4rem; }
+  :global(:root[data-phone]) section h3 { font-size: 1.12rem; }
+  :global(:root[data-phone]) .said { padding-inline: 1rem; }
+  :global(:root[data-phone]) footer { padding: 0.7rem 1rem max(0.7rem, env(safe-area-inset-bottom)); }
+  :global(:root[data-phone]) footer > button { flex: 1 1 100%; min-height: 46px; }
+  :global(:root[data-phone]) footer label { flex: 1; }
+  :global(:root[data-phone]) footer select { flex: 1; max-width: none; }
+</style>

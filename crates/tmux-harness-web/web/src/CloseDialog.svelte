@@ -41,7 +41,7 @@
 
 <dialog bind:this={box} onclose={() => (closing.asked = undefined)}>
   <h2>Close this conversation?</h2>
-  <p>The agent ends and its tmux pane closes{closing.asked?.phase === 'working' ? ', although it is still working' : ''}. You can reopen it later from History.</p>
+  <p>The agent ends and its tmux pane closes{closing.asked?.phase === 'working' ? ', although it is still working' : ''}. You can resume it later.</p>
   <div class="actions">
     <button onclick={() => box.close()}>Keep open</button>
     <button class="danger" disabled={busy} onclick={close}>Close conversation</button>

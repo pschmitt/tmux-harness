@@ -1,5 +1,6 @@
 <script lang="ts">
   import ProgramIcon from './ProgramIcon.svelte'
+  import { History } from '@lucide/svelte'
   import { onMount, untrack } from 'svelte'
   import HostPicker from './HostPicker.svelte'
   import { call, reason } from './lib/api'
@@ -9,7 +10,7 @@
   import { shortPath } from './lib/timeline'
   import type { Agent, Dirs, Session } from './lib/types'
 
-  let { host: first, onclose, onopen }: { host: string; onclose: () => void; onopen: (id: string) => void } = $props()
+  let { host: first, onclose, onopen, onresume }: { host: string; onclose: () => void; onopen: (id: string) => void; onresume: (host: string) => void } = $props()
 
   let box: HTMLDialogElement
   let form: HTMLFormElement
@@ -106,7 +107,7 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <dialog bind:this={box} {onclose} onkeydown={keys} tabindex="-1" aria-labelledby="new-title">
-  <h2 id="new-title">New conversation</h2>
+  <div class="top"><h2 id="new-title">New conversation</h2><button type="button" class="plain" onclick={() => onresume(host)}><History />Resume one</button></div>
   <form bind:this={form} onsubmit={start}>
     <div class="fields">
     <HostPicker bind:host onchange={moved} />
@@ -169,7 +170,8 @@
 <style>
   dialog { outline: none; }
   dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
-  h2 { margin-bottom: 0.6rem; }
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.6rem; }
+  h2 { margin: 0; }
   form { display: flex; flex-direction: column; gap: 0.6rem; min-height: 0; flex: 1; }
   /* Scrolls when the sheet is short, so that Start stays where it is */
   .fields { display: flex; flex: 1; flex-direction: column; gap: 0.6rem; min-height: 0; overflow-y: auto; }

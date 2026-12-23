@@ -124,7 +124,7 @@ embeds a note instead of the page; the Nix package builds both.
   needs the user. On a tablet (50 to 64 rem) the rail is the default until one
   chooses otherwise.
 - A narrow screen, or a phone on its side, has one column and the list whole,
-  with a bar at its bottom: Search, Terminals, History, New. A host that is away
+  with a bar at its bottom: Search, Terminals, Resume, New. A host that is away
   is told at the top, and each account's usage limits are a line that opens on a
   tap (`lib/layout.ts` has the breakpoints).
 - The back arrow goes back in the history when the list is the entry before,
@@ -137,6 +137,12 @@ embeds a note instead of the page; the Nix package builds both.
 - A prompt has an `operationId`. When the answer to a send is lost, the page
   asks `/v1/operations/{id}` rather than sending again. A prompt that failed
   goes back into the composer, except when it may have arrived.
+- **Resume** (`Resume.svelte`, also from New conversation) lists what the agents
+  recorded, open or not, and shows the end of the picked one before it is
+  resumed. A search looks at titles and folders first and then goes through the
+  messages, five rounds of `messages=true` at most until one asks for older
+  ones. One whose folder is gone can only be read; one that is open outside
+  tmux asks again.
 - An answer to a dialog names its `dialogId`, so it cannot reach a later one.
 
 The start page is the board: every window with a wire to the host, in the
@@ -147,7 +153,7 @@ colour of its state, and signals on the wires of those that work or wait.
 | `Ctrl`/`⌘` `K` | the palette: go to a conversation (what needs you first), stop or close the open one, change the theme, turn the bell on |
 | `Alt` `↑` / `↓` | the conversation above or below |
 | `Alt` `T` | the terminal of the open conversation, and back |
-| `Alt` `N`, `Alt` `H` | a new conversation, History |
+| `Alt` `N`, `Alt` `H` | a new conversation, resume one |
 | `/` | the prompt; `Esc` leaves it while it is empty |
 | `1` to `9` | the choice of an open dialog, unless one is writing |
 | `↑` / `↓` | from row to row, once one in the list has the focus |
@@ -206,7 +212,7 @@ Right click, the Menu key or `Shift` `F10`, or a long press on a touch screen
 | --- | --- |
 | a conversation: its row, card or header | open (also in a new tab, or its terminal), model, permission mode, copy title, directory or link, stop while it works, close; *Allow* and *Deny* with the command, where the list offers them |
 | a terminal's row | open, copy directory or link, a new terminal |
-| the room around them, a host's connector | new conversation or terminal, history; bell, light or dark, theme |
+| the room around them, a host's connector | new conversation or terminal, resume one; bell, light or dark, theme |
 | a message, a code block, a tool step, a link | copy it (an answer as Markdown or plain text), put a prompt into the composer again, expand or collapse |
 | an image, a panel, an attachment | viewer, copy, download; open, stop, close (asked twice while it runs); remove, retry |
 | a terminal with a selection (`Shift` drag where tmux takes the mouse) | copy, paste |

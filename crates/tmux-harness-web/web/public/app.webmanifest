@@ -11,7 +11,7 @@
   "theme_color": "#1b2029",
   "shortcuts": [
     { "name": "New conversation", "url": "/#/new", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
-    { "name": "History", "url": "/#/history", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] }
+    { "name": "Resume a conversation", "url": "/#/history", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] }
   ],
   "icons": [
     { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },

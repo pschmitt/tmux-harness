@@ -104,7 +104,7 @@
         {#if prefs.bell}<Bell />{:else}<BellOff />{/if}
       </button>
       {#if !phone.current}
-        <button class="plain icon" aria-label="History" title="History" onclick={onhistory}><History /></button>
+        <button class="plain icon" aria-label="Resume" title="Resume a conversation (Alt H)" onclick={onhistory}><History /></button>
         <button class="primary icon" aria-label="New" title="New conversation" onclick={onnew}><Plus /></button>
       {/if}
     </header>
@@ -169,7 +169,7 @@
       <div class="bar" role="toolbar" aria-label="Actions">
         <button class="plain" onclick={onpalette}><Search /><span>Search</span></button>
         <button class="plain" onclick={toTerminals}><SquareTerminal /><span>Terminals</span></button>
-        <button class="plain" aria-label="History" onclick={onhistory}><History /><span>History</span></button>
+        <button class="plain" aria-label="Resume" title="Resume a conversation" onclick={onhistory}><History /><span>Resume</span></button>
         <button class="plain new" aria-label="New" title="New conversation" onclick={onnew}><Plus /><span>New</span></button>
       </div>
     {/if}

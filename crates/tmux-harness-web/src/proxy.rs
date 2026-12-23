@@ -30,6 +30,7 @@ const ROUTES: &[(Method, &str)] = &[
     (Method::GET, "images/*"),
     (Method::GET, "operations/*"),
     (Method::GET, "history"),
+    (Method::GET, "history/*/*"),
     (Method::POST, "history/resume"),
     (Method::POST, "sessions/new"),
     (Method::POST, "sessions/resume"),
@@ -241,6 +242,10 @@ mod tests {
         assert!(!post("/v1/clients/suspend"));
         assert!(!get("/v1/panes/%251/file"));
         assert!(!get("/v1/sessions/../hook"));
+        assert!(get("/v1/history/claude-work/0b6d4a52"));
+        assert!(!get("/v1/history/claude-work"));
+        assert!(!get("/v1/history/../hook"));
+        assert!(!post("/v1/history/claude/1"));
         assert!(!get("/v1/sessions//messages"));
         assert!(!get("/v1/events/"));
         assert!(!get("/v2/events"));

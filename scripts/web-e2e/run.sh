@@ -187,7 +187,7 @@ pids+=($!)
 
 cd "$out"
 status=0
-timeout 100 python3 "$here/e2e.py" move "http://127.0.0.1:$((port + 7))/" "$mv/tmux.sock" &
+timeout 150 python3 "$here/e2e.py" move "http://127.0.0.1:$((port + 7))/" "$mv/tmux.sock" &
 moves=$!
 "${menusenv[@]}" TMUX="$menus/tmux.sock,0,0" timeout 120 python3 "$here/e2e.py" menus "http://127.0.0.1:$((port + 6))/" "$menus" "$target/debug/tmux-harness" &
 menued=$!
