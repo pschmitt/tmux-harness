@@ -1,11 +1,14 @@
 import { ApiError, Unreachable, backoff, call, listen, newId, pause, reason, session } from './api'
 import { sameUpload } from './attachment'
 import { adoptItem, at, daemon, hostOf } from './hosts'
+import { sessions } from './sessions.svelte'
 import { merge, samePrompt } from './timeline'
 import type { Delivery, Dialog, Item, Page, State } from './types'
 import type { Attachment } from './uploads.svelte'
 
 const COMPACT = 'compact=1&maxBody=600'
+/** How often to ask again for a conversation that is listed and yet unknown. */
+const UNKNOWN = 6
 
 export interface Outgoing {
   id: string
@@ -70,10 +73,12 @@ export class Conversation {
     const { signal } = this.#stop
     let failures = 0
     let loaded = false
+    let unknown = 0
     while (!signal.aborted) {
       try {
         if (!loaded) await this.#load()
         loaded = true
+        unknown = 0
         this.problem = ''
         let restarted = false
         const { opened } = await listen(`${session(this.id)}/ws?offset=${this.#offset}&${COMPACT}`, (frame) => {
@@ -87,11 +92,15 @@ export class Conversation {
       } catch (error) {
         if (signal.aborted) return
         if (error instanceof ApiError && error.replacedBy) return this.onReplaced(at(this.#host, error.replacedBy))
-        this.problem = reason(error)
-        this.loading = false
-        if (error instanceof ApiError && error.status === 404) {
-          this.#gone = true
-          return
+        const missing = error instanceof ApiError && error.status === 404
+        // Just reopened, it is listed a moment before the daemon knows it, and nothing tells when that is over
+        if (!missing || !sessions.find(this.id) || ++unknown > UNKNOWN) {
+          this.problem = reason(error)
+          this.loading = false
+          if (missing) {
+            this.#gone = true
+            return
+          }
         }
       }
       await pause(backoff(failures++), signal)

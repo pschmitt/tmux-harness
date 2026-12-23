@@ -32,6 +32,11 @@ let zone = utc();
 <img src=x onerror="window.pwned=1"><script>window.pwned=1</script> and [bad](javascript:window.pwned=1)"""
 
 
+def reopening(message):
+    """The browser's note of a conversation that the daemon does not know yet, just after Reopen."""
+    return "404" in message.text and "/messages?" in (message.location.get("url") or "")
+
+
 def picture(width, height, colour):
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
@@ -172,6 +177,10 @@ def layouts(b, url, errs):
     expect(g.get_by_role("button", name="New", exact=True)).to_have_count(1)
     expect(g.get_by_role("button", name="History", exact=True)).to_have_count(1)
     expect(g.locator("nav .find")).to_have_count(0)
+    g.get_by_role("button", name="Terminals", exact=True).tap()
+    g.wait_for_timeout(500)
+    there = g.get_by_role("heading", name="Terminals").bounding_box()
+    assert 0 <= there["y"] < g.get_by_role("toolbar", name="Actions").bounding_box()["y"], there
     g.get_by_role("button", name="Search").tap()
     options = g.get_by_role("option")
     expect(options.first).to_contain_text("Conversation number")
@@ -273,7 +282,7 @@ def test(url):
         b = p.chromium.launch()
         c = b.new_context(viewport={"width": 1280, "height": 860}, color_scheme="dark")
         g = c.new_page()
-        g.on("console", lambda m: errs.append(m.text) if m.type == "error" else None)
+        g.on("console", lambda m: errs.append(m.text) if m.type == "error" and not reopening(m) else None)
         g.on("pageerror", lambda e: errs.append(str(e)))
         g.goto(url)
         row = g.locator("nav .row").first
@@ -1908,6 +1917,24 @@ def panels(url):
             prompt.blur()
             assert drawer.bounding_box()["height"] > 90
             g.set_viewport_size({"width": 390, "height": 780})
+            # The page's own way back passes the entry of the open panel, and leaves none behind
+            g.go_back()
+            expect(drawer).to_have_count(0)
+            g.locator("article a.back").click()
+            row = g.locator("nav a.row[href^='#/s/claude']")
+            expect(row).to_be_visible()
+            before = g.evaluate("history.length")
+            for _ in range(2):
+                row.click()
+                chips.locator("[data-kind=diff]").click()
+                expect(drawer.locator(".plus").first).to_be_visible()
+                g.locator("article a.back").click()
+                expect(row).to_be_visible()
+                assert g.evaluate("location.hash") in ("", "#/"), g.url
+            assert g.evaluate("history.length") <= before + 2, "back does not pile up entries"
+            row.click()
+            expect(chips.get_by_role("button")).not_to_have_count(0)
+            step("back to the list from an open panel")
             g.emulate_media(color_scheme="light")
             progress.click()
             shot("panels-phone-light.png")
@@ -1981,7 +2008,7 @@ def menus(url):
 
     def watch(page):
         page.on("pageerror", lambda e: errs.append(str(e)))
-        page.on("console", lambda m: errs.append(m.text) if m.type == "error" else None)
+        page.on("console", lambda m: errs.append(m.text) if m.type == "error" and not reopening(m) else None)
 
     with sync_playwright() as p:
         b = p.chromium.launch()
@@ -2255,6 +2282,26 @@ def menus(url):
         expect(g.locator("article[data-old]")).to_have_count(0)
         expect(g.locator(".answer").last).to_contain_text("You pressed 1")
         step("back before the view changed")
+
+        # Listed and yet unknown, as just after Reopen: it asks again without being told to
+        there = g.evaluate("location.hash")
+        g.goto(url + "#/")
+        expect(g.locator("article")).to_have_count(0)
+        refused = []
+
+        def unknown(route):
+            if len(refused) < 2:
+                refused.append(route.request.url)
+                route.fulfill(status=404, body="no such session")
+            else:
+                route.continue_()
+
+        g.route("**/messages?*", unknown)
+        g.evaluate("to => { location.hash = to }", there)
+        expect(g.locator(".answer").last).to_contain_text("You pressed 1")
+        assert len(refused) == 2, refused
+        g.unroute("**/messages?*")
+        step("unknown for a moment")
 
         touch = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
         phone = touch.new_page()
