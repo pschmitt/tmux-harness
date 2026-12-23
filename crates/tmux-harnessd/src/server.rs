@@ -89,6 +89,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/send", post(send_message))
         .route("/v1/sessions/{id}/upload", upload_route())
         .merge(crate::operations::routes())
+        .merge(crate::status::routes())
         .route("/v1/sessions/{id}/respond", post(respond_session))
         .route("/v1/sessions/{id}/model", post(set_model))
         .route(
@@ -162,9 +163,13 @@ fn session_id_in_path(path: &str) -> Option<String> {
 }
 
 async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+    Json(health_of(&state))
+}
+
+pub(crate) fn health_of(state: &AppState) -> HealthResponse {
     let age = state.hub.registry_age();
     let failed_workers = state.hub.failed_workers();
-    Json(HealthResponse {
+    HealthResponse {
         ok: failed_workers.is_empty() && age.is_some_and(|age| age < Duration::from_secs(30)),
         failed_workers,
         worker_restarts: state.hub.worker_restarts(),
@@ -172,11 +177,11 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         registry_age_seconds: age.map(|age| age.as_secs()),
         tmux: state.hub.tmux_answer.state(),
         stale_seconds: state.hub.tmux_answer.stale_for().map(|t| t.as_secs()),
-        host: state.host,
+        host: state.host.clone(),
         version: env!("CARGO_PKG_VERSION"),
         revision: option_env!("TMUX_HARNESS_REV"),
         unknown_codex_methods: crate::codex::unknown_methods(),
-    })
+    }
 }
 
 #[derive(Deserialize, Default)]

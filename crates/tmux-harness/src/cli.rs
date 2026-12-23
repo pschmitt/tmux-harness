@@ -46,6 +46,15 @@ pub struct SessionsArgs {
 }
 
 #[derive(ClapArgs)]
+pub struct StatusArgs {
+    #[command(flatten)]
+    daemon: Daemon,
+    /// Print the daemon's answer as JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(ClapArgs)]
 pub struct SendArgs {
     #[command(flatten)]
     daemon: Daemon,
@@ -96,6 +105,23 @@ pub fn sessions(args: SessionsArgs) -> i32 {
         crate::pick::print_rows(list);
         Ok(())
     })())
+}
+
+pub fn status(args: StatusArgs) -> i32 {
+    let mut well = true;
+    let code = report((|| {
+        let status = args.daemon.client()?.status()?;
+        if args.json {
+            well = status["ok"].as_bool().unwrap_or(false);
+            println!("{status}");
+        } else {
+            let (ok, text) = crate::status::render(&status);
+            well = ok;
+            print!("{text}");
+        }
+        Ok(())
+    })());
+    if well { code } else { 1 }
 }
 
 pub fn send(args: SendArgs) -> i32 {

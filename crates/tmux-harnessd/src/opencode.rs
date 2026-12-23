@@ -71,6 +71,11 @@ type Discover = Box<dyn Fn() -> Option<Service> + Send + Sync>;
 
 static BACKEND: OnceLock<Arc<Backend>> = OnceLock::new();
 
+/// How many panes the agent's server tells about.
+pub fn attached() -> usize {
+    BACKEND.get().map_or(0, |b| b.lock().attached.len())
+}
+
 /// Starts the backend, or its manager again after that ended. Call it from
 /// within the runtime.
 pub fn spawn(hub: Arc<Hub>) -> tokio::task::JoinHandle<()> {

@@ -184,6 +184,15 @@ fn is_stale(open: Option<&str>, seen: Option<&str>) -> bool {
 /// The methods of the app-servers this daemon does not know.
 static UNKNOWN_METHODS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
+/// How many panes a connected app-server tells about.
+pub fn attached() -> usize {
+    BACKEND.get().map_or(0, |b| {
+        let inner = lock(&b.inner);
+        let connected = inner.clients.values().filter(|slot| slot.tx.is_some());
+        connected.map(|slot| slot.panes.len()).sum()
+    })
+}
+
 pub fn unknown_methods() -> Vec<String> {
     lock(&UNKNOWN_METHODS).iter().cloned().collect()
 }

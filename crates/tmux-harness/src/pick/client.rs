@@ -155,6 +155,10 @@ impl Client {
     }
 
     /// The sessions; with `summary` each carries its last reply snippet.
+    pub fn status(&self) -> Result<Value, String> {
+        self.get_json("/v1/status")
+    }
+
     pub fn sessions(&self, summary: bool) -> Result<Vec<Session>, String> {
         let path = if summary {
             "/v1/sessions?summary=1"

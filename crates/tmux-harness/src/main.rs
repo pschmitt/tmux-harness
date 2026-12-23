@@ -10,6 +10,7 @@ mod nudge;
 mod osc_tap;
 mod panel;
 mod pick;
+mod status;
 mod statusline;
 
 use clap::{Parser, Subcommand};
@@ -64,6 +65,9 @@ enum Command {
     /// List the agent sessions of this host's daemon (`pick` runs this on
     /// other hosts over ssh).
     Sessions(cli::SessionsArgs),
+    /// How the daemon is doing: uptime, whether tmux answers, connections to the agents'
+    /// servers, failures, resources. Exits with 1 when something is wrong.
+    Status(cli::StatusArgs),
     /// Send a line of text to a session, as `pick`'s `s` does.
     Send(cli::SendArgs),
     /// Answer a session's approval or dialog.
@@ -96,6 +100,7 @@ fn main() {
         Command::OscTap { pane, socket } => osc_tap::run(&pane, socket),
         Command::Pick(args) => std::process::exit(pick::run(args)),
         Command::Sessions(args) => std::process::exit(cli::sessions(args)),
+        Command::Status(args) => std::process::exit(cli::status(args)),
         Command::Send(args) => std::process::exit(cli::send(args)),
         Command::Respond(args) => std::process::exit(cli::respond(args)),
         Command::Panel { action } => std::process::exit(panel::run(action)),

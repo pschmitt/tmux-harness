@@ -333,6 +333,12 @@ fn a_prompt_with_an_id_is_typed_once_also_across_a_crash() {
     wait_until("the session again", || env.sessions() == 1);
     assert_eq!(send(&env), first);
     assert_eq!(env.get("/v1/operations/one").unwrap().0, 200);
+    let (_, status) = env.get("/v1/status").unwrap();
+    assert_eq!(status["agents"]["claude"]["sessions"], 1, "{status}");
+    assert!(
+        status["memoryBytes"].as_u64().unwrap() > 1 << 20,
+        "{status}"
+    );
     assert_eq!(env.screen().matches("only once please").count(), typed);
     let stored = std::fs::read_to_string(env.dir.join("state/operations.json")).unwrap();
     assert!(!stored.contains("please"), "{stored}");

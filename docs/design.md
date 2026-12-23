@@ -96,6 +96,7 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | `GET`, `POST /usage` | usage meters (built-in agy, codexbar, custom commands) and the weekly pace, see [Usage pace](#usage-pace) |
 | `GET /sessions/{id}/messages` | paged history with byte offset, pending draft and attachments |
 | `GET /sessions/{id}/ws` | live items after an offset, drafts and errors; draft and send from the phone |
+| `GET /status` | `health`, and uptime, sessions per agent with how many of them its server tells about, event clients, memory, threads and open files (`tmux-harness status`); asks neither tmux nor an agent |
 | `GET /operations/{id}` | what became of a send, see [Sending twice](#sending-twice) |
 | `POST /sessions/{id}/send` | send a prompt (with uploaded images); 200 with the delivery (below), or the error JSON of [Sending a prompt](#sending-a-prompt) |
 | `POST /sessions/{id}/upload` | upload an image or file from the phone: the raw body, `Content-Type` and `X-Filename`; limited to 250 MiB (axum's default of 2 MB refused photos), over it 413 `upload exceeds the 250 MiB limit`. The body is read once into one buffer, hashed and written from the blocking pool |

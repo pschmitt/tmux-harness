@@ -99,7 +99,7 @@ the change concerns. Later milestones may be reordered; 1 and 2 come first.
 - [x] Daemon: idempotent sends with an operation ID from the client. Outcomes are
   kept for an hour and survive a restart. An operation with an unknown outcome is
   never replayed automatically. Clients without IDs work as before.
-- [ ] App: send an ID with every prompt, and after a lost connection ask for the
+- [x] App: send an ID with every prompt, and after a lost connection ask for the
   outcome or send it again.
 
 ### History in the Chat View
@@ -131,7 +131,7 @@ with those 60.
 
 ### 5. Operations
 
-- [ ] `tmux-harness status`: uptime, registry freshness, adapter connectivity,
+- [x] `tmux-harness status`: uptime, registry freshness, adapter connectivity,
   failure counts and resource use, without querying tmux.
 - [ ] `tmux-harness doctor`: checks socket, hooks, agent versions, adapters and
   transcript discovery, with a suggested fix for each finding.

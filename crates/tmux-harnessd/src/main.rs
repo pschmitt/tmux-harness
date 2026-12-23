@@ -27,6 +27,7 @@ mod sending;
 mod server;
 mod shutdown;
 mod socket;
+mod status;
 mod summaries;
 mod supervise;
 mod usage_pace;
