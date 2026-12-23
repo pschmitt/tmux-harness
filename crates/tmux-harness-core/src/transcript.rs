@@ -2164,10 +2164,15 @@ impl SummaryFold {
             } => {
                 let pos = self.running.iter().position(|(rid, _)| rid == id);
                 if *status == ToolStatus::Running {
-                    let snippet = if summary.trim().is_empty() {
-                        format!("Running {name}…")
+                    let display = short_tool_name(name);
+                    let excerpt = single_line_excerpt(summary, 120);
+                    // Most summaries start with the tool's name already
+                    let snippet = if excerpt.is_empty() || excerpt == display {
+                        format!("Running {display}…")
+                    } else if excerpt.starts_with(&format!("{display}: ")) {
+                        excerpt
                     } else {
-                        format!("{name}: {}", single_line_excerpt(summary, 120))
+                        format!("{display}: {excerpt}")
                     };
                     match pos {
                         Some(i) => self.running[i].1 = snippet,
@@ -3039,6 +3044,31 @@ mod summary_tests {
         assert_eq!(fold.summary().snippet.as_deref(), Some("Starting."));
         fold.ingest(&[tool("t2", ToolStatus::Running), assistant("a2", "Done.")]);
         assert_eq!(fold.summary().snippet.as_deref(), Some("Done."));
+    }
+
+    #[test]
+    fn a_running_tool_is_named_once() {
+        let running = |name: &str, input: Value| {
+            let mut item = tool("t1", ToolStatus::Running);
+            if let ChatItem::ToolCall {
+                name: n, summary, ..
+            } = &mut item
+            {
+                *n = name.into();
+                *summary = summarize_tool(name, Some(&input));
+            }
+            let mut fold = SummaryFold::default();
+            fold.ingest(&[item]);
+            fold.summary().snippet
+        };
+        assert_eq!(
+            running("Bash", serde_json::json!({"description": "Run the tests"})).as_deref(),
+            Some("Bash: Run the tests")
+        );
+        assert_eq!(
+            running("Bash", serde_json::json!({})).as_deref(),
+            Some("Running Bash…")
+        );
     }
 
     #[test]

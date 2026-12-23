@@ -148,7 +148,7 @@
   },
   "summary": {
     "idle": {
-      "lastSnippet": "Edit: Edit: /home/user/project/src/x.rs",
+      "lastSnippet": "Edit: /home/user/project/src/x.rs",
       "options": [],
       "title": "Rename foo to bar"
     },
@@ -185,7 +185,7 @@
       "title": "Rename foo to bar"
     },
     "working": {
-      "lastSnippet": "Edit: Edit: /home/user/project/src/x.rs",
+      "lastSnippet": "Edit: /home/user/project/src/x.rs",
       "options": [],
       "title": "Rename foo to bar"
     }

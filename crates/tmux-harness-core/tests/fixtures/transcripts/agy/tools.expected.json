@@ -115,7 +115,7 @@
   },
   "summary": {
     "idle": {
-      "lastSnippet": "run_command: run_command: cargo build",
+      "lastSnippet": "run_command: cargo build",
       "options": [],
       "title": "List files and run a build"
     },
@@ -152,7 +152,7 @@
       "title": "List files and run a build"
     },
     "working": {
-      "lastSnippet": "run_command: run_command: cargo build",
+      "lastSnippet": "run_command: cargo build",
       "options": [],
       "title": "List files and run a build"
     }
