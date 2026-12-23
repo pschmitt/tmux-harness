@@ -568,6 +568,8 @@ impl TranscriptParser {
                         output,
                         status,
                         images: Vec::new(),
+                        input_truncated: false,
+                        output_truncated: false,
                     },
                     changed,
                 );
@@ -914,6 +916,7 @@ impl TranscriptParser {
                     command: command.trim().to_string(),
                     output: None,
                     status: ToolStatus::Running,
+                    output_truncated: false,
                 },
                 changed,
             );
@@ -1468,6 +1471,7 @@ fn build_tool_or_diff(
                     path: path.to_string(),
                     diff: format_unified_diff(old, new),
                     status: ToolStatus::Running,
+                    diff_truncated: false,
                 };
             }
         }
@@ -1481,6 +1485,7 @@ fn build_tool_or_diff(
             path: "patch".to_string(),
             diff: truncate(patch, 8000),
             status: ToolStatus::Running,
+            diff_truncated: false,
         };
     }
 
@@ -1501,6 +1506,8 @@ fn build_tool_or_diff(
         output: None,
         status: ToolStatus::Running,
         images: Vec::new(),
+        input_truncated: false,
+        output_truncated: false,
     }
 }
 
@@ -2873,6 +2880,8 @@ mod summary_tests {
             output: None,
             status,
             images: Vec::new(),
+            input_truncated: false,
+            output_truncated: false,
         }
     }
 

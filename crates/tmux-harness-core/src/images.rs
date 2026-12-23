@@ -291,6 +291,11 @@ impl ImageStore {
         Some(id.to_string())
     }
 
+    /// Whether an image with this id is currently registered in the store.
+    pub fn exists(&self, id: &str) -> bool {
+        self.entries.read().ok().is_some_and(|e| e.contains_key(id))
+    }
+
     /// Read image bytes, optionally downscaling to fit within `max_width` pixels.
     pub fn get(&self, id: &str, max_width: Option<u32>) -> Option<(Vec<u8>, String)> {
         let source = self.entries.read().ok()?.get(id)?.clone();
@@ -303,7 +308,7 @@ impl ImageStore {
         let Some(width) = max_width.filter(|&w| (64..=4096).contains(&w)) else {
             return Some((raw, mime));
         };
-        if let Some(resized) = downscale(&raw, width) {
+        if let Some(resized) = downscale(&raw, &mime, width) {
             return Some((resized, "image/jpeg".to_string()));
         }
         Some((raw, mime))
@@ -324,22 +329,34 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     written
 }
 
-fn downscale(raw: &[u8], max_width: u32) -> Option<Vec<u8>> {
+fn downscale(raw: &[u8], mime: &str, max_width: u32) -> Option<Vec<u8>> {
     let img = image::load_from_memory(raw).ok()?;
-    if img.width() <= max_width {
+    let rgb = if img.width() > max_width {
+        img.resize(
+            max_width,
+            max_width * 4,
+            image::imageops::FilterType::Triangle,
+        )
+        .to_rgb8()
+    } else if mime == "image/png" {
+        // A lossless PNG smaller than `max_width` still compresses dramatically as JPEG
+        // when the client explicitly asked for a bandwidth-reduced preview (`?w=...`).
+        img.to_rgb8()
+    } else {
+        return None;
+    };
+    let mut out = Cursor::new(Vec::new());
+    rgb.write_to(&mut out, ImageFormat::Jpeg).ok()?;
+    let encoded = out.into_inner();
+    if img.width() <= max_width && encoded.len() >= raw.len() {
         return None;
     }
-    let resized = img.resize(
-        max_width,
-        max_width * 4,
-        image::imageops::FilterType::Triangle,
-    );
-    let mut out = Cursor::new(Vec::new());
-    resized
-        .to_rgb8()
-        .write_to(&mut out, ImageFormat::Jpeg)
-        .ok()?;
-    Some(out.into_inner())
+    Some(encoded)
+}
+
+/// Stable 96-bit SHA-256 hex digest (24 chars), used for image IDs and strong ETags.
+pub fn content_hash(bytes: &[u8]) -> String {
+    hash_bytes(bytes)
 }
 
 fn hash_bytes(bytes: &[u8]) -> String {

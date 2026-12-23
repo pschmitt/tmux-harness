@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -14,12 +15,22 @@ use tmux_harness_core::mode::PermissionMode;
 use tmux_harness_core::model::{AgentUsage, LimitInfo, Live};
 use tmux_harness_core::pace;
 
+/// Minimum interval between `session.updated` broadcasts driven solely by
+/// changing context percentage or cost in Claude's status line. Model and
+/// effort changes publish immediately.
+const STATUS_DEBOUNCE: Duration = Duration::from_secs(5);
+
+type StatusSummary = (Option<u32>, Option<u64>, Option<String>, Option<String>);
+
 #[derive(Default)]
 struct PaneFacts {
     hook: HookFacts,
     status: Option<StatusLine>,
     /// When the status line last arrived (Unix seconds).
     status_at: u64,
+    /// Summary and time of the last status-line change that triggered a publish.
+    published_summary: Option<StatusSummary>,
+    published_at: Option<Instant>,
     tail: TranscriptTail,
     /// The newest permission mode any structured source gave.
     mode: Option<PermissionMode>,
@@ -55,15 +66,41 @@ impl ClaudeFacts {
         changed
     }
 
-    /// Takes the status-line JSON of `pane`; true when something clients see changed.
+    /// Takes the status-line JSON of `pane`; true when something clients see
+    /// changed and should trigger a `session.updated`. Model/effort changes
+    /// return true immediately; cost/context-only changes are debounced to
+    /// [`STATUS_DEBOUNCE`] while still storing the latest values for other
+    /// updates and `/v1/usage`.
     pub fn on_statusline(&self, pane: &str, v: &Value) -> bool {
+        self.on_statusline_at(pane, v, Instant::now())
+    }
+
+    fn on_statusline_at(&self, pane: &str, v: &Value, at: Instant) -> bool {
         let status = StatusLine::parse(v);
+        let next = summary(&status);
         let mut panes = self.lock();
         let p = panes.entry(pane.to_string()).or_default();
         p.status_at = now();
-        let changed = p.status.as_ref().map(summary) != Some(summary(&status));
         p.status = Some(status);
-        changed
+        let Some(prev) = p.published_summary.as_ref() else {
+            p.published_summary = Some(next);
+            p.published_at = Some(at);
+            return true;
+        };
+        if *prev == next {
+            return false;
+        }
+        let immediate = prev.2 != next.2 || prev.3 != next.3;
+        let due = p
+            .published_at
+            .is_none_or(|t| at.saturating_duration_since(t) >= STATUS_DEBOUNCE);
+        if immediate || due {
+            p.published_summary = Some(next);
+            p.published_at = Some(at);
+            true
+        } else {
+            false
+        }
     }
 
     /// Reads what was appended to the transcript of `pane`; true when the queue or the mode
@@ -388,5 +425,32 @@ mod tests {
         apply_statusline_usage(&facts, |_| Some("claude".into()), &mut items, 6000);
         assert_eq!(items[0].primary_percent, None);
         assert_eq!(items[0].weekly_percent, Some(41.2));
+    }
+
+    #[test]
+    fn status_line_debounces_cost_only_updates_but_publishes_model_immediately() {
+        let facts = ClaudeFacts::default();
+        let t0 = Instant::now();
+        let make = |cost: f64, model: &str| {
+            json!({
+                "model": {"id": model},
+                "cost": {"total_cost_usd": cost},
+                "context_window": {"used_percentage": 10.0},
+            })
+        };
+        assert!(facts.on_statusline_at("%1", &make(1.00, "m1"), t0));
+        // Rapid cost-only change within STATUS_DEBOUNCE is suppressed, though stored
+        assert!(!facts.on_statusline_at("%1", &make(1.50, "m1"), t0 + Duration::from_secs(1)));
+        let mut live = Live::default();
+        facts.fill_live("%1", &mut live);
+        assert_eq!(live.tokens.unwrap().cost, Some(1.50));
+        // Model change publishes immediately even within STATUS_DEBOUNCE
+        assert!(facts.on_statusline_at("%1", &make(1.50, "m2"), t0 + Duration::from_secs(2)));
+        // Cost change after STATUS_DEBOUNCE publishes again
+        assert!(facts.on_statusline_at(
+            "%1",
+            &make(2.00, "m2"),
+            t0 + Duration::from_secs(2) + STATUS_DEBOUNCE
+        ));
     }
 }

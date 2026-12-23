@@ -94,8 +94,9 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | `GET /agents` | the configured agents a client can start (new in the harness) |
 | `GET /dirs` | folder picker for new sessions |
 | `GET`, `POST /usage` | usage meters (built-in agy, codexbar, custom commands) and the weekly pace, see [Usage pace](#usage-pace) |
-| `GET /sessions/{id}/messages` | paged history with byte offset, pending draft and attachments |
-| `GET /sessions/{id}/ws` | live items after an offset, drafts and errors; draft and send from the phone |
+| `GET /sessions/{id}/messages` | paged history with byte offset, pending draft and attachments; supports `ETag`/`If-None-Match` (`304`), and opt-in `?compact=1` / `?maxBody=N` |
+| `GET /sessions/{id}/items/{itemId}` | fetch one full, un-compacted transcript item on demand (for expanding truncated items from `?compact=1` / `?maxBody=N`); supports `ETag`/`If-None-Match` (`304`) |
+| `GET /sessions/{id}/ws` | live items after an offset, drafts and errors; draft and send from the phone; supports opt-in `?compact=1` / `?maxBody=N` |
 | `GET /status` | `health`, and uptime, sessions per agent with how many of them its server tells about, the state of each session with its source, event clients, memory, threads and open files (`tmux-harness status`); asks neither tmux nor an agent |
 | `GET /operations/{id}` | what became of a send, see [Sending twice](#sending-twice) |
 | `POST /sessions/{id}/send` | send a prompt (with uploaded images); 200 with the delivery (below), or the error JSON of [Sending a prompt](#sending-a-prompt) |
@@ -186,6 +187,18 @@ of the pending draft, see the `draft` frame; omitted when empty).
   newest page. Without `beforeId` the position is taken as it is.
   Most ids are counted per transcript (`u-12`), so a rewritten file can hold the
   same id again: a client that reloads also compares the items' timestamps.
+- `compact=1` / `maxBody=N` (opt-in, capability `"compact-items"`): truncates
+  `ToolCall.input`, `ToolCall.output`, `Diff.diff` and `Shell.output` to at most
+  `N` characters (`compact=1` defaults to 256; `0` omits the body) and sets
+  `inputTruncated` / `outputTruncated` / `diffTruncated` (`true`, omitted when
+  false). Clients fetch the full item on tap via
+  `GET /v1/sessions/{id}/items/{itemId}`. Also accepted on
+  `GET /v1/sessions/{id}/ws`.
+- `ETag` / `If-None-Match` (`304 Not Modified`, capability `"etag"`): supported
+  on `/v1/sessions`, `/v1/agents`, `/v1/sessions/{id}/messages`,
+  `/v1/sessions/{id}/items/{itemId}`, `/v1/sessions/{id}/file`,
+  `/v1/panes/{pane}/file`, `/v1/panels/{pane}/content` and `/v1/images/{id}`
+  (images include `?w=` in the ETag and send `Cache-Control: public, max-age=31536000, immutable`).
 - Older daemons ignore both.
 
 **Image chips.** Claude Code shows an image in its composer as `[Image #N]`.
@@ -1160,8 +1173,10 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
 - **`GET /v1/events`** (WebSocket), implemented: first the frame
   `{"type":"snapshot","host":...,"sessions":[...]}`, then every hub event as
   JSON with camelCase fields: `session.added`, `session.updated` (session
-  object), `session.removed` (`id`, `paneId`), `session.replaced` and `hook`
-  (`paneId`, `event`).
+  object), `session.removed` (`id`, `paneId`), `session.replaced` and
+  `usage.updated`. Raw `hook` frames (`paneId`, `event`) are omitted by default
+  (they carry full tool inputs/outputs up to 4 MiB that UI clients do not use);
+  pass `?hooks=1` to receive them.
   `session.replaced` (`old`, `new`, `paneId`) is published when the session of
   a pane gets another id: a new OpenCode TUI whose `pane-N` id becomes its
   session's (`opencode:ses_...`) once the session exists, or any agent that

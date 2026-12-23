@@ -85,6 +85,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/dirs", get(list_dirs))
         .route("/v1/usage", get(get_usage).post(post_usage))
         .route("/v1/sessions/{id}/messages", get(get_messages))
+        .route("/v1/sessions/{id}/items/{item_id}", get(get_session_item))
         .route("/v1/sessions/{id}/ws", get(ws_session))
         .route("/v1/sessions/{id}/send", post(send_message))
         .route("/v1/sessions/{id}/upload", upload_route())
@@ -187,6 +188,63 @@ pub(crate) fn health_of(state: &AppState) -> HealthResponse {
     }
 }
 
+/// Default preview length (in chars) when a client passes `?compact=1` without `maxBody`.
+const COMPACT_DEFAULT_MAX_BODY: usize = 256;
+/// Upper bound accepted for `?maxBody=N`.
+const MAX_BODY_CEILING: usize = 8000;
+
+fn parse_bool_flag(raw: Option<&str>) -> bool {
+    matches!(raw.map(str::trim), Some("1" | "true" | "yes"))
+}
+
+fn resolve_max_body(max_body: Option<usize>, compact: Option<&str>) -> Option<usize> {
+    max_body
+        .map(|n| n.min(MAX_BODY_CEILING))
+        .or_else(|| parse_bool_flag(compact).then_some(COMPACT_DEFAULT_MAX_BODY))
+}
+
+/// Whether `If-None-Match` in `headers` matches `etag` (weak comparison per RFC 9110 §13.1.2).
+pub(crate) fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
+    let Some(raw) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    fn strip_weak(s: &str) -> &str {
+        let s = s.trim();
+        s.strip_prefix("W/")
+            .or_else(|| s.strip_prefix("w/"))
+            .unwrap_or(s)
+    }
+    let target = strip_weak(etag);
+    raw.split(',').any(|part| {
+        let p = part.trim();
+        p == "*" || strip_weak(p) == target
+    })
+}
+
+/// Serialize `value` as JSON with a strong content-hash `ETag`, returning
+/// `304 Not Modified` when `If-None-Match` already matches.
+fn json_with_etag<T: serde::Serialize>(headers: &HeaderMap, value: &T) -> Response {
+    let Ok(bytes) = serde_json::to_vec(value) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let etag = format!("\"{}\"", crate::images::content_hash(&bytes));
+    if etag_matches(headers, &etag) {
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+    }
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/json".to_string()),
+            (header::ETAG, etag),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
 #[derive(Deserialize, Default)]
 struct SessionsQuery {
     #[serde(default)]
@@ -196,11 +254,9 @@ struct SessionsQuery {
 async fn list_sessions(
     State(state): State<AppState>,
     Query(query): Query<SessionsQuery>,
-) -> Json<SessionsResponse> {
-    let want_summary = matches!(
-        query.summary.as_deref().map(str::trim),
-        Some("1" | "true" | "yes")
-    );
+    headers: HeaderMap,
+) -> Response {
+    let want_summary = parse_bool_flag(query.summary.as_deref());
     // The hub keeps titles, snippets and options current (see `summaries`),
     // so this is a copy of the registry, with or without them.
     let mut sessions = state.hub.sessions();
@@ -211,14 +267,16 @@ async fn list_sessions(
             session.options.clear();
         }
     }
-    Json(SessionsResponse {
-        host: state.host,
-        sessions,
-    })
+    json_with_etag(
+        &headers,
+        &SessionsResponse {
+            host: state.host,
+            sessions,
+        },
+    )
 }
 
-/// The configured agents a client can start (see `docs/design.md`).
-async fn list_agents() -> Json<AgentsResponse> {
+async fn agents_response() -> AgentsResponse {
     // One stat; the registry's poll normally keeps the copy current.
     tmux_harness_core::config::refresh(false);
     // The model lists come from the agents' CLIs: loaded at startup and served
@@ -239,7 +297,12 @@ async fn list_agents() -> Json<AgentsResponse> {
     })
     .await
     .unwrap_or_default();
-    Json(AgentsResponse { agents })
+    AgentsResponse { agents }
+}
+
+/// The configured agents a client can start (see `docs/design.md`).
+async fn list_agents(headers: HeaderMap) -> Response {
+    json_with_etag(&headers, &agents_response().await)
 }
 
 async fn create_session(
@@ -1183,6 +1246,13 @@ struct MessagesQuery {
     before_id: Option<String>,
     /// Extend the page until it holds this many of the user's prompts.
     turns: Option<usize>,
+    /// Opt-in: truncate tool inputs/outputs, diffs and shell outputs to this
+    /// many characters (0 omits them) and set `*_truncated` flags; clients
+    /// fetch the full item on tap via `GET /v1/sessions/{id}/items/{itemId}`.
+    max_body: Option<usize>,
+    /// Shorthand for `maxBody=256` when `maxBody` is not set.
+    #[serde(default)]
+    compact: Option<String>,
 }
 
 impl MessagesQuery {
@@ -1215,13 +1285,15 @@ async fn get_messages(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     Query(query): Query<MessagesQuery>,
-) -> Result<Json<MessagesResponse>, StatusCode> {
-    let session = find_session(&id).await?;
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    let session = lookup_session(&state.hub, &id).await?;
     let path = PathBuf::from(&session.transcript_path);
+    let max_body = resolve_max_body(query.max_body, query.compact.as_deref());
 
     // From the live follower when a connection has the transcript open, else
     // from a one-off parse.
-    let (items, next_cursor, total, byte_offset) = state
+    let (mut items, next_cursor, total, byte_offset) = state
         .followers
         .snapshot(session.agent, &path, &session.id, move |all, offset| {
             let range = query.range(all)?;
@@ -1231,6 +1303,12 @@ async fn get_messages(
         .await
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::GONE)?;
+
+    if let Some(limit) = max_body {
+        for item in &mut items {
+            item.compact(limit);
+        }
+    }
 
     // The draft comes from the pane's poller when one runs, else from a capture.
     let (pending_prompt, pending_attachments) = match state.panes.peek(&session.pane_id) {
@@ -1251,21 +1329,48 @@ async fn get_messages(
         .map(|t| draft_chips(&session.pane_id, t, &state.images))
         .unwrap_or_default();
 
-    Ok(Json(MessagesResponse {
-        session,
-        items,
-        next_cursor,
-        total,
-        byte_offset,
-        pending_prompt,
-        pending_attachments,
-        pending_chips,
-    }))
+    Ok(json_with_etag(
+        &headers,
+        &MessagesResponse {
+            session,
+            items,
+            next_cursor,
+            total,
+            byte_offset,
+            pending_prompt,
+            pending_attachments,
+            pending_chips,
+        },
+    ))
+}
+
+/// Fetch one full, un-compacted transcript item by id (used when a client
+/// expands a truncated tool/diff/shell item from `?compact=1` / `?maxBody=N`).
+async fn get_session_item(
+    State(state): State<AppState>,
+    AxumPath((id, item_id)): AxumPath<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    let session = lookup_session(&state.hub, &id).await?;
+    let path = PathBuf::from(&session.transcript_path);
+    let item = state
+        .followers
+        .snapshot(session.agent, &path, &session.id, move |all, _| {
+            all.iter().rev().find(|i| i.id() == item_id).cloned()
+        })
+        .await
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(json_with_etag(&headers, &item))
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct EventsQuery {
     offset: Option<u64>,
+    max_body: Option<usize>,
+    #[serde(default)]
+    compact: Option<String>,
 }
 
 /// A connection's view of one transcript: a shared follower, re-pointed when
@@ -1357,16 +1462,34 @@ async fn ws_session(
     Query(query): Query<EventsQuery>,
 ) -> Result<Response, StatusCode> {
     let session = find_session(&id).await?;
-    Ok(serve_ws(ws, state, session, query.offset.unwrap_or(0)))
+    let max_body = resolve_max_body(query.max_body, query.compact.as_deref());
+    Ok(serve_ws_opts(
+        ws,
+        state,
+        session,
+        query.offset.unwrap_or(0),
+        max_body,
+    ))
 }
 
+#[cfg(test)]
 pub(crate) fn serve_ws(
     ws: WebSocketUpgrade,
     state: AppState,
     session: SessionInfo,
     initial_offset: u64,
 ) -> Response {
-    ws.on_upgrade(move |socket| handle_ws(socket, state, session, initial_offset))
+    serve_ws_opts(ws, state, session, initial_offset, None)
+}
+
+pub(crate) fn serve_ws_opts(
+    ws: WebSocketUpgrade,
+    state: AppState,
+    session: SessionInfo,
+    initial_offset: u64,
+    max_body: Option<usize>,
+) -> Response {
+    ws.on_upgrade(move |socket| handle_ws(socket, state, session, initial_offset, max_body))
 }
 
 async fn send_frame(socket: &mut WebSocket, frame: serde_json::Value) -> bool {
@@ -1376,8 +1499,25 @@ async fn send_frame(socket: &mut WebSocket, frame: serde_json::Value) -> bool {
         .is_ok()
 }
 
-async fn send_items(socket: &mut WebSocket, items: &[ChatItem], offset: u64) -> bool {
+async fn send_items(
+    socket: &mut WebSocket,
+    items: &[ChatItem],
+    offset: u64,
+    max_body: Option<usize>,
+) -> bool {
     for item in items {
+        let compacted;
+        let item = match max_body {
+            Some(limit) => {
+                compacted = {
+                    let mut c = item.clone();
+                    c.compact(limit);
+                    c
+                };
+                &compacted
+            }
+            None => item,
+        };
         let frame = serde_json::json!({
             "type": "item",
             "item": item,
@@ -1530,6 +1670,7 @@ async fn handle_ws(
     state: AppState,
     mut session: SessionInfo,
     initial_offset: u64,
+    max_body: Option<usize>,
 ) {
     let images = state.images.clone();
     let pane_id = session.pane_id.clone();
@@ -1549,7 +1690,7 @@ async fn handle_ws(
         replay,
     )
     .await;
-    if !send_items(&mut socket, &replayed, current_offset).await {
+    if !send_items(&mut socket, &replayed, current_offset, max_body).await {
         return;
     }
     let mut structured = StructuredError::default();
@@ -1744,7 +1885,7 @@ async fn handle_ws(
                 }
             }
             update = feed.recv() => {
-                if !send_items(&mut socket, &update.items, update.offset).await {
+                if !send_items(&mut socket, &update.items, update.offset, max_body).await {
                     return;
                 }
                 if structured.observe(&update.items) {
@@ -1796,7 +1937,7 @@ async fn handle_ws(
                     && !{
                         structured = StructuredError::default();
                         structured.observe(&items);
-                        send_items(&mut socket, &items, offset).await
+                        send_items(&mut socket, &items, offset, max_body).await
                     }
                 {
                     return;
@@ -1813,7 +1954,7 @@ async fn handle_ws(
                         && !{
                         structured = StructuredError::default();
                         structured.observe(&items);
-                        send_items(&mut socket, &items, offset).await
+                        send_items(&mut socket, &items, offset, max_body).await
                     }
                     {
                         return;
@@ -2413,9 +2554,10 @@ async fn get_session_file(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     Query(query): Query<FileQuery>,
+    headers: HeaderMap,
 ) -> Result<Response, (StatusCode, String)> {
     let session = find_session(&id).await.map_err(session_lookup_error)?;
-    serve_file(&state, &session.cwd, query)
+    serve_file(&state, &session.cwd, query, &headers)
 }
 
 /// The same as [`get_session_file`] for any tmux pane, agent or not; relative
@@ -2424,6 +2566,7 @@ async fn get_pane_file(
     State(state): State<AppState>,
     AxumPath(pane): AxumPath<String>,
     Query(query): Query<FileQuery>,
+    headers: HeaderMap,
 ) -> Result<Response, (StatusCode, String)> {
     if !is_pane_id(&pane) {
         return Err((StatusCode::BAD_REQUEST, "invalid pane id".into()));
@@ -2440,7 +2583,7 @@ async fn get_pane_file(
     let row = rows
         .first()
         .ok_or((StatusCode::NOT_FOUND, "pane not found".into()))?;
-    serve_file(&state, &row.cwd, query)
+    serve_file(&state, &row.cwd, query, &headers)
 }
 
 /// A tmux pane id: `%` and digits.
@@ -2489,6 +2632,7 @@ pub(crate) fn serve_file(
     state: &AppState,
     base: &str,
     query: FileQuery,
+    headers: &HeaderMap,
 ) -> Result<Response, (StatusCode, String)> {
     let resolved = resolve_file_path(&query.path, base);
     let meta = std::fs::metadata(&resolved).map_err(|_| {
@@ -2501,6 +2645,21 @@ pub(crate) fn serve_file(
         return Err((StatusCode::BAD_REQUEST, "not a regular file".into()));
     }
     let size = meta.len();
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    let etag_key = format!(
+        "{}\0{size}\0{mtime_nanos}\0{}\0{}",
+        resolved.display(),
+        query.raw,
+        query.highlight.as_deref().unwrap_or("")
+    );
+    let etag = format!("\"{}\"", crate::images::content_hash(etag_key.as_bytes()));
+    if etag_matches(headers, &etag) {
+        return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response());
+    }
     let name = resolved
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
@@ -2522,6 +2681,9 @@ pub(crate) fn serve_file(
             header::HeaderValue::from_str(mime)
                 .unwrap_or_else(|_| header::HeaderValue::from_static("application/octet-stream")),
         );
+        if let Ok(v) = header::HeaderValue::from_str(&etag) {
+            resp.headers_mut().insert(header::ETAG, v);
+        }
         if let Ok(cd) = header::HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")) {
             resp.headers_mut().insert(header::CONTENT_DISPOSITION, cd);
         }
@@ -2531,15 +2693,18 @@ pub(crate) fn serve_file(
     if mime.starts_with("image/")
         && let Some(img_ref) = state.images.register_file(&resolved, None)
     {
-        return Ok(Json(serde_json::json!({
-            "path": resolved.to_string_lossy(),
-            "name": name,
-            "size": size,
-            "mimeType": mime,
-            "isText": false,
-            "imageUrl": img_ref.url,
-        }))
-        .into_response());
+        return Ok((
+            [(header::ETAG, etag)],
+            Json(serde_json::json!({
+                "path": resolved.to_string_lossy(),
+                "name": name,
+                "size": size,
+                "mimeType": mime,
+                "isText": false,
+                "imageUrl": img_ref.url,
+            })),
+        )
+            .into_response());
     }
 
     const PREVIEW_LIMIT: usize = 256 * 1024;
@@ -2567,17 +2732,20 @@ pub(crate) fn serve_file(
         {
             body["highlight"] = hl;
         }
-        return Ok(Json(body).into_response());
+        return Ok(([(header::ETAG, etag)], Json(body)).into_response());
     }
 
-    Ok(Json(serde_json::json!({
-        "path": resolved.to_string_lossy(),
-        "name": name,
-        "size": size,
-        "mimeType": mime,
-        "isText": false,
-    }))
-    .into_response())
+    Ok((
+        [(header::ETAG, etag)],
+        Json(serde_json::json!({
+            "path": resolved.to_string_lossy(),
+            "name": name,
+            "size": size,
+            "mimeType": mime,
+            "isText": false,
+        })),
+    )
+        .into_response())
 }
 
 fn guess_mime(path: &std::path::Path) -> &'static str {
@@ -2607,10 +2775,26 @@ async fn get_image(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     Query(query): Query<ImageQuery>,
+    headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
+    let w = query.w.filter(|&w| (64..=4096).contains(&w));
+    let etag = match w {
+        Some(w) => format!("\"{id}-w{w}\""),
+        None => format!("\"{id}\""),
+    };
+    let cache_control = "public, max-age=31536000, immutable".to_string();
+    if etag_matches(&headers, &etag) {
+        if state.images.exists(&id) {
+            return Ok((
+                StatusCode::NOT_MODIFIED,
+                [(header::CACHE_CONTROL, cache_control), (header::ETAG, etag)],
+            )
+                .into_response());
+        }
+        return Err(StatusCode::NOT_FOUND);
+    }
     let images = state.images.clone();
     let id_clone = id.clone();
-    let w = query.w;
     let (bytes, mime) = tokio::task::spawn_blocking(move || images.get(&id_clone, w))
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -2618,8 +2802,8 @@ async fn get_image(
     Ok((
         [
             (header::CONTENT_TYPE, mime),
-            (header::CACHE_CONTROL, "public, max-age=86400".to_string()),
-            (header::ETAG, format!("\"{id}\"")),
+            (header::CACHE_CONTROL, cache_control),
+            (header::ETAG, etag),
         ],
         bytes,
     )
@@ -2917,7 +3101,7 @@ mod agents_tests {
         // SAFETY: the only test of this binary that touches the environment.
         unsafe { std::env::set_var("TMUX_HARNESS_CONFIG", &path) };
 
-        let Json(listed) = list_agents().await;
+        let listed = agents_response().await;
         let json = serde_json::to_value(&listed).unwrap();
         let agents = json["agents"].as_array().unwrap();
         let ids: Vec<&str> = agents.iter().map(|a| a["id"].as_str().unwrap()).collect();
@@ -2953,7 +3137,7 @@ mod agents_tests {
 
         // a rewritten file is picked up without a restart
         std::fs::write(&path, "[[agents]]\nid = \"claude\"\nlabel = \"Renamed\"\n").unwrap();
-        let Json(listed) = list_agents().await;
+        let listed = agents_response().await;
         assert_eq!(listed.agents[0].label, "Renamed");
         assert_eq!(listed.agents.len(), 4);
         unsafe { std::env::remove_var("TMUX_HARNESS_CONFIG") };
@@ -3272,6 +3456,7 @@ mod activity_tests {
                 before,
                 turns,
                 before_id: None,
+                ..Default::default()
             }
             .range(&all)
             .unwrap()
@@ -3305,6 +3490,7 @@ mod activity_tests {
                 before: Some(before),
                 before_id: Some(id.into()),
                 turns: None,
+                ..Default::default()
             }
             .range(&all)
         };
@@ -3368,5 +3554,173 @@ mod activity_tests {
             get("../sess", None, None).await.unwrap_err(),
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[tokio::test]
+    async fn etag_304_and_compact_items_with_single_item_fetch() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let transcript = dir.path().join("sess.jsonl");
+        let big_out = "x".repeat(1000);
+        write_lines(
+            &transcript,
+            &[
+                r#"{"type":"user","message":{"role":"user","content":"run it"}}"#,
+                r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"cat big"}}]}}"#,
+                &format!(
+                    r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"tu1","content":"{big_out}"}}]}}}}"#
+                ),
+            ],
+        );
+        let s = session(AgentKind::Claude, "%81", &transcript.to_string_lossy());
+        let id = s.id.clone();
+        state.hub.upsert_session(s);
+
+        // /v1/sessions ETag + 304
+        let resp = list_sessions(
+            State(state.clone()),
+            Query(SessionsQuery::default()),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let etag = resp.headers().get(header::ETAG).unwrap().clone();
+        let mut req_headers = HeaderMap::new();
+        req_headers.insert(header::IF_NONE_MATCH, etag);
+        let resp304 = list_sessions(
+            State(state.clone()),
+            Query(SessionsQuery::default()),
+            req_headers,
+        )
+        .await;
+        assert_eq!(resp304.status(), StatusCode::NOT_MODIFIED);
+
+        // /v1/sessions/{id}/messages?maxBody=20 truncates output and returns ETag
+        let resp = get_messages(
+            State(state.clone()),
+            AxumPath(id.clone()),
+            Query(MessagesQuery {
+                max_body: Some(20),
+                ..Default::default()
+            }),
+            HeaderMap::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let msg_etag = resp.headers().get(header::ETAG).unwrap().clone();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let tool = json["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["kind"] == "tool_call")
+            .unwrap();
+        assert_eq!(tool["outputTruncated"], true);
+        assert_eq!(tool["output"], format!("{}…", "x".repeat(20)));
+        let item_id = tool["id"].as_str().unwrap().to_string();
+
+        // Same request with If-None-Match returns 304
+        let mut h = HeaderMap::new();
+        h.insert(header::IF_NONE_MATCH, msg_etag);
+        let resp304 = get_messages(
+            State(state.clone()),
+            AxumPath(id.clone()),
+            Query(MessagesQuery {
+                max_body: Some(20),
+                ..Default::default()
+            }),
+            h,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp304.status(), StatusCode::NOT_MODIFIED);
+
+        // Fetch full item by id
+        let full_resp = get_session_item(
+            State(state.clone()),
+            AxumPath((id.clone(), item_id.clone())),
+            HeaderMap::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(full_resp.status(), StatusCode::OK);
+        let item_etag = full_resp.headers().get(header::ETAG).unwrap().clone();
+        let full_body = axum::body::to_bytes(full_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let full_json: serde_json::Value = serde_json::from_slice(&full_body).unwrap();
+        assert_eq!(full_json["output"], big_out);
+        assert!(full_json.get("outputTruncated").is_none());
+
+        // Single-item 304
+        let mut h = HeaderMap::new();
+        h.insert(header::IF_NONE_MATCH, item_etag);
+        let item_304 = get_session_item(State(state.clone()), AxumPath((id.clone(), item_id)), h)
+            .await
+            .unwrap();
+        assert_eq!(item_304.status(), StatusCode::NOT_MODIFIED);
+
+        // File preview ETag + 304
+        let file = dir.path().join("hello.txt");
+        std::fs::write(&file, "hello world\n").unwrap();
+        let f_resp = serve_file(
+            &state,
+            "/",
+            FileQuery {
+                path: file.to_string_lossy().into_owned(),
+                raw: false,
+                highlight: None,
+            },
+            &HeaderMap::new(),
+        )
+        .unwrap();
+        assert_eq!(f_resp.status(), StatusCode::OK);
+        let f_etag = f_resp.headers().get(header::ETAG).unwrap().clone();
+        let mut h = HeaderMap::new();
+        h.insert(header::IF_NONE_MATCH, f_etag);
+        let f_304 = serve_file(
+            &state,
+            "/",
+            FileQuery {
+                path: file.to_string_lossy().into_owned(),
+                raw: false,
+                highlight: None,
+            },
+            &h,
+        )
+        .unwrap();
+        assert_eq!(f_304.status(), StatusCode::NOT_MODIFIED);
+
+        // Image ETag + 304 + width differentiation
+        let (img_ref, _) = state
+            .images
+            .save_upload("image/jpeg", Some("a.jpg"), b"\xff\xd8\xff\xd9")
+            .unwrap();
+        let i_resp = get_image(
+            State(state.clone()),
+            AxumPath(img_ref.id.clone()),
+            Query(ImageQuery { w: Some(400) }),
+            HeaderMap::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(i_resp.status(), StatusCode::OK);
+        let i_etag = i_resp.headers().get(header::ETAG).unwrap().clone();
+        assert_eq!(i_etag, format!("\"{}-w400\"", img_ref.id));
+        let mut h = HeaderMap::new();
+        h.insert(header::IF_NONE_MATCH, i_etag);
+        let i_304 = get_image(
+            State(state.clone()),
+            AxumPath(img_ref.id.clone()),
+            Query(ImageQuery { w: Some(400) }),
+            h,
+        )
+        .await
+        .unwrap();
+        assert_eq!(i_304.status(), StatusCode::NOT_MODIFIED);
     }
 }

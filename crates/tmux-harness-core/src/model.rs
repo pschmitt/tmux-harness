@@ -528,6 +528,10 @@ pub enum ChatItem {
         status: ToolStatus,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<ImageRef>,
+        #[serde(default, rename = "inputTruncated", skip_serializing_if = "is_false")]
+        input_truncated: bool,
+        #[serde(default, rename = "outputTruncated", skip_serializing_if = "is_false")]
+        output_truncated: bool,
     },
     Diff {
         id: String,
@@ -536,6 +540,8 @@ pub enum ChatItem {
         path: String,
         diff: String,
         status: ToolStatus,
+        #[serde(default, rename = "diffTruncated", skip_serializing_if = "is_false")]
+        diff_truncated: bool,
     },
     System {
         id: String,
@@ -571,7 +577,25 @@ pub enum ChatItem {
         #[serde(skip_serializing_if = "Option::is_none")]
         output: Option<String>,
         status: ToolStatus,
+        #[serde(default, rename = "outputTruncated", skip_serializing_if = "is_false")]
+        output_truncated: bool,
     },
+}
+
+/// Truncate `s` to at most `max_chars` characters, appending `"…"` if shortened.
+/// Returns `true` if `s` was truncated.
+fn truncate_preview(s: &mut String, max_chars: usize) -> bool {
+    if s.chars().count() <= max_chars {
+        return false;
+    }
+    if max_chars == 0 {
+        s.clear();
+        return true;
+    }
+    let mut out: String = s.chars().take(max_chars).collect();
+    out.push('…');
+    *s = out;
+    true
 }
 
 impl ChatItem {
@@ -584,6 +608,69 @@ impl ChatItem {
             | Self::Diff { id, .. }
             | Self::System { id, .. }
             | Self::Shell { id, .. } => id,
+        }
+    }
+
+    /// Shrink large tool/diff/shell bodies to at most `max_chars` characters
+    /// (with `0` clearing the body to `None` / empty) and mark the corresponding
+    /// `*_truncated` flag so the client knows it can fetch the full item via
+    /// `GET /v1/sessions/{id}/items/{itemId}`.
+    pub fn compact(&mut self, max_chars: usize) {
+        match self {
+            Self::ToolCall {
+                input,
+                output,
+                input_truncated,
+                output_truncated,
+                ..
+            } => {
+                if let Some(s) = input {
+                    if max_chars == 0 {
+                        if !s.is_empty() {
+                            *input = None;
+                            *input_truncated = true;
+                        }
+                    } else if truncate_preview(s, max_chars) {
+                        *input_truncated = true;
+                    }
+                }
+                if let Some(s) = output {
+                    if max_chars == 0 {
+                        if !s.is_empty() {
+                            *output = None;
+                            *output_truncated = true;
+                        }
+                    } else if truncate_preview(s, max_chars) {
+                        *output_truncated = true;
+                    }
+                }
+            }
+            Self::Diff {
+                diff,
+                diff_truncated,
+                ..
+            } => {
+                if truncate_preview(diff, max_chars) {
+                    *diff_truncated = true;
+                }
+            }
+            Self::Shell {
+                output,
+                output_truncated,
+                ..
+            } => {
+                if let Some(s) = output {
+                    if max_chars == 0 {
+                        if !s.is_empty() {
+                            *output = None;
+                            *output_truncated = true;
+                        }
+                    } else if truncate_preview(s, max_chars) {
+                        *output_truncated = true;
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -607,7 +694,11 @@ pub struct PassFailures {
 /// "Versions" in `docs/design.md`.
 pub const PROTOCOL: u32 = 1;
 /// What a client may ask before it relies on it. A name is never reused.
+<<<<<<< Updated upstream
 pub const CAPABILITIES: &[&str] = &["operations", "status", "history"];
+=======
+pub const CAPABILITIES: &[&str] = &["operations", "status", "etag", "compact-items"];
+>>>>>>> Stashed changes
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -952,5 +1043,66 @@ mod tests {
         p.set(1, 130);
         assert_eq!((p.finished(), p.current), (1, Some(1)));
         assert_eq!(p.steps[2].started_at, None);
+    }
+
+    #[test]
+    fn compact_truncates_tool_diff_and_shell_bodies_and_marks_flags() {
+        let mut tool = ChatItem::ToolCall {
+            id: "t1".into(),
+            timestamp: None,
+            name: "Bash".into(),
+            summary: "ls".into(),
+            input: Some("short".into()),
+            output: Some("a".repeat(500)),
+            status: ToolStatus::Ok,
+            images: Vec::new(),
+            input_truncated: false,
+            output_truncated: false,
+        };
+        // Untruncated flags are omitted from JSON
+        let raw = serde_json::to_value(&tool).unwrap();
+        assert!(raw.get("inputTruncated").is_none());
+        assert!(raw.get("outputTruncated").is_none());
+
+        tool.compact(10);
+        let compact = serde_json::to_value(&tool).unwrap();
+        assert_eq!(compact["input"], "short");
+        assert!(compact.get("inputTruncated").is_none());
+        assert_eq!(compact["output"], format!("{}…", "a".repeat(10)));
+        assert_eq!(compact["outputTruncated"], true);
+
+        // max_chars = 0 drops the body and marks truncated
+        tool.compact(0);
+        let zero = serde_json::to_value(&tool).unwrap();
+        assert!(zero.get("input").is_none());
+        assert_eq!(zero["inputTruncated"], true);
+        assert!(zero.get("output").is_none());
+        assert_eq!(zero["outputTruncated"], true);
+
+        let mut diff = ChatItem::Diff {
+            id: "d1".into(),
+            timestamp: None,
+            path: "a.rs".into(),
+            diff: "+".repeat(300),
+            status: ToolStatus::Ok,
+            diff_truncated: false,
+        };
+        diff.compact(20);
+        let dj = serde_json::to_value(&diff).unwrap();
+        assert_eq!(dj["diff"], format!("{}…", "+".repeat(20)));
+        assert_eq!(dj["diffTruncated"], true);
+
+        let mut shell = ChatItem::Shell {
+            id: "sh1".into(),
+            timestamp: None,
+            command: "echo hi".into(),
+            output: Some("x".repeat(100)),
+            status: ToolStatus::Ok,
+            output_truncated: false,
+        };
+        shell.compact(15);
+        let sj = serde_json::to_value(&shell).unwrap();
+        assert_eq!(sj["output"], format!("{}…", "x".repeat(15)));
+        assert_eq!(sj["outputTruncated"], true);
     }
 }

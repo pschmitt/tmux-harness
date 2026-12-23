@@ -60,6 +60,7 @@ async fn content(
     State(state): State<AppState>,
     AxumPath(pane): AxumPath<String>,
     Query(query): Query<ContentQuery>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Response, (StatusCode, String)> {
     if !is_pane_id(&pane) {
         return Err((StatusCode::BAD_REQUEST, "invalid pane id".into()));
@@ -86,6 +87,7 @@ async fn content(
             raw: false,
             highlight: query.highlight,
         },
+        &headers,
     )
 }
 
@@ -340,9 +342,12 @@ impl Feed {
                 false
             }
             Fetch::Full => {
+                // Only send a full snapshot on first read, when history shrank/cleared,
+                // or when history grew past the kept window (shifting indices at the front).
+                // A safety refresh when history_size did not move only diffs the lines.
                 let snapshot = !self.started
                     || cap.history_size < self.size
-                    || cap.history.len() >= HISTORY_KEEP;
+                    || (cap.history_size > self.size && cap.history.len() >= HISTORY_KEEP);
                 self.history = cap.history;
                 self.size = cap.history_size;
                 self.started = true;
@@ -352,6 +357,9 @@ impl Feed {
         let mut list = self.history.clone();
         list.extend(cap.screen);
         if snapshot {
+            if self.shown == list && !list.is_empty() {
+                return Out::Unchanged;
+            }
             self.shown = list.clone();
             return Out::Snapshot(list);
         }
@@ -613,6 +621,50 @@ mod tests {
         // Past the maximum: read again (and snapshot)
         let over = (HISTORY_MAX + 1) as u32;
         assert_eq!(feed.plan(Some(over)), Fetch::Full);
+    }
+
+    #[test]
+    fn safety_refresh_with_full_history_does_not_resend_snapshot() {
+        let big: Vec<String> = (0..HISTORY_KEEP).map(|i| format!("h{i}")).collect();
+        let mut feed = Feed::default();
+        let out = feed.take(
+            Fetch::Full,
+            PanelScreen {
+                history_size: HISTORY_KEEP as u32,
+                history: big.clone(),
+                screen: lines(&["s1"]),
+            },
+        );
+        assert!(matches!(out, Out::Snapshot(_)));
+        // Safety refresh when nothing changed: no snapshot, no update
+        assert_eq!(
+            feed.take(
+                Fetch::Full,
+                PanelScreen {
+                    history_size: HISTORY_KEEP as u32,
+                    history: big.clone(),
+                    screen: lines(&["s1"]),
+                },
+            ),
+            Out::Unchanged
+        );
+        // Safety refresh when only the screen changed: diff update, not a 5,000-line snapshot
+        let out = feed.take(
+            Fetch::Full,
+            PanelScreen {
+                history_size: HISTORY_KEEP as u32,
+                history: big,
+                screen: lines(&["s2"]),
+            },
+        );
+        assert_eq!(
+            out,
+            Out::Update(json!({
+                "type": "update",
+                "count": HISTORY_KEEP + 1,
+                "changes": [[HISTORY_KEEP, "s2"]],
+            }))
+        );
     }
 
     #[test]
