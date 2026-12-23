@@ -1189,14 +1189,18 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   one that the snapshot already shows: clients treat added and updated as
   upserts. A client that lags behind gets a fresh snapshot, and a ping goes
   out every 20 s. Sessions carry `state`, `since`, `prompt` and, while a dialog is open, `dialog`.
-  They also carry the summary a client shows in lists and notifications:
-  `title` (the first user message, shortened), `lastSnippet` (the last user
-  message, assistant text or running tool call; the prompt while the agent
-  waits or failed) and `options` (the quick answers: a dialog's approve and
-  deny, numbered options or yes/no from the last assistant text, else
-  approve/deny while waiting). The snapshot says `"summaries": true`: a
-  client can rely on them being current and need not poll
-  `/v1/sessions?summary=1`; a daemon without the field sends none.
+  Sessions also carry the summary a client shows in lists and notifications:
+  `title` (the conversation's agent-generated or user-set title — Claude
+  `custom-title` / `ai-title` / `summary`, Codex `thread_name` via app-server
+  or `session_index.jsonl`, OpenCode `session.title`, agy
+  `conversation_summaries.title` — falling back to the first user message,
+  shortened; also included on `GET /v1/sessions` without `?summary=1`),
+  `lastSnippet` (the last user message, assistant text or running tool call;
+  the prompt while the agent waits or failed) and `options` (the quick
+  answers: a dialog's approve and deny, numbered options or yes/no from the
+  last assistant text, else approve/deny while waiting). The snapshot says
+  `"summaries": true`: a client can rely on them being current and need not
+  poll `/v1/sessions?summary=1`; a daemon without the field sends none.
 
   *How the summary is maintained.* A tracker task per session follows its
   transcript through the shared followers (one parse when the session shows

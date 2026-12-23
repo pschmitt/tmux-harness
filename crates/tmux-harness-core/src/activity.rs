@@ -107,10 +107,14 @@ pub struct Artifact {
     pub created: bool,
 }
 
-/// The model, the tasks and the artifacts of a session.
+/// The model, the tasks, the artifacts and the conversation title of a session.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Activity {
     pub model: Option<String>,
+    /// Agent-generated or user-set conversation title (Claude `custom-title` /
+    /// `ai-title` / `summary`, Codex `thread_name`, OpenCode `session.title`,
+    /// agy `conversation_summaries.title`). Outranks the first user prompt.
+    pub title: Option<String>,
     /// Codex: the permission mode its approval policy and sandbox amount to,
     /// the effort and the token counts, from the rollout's `turn_context`,
     /// `thread_settings_applied` and `token_count` records. The app-server's
@@ -248,6 +252,15 @@ pub struct ActivityFold {
     artifact_calls: HashMap<String, ArtifactCall>,
     /// Codex: the settings the rollout last stated, merged.
     codex_settings: CodexSettings,
+    /// True once a user-set `custom-title` has been seen (outranks `ai-title` and `summary`).
+    title_custom: bool,
+    /// True once an `ai-title` (or `custom-title`) has been seen (outranks `summary`).
+    title_ai: bool,
+}
+
+fn clean_title(raw: &str) -> Option<String> {
+    let cleaned = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!cleaned.is_empty()).then_some(cleaned)
 }
 
 impl ActivityFold {
@@ -257,6 +270,14 @@ impl ActivityFold {
 
     pub fn activity(&self) -> &Activity {
         &self.activity
+    }
+
+    /// Sets the conversation title from an external agent store (e.g. Codex
+    /// `session_index.jsonl`, OpenCode `opencode.db`, agy `conversation_summaries.db`).
+    pub fn set_title(&mut self, raw: &str) {
+        if let Some(title) = clean_title(raw) {
+            self.activity.title = Some(title);
+        }
     }
 
     /// Reads one record of a Claude Code transcript.
@@ -270,6 +291,36 @@ impl ActivityFold {
             .and_then(parse_rfc3339_ms)
             .unwrap_or(0);
         match v.get("type").and_then(Value::as_str) {
+            Some("custom-title") => {
+                if let Some(t) = v
+                    .get("customTitle")
+                    .and_then(Value::as_str)
+                    .and_then(clean_title)
+                {
+                    self.activity.title = Some(t);
+                    self.title_custom = true;
+                    self.title_ai = true;
+                }
+            }
+            Some("ai-title") if !self.title_custom => {
+                if let Some(t) = v
+                    .get("aiTitle")
+                    .and_then(Value::as_str)
+                    .and_then(clean_title)
+                {
+                    self.activity.title = Some(t);
+                    self.title_ai = true;
+                }
+            }
+            Some("summary") if !self.title_ai => {
+                if let Some(t) = v
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .and_then(clean_title)
+                {
+                    self.activity.title = Some(t);
+                }
+            }
             Some("assistant") => self.claude_assistant(v, ts),
             Some("user") => self.claude_user(v, ts),
             // A notification that arrives while a turn runs is absorbed into it and kept

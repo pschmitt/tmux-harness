@@ -78,6 +78,9 @@ pub struct AgentFacts {
     pub tasks: Vec<Task>,
     /// A foreground command can be moved to the background (OpenCode).
     pub can_background: bool,
+    /// Conversation title reported by a structured source (e.g. Codex
+    /// app-server `thread/name/updated`).
+    pub title: Option<String>,
 }
 
 impl AgentFacts {
@@ -113,6 +116,9 @@ impl AgentFacts {
     pub fn apply(&self, session: &mut SessionInfo) {
         if let Some(model) = &self.model {
             session.model = Some(model.clone());
+        }
+        if let Some(title) = &self.title {
+            session.title = Some(title.clone());
         }
         self.apply_live(&mut session.live);
         for task in &self.tasks {

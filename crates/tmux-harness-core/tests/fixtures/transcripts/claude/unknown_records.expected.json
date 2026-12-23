@@ -51,7 +51,7 @@
     "idle": {
       "lastSnippet": "Hi.",
       "options": [],
-      "title": "Hello"
+      "title": "Invented title"
     },
     "waiting_numbered": {
       "lastSnippet": "Which one? 1. Keep it simple 2. Do the full thing",
@@ -67,7 +67,7 @@
           "value": "2"
         }
       ],
-      "title": "Hello"
+      "title": "Invented title"
     },
     "waiting_plain": {
       "lastSnippet": "Allow this command?",
@@ -83,12 +83,12 @@
           "value": "deny"
         }
       ],
-      "title": "Hello"
+      "title": "Invented title"
     },
     "working": {
       "lastSnippet": "Hi.",
       "options": [],
-      "title": "Hello"
+      "title": "Invented title"
     }
   }
 }

@@ -29,6 +29,10 @@ pub struct TranscriptParser {
     sidechain: bool,
     pub byte_offset: u64,
     last_db_sig: Option<(u64, u64, u64, u64)>,
+    /// Signature `(len, mtime, wal_len, wal_mtime)` of the external title store
+    /// (`session_index.jsonl` for Codex, `conversation_summaries.db` for agy),
+    /// so it is never opened unless it changed.
+    last_title_sig: Option<(u64, u64, u64, u64)>,
     /// Background task notices already shown, by task id and status: Claude can record one both
     /// as a queued attachment and as a user record.
     task_notices: std::collections::HashSet<(String, String)>,
@@ -54,6 +58,7 @@ impl TranscriptParser {
             sidechain: false,
             byte_offset: 0,
             last_db_sig: None,
+            last_title_sig: None,
             task_notices: std::collections::HashSet::new(),
             compact_boundary_shown: false,
             codex_compaction: None,
@@ -104,6 +109,7 @@ impl TranscriptParser {
         if self.kind == AgentKind::Opencode {
             return self.read_opencode_sqlite(path, emit_after_offset);
         }
+        self.refresh_external_title(path);
         // Check metadata via stat() BEFORE opening the file so idle ticks never trigger IN_OPEN/IN_CLOSE!
         let len = std::fs::metadata(path)?.len();
         if len == self.byte_offset {
@@ -168,6 +174,117 @@ impl TranscriptParser {
         }
     }
 
+    /// Refreshes the conversation title from an external agent store (Codex
+    /// `session_index.jsonl`, agy `conversation_summaries.db`), gated by
+    /// `(len, mtime)` so unchanged files are never opened.
+    fn refresh_external_title(&mut self, transcript_path: &Path) {
+        let sig_for = |p: &Path| -> (u64, u64) {
+            std::fs::metadata(p)
+                .map(|m| {
+                    let mt = m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_nanos() as u64)
+                        .unwrap_or(0);
+                    (m.len(), mt)
+                })
+                .unwrap_or((0, 0))
+        };
+        match self.kind {
+            AgentKind::Codex => {
+                let Some(sid) = self.session_id.as_deref() else {
+                    return;
+                };
+                let Some(index_path) = transcript_path
+                    .ancestors()
+                    .skip(1)
+                    .take(5)
+                    .map(|dir| dir.join("session_index.jsonl"))
+                    .find(|p| p.is_file())
+                else {
+                    return;
+                };
+                let (len, mt) = sig_for(&index_path);
+                let sig = (len, mt, 0, 0);
+                if self.last_title_sig == Some(sig) {
+                    return;
+                }
+                self.last_title_sig = Some(sig);
+                let Ok(file) = File::open(&index_path) else {
+                    return;
+                };
+                let mut found: Option<String> = None;
+                for line in BufReader::new(file).lines().map_while(Result::ok) {
+                    if !line.contains(sid) {
+                        continue;
+                    }
+                    if let Ok(v) = serde_json::from_str::<Value>(&line)
+                        && v.get("id").and_then(Value::as_str) == Some(sid)
+                        && let Some(name) = v
+                            .get("thread_name")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                    {
+                        found = Some(name.to_string());
+                    }
+                }
+                if let Some(title) = found {
+                    self.activity.set_title(&title);
+                }
+            }
+            AgentKind::Agy => {
+                let conv_id = self.session_id.clone().or_else(|| {
+                    let parts: Vec<&str> = transcript_path
+                        .components()
+                        .filter_map(|c| c.as_os_str().to_str())
+                        .collect();
+                    parts
+                        .iter()
+                        .position(|&p| p == "brain")
+                        .and_then(|i| parts.get(i + 1))
+                        .map(|s| (*s).to_string())
+                });
+                let Some(conv_id) = conv_id.filter(|s| !s.is_empty()) else {
+                    return;
+                };
+                let Some(db_path) = transcript_path
+                    .ancestors()
+                    .skip(1)
+                    .take(6)
+                    .map(|dir| dir.join("conversation_summaries.db"))
+                    .find(|p| p.is_file())
+                else {
+                    return;
+                };
+                let wal_path = std::path::PathBuf::from(format!("{}-wal", db_path.display()));
+                let (db_len, db_mt) = sig_for(&db_path);
+                let (wal_len, wal_mt) = sig_for(&wal_path);
+                let sig = (db_len, db_mt, wal_len, wal_mt);
+                if self.last_title_sig == Some(sig) {
+                    return;
+                }
+                self.last_title_sig = Some(sig);
+                let escaped = conv_id.replace('\'', "''");
+                let sql = format!(
+                    "SELECT COALESCE(title, '') FROM conversation_summaries \
+                     WHERE conversation_id = '{escaped}' LIMIT 1;"
+                );
+                if let Ok(answer) = Tool::new("sqlite3", Duration::from_secs(5))
+                    .args(["-readonly", "-noheader", &db_path.to_string_lossy(), &sql])
+                    .run()
+                    && let Some(output) = answer.complete()
+                {
+                    let title = String::from_utf8_lossy(&output);
+                    if !title.trim().is_empty() {
+                        self.activity.set_title(title.trim());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn read_opencode_sqlite(
         &mut self,
         db_path: &Path,
@@ -206,16 +323,22 @@ impl TranscriptParser {
             "SELECT COALESCE(p.message_id || ':' || p.ordinal, m.id) AS part_id, \
                     m.id AS message_id, m.type AS msg_type, \
                     COALESCE(p.time_created, m.time_created) AS time_created, \
-                    m.data AS msg_data, p.data AS part_data \
-             FROM session_message m LEFT JOIN session_part p ON p.message_id = m.id \
+                    m.data AS msg_data, p.data AS part_data, \
+                    COALESCE(s.title, '') AS session_title \
+             FROM session_message m \
+             LEFT JOIN session_part p ON p.message_id = m.id \
+             LEFT JOIN session_v2 s ON s.id = m.session_id \
              WHERE m.session_id = '{escaped}' \
              ORDER BY m.seq ASC, COALESCE(p.ordinal, 0) ASC;"
         );
         let sql_v1 = format!(
             "SELECT COALESCE(p.id, m.id) AS part_id, m.id AS message_id, \
                     COALESCE(p.time_created, m.time_created) AS time_created, \
-                    m.data AS msg_data, p.data AS part_data \
-             FROM message m LEFT JOIN part p ON p.message_id = m.id \
+                    m.data AS msg_data, p.data AS part_data, \
+                    COALESCE(s.title, '') AS session_title \
+             FROM message m \
+             LEFT JOIN part p ON p.message_id = m.id \
+             LEFT JOIN session s ON s.id = m.session_id \
              WHERE m.session_id = '{escaped}' \
              ORDER BY m.time_created ASC, p.time_created ASC, p.id ASC;"
         );
@@ -264,6 +387,13 @@ impl TranscriptParser {
     /// carries its error in the message data, repeated on every row of its parts: it becomes
     /// one error item, after the last part of the message (a failed message often has none).
     pub fn ingest_opencode_rows(&mut self, rows: &[Value], changed: &mut Vec<ChatItem>) {
+        if let Some(title) = rows
+            .iter()
+            .find_map(|r| r.get("session_title").and_then(Value::as_str))
+            .filter(|t| !t.trim().is_empty())
+        {
+            self.activity.set_title(title);
+        }
         for (i, row) in rows.iter().enumerate() {
             self.ingest_opencode_row(row, changed);
             let message_id = |r: &Value| {
@@ -2064,7 +2194,7 @@ impl SummaryFold {
 
     pub fn summary(&self) -> TranscriptSummary {
         TranscriptSummary {
-            title: self.title.clone(),
+            title: self.activity.title.clone().or_else(|| self.title.clone()),
             snippet: self
                 .running
                 .last()
@@ -3003,5 +3133,102 @@ mod summary_tests {
         // A reply after the error clears it
         fold.ingest(&[assistant("a2", "Retried with fewer images.")]);
         assert_eq!(fold.summary().last_error, None);
+    }
+
+    #[test]
+    fn claude_titles_prefer_custom_over_ai_over_summary_over_first_prompt() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"First prompt text"}}"#,
+                "\n",
+                r#"{"type":"summary","summary":"Summary topic"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let mut parser =
+            TranscriptParser::new(AgentKind::Claude, ImageStore::new(dir.path().join("img")));
+        let items = parser.read_new(&path).unwrap();
+        let mut fold = SummaryFold::default();
+        fold.ingest(&items);
+        fold.set_activity(parser.activity.snapshot());
+        assert_eq!(fold.summary().title.as_deref(), Some("Summary topic"));
+
+        // ai-title outranks summary
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"{\"type\":\"ai-title\",\"aiTitle\":\"AI generated topic\"}\n")
+            .unwrap();
+        let items = parser.read_new(&path).unwrap();
+        fold.ingest(&items);
+        fold.set_activity(parser.activity.snapshot());
+        assert_eq!(fold.summary().title.as_deref(), Some("AI generated topic"));
+
+        // custom-title outranks ai-title, and a later ai-title does not overwrite it
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(
+                concat!(
+                    r#"{"type":"custom-title","customTitle":"User renamed topic"}"#,
+                    "\n",
+                    r#"{"type":"ai-title","aiTitle":"Later AI title"}"#,
+                    "\n",
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let items = parser.read_new(&path).unwrap();
+        fold.ingest(&items);
+        fold.set_activity(parser.activity.snapshot());
+        assert_eq!(fold.summary().title.as_deref(), Some("User renamed topic"));
+    }
+
+    #[test]
+    fn codex_session_index_supplies_and_updates_title() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let rollout_dir = dir.path().join("sessions/2026/12/23");
+        std::fs::create_dir_all(&rollout_dir).unwrap();
+        let rollout = rollout_dir.join("rollout-2026-12-23-tid1.jsonl");
+        std::fs::write(
+            &rollout,
+            r#"{"type":"event_msg","payload":{"type":"user_message","message":"fallback prompt"}}"#,
+        )
+        .unwrap();
+        let index = dir.path().join("session_index.jsonl");
+        std::fs::write(
+            &index,
+            "{\"id\":\"tid1\",\"thread_name\":\"Initial Codex Topic\"}\n",
+        )
+        .unwrap();
+        let mut parser =
+            TranscriptParser::new(AgentKind::Codex, ImageStore::new(dir.path().join("img")))
+                .with_session_id("codex:tid1");
+        let _ = parser.read_new(&rollout).unwrap();
+        assert_eq!(
+            parser.activity.activity().title.as_deref(),
+            Some("Initial Codex Topic")
+        );
+
+        // Updating session_index.jsonl updates the title without modifying the rollout
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&index)
+            .unwrap()
+            .write_all(b"{\"id\":\"tid1\",\"thread_name\":\"Renamed Codex Topic\"}\n")
+            .unwrap();
+        let _ = parser.read_new(&rollout).unwrap();
+        assert_eq!(
+            parser.activity.activity().title.as_deref(),
+            Some("Renamed Codex Topic")
+        );
     }
 }

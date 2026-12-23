@@ -775,6 +775,7 @@ impl SessionTrack {
                 })
                 .collect(),
             can_background: self.running && !self.foreground.is_empty(),
+            ..AgentFacts::default()
         }
     }
 

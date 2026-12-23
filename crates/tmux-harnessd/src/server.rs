@@ -258,11 +258,12 @@ async fn list_sessions(
 ) -> Response {
     let want_summary = parse_bool_flag(query.summary.as_deref());
     // The hub keeps titles, snippets and options current (see `summaries`),
-    // so this is a copy of the registry, with or without them.
+    // so this is a copy of the registry. `title` is always included so clients
+    // can show the conversation topic without `?summary=1`; only `lastSnippet`
+    // and `options` are gated on `summary=1`.
     let mut sessions = state.hub.sessions();
     if !want_summary {
         for session in &mut sessions {
-            session.title = None;
             session.last_snippet = None;
             session.options.clear();
         }
@@ -3575,8 +3576,16 @@ mod activity_tests {
         let s = session(AgentKind::Claude, "%81", &transcript.to_string_lossy());
         let id = s.id.clone();
         state.hub.upsert_session(s);
+        state.hub.set_pane_summary(
+            "%81",
+            Some(crate::transcript::TranscriptSummary {
+                title: Some("Topic Title".into()),
+                snippet: Some("Last snippet".into()),
+                ..Default::default()
+            }),
+        );
 
-        // /v1/sessions ETag + 304
+        // /v1/sessions ETag + 304, and keeps `title` even without `?summary=1`
         let resp = list_sessions(
             State(state.clone()),
             Query(SessionsQuery::default()),
@@ -3585,6 +3594,12 @@ mod activity_tests {
         .await;
         assert_eq!(resp.status(), StatusCode::OK);
         let etag = resp.headers().get(header::ETAG).unwrap().clone();
+        let sess_body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let sess_json: serde_json::Value = serde_json::from_slice(&sess_body).unwrap();
+        assert_eq!(sess_json["sessions"][0]["title"], "Topic Title");
+        assert!(sess_json["sessions"][0].get("lastSnippet").is_none());
         let mut req_headers = HeaderMap::new();
         req_headers.insert(header::IF_NONE_MATCH, etag);
         let resp304 = list_sessions(

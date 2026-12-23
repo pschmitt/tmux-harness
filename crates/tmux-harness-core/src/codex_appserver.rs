@@ -1897,6 +1897,12 @@ impl ClientCore {
             let dialog = approval.map(|a| a.dialog.clone());
             let prompt = t.last_prompt.clone();
             let compacting = t.compacting;
+            let title = t
+                .meta
+                .as_ref()
+                .and_then(|m| m.name.as_deref())
+                .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|s| !s.is_empty());
             let facts = AgentFacts {
                 queue: t.queue,
                 permission_mode: t.settings.permission_mode(),
@@ -1904,6 +1910,7 @@ impl ClientCore {
                 effort: t.settings.effort.clone(),
                 tokens: t.tokens.clone(),
                 tasks: t.terminals.clone().unwrap_or_default(),
+                title,
                 ..AgentFacts::default()
             };
             let shown = self.shown.entry(pane.clone()).or_default();
