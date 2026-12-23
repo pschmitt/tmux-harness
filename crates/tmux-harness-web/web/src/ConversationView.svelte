@@ -8,10 +8,13 @@
   import DialogCard from './DialogCard.svelte'
   import ImageViewer, { setViewer } from './ImageViewer.svelte'
   import Message from './Message.svelte'
+  import PanelChips from './PanelChips.svelte'
+  import PanelDrawer from './PanelDrawer.svelte'
   import Work from './Work.svelte'
   import { call, reason, session as path } from './lib/api'
   import { daemon, hostOf, windowKey } from './lib/hosts'
   import { Conversation } from './lib/conversation.svelte'
+  import { PanelDock } from './lib/panels.svelte'
   import { motion } from './lib/prefs.svelte'
   import { sessions, stateLabel } from './lib/sessions.svelte'
   import { blocks, lasting, shortPath } from './lib/timeline'
@@ -37,6 +40,7 @@
     }
   })
 
+  const panels = new PanelDock()
   let viewed = $state.raw('')
   setViewer((image) => (viewed = image.url))
   let images = $derived([...new Map(talk.items.flatMap((i) => ('images' in i ? (i.images ?? []) : [])).map((i) => [i.url, i])).values()])
@@ -215,6 +219,8 @@
     </div>
   {/if}
 
+  <PanelDrawer dock={panels} {session} />
+
   {#if session}
     <footer>
       {#if !atEnd}<button class="latest" onclick={toEnd}><ArrowDown />Go to latest</button>{/if}
@@ -228,6 +234,7 @@
           <button onclick={() => respond('escape')}>Close the menu</button>
         </div>
       {/if}
+      <PanelChips dock={panels} {session} />
       <Composer {talk} {session} working={phase === 'working'} blocked={!!dialog || !!talk.pane?.modal} {answered} onrespond={respond} onsend={toEnd} />
       <Controls {session} {phase} />
     </footer>

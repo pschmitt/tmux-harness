@@ -15,7 +15,7 @@ port=${PORT:-8099}
   echo "build the page first: npm ci && npm run build in crates/tmux-harness-web/web" >&2
   exit 1
 }
-(cd "$repo" && cargo build -q -p tmux-harnessd -p tmux-harness-web)
+(cd "$repo" && cargo build -q -p tmux-harnessd -p tmux-harness-web -p tmux-harness)
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
@@ -27,6 +27,7 @@ cleanup() {
   tmux -S "$dir/tmux.sock" kill-server 2>/dev/null
   tmux -S "$far/tmux-$UID/default" kill-server 2>/dev/null
   tmux -S "$dir/ctl/tmux.sock" kill-server 2>/dev/null
+  tmux -S "$dir/panels/tmux.sock" kill-server 2>/dev/null
   rm -rf "$dir"
 }
 trap cleanup EXIT
@@ -111,11 +112,32 @@ pids+=($!)
 socat "TCP-LISTEN:$((port + 3)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$ctl/w.sock" &
 pids+=($!)
 
+# The panels get a tmux, daemon and gateway of their own, wide enough to split
+panels=$dir/panels
+mkdir -p "$panels"/{work,run}
+python3 "$here/e2e.py" seed "$panels/work" >"$panels/seed.jsonl"
+echo 'set -g history-limit 20000' >"$panels/tmux.conf"
+penv=(env -u TMUX HOME="$panels" XDG_RUNTIME_DIR="$panels/run" XDG_STATE_HOME="$panels/state" XDG_DATA_HOME="$panels/data" XDG_CACHE_HOME="$panels/cache")
+"${penv[@]}" tmux -S "$panels/tmux.sock" -f "$panels/tmux.conf" new-session -d -s main -x 400 -y 50 -c "$panels/work" claude
+"${penv[@]}" TMUX="$panels/tmux.sock,0,0" "$target/debug/tmux-harnessd" --socket "$panels/d.sock" 2>"$out/panels-daemon.log" &
+pids+=($!)
+gateway=(env RUNTIME_DIRECTORY="$panels/run" "$target/debug/tmux-harness-web" --daemon "$panels/d.sock" --tmux "$panels/tmux.sock" --socket "$panels/w.sock"
+  --ssh "ssh -F $dir/ssh_config" --remote far)
+"${gateway[@]}" 2>"$out/panels-web.log" &
+pids+=($!)
+socat "TCP-LISTEN:$((port + 4)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$panels/w.sock" &
+pids+=($!)
+
 cd "$out"
 timeout 100 python3 "$here/e2e.py" controls "http://127.0.0.1:$((port + 3))/" "$ctl/d.sock" &
 controls=$!
+"${penv[@]}" TMUX="$panels/tmux.sock,0,0" FAR="$far" timeout 150 python3 "$here/e2e.py" panels "http://127.0.0.1:$((port + 4))/" "$panels" "$target/debug/tmux-harness" "${gateway[@]}" &
+shown=$!
 timeout 100 python3 "$here/e2e.py" hosts "http://127.0.0.1:$((port + 1))/" "$far" &
 hosts=$!
 timeout 120 python3 "$here/e2e.py" test "http://127.0.0.1:$port/" "$dir"
-wait "$hosts"
-wait "$controls"
+status=0
+wait "$hosts" || status=1
+wait "$shown" || status=1
+wait "$controls" || status=1
+exit $status

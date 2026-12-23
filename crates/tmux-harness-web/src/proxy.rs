@@ -40,6 +40,10 @@ const ROUTES: &[(Method, &str)] = &[
     (Method::POST, "sessions/*/close"),
     (Method::POST, "sessions/*/model"),
     (Method::POST, "sessions/*/mode"),
+    (Method::GET, "panels/*/content"),
+    (Method::GET, "panels/*/stream"),
+    (Method::POST, "panels/*/stop"),
+    (Method::POST, "panels/*/close"),
 ];
 
 /// The request headers the daemon has a use for. Cookies of the login proxy
@@ -184,5 +188,22 @@ mod tests {
         assert!(!get("/v1/sessions//messages"));
         assert!(!get("/v1/events/"));
         assert!(!get("/v2/events"));
+    }
+
+    #[test]
+    fn panels_can_be_watched_stopped_and_closed() {
+        let get = |path| allowed(&Method::GET, path);
+        let post = |path| allowed(&Method::POST, path);
+        assert!(get("/v1/panels/%2531/content"));
+        assert!(get("/v1/panels/%2531/stream"));
+        assert!(post("/v1/panels/%2531/stop"));
+        assert!(post("/v1/panels/%2531/close"));
+        assert!(!get("/v1/panels/%2531/stop"));
+        assert!(!get("/v1/panels/%2531/close"));
+        assert!(!post("/v1/panels/%2531/stream"));
+        assert!(!post("/v1/panels/%2531/content"));
+        assert!(!get("/v1/panels/%2531"));
+        assert!(!get("/v1/panels/../stream"));
+        assert!(!post("/v1/panels/%2531/input"));
     }
 }

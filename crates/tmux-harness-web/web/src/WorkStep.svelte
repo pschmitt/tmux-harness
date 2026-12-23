@@ -3,6 +3,7 @@
   import { call, reason, session } from './lib/api'
   import { adoptItem, hostOf } from './lib/hosts'
   import type { ToolItem } from './lib/types'
+  import Diff from './Diff.svelte'
   import { getViewer, viewing } from './ImageViewer.svelte'
 
   let { item, conversation }: { item: ToolItem; conversation: string } = $props()
@@ -28,7 +29,6 @@
       .catch((error) => { if (current) problem = reason(error) })
     return () => (current = false)
   })
-  const kind = (line: string) => (line.startsWith('+') ? 'plus' : line.startsWith('-') ? 'minus' : line.startsWith('@@') ? 'place' : '')
 </script>
 
 <details bind:open>
@@ -48,7 +48,7 @@
           <a href={image.url} target="_blank" rel="noopener" onclick={viewing(view, image)}><img src={image.url} alt={image.alt ?? 'Image of this step'} /></a>
         {/each}
       {:else if shown.kind === 'diff'}
-        <pre class="diff">{#each shown.diff.trimEnd().split('\n') as line}<span class={kind(line)}>{line}{'\n'}</span>{/each}</pre>
+        <Diff lines={shown.diff.trimEnd().split('\n')} />
       {:else if shown.kind === 'shell'}
         <pre class="output">{shown.output || 'No output'}</pre>
       {:else}
@@ -66,13 +66,8 @@
   summary.error { color: var(--failed); }
   b { font-weight: 650; }
   .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; padding: 0.35rem 0 0.8rem; }
-  pre { margin: 0; max-height: 28rem; overflow: auto; padding: 0.8rem 1rem; border: 1px solid var(--edge); border-radius: 14px; background: var(--well); color: var(--text); font-size: 0.87rem; }
-  pre.output { color: var(--quiet); }
-  .diff { padding-inline: 0; }
-  .diff span { display: block; width: max-content; min-width: 100%; padding-inline: 1rem; }
-  .plus { background: color-mix(in oklab, var(--done) 16%, transparent); color: var(--done); }
-  .minus { background: color-mix(in oklab, var(--failed) 16%, transparent); color: var(--failed); }
-  .place { color: var(--working); }
+  .body :global(pre) { margin: 0; max-height: 28rem; overflow: auto; padding: 0.8rem 1rem; border: 1px solid var(--edge); border-radius: 14px; background: var(--well); color: var(--text); font-size: 0.87rem; }
+  .body pre.output { color: var(--quiet); }
   .thought { white-space: pre-wrap; overflow-wrap: anywhere; }
   img { display: block; cursor: zoom-in; max-width: 100%; max-height: 20rem; border-radius: 14px; }
 </style>

@@ -195,5 +195,25 @@ pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
 `npm run check` and `npm test` check the page, and `scripts/web-e2e/run.sh`
 drives all of it in a browser against a stub agent.
 
-Not built yet: panels, uploads,
-and completion.
+Not built yet: uploads and completion.
+
+## Panels
+
+The panes an agent opens beside its own (see [design.md](design.md#panels))
+show as chips at the composer, one each: a log with a dot while it runs, a
+progress panel with its count, running step and a bar. A chip opens the panel,
+one at a time: beside the conversation when the view is wide enough (52 rem),
+else in a drawer above the input. The edge between them drags (or takes the
+arrow keys) and the size is kept; Escape hides the panel.
+
+- **Log:** the live stream in its colours, dark in both schemes as the terminal.
+  It follows its end until one scrolls up. The stream is open only while the
+  panel is shown, and reconnects.
+- **Progress:** the steps with their times and the time left (by the browser's
+  clock, so a skewed one shows).
+- **Diff, image, file:** fetched when shown and when the source changes; a file
+  is highlighted in the page, with its named line marked.
+
+**Stop** (Ctrl-C to a running log) and **Close** ask again while a command
+runs. The gateway passes `content`, `stream`, `stop` and `close` of
+`/v1/panels/{pane}`; for another host under `/h/HOST`, like all else.

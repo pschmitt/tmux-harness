@@ -21,6 +21,25 @@ export interface Dialog {
   questions?: DialogQuestion[]
 }
 
+export type PanelKind = 'log' | 'diff' | 'image' | 'file' | 'progress'
+
+export interface ProgressStep { label: string; startedAt?: number | null; endedAt?: number | null }
+export interface PanelProgress { steps: ProgressStep[]; current: number | null }
+
+/** A pane the agent opened next to its own to show something. */
+export interface Panel {
+  paneId: string
+  title: string
+  running: boolean
+  exitStatus: number | null
+  kind: PanelKind
+  src?: string
+  progress?: PanelProgress
+}
+
+/** What a diff, image or file panel shows. */
+export interface PanelSource { path: string; name: string; isText: boolean; content?: string; truncated?: boolean; imageUrl?: string }
+
 export interface Session {
   /** The host it is on; empty: the one that serves this page. Added by the page. */
   host: string
@@ -42,6 +61,7 @@ export interface Session {
   model?: string
   label?: string
   color?: string
+  panels?: Panel[]
   agentId?: string
   permissionMode?: string
   effort?: string

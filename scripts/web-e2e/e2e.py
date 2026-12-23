@@ -1,5 +1,5 @@
 """The browser side of run.sh: `seed DIR` prints the transcript the stub starts
-with, `test URL` drives the page."""
+with, `test URL`, `hosts URL` and `panels URL` drive the page."""
 
 import base64
 import json
@@ -643,5 +643,236 @@ def controls(url):
         sys.exit(bool(errs))
 
 
+BUILD = """#!/bin/sh
+seq -f 'test case_%g ... ok' 6000
+printf '\\033[1;32mok\\033[0m \\033[38;5;208mwarning\\033[0m: \\033[38;2;120;170;255mtruecolor\\033[0m \\033[7m inverse \\033[0m \\033[41m on red \\033[0m\\n'
+printf '<img src=x onerror="window.pwned=1">\\n'
+n=0
+while :; do n=$((n+1)); printf 'tick %s\\n' $n; sleep 0.4; done
+"""
+
+
+def panels(url):
+    """Panels opened with the real CLI in a tmux of their own."""
+    import subprocess
+
+    from playwright.sync_api import expect, sync_playwright
+
+    expect.set_options(timeout=20000)
+    home, cli, gateway = pathlib.Path(sys.argv[3]), sys.argv[4], sys.argv[5:]
+    work = home / "work"
+    errs = []
+    assert os.environ["TMUX"].startswith(str(home)), "never the user's tmux"
+
+    def step(name):
+        print("ok panels:", name, flush=True)
+
+    def run(*args, **more):
+        return subprocess.run(args, cwd=work, check=True, capture_output=True, text=True, **more).stdout.strip()
+
+    agent = run("tmux", "list-panes", "-a", "-F", "#{pane_id}")
+    far = os.environ["FAR"]
+
+    def panel(*args):
+        return run(cli, "panel", *args, env={**os.environ, "TMUX_PANE": agent})
+
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.org"]
+    source = "".join(f"fn f{i}() -> u32 {{\n    {i} // number {i}\n}}\n" for i in range(60))
+    (work / "lib.rs").write_text(source)
+    run(*git, "init", "-q")
+    run(*git, "add", "lib.rs")
+    run(*git, "commit", "-qm", "one")
+    (work / "lib.rs").write_text(source.replace("    7 //", "    700 //").replace("    40 //", "    4000 //"))
+    (work / "chart.png").write_bytes(base64.b64decode(picture(900, 500, (70, 160, 120))["source"]["data"]))
+    (work / "build.sh").write_text(BUILD)
+
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        g = b.new_page(viewport={"width": 1280, "height": 860}, color_scheme="dark")
+        g.on("pageerror", lambda e: errs.append(str(e)))
+        g.on("console", lambda m: errs.append(m.text) if "Content Security Policy" in m.text else None)
+
+        def shot(name):
+            time.sleep(0.7)
+            g.screenshot(path=name)
+
+        g.goto(url)
+        g.locator("nav a.row[href^='#/s/claude']").click()
+        expect(g.locator(".answer").last).to_contain_text("What changed")
+
+        panel("progress", "--title", "Deploy", "--steps", "Fetch sources", "Run the tests", "Build the image", "Roll out")
+        chips = g.get_by_role("group", name="Panels of the agent")
+        progress = chips.locator("[data-kind=progress]")
+        expect(progress).to_contain_text("0/4")
+        time.sleep(1.2)
+        panel("progress", "next")
+        expect(progress).to_contain_text("1/4")
+        expect(progress).to_contain_text("Run the tests")
+        step("progress in its chip")
+
+        panel("open", "--title", "cargo test", "--", "sh", str(work / "build.sh"))
+        panel("diff")
+        panel("image", "chart.png")
+        panel("file", "lib.rs:100")
+        expect(chips.get_by_role("button")).to_have_count(5)
+        log_chip = chips.locator("[data-kind=log]")
+        expect(log_chip).to_contain_text("running")
+        shot("panels-chips.png")
+        step("five chips")
+
+        log_chip.click()
+        drawer = g.locator("section.drawer")
+        log = drawer.get_by_role("log")
+        expect(log).to_contain_text("case_6000 ... ok")
+        expect(log).to_contain_text("tick 3")
+        rows = log.locator(".lines > div")
+        assert rows.count() > 4900, rows.count()
+        assert log.locator("img").count() == 0 and g.evaluate("window.pwned") is None
+        below = lambda: log.evaluate("e=>e.scrollHeight-e.scrollTop-e.clientHeight")
+        time.sleep(1)
+        assert below() < 24, below()
+        beside = drawer.evaluate("e=>e.getBoundingClientRect().left > document.querySelector('.scroll').getBoundingClientRect().left + 100")
+        assert beside, "the drawer belongs beside the conversation on a wide screen"
+        for look in [".f2.bold", ".inverse", ".b1"]:
+            assert log.locator(look).count() == 1, look
+        assert log.locator("span[style]").count() == 2, "256 and true colour"
+        shot("panels-log.png")
+        log.evaluate("e=>e.scrollTop=0")
+        expect(drawer.get_by_role("button", name="Follow")).to_be_visible()
+        shot("panels-log-top.png")
+        time.sleep(1.5)
+        assert log.evaluate("e=>e.scrollTop") < 200, "stays where one reads"
+        drawer.get_by_role("button", name="Follow").click()
+        time.sleep(0.8)
+        assert below() < 24, below()
+        step("log: live, long, inert, stays at its end")
+
+        width = lambda: drawer.evaluate("e=>e.getBoundingClientRect().width")
+        was = width()
+        handle = drawer.get_by_role("separator")
+        handle.focus()
+        g.keyboard.press("ArrowLeft")
+        g.keyboard.press("ArrowLeft")
+        assert width() > was + 40, (was, width())
+        box = handle.bounding_box()
+        g.mouse.move(box["x"] + 4, box["y"] + 200)
+        g.mouse.down()
+        g.mouse.move(box["x"] + 150, box["y"] + 200, steps=5)
+        g.mouse.up()
+        assert width() < was, (was, width())
+        kept = g.evaluate("localStorage.getItem('panel:width')")
+        assert kept and int(kept) < 46, kept
+        g.keyboard.press("ArrowLeft")
+        step("resized by keys and pointer")
+
+        subprocess.run(["pkill", "-f", f"^[^ ]*/tmux-harness-web .*{home}/w.sock"], check=True)
+        expect(drawer).to_contain_text("Reconnecting")
+        back = subprocess.Popen(gateway)
+        try:
+            expect(drawer).not_to_contain_text("Reconnecting")
+            last = int(re.findall(r"tick (\d+)", log.inner_text())[-1])
+            expect(log).to_contain_text(f"tick {last + 3}")
+            step("stream reconnects")
+
+            progress.click()
+            expect(drawer).to_contain_text("Step 2 of 4")
+            time.sleep(1)
+            panel("progress", "next")
+            expect(drawer).to_contain_text("Step 3 of 4")
+            expect(drawer).to_contain_text("left")
+            shot("panels-progress.png")
+
+            chips.locator("[data-kind=diff]").click()
+            expect(drawer.locator("header")).to_contain_text("+2 −2")
+            expect(drawer.locator(".plus", has_text="700")).to_be_visible()
+            shot("panels-diff.png")
+            chips.locator("[data-kind=file]").click()
+            expect(drawer.locator("header")).to_contain_text("line 100")
+            expect(drawer.locator(".mark")).to_be_in_viewport()
+            assert drawer.locator(".hljs-keyword").count() > 0
+            shot("panels-file.png")
+            chips.locator("[data-kind=image]").click()
+            image = drawer.locator(".picture img")
+            expect(image).to_be_visible()
+            expect(image).to_have_js_property("naturalWidth", 900)
+            shot("panels-image.png")
+            drawer.locator(".picture").click()
+            viewer = g.get_by_role("dialog", name="Images")
+            expect(viewer).to_be_visible()
+            g.keyboard.press("Escape")
+            expect(viewer).to_have_count(0)
+            expect(drawer).to_be_visible()
+            drawer.locator(".picture").focus()
+            g.keyboard.press("Escape")
+            expect(drawer).to_have_count(0)
+            expect(chips.locator("[data-kind=image]")).to_be_focused()
+            step("diff, file, image; Escape hides")
+
+            g.set_viewport_size({"width": 390, "height": 780})
+            progress.click()
+            shot("panels-phone-progress.png")
+            log_chip.click()
+            expect(log).to_contain_text("tick")
+            above = drawer.evaluate("e=>e.getBoundingClientRect().bottom <= document.querySelector('footer').getBoundingClientRect().top + 1")
+            assert above, "a drawer above the input on a phone"
+            shot("panels-phone-log.png")
+            chips.locator("[data-kind=diff]").click()
+            expect(drawer.locator(".plus").first).to_be_visible()
+            shot("panels-phone-diff.png")
+            assert g.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            g.emulate_media(color_scheme="light")
+            progress.click()
+            shot("panels-phone-light.png")
+            g.set_viewport_size({"width": 1280, "height": 860})
+            shot("panels-light.png")
+            log_chip.click()
+            shot("panels-light-log.png")
+            g.emulate_media(color_scheme="dark")
+            step("phone and light")
+
+            drawer.get_by_role("button", name="Stop").click()
+            expect(drawer.get_by_role("button", name="Stop it?")).to_be_visible()
+            shot("panels-stop.png")
+            expect(log_chip).to_contain_text("running")
+            drawer.get_by_role("button", name="Stop it?").click()
+            expect(drawer.locator(".outcome")).to_have_text(re.compile("Ended|Exit"))
+            expect(log_chip).to_contain_text("failed")
+            step("stop, asked twice")
+            drawer.get_by_role("button", name="Close panel").click()
+            expect(chips.get_by_role("button")).to_have_count(4)
+            expect(drawer).to_have_count(0)
+            time.sleep(10)
+            expect(chips.get_by_role("button")).to_have_count(4)
+            panel("close", "--kind", "all")
+            expect(chips).to_have_count(0)
+            step("close")
+
+            # The same pane ids on another host
+            (pathlib.Path(far) / "work/far-app/chart.png").write_bytes((work / "chart.png").read_bytes())
+            env = {**os.environ, "TMUX": f"{far}/tmux-{os.getuid()}/default,0,0", "XDG_STATE_HOME": f"{far}/state"}
+            env["TMUX_PANE"] = subprocess.run(["tmux", "list-panes", "-t", "main:0", "-F", "#{pane_id}"], env=env, check=True, capture_output=True, text=True).stdout.split()[0]
+            run(cli, "panel", "open", "--title", "far log", "--", "sh", "-c", "echo from the other host; sleep 600", env=env)
+            run(cli, "panel", "image", f"{far}/work/far-app/chart.png", env=env)
+            g.locator("nav a.row[href^='#/s/far%2F']").click()
+            expect(chips.get_by_role("button")).to_have_count(2)
+            chips.locator("[data-kind=log]").click()
+            expect(log).to_contain_text("from the other host")
+            chips.locator("[data-kind=image]").click()
+            expect(drawer.locator(".picture img")).to_have_js_property("naturalWidth", 900)
+            assert "/h/far/" in drawer.locator(".picture img").get_attribute("src")
+            chips.locator("[data-kind=log]").click()
+            drawer.get_by_role("button", name="Close panel").click()
+            drawer.get_by_role("button", name="Close it?").click()
+            expect(chips.get_by_role("button")).to_have_count(1)
+            run(cli, "panel", "close", "--kind", "all", env=env)
+            expect(chips).to_have_count(0)
+            step("on another host")
+        finally:
+            back.terminate()
+        print("page errors:", errs)
+        b.close()
+        sys.exit(bool(errs))
+
+
 if __name__ == "__main__":
-    {"seed": seed, "test": test, "hosts": hosts, "controls": controls}[sys.argv[1]](sys.argv[2])
+    {"seed": seed, "test": test, "hosts": hosts, "controls": controls, "panels": panels}[sys.argv[1]](sys.argv[2])
