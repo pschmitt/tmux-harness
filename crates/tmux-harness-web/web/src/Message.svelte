@@ -23,7 +23,8 @@
 </script>
 
 {#if item.kind === 'user'}
-  <div class="user">{item.text}</div>
+  <!-- A prompt of images only has no words to show -->
+  {#if item.text}<div class="user">{item.text}</div>{/if}
 {:else if item.kind === 'assistant'}
   <!-- Sanitized in lib/markdown.ts -->
   <div class="answer" {@attach (node) => {
@@ -35,7 +36,7 @@
   <p class={["system", { problem: failed }]}>{item.text}{item.status === 'retrying' ? ' (trying again)' : ''}</p>
 {/if}
 {#if item.kind !== 'system' && item.images?.length}
-  <div class="images">
+  <div class={['images', { mine: item.kind === 'user' }]}>
     {#each item.images as image (image.id)}
       <a href={image.url} target="_blank" rel="noopener" onclick={viewing(view, image)}><img src={image.url} alt={image.alt ?? 'Attached image'} /></a>
     {/each}
@@ -47,6 +48,7 @@
   .system { justify-self: center; color: var(--quiet); font-size: 0.9rem; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }
   .system.problem { color: var(--failed); }
   .images { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .images.mine { justify-content: flex-end; }
   .images img { display: block; cursor: zoom-in; max-width: 100%; max-height: 14rem; border-radius: 14px; }
   .answer { overflow-wrap: anywhere; }
   .answer :global(> * + *) { margin-top: 0.8rem; }

@@ -1,8 +1,13 @@
 <script lang="ts">
   import { ArrowUp, ListPlus, Square } from '@lucide/svelte'
-  import { untrack } from 'svelte'
+  import { tick, untrack } from 'svelte'
+  import Attachments from './Attachments.svelte'
+  import Completions from './Completions.svelte'
+  import { complete, edit as insertion, type Choice } from './lib/completion'
+  import { Completer } from './lib/completions.svelte'
   import type { Conversation } from './lib/conversation.svelte'
   import type { QuickOption, Session } from './lib/types'
+  import { tray as trayOf } from './lib/uploads.svelte'
 
   let { talk, session, working, blocked, answered, onrespond, onsend }: {
     talk: Conversation
@@ -27,24 +32,74 @@
   // With a keyboard Enter sends; on a touch screen it is the only way to a new line
   const enterSends = matchMedia('(pointer: fine)').matches
 
-  let ready = $derived(!blocked && !!text.trim())
-  let quick = $derived(!working && !blocked && !answered && !text ? (session.options ?? []) : [])
+  const tray = untrack(() => trayOf(talk.id))
+  const completer = untrack(() => new Completer(talk.id, () => session.agent))
+  const listId = `completions-${Math.random().toString(36).slice(2)}`
+  let field: HTMLTextAreaElement
+
+  let ready = $derived(!blocked && (!!text.trim() || tray.items.length > 0) && tray.ready)
+  let quick = $derived(!working && !blocked && !answered && !text && !tray.items.length ? (session.options ?? []) : [])
 
   async function send(prompt = text) {
-    if (!prompt.trim() || blocked) return
+    if ((!prompt.trim() && !tray.items.length) || !tray.ready || blocked) return
+    completer.close()
+    const files = tray.take()
     const replaces = taken
     text = problem = ''
     taken = undefined
     onsend()
-    const failed = await talk.send(prompt.trim(), replaces)
+    const failed = await talk.send(prompt.trim(), replaces, files)
     if (!failed) return
     problem = failed
+    tray.restore(files)
     // Not over what was typed since
-    if (text) text = `${prompt}\n${text}`
-    else text = prompt
+    if (text && prompt) text = `${prompt}\n${text}`
+    else text ||= prompt
     taken = replaces
   }
+  function look() {
+    if (document.activeElement !== field) return
+    if (field.selectionStart !== field.selectionEnd) completer.close()
+    else completer.update(field.value, field.selectionStart)
+  }
+  function choose_completion(choice: Choice) {
+    const at = completer.at
+    if (!at) return
+    const done = insertion(text, at, choice)
+    text = done.text
+    if (choice.kind !== 'dir') completer.close()
+    field.focus()
+    void tick().then(() => {
+      field.setSelectionRange(done.caret, done.caret)
+      look()
+    })
+  }
+  /** The keys of the list, while there is one. */
+  function completing(event: KeyboardEvent) {
+    if (!completer.open || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return false
+    if (event.key === 'Escape') completer.dismiss()
+    else if (event.key === 'ArrowDown') completer.move(1)
+    else if (event.key === 'ArrowUp') completer.move(-1)
+    else if ((event.key === 'Tab' || event.key === 'Enter') && !event.shiftKey) {
+      const choice = completer.choices[completer.active]!
+      // A late list is not what was typed, and a word that is whole already is meant to be sent
+      if (event.key === 'Enter' && (!completer.fresh || complete(text, completer.at!, choice))) return false
+      if (completer.fresh) choose_completion(choice)
+    } else return false
+    event.preventDefault()
+    event.stopPropagation()
+    return true
+  }
+  function onpaste(event: ClipboardEvent) {
+    const files = [...(event.clipboardData?.files ?? [])]
+    // Office programs put a picture of the text next to it; then the text is meant
+    const words = event.clipboardData?.getData('text/plain').trim()
+    if (!files.length || (words && !files.some((f) => words.includes(f.name)))) return
+    event.preventDefault()
+    tray.add(files)
+  }
   function onkeydown(event: KeyboardEvent) {
+    if (completing(event)) return
     if (event.key !== 'Enter' || event.isComposing || event.shiftKey) return
     if (!enterSends && !event.ctrlKey && !event.metaKey) return
     event.preventDefault()
@@ -72,18 +127,23 @@
 {/if}
 {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
 <form class={{ live: working }} onsubmit={(event) => { event.preventDefault(); void send() }}>
-  <textarea bind:value={text} {onkeydown} rows="1" aria-label="Prompt" placeholder={blocked ? 'Answer the question first' : `Write to ${session.label ?? session.agent}`}></textarea>
+  <Completions {completer} id={listId} onchoose={choose_completion} />
+  <Attachments {tray} />
+  <textarea bind:this={field} bind:value={text} {onkeydown} {onpaste} oninput={look} onselectionchange={look} onblur={() => completer.close()}
+    role="combobox" aria-autocomplete="list" aria-expanded={completer.open} aria-controls={completer.open ? listId : undefined}
+    aria-activedescendant={completer.open ? `${listId}-${completer.active}` : undefined}
+    rows="1" aria-label="Prompt" placeholder={blocked ? 'Answer the question first' : `Write to ${session.label ?? session.agent}`}></textarea>
   {#if working}<button type="button" class="icon" aria-label="Stop" title="Stop the agent" onclick={() => onrespond('interrupt')}><Square /></button>{/if}
-  <button class="primary icon" aria-label={working ? 'Queue' : 'Send'} title={working ? 'Send once this turn is over' : 'Send'} disabled={!ready}>{#if working}<ListPlus />{:else}<ArrowUp />{/if}</button>
+  <button class="primary icon" aria-label={working ? 'Queue' : 'Send'} title={tray.failed ? 'Remove or retry the failed upload first' : !tray.ready ? 'Uploading' : working ? 'Send once this turn is over' : 'Send'} disabled={!ready}>{#if working}<ListPlus />{:else}<ArrowUp />{/if}</button>
 </form>
 
 <style>
   @property --angle { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
-  form { display: flex; align-items: flex-end; gap: 0.4rem; padding: 0.45rem; border: 1.5px solid transparent; border-radius: 22px; background: linear-gradient(var(--solid), var(--solid)) padding-box, linear-gradient(var(--edge), var(--edge)) border-box; box-shadow: var(--shadow); }
+  form { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.4rem; padding: 0.45rem; border: 1.5px solid transparent; border-radius: 22px; background: linear-gradient(var(--solid), var(--solid)) padding-box, linear-gradient(var(--edge), var(--edge)) border-box; box-shadow: var(--shadow); }
   form:focus-within { background: linear-gradient(var(--solid), var(--solid)) padding-box, linear-gradient(120deg, var(--link), var(--working)) border-box; }
   form.live { background: linear-gradient(var(--solid), var(--solid)) padding-box, conic-gradient(from var(--angle), var(--edge) 55%, var(--link), var(--working), var(--edge)) border-box; animation: orbit 3.5s linear infinite; }
   @keyframes orbit { to { --angle: 360deg; } }
-  textarea { flex: 1; min-width: 0; max-height: 14rem; min-height: 2.75rem; padding: 0.6rem 0.8rem; border: 0; background: none; outline: none; resize: none; field-sizing: content; }
+  textarea { flex: 1 1 0; min-width: 0; max-height: 14rem; min-height: 2.75rem; padding: 0.6rem 0.8rem; border: 0; background: none; outline: none; resize: none; field-sizing: content; }
   form button.icon { width: 2.75rem; min-height: 2.75rem; border-radius: 15px; }
   .quick { display: flex; flex-wrap: wrap; gap: 0.45rem; }
   .quick button { border-radius: 999px; }

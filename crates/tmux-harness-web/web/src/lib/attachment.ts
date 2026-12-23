@@ -1,0 +1,51 @@
+// The text side of uploads.
+
+/** As the daemon has it. */
+export const MAX_UPLOAD = 250 * 1024 * 1024
+
+export function size(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  const units = ['KiB', 'MiB', 'GiB']
+  let value = bytes / 1024
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit++
+  }
+  return `${value < 10 ? Math.round(value * 10) / 10 : Math.round(value)} ${units[unit]}`
+}
+
+/** A header takes printable ASCII; the daemon keeps less than that of a name anyway. */
+export const headerName = (name: string) => name.replace(/[^\x20-\x7e]/g, '_')
+
+/** Why a file cannot be sent at all. */
+export function refusal(bytes: number): string | undefined {
+  if (!bytes) return 'The file is empty.'
+  if (bytes > MAX_UPLOAD) return `${size(bytes)} is over the limit of ${size(MAX_UPLOAD)}.`
+}
+
+/** Why an upload failed, from the answer to it. */
+export function failure(status: number, body: string): string {
+  let message = body.trim()
+  try {
+    message = JSON.parse(message).message ?? ''
+  } catch {
+    // The daemon answers in plain text
+  }
+  // A proxy in front may have a lower limit, and answers with a page
+  if (message.startsWith('<')) message = ''
+  if (status === 413) return message || 'The file is too large for the server or the proxy in front of it.'
+  if (!status) return 'The connection was lost.'
+  return message.slice(0, 200) || `The upload failed (${status}).`
+}
+
+/**
+ * Whether a prompt of the transcript is the one sent with `paths`: there an image's path is left out or read
+ * as `[Image #N]`, the path of any other file stays.
+ */
+export function sameUpload(sent: string, seen: string, paths: string[]): boolean {
+  let rest = seen
+  for (const path of paths) rest = rest.replaceAll(path, '')
+  const plain = (text: string) => text.replace(/\[Image #\d+\]/g, '').replace(/\s+/g, ' ').trim()
+  return plain(rest) === plain(sent)
+}

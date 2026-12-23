@@ -1,0 +1,138 @@
+// The files a prompt takes along. They are uploaded as soon as they are chosen; each conversation keeps its
+// own until they are sent, also while another one is shown.
+
+import { account } from './account.svelte'
+import { session } from './api'
+import { MAX_UPLOAD, failure, headerName, refusal, size } from './attachment'
+import { toast } from './toasts.svelte'
+
+const AT_A_TIME = 3
+const MOST = 20
+const THUMB = 112
+
+export interface Attachment {
+  key: number
+  file: File
+  name: string
+  /** A data: URL of an image, which the page's policy lets through. */
+  thumb: string
+  progress: number
+  state: 'queued' | 'uploading' | 'done' | 'failed'
+  error: string
+  /** Once uploaded: what the daemon calls it, and where it put it. */
+  id?: string
+  path?: string
+}
+
+let keys = 0
+const requests = new Map<number, XMLHttpRequest>()
+const trays = new Map<string, Tray>()
+
+export class Tray {
+  items = $state<Attachment[]>([])
+
+  constructor(readonly conversation: string) {}
+
+  /** All there is can go out. */
+  get ready() {
+    return this.items.every((a) => a.state === 'done')
+  }
+  get failed() {
+    return this.items.some((a) => a.state === 'failed')
+  }
+
+  add(files: Iterable<File>) {
+    for (const file of files) {
+      if (this.items.length >= MOST) return toast(`Not more than ${MOST} files at once`)
+      const no = refusal(file.size)
+      this.items.push({
+        key: ++keys, file, name: file.name || 'file', thumb: '', progress: 0,
+        state: no ? 'failed' : 'queued', error: no ?? '',
+      })
+      if (file.type.startsWith('image/') && file.size <= MAX_UPLOAD) void thumbnail(file, this.items.at(-1)!)
+    }
+    pump()
+  }
+
+  retry(a: Attachment) {
+    a.state = 'queued'
+    a.error = ''
+    a.progress = 0
+    pump()
+  }
+
+  remove(a: Attachment) {
+    this.items = this.items.filter((other) => other.key !== a.key)
+    requests.get(a.key)?.abort()
+  }
+
+  /** For sending; `restore` brings them back. */
+  take(): Attachment[] {
+    const taken = this.items
+    this.items = []
+    return taken
+  }
+  restore(taken: Attachment[]) {
+    this.items = [...taken, ...this.items]
+  }
+}
+
+export function tray(conversation: string): Tray {
+  let found = trays.get(conversation)
+  if (!found) trays.set(conversation, (found = new Tray(conversation)))
+  return found
+}
+
+function pump() {
+  for (const t of trays.values()) {
+    for (const a of t.items) {
+      if (requests.size >= AT_A_TIME) return
+      if (a.state === 'queued') upload(t.conversation, a)
+    }
+  }
+}
+
+// fetch tells nothing about how much of a body has gone
+function upload(conversation: string, a: Attachment) {
+  const xhr = new XMLHttpRequest()
+  requests.set(a.key, xhr)
+  a.state = 'uploading'
+  xhr.open('POST', `${session(conversation)}/upload`)
+  xhr.setRequestHeader('Content-Type', a.file.type || 'application/octet-stream')
+  xhr.setRequestHeader('X-Filename', headerName(a.name))
+  xhr.upload.onprogress = (event) => {
+    if (event.lengthComputable) a.progress = event.loaded / event.total
+  }
+  xhr.onloadend = () => {
+    requests.delete(a.key)
+    let done: { id?: string; path?: string } = {}
+    try {
+      if (xhr.status === 200) done = JSON.parse(xhr.responseText)
+    } catch {
+      // Then it is not the daemon that answered
+    }
+    if (done.id) Object.assign(a, { state: 'done', id: done.id, path: done.path, progress: 1 })
+    else {
+      if (xhr.status === 401) account.out = true
+      a.state = 'failed'
+      a.error = a.file.size > MAX_UPLOAD ? `Over the limit of ${size(MAX_UPLOAD)}.` : failure(xhr.status, xhr.responseText)
+    }
+    pump()
+  }
+  xhr.send(a.file)
+}
+
+/** Decoded from the file itself, so the policy needs no blob: images. */
+async function thumbnail(file: File, a: Attachment) {
+  try {
+    const bitmap = await createImageBitmap(file)
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = THUMB
+    const side = Math.min(bitmap.width, bitmap.height)
+    canvas.getContext('2d')!.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, THUMB, THUMB)
+    bitmap.close()
+    a.thumb = canvas.toDataURL('image/webp', 0.8)
+  } catch {
+    // A format the browser cannot read gets the icon of a file
+  }
+}

@@ -1,5 +1,6 @@
 """The browser side of run.sh: `seed DIR` prints the transcript the stub starts
-with, `test URL`, `hosts URL` and `panels URL` drive the page."""
+with, `test URL` drives the page, and `hosts`, `controls`, `panels` and `composer`
+drive their parts of it."""
 
 import base64
 import json
@@ -277,7 +278,7 @@ def test(url):
         g.keyboard.press("Control+k")
         expect(g.get_by_role("option")).not_to_have_count(0)
         shot("palette.png")
-        g.get_by_role("combobox").fill("theme violet")
+        g.get_by_role("combobox", name="Go to or do").fill("theme violet")
         g.keyboard.press("Enter")
         assert g.evaluate("document.documentElement.dataset.theme") == "violet"
         shot("violet.png")
@@ -285,7 +286,7 @@ def test(url):
         box.press("Enter")
         expect(card).to_be_visible()
         g.keyboard.press("Control+k")
-        g.get_by_role("combobox").fill("overview")
+        g.get_by_role("combobox", name="Go to or do").fill("overview")
         g.keyboard.press("Enter")
         expect(g.locator("[data-window]")).to_have_count(1)
         expect(g.locator(".signal")).to_have_count(1)
@@ -294,7 +295,7 @@ def test(url):
         card.get_by_role("button", name="Yes").click()
         expect(card).to_have_count(0)
         g.keyboard.press("Control+k")
-        g.get_by_role("combobox").fill("theme slate")
+        g.get_by_role("combobox", name="Go to or do").fill("theme slate")
         g.keyboard.press("Enter")
         step("palette, themes, board, keys")
         g.locator("nav a.row", has_text="shell").click()
@@ -355,6 +356,192 @@ def test(url):
         sys.exit(bool(errs))
 
 
+def composer(url):
+    """Completions and uploads."""
+    from playwright.sync_api import expect, sync_playwright
+
+    expect.set_options(timeout=20000)
+    errs = []
+    png = base64.b64decode(picture(640, 420, (70, 160, 120))["source"]["data"])
+    image = {"name": "screen shot.png", "mimeType": "image/png", "buffer": png}
+    # Over axum's default of 2 MB, which the whole way has to allow
+    log = {"name": "build.log", "mimeType": "text/plain", "buffer": b"line of output\n" * 400_000}
+    # What a drop or a paste carries
+    carried = """([name, type, data]) => {
+        const transfer = new DataTransfer()
+        transfer.items.add(new File([Uint8Array.from(atob(data), c => c.charCodeAt(0))], name, { type }))
+        return transfer
+    }"""
+
+    def step(name):
+        print("ok composer:", name, flush=True)
+
+    def watch(page):
+        page.on("pageerror", lambda e: errs.append(str(e)))
+        # The refused upload is meant
+        page.on("console", lambda m: errs.append(m.text) if m.type == "error" and "413" not in m.text else None)
+
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        g = b.new_page(viewport={"width": 1280, "height": 860}, color_scheme="dark")
+        watch(g)
+        g.goto(url)
+        g.locator("nav a.row[href^='#/s/']").click()
+        expect(g.locator(".answer").last).to_contain_text("What changed")
+        box = g.get_by_label("Prompt", exact=True)
+        popup = g.get_by_role("listbox", name="Completions")
+        options = popup.get_by_role("option")
+        chosen = popup.locator("[aria-selected=true]")
+
+        box.press_sequentially("/")
+        expect(options.first).to_be_visible()
+        expect(box).to_have_attribute("aria-expanded", "true")
+        first = chosen.get_attribute("id")
+        box.press("ArrowDown")
+        expect(chosen).not_to_have_attribute("id", first)
+        assert box.get_attribute("aria-activedescendant") == chosen.get_attribute("id")
+        g.screenshot(path="composer-commands.png")
+        box.press("ArrowUp")
+        box.press_sequentially("comp")
+        expect(chosen).to_contain_text("/compact")
+        box.press("Escape")
+        expect(popup).to_have_count(0)
+        box.press_sequentially("a")
+        time.sleep(0.4)
+        expect(popup).to_have_count(0)
+        step("commands, keys, escape")
+
+        box.fill("")
+        box.press_sequentially("please /ti")
+        expect(options).to_have_count(1)
+        expect(chosen).to_contain_text("/tidy")
+        box.press("Tab")
+        expect(box).to_have_value("please /tidy ")
+        expect(box).to_be_focused()
+        box.press_sequentially("@s")
+        expect(chosen).to_contain_text("src/")
+        box.press("Enter")
+        expect(box).to_have_value("please /tidy @src/")
+        expect(options.filter(has_text="login.rs")).to_be_visible()
+        g.screenshot(path="composer-files.png")
+        options.filter(has_text="login.rs").click()
+        expect(box).to_have_value("please /tidy @src/login.rs ")
+        expect(box).to_be_focused()
+        expect(popup).to_have_count(0)
+        step("skills inside a prompt, files, directories")
+
+        # A whole command is sent by Enter, though it is still listed
+        box.fill("")
+        box.press_sequentially("/compact")
+        expect(chosen).to_contain_text("/compact")
+        box.press("Enter")
+        expect(box).to_have_value("")
+        expect(g.locator(".answer").last).to_contain_text("Echo: /compact")
+        box.fill("hello composer")
+        box.press("Enter")
+        expect(g.locator(".answer").last).to_contain_text("Echo: hello composer")
+        step("enter sends")
+
+        chips = g.get_by_role("list", name="Attachments").get_by_role("listitem")
+        send = g.get_by_role("button", name="Send", exact=True)
+        held = []
+        g.route("**/upload", lambda route: held.append(route))
+        g.locator("footer input[type=file]").set_input_files([image])
+        expect(chips).to_have_count(1)
+        expect(chips.first.locator("progress")).to_be_attached()
+        expect(chips.first.locator("img")).to_have_attribute("src", re.compile("^data:image/"))
+        expect(send).to_be_disabled()
+        g.wait_for_function("document.querySelector('progress')")
+        held[0].fulfill(status=413, body="upload exceeds the 250 MiB limit")
+        expect(chips.first.get_by_role("alert")).to_have_text("upload exceeds the 250 MiB limit")
+        expect(send).to_be_disabled()
+        g.screenshot(path="composer-failed.png")
+        g.unroute("**/upload")
+        chips.first.get_by_role("button", name="Try screen shot.png again").click()
+        expect(chips.first).to_have_class(re.compile("done"))
+        g.locator("footer input[type=file]").set_input_files([log, {"name": "empty.txt", "mimeType": "text/plain", "buffer": b""}])
+        expect(chips).to_have_count(3)
+        expect(chips.nth(2).get_by_role("alert")).to_contain_text("empty")
+        expect(chips.nth(1)).to_have_class(re.compile("done"))
+        g.screenshot(path="composer-chips.png")
+        g.get_by_role("button", name="Remove empty.txt").click()
+        g.get_by_role("button", name="Remove build.log").click()
+        expect(chips).to_have_count(1)
+        step("upload, progress, error, retry, remove")
+
+        data = base64.b64encode(png).decode()
+        dropped = g.evaluate_handle(carried, ["dropped.png", "image/png", data])
+        g.dispatch_event("article .scroll", "dragenter", {"dataTransfer": dropped})
+        expect(g.get_by_text("Drop to attach")).to_be_visible()
+        g.screenshot(path="composer-drop.png")
+        g.dispatch_event("article .scroll", "drop", {"dataTransfer": dropped})
+        expect(g.get_by_text("Drop to attach")).to_have_count(0)
+        expect(chips).to_have_count(2)
+        notes = g.evaluate_handle(carried, ["notes.txt", "text/plain", base64.b64encode(b"notes").decode()])
+        box.evaluate("(e, t) => e.dispatchEvent(new ClipboardEvent('paste', {clipboardData: t, bubbles: true, cancelable: true}))", notes)
+        expect(chips).to_have_count(3)
+        expect(g.locator("li.done")).to_have_count(3)
+        step("drop and paste")
+
+        # They stay with their conversation
+        g.locator(".home").click()
+        g.locator("nav a.row[href^='#/s/']").click()
+        expect(chips).to_have_count(3)
+        box.fill("look at these")
+        box.press("Enter")
+        expect(chips).to_have_count(0)
+        expect(g.locator(".user", has_text="look at these")).to_be_visible()
+        expect(g.locator(".outgoing")).to_have_count(0)
+        expect(g.locator(".answer", has_text="notes.txt")).to_be_attached()
+        g.wait_for_function("[...document.querySelectorAll('.images img')].filter(i=>i.naturalWidth===640).length>0")
+        g.screenshot(path="composer-sent.png")
+        step("sent with the prompt")
+
+        g.locator("footer input[type=file]").set_input_files([image])
+        expect(g.locator("li.done")).to_have_count(1)
+        send.click()
+        expect(chips).to_have_count(0)
+        expect(g.locator(".outgoing")).to_have_count(0)
+        expect(g.locator(".problem")).to_have_count(0)
+        step("an image alone")
+
+        touch = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
+        phone = touch.new_page()
+        watch(phone)
+        phone.goto(url)
+        phone.locator("nav a.row[href^='#/s/']").tap()
+        field = phone.get_by_label("Prompt", exact=True)
+        phone.locator("footer input[type=file]").set_input_files([image, log])
+        expect(phone.locator("li.done")).to_have_count(2)
+        field.tap()
+        field.press_sequentially("see @src/")
+        row = phone.get_by_role("option").filter(has_text="login.rs")
+        expect(row).to_be_visible()
+        phone.screenshot(path="composer-phone.png")
+        row.tap()
+        expect(field).to_have_value("see @src/login.rs ")
+        expect(field).to_be_focused()
+        assert phone.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        phone.emulate_media(color_scheme="light")
+        field.press_sequentially("/")
+        expect(phone.get_by_role("option").first).to_be_visible()
+        time.sleep(0.6)
+        phone.screenshot(path="composer-phone-light.png")
+        touch.close()
+        g.emulate_media(color_scheme="light")
+        g.locator("footer input[type=file]").set_input_files([image, log])
+        expect(g.locator("li.done")).to_have_count(2)
+        box.fill("")
+        box.press_sequentially("@")
+        expect(options.first).to_be_visible()
+        time.sleep(0.6)
+        g.screenshot(path="composer-light.png")
+        step("touch, phone, light")
+        print("console errors:", errs)
+        b.close()
+        sys.exit(bool(errs))
+
+
 def hosts(url):
     """Three other hosts: `far` and `far-mosh` are the same machine, `asleep` never answers."""
     import subprocess
@@ -403,6 +590,15 @@ def hosts(url):
         box.press("Enter")
         expect(g.locator(".answer").last).to_contain_text("Echo: hello far")
         g.screenshot(path="hosts-chat.png")
+        # Completions and uploads are that host's too; the conversation has the same id on both
+        box.press_sequentially("@far")
+        expect(g.get_by_role("option", name="far-only.txt")).to_be_visible()
+        box.press("Escape")
+        box.fill("")
+        g.locator("footer input[type=file]").set_input_files([{"name": "over-there.txt", "mimeType": "text/plain", "buffer": b"hi"}])
+        expect(g.locator("li.done")).to_have_count(1)
+        assert list(far.glob("cache/**/*over-there.txt")), "not uploaded to that host"
+        g.get_by_role("button", name="Remove over-there.txt").click()
         # Its images come from there too
         g.wait_for_function("[...document.querySelectorAll('.images img')].some(i=>i.src.includes('/h/far/') && i.naturalWidth)")
         g.locator("nav a.row[href^='#/s/claude']").click()
@@ -431,7 +627,7 @@ def hosts(url):
             step(f"terminal on {name}, and nothing left of it")
 
         g.keyboard.press("Control+k")
-        g.get_by_role("combobox").fill("new terminal on far")
+        g.get_by_role("combobox", name="Go to or do").fill("new terminal on far")
         g.keyboard.press("Enter")
         expect(g.locator("nav a.row[href^='#/t/far/']", has_text="main:2")).to_be_visible()
         g.get_by_role("button", name="New", exact=True).click()
@@ -581,14 +777,14 @@ def controls(url):
         # What the mode switch wrote counts as work for a moment
         idle()
         g.keyboard.press("Control+k")
-        g.get_by_role("combobox").fill("mode accept")
+        g.get_by_role("combobox", name="Go to or do").fill("mode accept")
         g.keyboard.press("Enter")
         expect(mode).to_contain_text("Accept edits")
         step("mode from the palette")
 
         idle()
         g.keyboard.press("Control+k")
-        g.get_by_role("combobox").fill("switch model")
+        g.get_by_role("combobox", name="Go to or do").fill("switch model")
         g.keyboard.press("Enter")
         sheet = g.get_by_role("dialog", name="Model")
         expect(sheet.locator(".rows button").first).to_be_visible()
@@ -875,4 +1071,4 @@ def panels(url):
 
 
 if __name__ == "__main__":
-    {"seed": seed, "test": test, "hosts": hosts, "controls": controls, "panels": panels}[sys.argv[1]](sys.argv[2])
+    {"seed": seed, "test": test, "hosts": hosts, "controls": controls, "panels": panels, "composer": composer}[sys.argv[1]](sys.argv[2])

@@ -6,6 +6,7 @@
   import Composer from './Composer.svelte'
   import Controls from './Controls.svelte'
   import DialogCard from './DialogCard.svelte'
+  import DropTarget from './DropTarget.svelte'
   import ImageViewer, { setViewer } from './ImageViewer.svelte'
   import Message from './Message.svelte'
   import PanelChips from './PanelChips.svelte'
@@ -19,6 +20,7 @@
   import { sessions, stateLabel } from './lib/sessions.svelte'
   import { blocks, lasting, shortPath } from './lib/timeline'
   import { toast } from './lib/toasts.svelte'
+  import { tray } from './lib/uploads.svelte'
   import type { Session } from './lib/types'
 
   let { id, onreplaced, onclosed, onopen }: {
@@ -156,6 +158,7 @@
 {#if viewed}<ImageViewer {images} first={viewed} onclose={() => (viewed = '')} />{/if}
 
 <article>
+  {#if session}<DropTarget tray={tray(id)} />{/if}
   <header class={phase}>
     <a class="back" href="#/" aria-label="All conversations"><ChevronLeft /></a>
     {#if session}<AgentMark agent={session.agent} color={session.color} {phase} />{/if}
@@ -192,6 +195,13 @@
       {/each}
       {#each talk.outgoing as out (out.id)}
         <div class="outgoing" in:rise>
+          {#if out.files?.length}
+            <div class="sent-files">
+              {#each out.files as file (file.key)}
+                {#if file.thumb}<img src={file.thumb} alt={file.name} />{:else}<span>{file.name}</span>{/if}
+              {/each}
+            </div>
+          {/if}
           <p>{out.text}</p>
           <small class={{ problem: out.state === 'unsure' }}>
             {out.state === 'sending' ? (out.note ?? 'Sending')
@@ -268,6 +278,9 @@
   .block { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; scroll-margin-top: 1.5rem; }
   .older { justify-self: center; color: var(--link); }
   .outgoing { justify-self: end; max-width: 85%; padding: 0.7rem 1.1rem; border: 1.5px dashed color-mix(in oklab, var(--link) 60%, transparent); border-radius: 20px 20px 6px 20px; }
+  .sent-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.4rem; margin-block: 0.15rem 0.35rem; font-size: 0.875rem; }
+  .sent-files img { width: 3.5rem; height: 3.5rem; border-radius: 10px; object-fit: cover; }
+  .sent-files span { padding: 0.1rem 0.6rem; border: 1px solid var(--edge); border-radius: 8px; overflow-wrap: anywhere; }
   .outgoing p { white-space: pre-wrap; overflow-wrap: anywhere; }
   .outgoing small { color: var(--quiet); font-size: 0.875rem; }
   .outgoing small.problem { color: var(--failed); }

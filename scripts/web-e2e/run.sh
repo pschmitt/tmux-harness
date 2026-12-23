@@ -28,6 +28,7 @@ cleanup() {
   tmux -S "$far/tmux-$UID/default" kill-server 2>/dev/null
   tmux -S "$dir/ctl/tmux.sock" kill-server 2>/dev/null
   tmux -S "$dir/panels/tmux.sock" kill-server 2>/dev/null
+  tmux -S "$dir/comp/tmux.sock" kill-server 2>/dev/null
   rm -rf "$dir"
 }
 trap cleanup EXIT
@@ -56,6 +57,7 @@ mkdir -p "$far"/{tmux-harness,work/far-app} "$dir/run"
 chmod 700 "$far"
 cp "$dir/seed.jsonl" "$far/"
 farenv=(env -u TMUX HOME="$far" TMUX_TMPDIR="$far" XDG_RUNTIME_DIR="$far" XDG_STATE_HOME="$far/state" XDG_DATA_HOME="$far/data" XDG_CACHE_HOME="$far/cache")
+touch "$far/work/far-app/far-only.txt"
 "${farenv[@]}" tmux -f /dev/null new-session -d -s main -x 120 -y 40 -c "$far/work/far-app" claude
 "${farenv[@]}" tmux new-window -d -n far-shell -c "$far/work" "PS1='$ ' sh"
 "${farenv[@]}" TMUX="$far/tmux-$UID/default,0,0" "$target/debug/tmux-harnessd" --socket "$far/tmux-harness/default.sock" 2>"$out/far-daemon.log" &
@@ -128,7 +130,24 @@ pids+=($!)
 socat "TCP-LISTEN:$((port + 4)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$panels/w.sock" &
 pids+=($!)
 
+# The composer's test sends prompts, so it has an agent and a daemon of its own
+comp=$dir/comp
+mkdir -p "$comp"/{run,work/app/src,.claude/skills/tidy}
+cp "$dir/seed.jsonl" "$comp/"
+touch "$comp"/work/app/{README.md,src/login.rs,src/lib.rs}
+printf -- '---\nname: tidy\ndescription: Tidy up the code that was just written\n---\n' >"$comp/.claude/skills/tidy/SKILL.md"
+compenv=(env -u TMUX HOME="$comp" XDG_RUNTIME_DIR="$comp/run" XDG_STATE_HOME="$comp/state" XDG_DATA_HOME="$comp/data" XDG_CACHE_HOME="$comp/cache")
+"${compenv[@]}" tmux -S "$comp/tmux.sock" -f /dev/null new-session -d -s main -x 120 -y 40 -c "$comp/work/app" claude
+"${compenv[@]}" TMUX="$comp/tmux.sock,0,0" "$target/debug/tmux-harnessd" --socket "$comp/d.sock" 2>"$out/composer-daemon.log" &
+pids+=($!)
+"$target/debug/tmux-harness-web" --daemon "$comp/d.sock" --tmux "$comp/tmux.sock" --socket "$comp/w.sock" 2>"$out/composer-web.log" &
+pids+=($!)
+socat "TCP-LISTEN:$((port + 5)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$comp/w.sock" &
+pids+=($!)
+
 cd "$out"
+timeout 100 python3 "$here/e2e.py" composer "http://127.0.0.1:$((port + 5))/" &
+composer=$!
 timeout 100 python3 "$here/e2e.py" controls "http://127.0.0.1:$((port + 3))/" "$ctl/d.sock" &
 controls=$!
 "${penv[@]}" TMUX="$panels/tmux.sock,0,0" FAR="$far" timeout 150 python3 "$here/e2e.py" panels "http://127.0.0.1:$((port + 4))/" "$panels" "$target/debug/tmux-harness" "${gateway[@]}" &
@@ -140,4 +159,5 @@ status=0
 wait "$hosts" || status=1
 wait "$shown" || status=1
 wait "$controls" || status=1
+wait "$composer" || status=1
 exit $status

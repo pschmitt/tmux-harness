@@ -165,6 +165,23 @@ The page has a web manifest and can be installed from the browser's menu on
 Android and on a computer. It needs HTTPS (or `localhost`). There is no service
 worker: nothing is kept for offline use.
 
+## The composer
+
+**Completions.** `@` at the start of a word lists files of the conversation's
+working directory, a `/` at the start of the prompt its commands and skills, a
+`/` further in (and Codex's `$`) skills only. `↑` `↓` choose, `Tab` or `Enter`
+insert what the daemon says the agent understands, `Esc` closes. `Enter` sends
+when no list is open, and when the word is complete already.
+
+**Files** are attached with the paperclip, dropped onto the conversation or
+pasted. They are uploaded at once, three at a time, and go with the next
+prompt; up to 20, of 250 MiB each. They stay with their conversation while
+others are shown, but not over a reload, which the text of the prompt does.
+Thumbnails are `data:` URLs drawn in the page, so the policy is as before.
+The gateway streams an upload through and holds it to the same limit; a reverse
+proxy in front must allow that too (nginx: `client_max_body_size 250m`, and
+`proxy_request_buffering off` so that progress means something).
+
 ## Terminals
 
 A terminal is a tmux client of its own: the gateway runs `tmux` in a
@@ -194,8 +211,6 @@ pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
 
 `npm run check` and `npm test` check the page, and `scripts/web-e2e/run.sh`
 drives all of it in a browser against a stub agent.
-
-Not built yet: uploads and completion.
 
 ## Panels
 

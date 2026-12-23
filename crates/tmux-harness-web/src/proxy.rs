@@ -8,6 +8,7 @@ use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use http_body_util::{LengthLimitError, Limited};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use tokio::io::copy_bidirectional;
@@ -35,6 +36,8 @@ const ROUTES: &[(Method, &str)] = &[
     (Method::GET, "sessions/*/messages"),
     (Method::GET, "sessions/*/items/*"),
     (Method::GET, "sessions/*/ws"),
+    (Method::GET, "sessions/*/complete"),
+    (Method::POST, "sessions/*/upload"),
     (Method::POST, "sessions/*/send"),
     (Method::POST, "sessions/*/respond"),
     (Method::POST, "sessions/*/close"),
@@ -55,6 +58,10 @@ const PASS: &[HeaderName] = &[
     header::IF_NONE_MATCH,
     header::TRANSFER_ENCODING,
 ];
+/// What an upload is called.
+const FILENAME: &str = "x-filename";
+/// The daemon's limit for an upload.
+const MAX_UPLOAD: usize = 250 * 1024 * 1024;
 const PASS_UPGRADE: &[HeaderName] = &[
     header::CONNECTION,
     header::UPGRADE,
@@ -89,6 +96,10 @@ pub async fn forward(
     if !allowed(req.method(), req.uri().path()) {
         return StatusCode::NOT_FOUND.into_response();
     }
+    let req = match limited(req) {
+        Ok(req) => req,
+        Err(answer) => return answer,
+    };
     let lease = match at.ready().await {
         Ok(lease) => lease,
         Err(answer) => return answer,
@@ -99,6 +110,7 @@ pub async fn forward(
     };
     match pass_on(&socket, lease, req).await {
         Ok(response) => response,
+        Err(error) if over_limit(error.as_ref()) => too_large(),
         Err(error) => {
             tracing::warn!(%error, "the daemon did not answer");
             // The page tells this one from the daemon's own errors by the code
@@ -111,6 +123,34 @@ pub async fn forward(
                 .into_response()
         }
     }
+}
+
+fn too_large() -> Response {
+    let body = r#"{"code":"upload_too_large","message":"upload exceeds the 250 MiB limit"}"#;
+    (
+        StatusCode::PAYLOAD_TOO_LARGE,
+        [(header::CONTENT_TYPE, "application/json")],
+        body,
+    )
+        .into_response()
+}
+
+/// Holds an upload to the daemon's limit: one that says it is larger is refused
+/// at once, one that does not say is cut off there. It is streamed either way.
+fn limited(req: Request) -> Result<Request, Response> {
+    if req.method() != Method::POST || !req.uri().path().ends_with("/upload") {
+        return Ok(req);
+    }
+    let length = req.headers().get(header::CONTENT_LENGTH);
+    let length = length.and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    if length.is_some_and(|length| length > MAX_UPLOAD as u64) {
+        return Err(too_large());
+    }
+    Ok(req.map(|body| Body::new(Limited::new(body, MAX_UPLOAD))))
+}
+
+fn over_limit(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |e| e.source()).any(|e| e.is::<LengthLimitError>())
 }
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -127,6 +167,9 @@ async fn pass_on(socket: &Path, lease: Option<Lease>, mut req: Request) -> Resul
         if let Some(value) = req.headers().get(name) {
             headers.insert(name, value.clone());
         }
+    }
+    if let Some(value) = req.headers().get(FILENAME) {
+        headers.insert(FILENAME, value.clone());
     }
     headers.insert(header::HOST, "localhost".parse()?);
     let path = req.uri().path_and_query().map_or("/", |p| p.as_str());
@@ -162,6 +205,12 @@ async fn pass_on(socket: &Path, lease: Option<Lease>, mut req: Request) -> Resul
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use axum::body::Bytes;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixListener;
+
     use super::*;
 
     #[test]
@@ -182,6 +231,12 @@ mod tests {
         assert!(!post("/v1/sessions/../model"));
         assert!(!post("/v1/hook"));
         assert!(!post("/v1/statusline"));
+        assert!(get("/v1/sessions/claude%3A1/complete"));
+        assert!(post("/v1/sessions/claude%3A1/upload"));
+        assert!(!post("/v1/sessions/claude%3A1/complete"));
+        assert!(!get("/v1/sessions/claude%3A1/upload"));
+        assert!(!post("/v1/sessions/../upload"));
+        assert!(!post("/v1/upload"));
         assert!(!post("/v1/clients/suspend"));
         assert!(!get("/v1/panes/%251/file"));
         assert!(!get("/v1/sessions/../hook"));
@@ -205,5 +260,113 @@ mod tests {
         assert!(!get("/v1/panels/%2531"));
         assert!(!get("/v1/panels/../stream"));
         assert!(!post("/v1/panels/%2531/input"));
+    }
+
+    fn upload(length: Option<usize>, body: Body) -> Request {
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/sessions/claude%3A1/upload")
+            .header("x-filename", "a.png")
+            .header("cookie", "secret=1");
+        if let Some(length) = length {
+            req = req.header(header::CONTENT_LENGTH, length);
+        }
+        req.body(body).unwrap()
+    }
+
+    fn config(daemon: &Path) -> State<Arc<Config>> {
+        State(Arc::new(Config {
+            daemon: daemon.into(),
+            tmux: None,
+            hosts: Vec::new(),
+            users: Vec::new(),
+            login: None,
+            remotes: Vec::new(),
+        }))
+    }
+
+    async fn read_until(stream: &mut UnixStream, seen: &mut Vec<u8>, what: &str) {
+        while !String::from_utf8_lossy(seen).contains(what) {
+            let mut buffer = [0; 4096];
+            let n = stream.read(&mut buffer).await.unwrap();
+            assert!(n > 0, "closed before {what}");
+            seen.extend_from_slice(&buffer[..n]);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_upload_is_passed_on_while_it_arrives() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (more, rest) = tokio::sync::oneshot::channel::<()>();
+        // The second half of the body is sent only once the daemon has the first
+        let body = futures_util::stream::unfold((0, Some(rest)), |(n, mut rest)| async move {
+            let part = match n {
+                0 => "first",
+                1 => {
+                    rest.take()?.await.ok()?;
+                    "second"
+                }
+                _ => return None,
+            };
+            Some((Ok::<_, std::io::Error>(part), (n + 1, rest)))
+        });
+        let daemon = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut seen = Vec::new();
+            read_until(&mut stream, &mut seen, "first").await;
+            more.send(()).unwrap();
+            read_until(&mut stream, &mut seen, "second").await;
+            let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+            stream.write_all(answer).await.unwrap();
+            String::from_utf8(seen).unwrap().to_lowercase()
+        });
+        let response = tokio::time::timeout(
+            Duration::from_secs(10),
+            forward(
+                config(&socket),
+                Extension(At(None)),
+                upload(None, Body::from_stream(body)),
+            ),
+        )
+        .await
+        .expect("the body was held back");
+        assert_eq!(response.status(), StatusCode::OK);
+        let seen = daemon.await.unwrap();
+        assert!(seen.contains("x-filename: a.png"), "{seen}");
+        assert!(!seen.contains("cookie"), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn an_upload_over_the_limit_is_refused() {
+        // Said up front: the daemon is not even asked
+        let response = forward(
+            config(Path::new("/nonexistent")),
+            Extension(At(None)),
+            upload(Some(MAX_UPLOAD + 1), Body::empty()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        // Not said: cut off on the way
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = vec![0; 1 << 16];
+            while stream.read(&mut buffer).await.is_ok_and(|n| n > 0) {}
+        });
+        let chunk = Bytes::from(vec![0; 1 << 20]);
+        let parts = std::iter::repeat_n(chunk, MAX_UPLOAD / (1 << 20) + 1);
+        let body = futures_util::stream::iter(parts.map(Ok::<_, std::io::Error>));
+        let response = forward(
+            config(&socket),
+            Extension(At(None)),
+            upload(None, Body::from_stream(body)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 }

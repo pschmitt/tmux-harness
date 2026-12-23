@@ -1,7 +1,9 @@
 import { ApiError, Unreachable, backoff, call, listen, newId, pause, reason, session } from './api'
+import { sameUpload } from './attachment'
 import { adoptItem, at, daemon, hostOf } from './hosts'
 import { merge, samePrompt } from './timeline'
 import type { Delivery, Dialog, Item, Page, State } from './types'
+import type { Attachment } from './uploads.svelte'
 
 const COMPACT = 'compact=1&maxBody=600'
 
@@ -10,6 +12,7 @@ export interface Outgoing {
   text: string
   state: 'sending' | 'sent' | 'queued' | 'unsure'
   note?: string
+  files?: Attachment[]
 }
 
 interface Pane {
@@ -163,17 +166,19 @@ export class Conversation {
   #settle(items: Item[]) {
     for (const item of items) {
       if (item.kind !== 'user' || !this.outgoing.length) continue
-      const i = this.outgoing.findIndex((o) => samePrompt(o.text, item.text))
+      const i = this.outgoing.findIndex((o) =>
+        o.files?.length ? sameUpload(o.text, item.text, o.files.map((f) => f.path!)) : samePrompt(o.text, item.text))
       if (i >= 0) this.outgoing.splice(i, 1)
     }
   }
 
   /** Resolves to a problem when nothing was sent, so that the text can go back into the composer. */
-  async send(text: string, replaces?: string): Promise<string | undefined> {
+  async send(text: string, replaces?: string, files: Attachment[] = []): Promise<string | undefined> {
     const id = newId()
-    this.outgoing.push({ id, text, state: 'sending' })
+    this.outgoing.push({ id, text, state: 'sending', files })
     try {
-      const body = { text, operationId: id, clearFirst: true, replaces }
+      const images = files.map((f) => f.id!)
+      const body = { text, images, operationId: id, clearFirst: true, replaces }
       this.#sent(id, await call<Delivery>('POST', `${session(this.id)}/send`, body))
     } catch (error) {
       return error instanceof Unreachable ? this.#lookUp(id) : this.#failed(id, error)
