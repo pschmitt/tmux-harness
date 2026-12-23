@@ -51,7 +51,7 @@ use tmux_harness_core::run::TmuxError;
 use tmux_harness_core::state::{Action, State, action_for, summarize};
 
 use crate::fallback;
-use crate::hub::{Hub, HubEvent, RescanRequest};
+use crate::hub::{Hub, HubEvent, RescanRequest, Source};
 use crate::model::SessionInfo;
 use crate::screens::Want;
 use crate::tmux::{self, PaneRow};
@@ -168,9 +168,7 @@ fn build(
         let session = if changed || again {
             inspect(row).map(|mut s| {
                 if let Some(k) = known {
-                    (s.state, s.since, s.prompt) = (k.state.clone(), k.since, k.prompt.clone());
-                    s.dialog = k.dialog.clone();
-                    s.live = k.live.clone();
+                    carry_over(k, &mut s, tmux::still_runs);
                 }
                 s
             })
@@ -180,6 +178,27 @@ fn build(
         fresh.extend(session);
     }
     fresh
+}
+
+/// What is known about the session `known` holds for `fresh`, a new look at the same pane,
+/// unless another agent runs there now: then what the first one did is over.
+fn carry_over(
+    known: &SessionInfo,
+    fresh: &mut SessionInfo,
+    runs: impl Fn(&tmux_harness_core::model::Process) -> bool,
+) {
+    let replaced = match (&known.process, &fresh.process) {
+        (Some(old), Some(new)) => old != new && !runs(old),
+        _ => false,
+    };
+    if replaced || known.agent != fresh.agent {
+        return;
+    }
+    fresh.state = known.state.clone();
+    fresh.since = known.since;
+    fresh.prompt = known.prompt.clone();
+    fresh.dialog = known.dialog.clone();
+    fresh.live = known.live.clone();
 }
 
 /// How often a pane without an agent is inspected before it counts as seen.
@@ -258,6 +277,8 @@ struct Syncer {
     stamps: HashMap<String, PaneStamp>,
     /// When a stamp or the set of panes last changed.
     last_change: Option<Instant>,
+    /// When each pane last showed a sign of life: output, or a hook.
+    alive: HashMap<String, Instant>,
     /// Closes the panels nobody needs any more.
     reaper: crate::reaper::Reaper,
 }
@@ -357,6 +378,7 @@ impl Syncer {
         self.observe_screens(hub);
         self.apply_canary(hub);
         self.apply_fallback(hub);
+        self.end_silent_turns(hub);
         self.scan_dialogs(hub);
         self.tap_osc(hub);
         true
@@ -394,6 +416,13 @@ impl Syncer {
             rows.iter().map(|r| (r.pane_id.clone(), r.stamp)).collect();
         if stamps != self.stamps || self.last_change.is_none() {
             self.last_change = Some(Instant::now());
+        }
+        let now = Instant::now();
+        self.alive.retain(|pane, _| stamps.contains_key(pane));
+        for (pane, stamp) in &stamps {
+            if self.stamps.get(pane) != Some(stamp) {
+                self.alive.insert(pane.clone(), now);
+            }
         }
         hub.publish_stamps(stamps.clone());
         // What an earlier daemon learned about the hooks
@@ -600,15 +629,57 @@ impl Syncer {
                 );
                 self.distrust_hooks(hub, &s);
             } else if at_rest {
-                self.follow_claude(hub, &s, &Action::Settle, now);
+                self.follow(hub, &s, &Action::Settle, Source::Registry, now);
             } else if answered {
-                self.follow_claude(hub, &s, &Action::Resume, now);
+                self.follow(hub, &s, &Action::Resume, Source::Registry, now);
             }
         }
     }
 
-    /// Claude's own status moved on and no hook told.
-    fn follow_claude(&mut self, hub: &Hub, s: &SessionInfo, action: &Action, now: u64) {
+    /// Ends the `working` of a turn whose end nobody told (a lost hook, a server that went
+    /// away): an agent at work keeps its screen moving. Only when neither the pane nor the
+    /// transcript changed for [`SILENCE`], and then one capture has the last word.
+    fn end_silent_turns(&mut self, hub: &Hub) {
+        self.end_silent_turns_with(hub, |pane| {
+            let want = Want::new(pane.to_string(), CAPTURE_GAP);
+            hub.screens.ensure(&[want], |pane| hub.stamp(pane));
+            let capture = hub.screens.get(pane)?;
+            Some(capture.plain_rows(SCREEN_LINES).to_string())
+        });
+    }
+
+    fn end_silent_turns_with(&mut self, hub: &Hub, screen: impl Fn(&str) -> Option<String>) {
+        let now = std::time::SystemTime::now();
+        for s in hub.sessions() {
+            let pane = s.pane_id.as_str();
+            let claude_works = self
+                .canaries
+                .get(pane)
+                .and_then(|p| p.status.as_ref())
+                .is_some_and(|c| c.state == State::Working);
+            if s.state.as_deref() != Some("working")
+                || hub.is_backend(pane)
+                || self.fallback.contains(pane)
+                || claude_works
+                || self.alive.get(pane).is_none_or(|t| t.elapsed() < SILENCE)
+                || fallback::transcript_age(&s.transcript_path, now).is_some_and(|a| a < SILENCE)
+            {
+                continue;
+            }
+            // Not capturable: no answer is no end. Ask again after another silence
+            if screen(pane).is_none_or(|text| {
+                screen_shows_working(&text) || text.to_lowercase().contains("esc to cancel")
+            }) {
+                self.alive.insert(pane.to_string(), Instant::now());
+                continue;
+            }
+            tracing::info!(pane, "a silent turn is over: its end was not told");
+            self.follow(hub, &s, &Action::Settle, Source::Silence, unix_now());
+        }
+    }
+
+    /// The state moved on and no hook told: `source` did.
+    fn follow(&mut self, hub: &Hub, s: &SessionInfo, action: &Action, source: Source, now: u64) {
         let current = AgentState {
             state: s.state.clone(),
             since: s.since,
@@ -628,6 +699,7 @@ impl Syncer {
             );
         }
         hub.set_pane_state(&s.pane_id, next.state, next.since, next.prompt);
+        hub.note_source(&s.pane_id, source);
     }
 
     /// Forgets the state a hook set earlier for a session that turned out to
@@ -687,6 +759,7 @@ impl Syncer {
                         s.prompt.clone(),
                     );
                 }
+                hub.note_source(&s.pane_id, Source::Registry);
                 continue;
             }
             let age = if screen_working {
@@ -710,6 +783,12 @@ impl Syncer {
                     s.prompt.clone(),
                 );
             }
+            let source = if screen_working {
+                Source::Screen
+            } else {
+                Source::Transcript
+            };
+            hub.note_source(&s.pane_id, source);
         }
     }
 
@@ -779,7 +858,12 @@ impl Syncer {
                 next.since = None;
             }
             next.dialog = dialog;
+            let from_dialog = self.from_dialog.contains(&next.pane_id);
+            let pane = next.pane_id.clone();
             hub.upsert_session(next);
+            if from_dialog {
+                hub.note_source(&pane, Source::Screen);
+            }
         }
     }
 
@@ -908,9 +992,18 @@ impl Syncer {
         if matches!(action, Action::Resume | Action::Begin(_)) && hub.permissions.pending(pane_id) {
             return;
         }
+        let source = match event.get("origin").and_then(Value::as_str) {
+            Some("codex-app-server") => Source::Server,
+            _ => Source::Hook,
+        };
+        self.alive.insert(pane_id.to_string(), Instant::now());
         let Some(next) = next_state(&action, &current, unix_now(), || {
             tmux::pane_looked_at(pane_id)
         }) else {
+            // An event that says nothing about the state confirms nothing
+            if !matches!(action, Action::Ignore) {
+                hub.note_source(pane_id, source);
+            }
             return;
         };
         tmux::write_pane_state(
@@ -921,6 +1014,7 @@ impl Syncer {
             next.state != current.state,
         );
         hub.set_pane_state(pane_id, next.state, next.since, next.prompt);
+        hub.note_source(pane_id, source);
         self.from_dialog.remove(pane_id);
         self.fallback.remove(pane_id);
     }
@@ -937,10 +1031,7 @@ impl Syncer {
                     Some(mut session) => {
                         // The registry's state outranks the options.
                         if let Some(k) = hub.find(pane_id) {
-                            (session.state, session.since, session.prompt) =
-                                (k.state, k.since, k.prompt);
-                            session.dialog = k.dialog;
-                            session.live = k.live;
+                            carry_over(&k, &mut session, tmux::still_runs);
                         }
                         hub.upsert_session(session)
                     }
@@ -977,6 +1068,9 @@ fn agy_action(session: &SessionInfo, event: &Value) -> Action {
 fn watches_hooks(hub: &Hub, s: &SessionInfo) -> bool {
     s.agent == AgentKind::Claude && !hub.is_backend(&s.pane_id)
 }
+
+/// How long a pane at work may show no sign of life before its screen is asked.
+const SILENCE: Duration = Duration::from_secs(120);
 
 /// How long Claude's hooks may lag behind its registry file.
 const HOOK_LAG_SECS: u64 = 3;
@@ -1114,7 +1208,26 @@ pub(crate) fn apply_backend_state(
     }
     session.dialog = dialog;
     hub.upsert_session(session);
+    hub.note_source(pane_id, Source::Server);
     true
+}
+
+/// A structured backend knows nothing about the pane any more (its server went away, or shows
+/// another conversation). What it told of a turn in progress ends with it: hooks, the
+/// transcript and the screen say what follows. Blocking.
+pub(crate) fn release_backend(hub: &Hub, pane_id: &str) {
+    hub.set_backend(pane_id, false);
+    let Some(mut session) = hub.find(pane_id) else {
+        return;
+    };
+    session.dialog = None;
+    if matches!(session.state.as_deref(), Some("working" | "waiting")) {
+        (session.state, session.since) = (None, None);
+        if !cfg!(test) {
+            tmux::write_pane_state(pane_id, None, None, session.prompt.as_deref(), false);
+        }
+    }
+    hub.upsert_session(session);
 }
 
 /// The hook event's name, under the keys the agents and the hook CLI use.
@@ -1680,6 +1793,89 @@ pub(crate) mod tests {
         hub.set_pane_state("%1", Some("done".into()), Some(2), None);
         syncer.apply_fallback(&hub);
         assert_eq!(state(&hub).as_deref(), Some("done"));
+    }
+
+    #[test]
+    fn another_agent_in_the_pane_starts_without_the_old_state() {
+        use tmux_harness_core::model::Process;
+        let process = |pid| {
+            Some(Process {
+                pane_pid: 1,
+                pid,
+                started: 7,
+            })
+        };
+        let mut known = session(&row("%1", 1, "claude"), "a");
+        known.state = Some("working".into());
+        known.process = process(10);
+        let state_of = |fresh: &SessionInfo, old_runs: bool| {
+            let mut fresh = fresh.clone();
+            carry_over(&known, &mut fresh, |_| old_runs);
+            fresh.state
+        };
+        let mut fresh = session(&row("%1", 1, "claude"), "b");
+        // The same process (after `/clear`), or one that cannot be told
+        fresh.process = process(10);
+        assert_eq!(state_of(&fresh, true).as_deref(), Some("working"));
+        fresh.process = None;
+        assert_eq!(state_of(&fresh, true).as_deref(), Some("working"));
+        // Another process of an agent that still runs, and one after it ended
+        fresh.process = process(11);
+        assert_eq!(state_of(&fresh, true).as_deref(), Some("working"));
+        assert_eq!(state_of(&fresh, false), None);
+        fresh.process = process(10);
+        fresh.agent = AgentKind::Codex;
+        assert_eq!(state_of(&fresh, true), None);
+    }
+
+    #[test]
+    fn a_turn_without_a_sign_of_life_ends() {
+        let hub = Hub::new();
+        let mut s = session(&row("%1", 1, "codex"), "a");
+        s.agent = AgentKind::Codex;
+        s.state = Some("working".into());
+        hub.upsert_session(s);
+        let source = || hub.source_of(&hub.find("%1").unwrap()).unwrap().0;
+        assert_eq!(source(), Source::Restored);
+        let state = || hub.find("%1").unwrap().state;
+        let mut syncer = Syncer::default();
+        let long_ago = Instant::now().checked_sub(SILENCE).unwrap();
+        let quiet = |_: &str| Some("› Ask anything".to_string());
+        // Never seen, seen just now: nothing ends
+        syncer.end_silent_turns_with(&hub, quiet);
+        syncer.alive.insert("%1".into(), Instant::now());
+        syncer.end_silent_turns_with(&hub, quiet);
+        assert_eq!(state().as_deref(), Some("working"));
+        // Silent, but the screen says it works, or cannot be read: asked again later
+        for text in [Some("• Working (9m • esc to interrupt)".to_string()), None] {
+            syncer.alive.insert("%1".into(), long_ago);
+            syncer.end_silent_turns_with(&hub, |_| text.clone());
+            assert_eq!(state().as_deref(), Some("working"));
+            assert!(syncer.alive["%1"] > long_ago);
+        }
+        // A backend knows better
+        syncer.alive.insert("%1".into(), long_ago);
+        hub.set_backend("%1", true);
+        syncer.end_silent_turns_with(&hub, quiet);
+        assert_eq!(state().as_deref(), Some("working"));
+        hub.set_backend("%1", false);
+        syncer.end_silent_turns_with(&hub, quiet);
+        assert_eq!(state().as_deref(), Some("done"));
+        assert_eq!(source(), Source::Silence);
+    }
+
+    #[test]
+    fn a_backend_takes_the_turn_it_told_of_along() {
+        let hub = Hub::new();
+        for (state, left) in [("working", None), ("waiting", None), ("done", Some("done"))] {
+            let mut s = session(&row("%1", 1, "opencode"), "a");
+            s.state = Some(state.into());
+            hub.upsert_session(s);
+            hub.set_backend("%1", true);
+            release_backend(&hub, "%1");
+            assert!(!hub.is_backend("%1"));
+            assert_eq!(hub.find("%1").unwrap().state.as_deref(), left);
+        }
     }
 
     /// A Claude session of pane `%1` with a transcript in `dir`, in `state`.

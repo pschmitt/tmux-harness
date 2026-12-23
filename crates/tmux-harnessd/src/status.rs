@@ -28,6 +28,8 @@ struct Status {
     pid: u32,
     /// By the agent's name; only those with a session.
     agents: BTreeMap<String, Agent>,
+    /// Every session with a state, in the order of the panes.
+    states: Vec<Told>,
     /// Event streams of apps and pickers.
     event_clients: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -37,6 +39,19 @@ struct Status {
     #[serde(skip_serializing_if = "Option::is_none")]
     open_files: Option<usize>,
     logged: Vec<crate::failure_log::Logged>,
+}
+
+/// The state of a session and where it comes from.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Told {
+    pane: String,
+    agent: String,
+    state: String,
+    source: crate::hub::Source,
+    /// Since the source last said so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seconds_ago: Option<u64>,
 }
 
 #[derive(Default, Serialize)]
@@ -51,6 +66,7 @@ struct Agent {
 
 async fn status(State(state): State<AppState>) -> Json<Status> {
     let mut agents: BTreeMap<String, Agent> = BTreeMap::new();
+    let mut states = Vec::new();
     for session in state.hub.sessions() {
         let connected = match session.agent {
             AgentKind::Codex => Some(crate::codex::attached()),
@@ -62,6 +78,15 @@ async fn status(State(state): State<AppState>) -> Json<Status> {
         let agent = agents.entry(name.to_string()).or_default();
         agent.sessions += 1;
         agent.connected = connected;
+        if let Some((source, ago)) = state.hub.source_of(&session) {
+            states.push(Told {
+                agent: name.to_string(),
+                source,
+                seconds_ago: ago.map(|d| d.as_secs()),
+                pane: session.pane_id,
+                state: session.state.unwrap_or_default(),
+            });
+        }
     }
     let event_clients = {
         let usage = state.usage_cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -72,6 +97,7 @@ async fn status(State(state): State<AppState>) -> Json<Status> {
         uptime_seconds: STARTED.elapsed().as_secs(),
         pid: std::process::id(),
         agents,
+        states,
         event_clients,
         memory_bytes: field(&proc, "VmRSS").map(|kib| kib * 1024),
         threads: field(&proc, "Threads"),

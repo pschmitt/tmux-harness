@@ -22,7 +22,7 @@ use crate::followers::raw_session_id;
 use crate::hub::{Hub, HubEvent};
 use crate::opencode::{exchange, open_stream};
 use crate::permissions::Respond;
-use crate::registry::apply_backend_state;
+use crate::registry::{apply_backend_state, release_backend};
 
 /// How long to wait before connecting to a server again while a window should have one.
 const RETRY: Duration = Duration::from_secs(5);
@@ -337,11 +337,7 @@ impl Backend {
             (plan, gone)
         };
         for pane in gone {
-            self.hub.set_backend(&pane, false);
-            if let Some(mut s) = self.hub.find(&pane) {
-                s.dialog = None;
-                self.hub.upsert_session(s);
-            }
+            release_backend(&self.hub, &pane);
         }
         for (pane, track) in plan {
             self.hub.set_backend(&pane, true);
@@ -612,6 +608,7 @@ mod tests {
         // So does the end of the server
         tx.send(Value::Null).unwrap();
         until("release", || !hub.is_backend("%77")).await;
+        until("forget", || hub.find("%77").unwrap().state.is_none()).await;
         assert_eq!(answer(None).await, Respond::NoRequest);
     }
 }

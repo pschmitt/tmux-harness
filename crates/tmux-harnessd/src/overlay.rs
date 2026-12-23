@@ -38,6 +38,15 @@ impl Overlay {
         self.set_dialog(pane_id, None);
     }
 
+    /// The panes bound to a session of `agent`.
+    pub fn bound(&self, agent: AgentKind) -> Vec<String> {
+        let map = self.bindings.read().unwrap_or_else(|e| e.into_inner());
+        map.iter()
+            .filter(|(_, b)| b.agent == agent)
+            .map(|(pane, _)| pane.clone())
+            .collect()
+    }
+
     pub fn binding(&self, pane_id: &str) -> Option<Binding> {
         self.bindings
             .read()

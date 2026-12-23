@@ -122,7 +122,7 @@ with those 60.
 
 ### 4. Trustworthy state
 
-- [ ] Record where each observation came from and how fresh it is. Reconcile
+- [x] Record where each observation came from and how fresh it is. Reconcile
   conflicting or delayed hooks, transcripts, API events and screen reads. Expire
   ownership on disconnection and pane reuse.
 - [x] Budgets for memory, uploads, watchers and clients. Free state when a session

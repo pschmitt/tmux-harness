@@ -65,6 +65,31 @@ pub struct RescanRequest {
     pub interactive: u64,
 }
 
+/// Where the state of a session comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    /// The agent's own server.
+    Server,
+    Hook,
+    /// Claude's registry file.
+    Registry,
+    /// The transcript grows, or stopped growing.
+    Transcript,
+    /// A dialog or the spinner on the screen.
+    Screen,
+    /// Nothing moved for so long that a turn cannot be running.
+    Silence,
+    /// The pane options: an earlier daemon wrote it.
+    Restored,
+}
+
+struct Told {
+    state: String,
+    source: Source,
+    at: Instant,
+}
+
 /// The panes in the middle of a compaction, as the hooks tell. A flag that no hook ended
 /// (a crash) lapses after [`Compaction::MAX`].
 #[derive(Default)]
@@ -160,6 +185,8 @@ pub struct Hub {
     limits: RwLock<HashMap<AgentKind, LimitInfo>>,
     /// Panes whose state and dialog a structured backend owns.
     backend_panes: RwLock<HashSet<String>>,
+    /// Who told the state of each pane last.
+    told: Mutex<HashMap<String, Told>>,
     /// The panels of the sessions by the pane of their agent, as the
     /// registry's last listing found them. The sessions are stored with these
     /// applied.
@@ -322,6 +349,7 @@ impl Hub {
             facts: RwLock::new(HashMap::new()),
             limits: RwLock::new(HashMap::new()),
             backend_panes: RwLock::new(HashSet::new()),
+            told: Mutex::default(),
             panels: RwLock::new(HashMap::new()),
             events,
             rescan_tx,
@@ -667,6 +695,31 @@ impl Hub {
         }
     }
 
+    /// `source` just told, or confirmed, the state the pane has now.
+    pub fn note_source(&self, pane_id: &str, source: Source) {
+        let state = self.find(pane_id).and_then(|s| s.state);
+        let mut told = self.told.lock().unwrap_or_else(|e| e.into_inner());
+        match state {
+            Some(state) => {
+                let at = Instant::now();
+                told.insert(pane_id.to_string(), Told { state, source, at });
+            }
+            None => {
+                told.remove(pane_id);
+            }
+        }
+    }
+
+    /// Who told the state of this session, and how long ago. No time when an earlier daemon did.
+    pub fn source_of(&self, session: &SessionInfo) -> Option<(Source, Option<Duration>)> {
+        let state = session.state.as_deref()?;
+        let told = self.told.lock().unwrap_or_else(|e| e.into_inner());
+        Some(match told.get(&session.pane_id) {
+            Some(t) if t.state == state => (t.source, Some(t.at.elapsed())),
+            _ => (Source::Restored, None),
+        })
+    }
+
     pub fn is_backend(&self, pane_id: &str) -> bool {
         self.backend_panes
             .read()
@@ -751,6 +804,10 @@ impl Hub {
                 .retain(|pane, _| live.contains(pane));
             self.claude.retain(&live);
             self.compaction.retain(&live);
+            self.told
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|pane, _| live.contains(pane));
             self.facts
                 .write()
                 .unwrap_or_else(|e| e.into_inner())

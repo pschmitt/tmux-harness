@@ -391,10 +391,18 @@ async fn a_session_that_never_calls_a_hook_is_found_out() {
         "sleep 600",
     ]);
     let pane = env.window("claude");
-    // What an earlier session in the pane left behind: the daemon recovers
-    // it as the state of this one
+    // What an earlier daemon wrote about this agent: recovered
     env.tmux_ok(&["set-option", "-p", "-t", &pane, "@harness_state", "idle"]);
-    env.tmux_ok(&["set-option", "-p", "-t", &pane, "@harness_since", "1"]);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        .to_string();
+    env.tmux_ok(&["set-option", "-p", "-t", &pane, "@harness_since", &now]);
+    // And what it wrote about one that ran in the pane before: not this one's
+    let reused = env.window("claude");
+    env.tmux_ok(&["set-option", "-p", "-t", &reused, "@harness_state", "error"]);
+    env.tmux_ok(&["set-option", "-p", "-t", &reused, "@harness_since", "1"]);
     let sock = env.start_daemon();
     let id = format!("claude:{SESSION_ID}");
 
@@ -406,7 +414,16 @@ async fn a_session_that_never_calls_a_hook_is_found_out() {
         |s| s["id"] == id.as_str() && s["hooks"] == "unknown",
     )
     .await;
-    assert_eq!(s["state"], "idle", "the stale state is recovered");
+    assert_eq!(s["state"], "idle", "the state is recovered");
+    let old = wait_session(
+        &sock,
+        &reused,
+        "the reused pane",
+        Duration::from_secs(15),
+        |_| true,
+    )
+    .await;
+    assert_ne!(old["state"], "error", "the state of another process");
     assert_eq!(s["hooks"], "unknown");
     // Let the registry look at the transcript once
     tokio::time::sleep(Duration::from_millis(2600)).await;

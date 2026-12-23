@@ -67,6 +67,19 @@ pub fn render(s: &Value) -> (bool, String) {
         }
         line(name, text);
     }
+    for told in s["states"].as_array().into_iter().flatten() {
+        let ago = told["secondsAgo"].as_u64();
+        let ago = ago.map_or(String::new(), |n| format!(", {} ago", span(n)));
+        line(
+            &format!("  {}", text(&told["pane"])),
+            format!(
+                "{} {}, says {}{ago}",
+                text(&told["agent"]),
+                text(&told["state"]),
+                text(&told["source"])
+            ),
+        );
+    }
     let mut resources = vec![format!("{} event clients", number(&s["eventClients"]))];
     if let Some(bytes) = s["memoryBytes"].as_u64() {
         resources.push(format!("{} MiB", bytes / (1024 * 1024)));
@@ -123,6 +136,10 @@ mod tests {
             "uptimeSeconds": 61, "registryAgeSeconds": 1, "tmux": "ok", "eventClients": 2,
             "memoryBytes": 30 * 1024 * 1024, "threads": 9, "openFiles": 40,
             "agents": {"claude": {"sessions": 1}, "codex": {"sessions": 2, "connected": 1}},
+            "states": [
+                {"pane": "%1", "agent": "claude", "state": "working", "source": "hook", "secondsAgo": 61},
+                {"pane": "%2", "agent": "codex", "state": "idle", "source": "restored"},
+            ],
         });
         let (ok, text) = render(&status);
         assert!(ok);
@@ -134,6 +151,8 @@ mod tests {
              tmux       answers\n\
              claude     1 session\n\
              codex      2 sessions, 1 through its server\n\
+             \x20 %1       claude working, says hook, 1m 1s ago\n\
+             \x20 %2       codex idle, says restored\n\
              uses       2 event clients, 30 MiB, 9 threads, 40 open files\n"
         );
         status["ok"] = false.into();

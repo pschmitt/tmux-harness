@@ -193,7 +193,7 @@ through ssh (the text travels on stdin), and the window is not switched.
 | Command | |
 | --- | --- |
 | `tmux-harness sessions [--json] [--socket PATH]` | The daemon's session list (with `--json` the raw `/v1/sessions?summary=1` answer, else tab-separated rows) |
-| `tmux-harness status [--json] [--socket PATH]` | How the daemon is doing: uptime, whether tmux answers, sessions and connections to the agents' servers, failures, resources; exits with 1 when something is wrong |
+| `tmux-harness status [--json] [--socket PATH]` | How the daemon is doing: uptime, whether tmux answers, sessions and connections to the agents' servers, who told each session's state, failures, resources; exits with 1 when something is wrong |
 | `tmux-harness doctor [--report] [--socket PATH]` | What is not set up right, each with a suggested fix: socket, daemon, hooks, transcripts, connections, agent versions. Changes nothing; exits with 1 when it found a problem. With `--report`: JSON to give to somebody else, without private data |
 | `tmux-harness panel open [--title T] -- CMD` / `panel close` | Run in an agent's pane: open (or reuse) or close that agent's panel (see [design](design.md#panels)) |
 | `tmux-harness send [--socket PATH] ID [TEXT]` | Send a line; the text comes from stdin when omitted |

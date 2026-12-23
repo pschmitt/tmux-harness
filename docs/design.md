@@ -96,7 +96,7 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | `GET`, `POST /usage` | usage meters (built-in agy, codexbar, custom commands) and the weekly pace, see [Usage pace](#usage-pace) |
 | `GET /sessions/{id}/messages` | paged history with byte offset, pending draft and attachments |
 | `GET /sessions/{id}/ws` | live items after an offset, drafts and errors; draft and send from the phone |
-| `GET /status` | `health`, and uptime, sessions per agent with how many of them its server tells about, event clients, memory, threads and open files (`tmux-harness status`); asks neither tmux nor an agent |
+| `GET /status` | `health`, and uptime, sessions per agent with how many of them its server tells about, the state of each session with its source, event clients, memory, threads and open files (`tmux-harness status`); asks neither tmux nor an agent |
 | `GET /operations/{id}` | what became of a send, see [Sending twice](#sending-twice) |
 | `POST /sessions/{id}/send` | send a prompt (with uploaded images); 200 with the delivery (below), or the error JSON of [Sending a prompt](#sending-a-prompt) |
 | `POST /sessions/{id}/upload` | upload an image or file from the phone: the raw body, `Content-Type` and `X-Filename`; limited to 250 MiB (axum's default of 2 MB refused photos), over it 413 `upload exceeds the 250 MiB limit`. The body is read once into one buffer, hashed and written from the blocking pool |
@@ -1038,8 +1038,7 @@ question), `done` (finished while you looked elsewhere), `idle`, `error`, plus
 Sources by precedence, highest first:
 
 1. structured backend events (Codex, OpenCode);
-2. hooks, while fresh; a hook-reported `working` with no event for two
-   minutes is re-checked against the lower sources. Not for a session whose
+2. hooks. Not for a session whose
    hooks the [canary](#hook-activation) found `missing`: it never had a hook,
    so its state comes from the sources below, with the screen's working
    spinner counting like a growing transcript;
@@ -1057,6 +1056,29 @@ Sources by precedence, highest first:
    [OSC 7501 tap](#osc-7501-tap)). For an agy whose hooks work it only starts
    and ends `waiting`: its `working` stays while a background task runs, also
    after `Stop`.
+
+**What a state belongs to.** A state ends with what told it:
+
+- *The agent's process.* When another process or agent runs in the pane and the
+  old one is gone, state, prompt, dialog and live data start anew. The pane
+  options (`@harness_state` ...) survive a killed agent, so they only count when
+  `@harness_since` is not older than the process.
+- *The connection.* A backend that lets go of a pane takes its `working` or
+  `waiting` along; `done`, `idle` and `error` stay. A Codex pane without a
+  connection keeps its thread for 30 s (`KEEP_BINDING`), then hooks of other
+  sessions count again.
+- *A sign of life.* A `working` ends when neither the pane (its stamp), the
+  transcript nor a hook moved for two minutes (`SILENCE` in `registry.rs`), as
+  after a lost `Stop`. An agent at work redraws its timer, so this costs
+  nothing; before it ends, one capture is taken, and a visible "esc to
+  interrupt" gives it another two minutes. Not while a backend or Claude's
+  registry file says that it works.
+
+`/v1/status` (`tmux-harness status`) names the source of each state and when it
+last said so: `server`, `hook`, `registry`, `transcript`, `screen`, `silence`, or
+`restored` for one read from the pane options after a restart. Hook events carry
+no time of their own: one that arrives late counts as new, and the rules above
+end what it caused.
 
 A backend does not keep a second state next to the hooks: its status events
 are applied through the same state machine as hook events (the Codex

@@ -128,6 +128,10 @@ fn inspect_with_tree(pane: &PaneRow, tree: &HashMap<u32, Vec<u32>>) -> Option<Se
         tree,
     )?;
     let look = agent_look(kind, &process, pane.agent_option.as_deref());
+    // The options outlive an agent that was killed: they tell nothing about the next one
+    let current = pane
+        .since
+        .is_none_or(|since| told_since(since, process_start_ms(process.pid), now_ms()));
     Some(SessionInfo {
         id: format!("{}:{sid}", kind.as_str()),
         agent: kind,
@@ -138,9 +142,9 @@ fn inspect_with_tree(pane: &PaneRow, tree: &HashMap<u32, Vec<u32>>) -> Option<Se
         window_name: pane.window_name.clone(),
         pane_id: pane.pane_id.clone(),
         cwd: pane.cwd.clone(),
-        state: pane.state.clone(),
-        since: pane.since,
-        prompt: pane.prompt.clone(),
+        state: pane.state.clone().filter(|_| current),
+        since: pane.since.filter(|_| current),
+        prompt: pane.prompt.clone().filter(|_| current),
         transcript_path: transcript.to_string_lossy().into_owned(),
         title: None,
         last_snippet: None,
@@ -223,6 +227,24 @@ pub fn runs_in(pane_id: &str, process: Process) -> Result<bool, TmuxError> {
         Err(TmuxError::NoServer) => Ok(false),
         Err(e) => Err(e),
     }
+}
+
+/// Whether a state of `since` (unix seconds) can be one of a process that started at
+/// `started_ms`. Yes when the start is unknown or makes no sense (a guest system may show
+/// another boot time). Some seconds of tolerance: the boot time moves with the clock.
+fn told_since(since: u64, started_ms: Option<u64>, now_ms: u64) -> bool {
+    started_ms.is_none_or(|ms| ms > now_ms || (since + 5) * 1000 >= ms)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Whether this very process still runs (not another one with its number).
+pub fn still_runs(process: &Process) -> bool {
+    started(process.pid) == Some(process.started)
 }
 
 /// `starttime` of a process, in clock ticks since the boot.
@@ -3169,6 +3191,17 @@ fn extract_uuid(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_state_from_before_the_process_is_not_its_own() {
+        let now = 2_000_000;
+        assert!(told_since(1000, None, now));
+        assert!(told_since(1000, Some(900_000), now));
+        assert!(told_since(1000, Some(1_004_000), now));
+        assert!(!told_since(1000, Some(1_006_000), now));
+        // A start in the future says that the clocks cannot be compared
+        assert!(told_since(1000, Some(3_000_000), now));
+    }
+
     #[test]
     fn retry_lines_are_told_apart_from_final_errors() {
         assert!(is_retry_line("⎿  Retrying in 12s · attempt 3/10"));

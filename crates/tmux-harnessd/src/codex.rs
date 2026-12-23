@@ -222,7 +222,13 @@ struct Inner {
     clients: HashMap<PathBuf, Slot>,
     /// The socket each Codex pane of the last pass uses.
     pane_sock: HashMap<String, PathBuf>,
+    /// Bound panes whose connection is gone, and since when.
+    lost: HashMap<String, Instant>,
 }
+
+/// How long a pane keeps its thread without a connection (an app-server that restarts comes
+/// back sooner). After that hooks of another thread count again.
+const KEEP_BINDING: Duration = Duration::from_secs(30);
 
 /// One app-server socket.
 struct Slot {
@@ -425,13 +431,7 @@ impl Backend {
                         self.refresh(&pane_id, false);
                     }
                 }
-                Effect::Unbind { pane_id } => {
-                    self.hub.overlay.unbind(&pane_id);
-                    self.hub.set_pane_facts(&pane_id, Default::default());
-                    self.refresh(&pane_id, true);
-                    // Back to what the process tree says
-                    self.hub.request_rescan();
-                }
+                Effect::Unbind { pane_id } => self.unbind(&pane_id),
                 Effect::Status {
                     pane_id,
                     status,
@@ -498,6 +498,33 @@ impl Backend {
                         crate::server::push_usage(usage);
                     }
                 }
+            }
+        }
+    }
+
+    fn unbind(&self, pane_id: &str) {
+        self.hub.overlay.unbind(pane_id);
+        self.hub.set_pane_facts(pane_id, Default::default());
+        self.refresh(pane_id, true);
+        // Back to what the process tree says
+        self.hub.request_rescan();
+    }
+
+    /// Unbinds the panes that no connection serves for longer than `keep`.
+    fn unbind_lost(&self, inner: &mut Inner, keep: Duration) {
+        let mut bound = self.hub.overlay.bound(AgentKind::Codex);
+        bound.retain(|pane| {
+            !inner
+                .clients
+                .values()
+                .any(|slot| slot.tx.is_some() && slot.panes.iter().any(|p| p.pane_id == *pane))
+        });
+        inner.lost.retain(|pane, _| bound.contains(pane));
+        for pane in bound {
+            let since = *inner.lost.entry(pane.clone()).or_insert_with(Instant::now);
+            if since.elapsed() >= keep {
+                inner.lost.remove(&pane);
+                self.unbind(&pane);
             }
         }
     }
@@ -601,6 +628,7 @@ impl Backend {
         inner
             .clients
             .retain(|_, slot| slot.running || !slot.panes.is_empty());
+        self.unbind_lost(&mut inner, KEEP_BINDING);
     }
 }
 
@@ -883,6 +911,43 @@ mod tests {
                 return f;
             }
         }
+    }
+
+    #[test]
+    fn a_pane_without_a_connection_loses_its_thread() {
+        let hub = Arc::new(Hub::new());
+        hub.upsert_session(codex_session("%1", "/p"));
+        let binding = Binding {
+            agent: AgentKind::Codex,
+            session_id: "t1".into(),
+            transcript_path: None,
+        };
+        hub.overlay.bind("%1", binding);
+        let backend = Backend {
+            hub: hub.clone(),
+            inner: Mutex::new(Inner::default()),
+            homes: Mutex::new(HashMap::new()),
+        };
+        let mut inner = lock(&backend.inner);
+        let mut slot = Slot::new();
+        slot.panes = vec![PaneCand {
+            pane_id: "%1".into(),
+            cwd: "/p".into(),
+            thread: None,
+        }];
+        slot.tx = Some(mpsc::unbounded_channel().0);
+        inner.clients.insert("/sock".into(), slot);
+        let other = json!({"hook_event_name": "Stop", "session_id": "t2"});
+        // Connected: kept, whatever the time
+        backend.unbind_lost(&mut inner, Duration::ZERO);
+        assert!(hub.overlay.is_foreign_hook("%1", &other));
+        // Lost just now: kept for a while, then the pane's hooks count again
+        inner.clients.clear();
+        backend.unbind_lost(&mut inner, KEEP_BINDING);
+        assert!(hub.overlay.is_foreign_hook("%1", &other));
+        backend.unbind_lost(&mut inner, Duration::ZERO);
+        assert!(!hub.overlay.is_foreign_hook("%1", &other));
+        assert!(inner.lost.is_empty());
     }
 
     #[tokio::test]

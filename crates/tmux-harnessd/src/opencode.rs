@@ -54,7 +54,7 @@ use tmux_harness_core::tmux;
 
 use crate::followers::raw_session_id;
 use crate::hub::Hub;
-use crate::registry::apply_backend_state;
+use crate::registry::{apply_backend_state, release_backend};
 use crate::sending::ApiFailure;
 
 /// How often the derived state is applied again, which also repairs races
@@ -501,12 +501,8 @@ impl Backend {
             (gone, attached)
         };
         for pane in gone {
-            self.hub.set_backend(&pane, false);
             self.hub.set_pane_facts(&pane, Default::default());
-            if let Some(mut s) = self.hub.find(&pane) {
-                s.dialog = None;
-                self.hub.upsert_session(s);
-            }
+            release_backend(&self.hub, &pane);
         }
         for pane in now {
             self.hub.set_backend(&pane, true);
