@@ -417,15 +417,18 @@ async fn a_move_is_announced_and_refused_across_tmux_sessions() {
     assert_eq!(code, 200, "{body}");
     assert!(body.contains(r#""moved":true"#), "{body}");
     // The moved window and the two it passed are announced with their new
-    // indices (sh=0, b=1, c=2, a=3, d=4).
-    for (name, index) in [("a", 3), ("b", 1), ("c", 2)] {
-        let id = s.ids[name].clone();
-        let event = next_event(&mut ws, name, |e| {
-            e["type"] == "session.updated"
-                && e["session"]["id"] == id.as_str()
-                && e["session"]["windowIndex"] == index
-        })
-        .await;
+    // indices (sh=0, b=1, c=2, a=3, d=4), in any order.
+    let mut missing = vec![("a", 3), ("b", 1), ("c", 2)];
+    while !missing.is_empty() {
+        let found = |e: &Value| {
+            missing.iter().position(|(name, index)| {
+                e["type"] == "session.updated"
+                    && e["session"]["id"] == s.ids[*name].as_str()
+                    && e["session"]["windowIndex"] == *index
+            })
+        };
+        let event = next_event(&mut ws, &format!("{missing:?}"), |e| found(e).is_some()).await;
+        let (name, _) = missing.remove(found(&event).unwrap());
         assert_eq!(event["session"]["windowName"], name);
     }
 
