@@ -118,6 +118,7 @@
     // Not against what is shown: back again before that frame (Close, then Reopen) would keep the closed view
     if (next === headed.current && nextTerminal === headed.terminal) return
     headed = { current: next, terminal: nextTerminal }
+    turn = 0
     const show = () => { current = next; terminal = nextTerminal; return tick() }
     if (!document.startViewTransition || !motion(1)) void show()
     // One that is skipped or times out still shows the new view; only its animation is lost
@@ -125,8 +126,26 @@
   }
   /** The conversation above or below in the list. */
   function step(by: number) {
-    const ids = grouped(sessions.all).flatMap((g) => g.sessions.map((s) => s.id))
-    if (ids.length) open(ids[(ids.indexOf(current) + by + ids.length + (current ? 0 : by < 0 ? 1 : 0)) % ids.length]!)
+    const to = beside(by)
+    if (to) open(to.id)
+  }
+  function beside(by: number) {
+    const all = grouped(sessions.all).flatMap((g) => g.sessions)
+    const at = all.findIndex((s) => s.id === current)
+    const to = all.length ? all[(at + by + all.length + (current ? 0 : by < 0 ? 1 : 0)) % all.length] : undefined
+    return to?.id === current ? undefined : to
+  }
+  /** The side the open conversation came in from. */
+  let turn = $state(0)
+  /** By a swipe: in place, so that Back is still the way to the list. */
+  function swiped(by: number) {
+    const to = beside(by)
+    if (!to) return
+    history.replaceState(history.state, '', link(to.id))
+    // Not faded: the browser takes no touches during a view transition, and the next swipe may follow at once
+    turn = by
+    headed = { current: to.id, terminal: '' }
+    current = to.id
   }
   const after = <T,>(all: readonly T[], one: T) => all[(all.indexOf(one) + 1) % all.length]!
   const bell = async () => toast(await toggleBell())
@@ -251,7 +270,7 @@
   <main>
     {#if current}
       {#key current}
-        <ConversationView id={current} onreplaced={(now) => replaced(current, now)} />
+        <ConversationView {turn} neighbour={beside} onstep={swiped} id={current} onreplaced={(now) => replaced(current, now)} />
       {/key}
     {:else if terminal}
       <TerminalView window={terminal} onturned={turned} onswitch={flip} onpalette={() => (sheet = 'palette')} />

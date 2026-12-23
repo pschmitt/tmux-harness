@@ -479,6 +479,11 @@ pub(crate) fn detect_can_background(plain_pane: &str) -> bool {
     })
 }
 
+/// Ctrl+B straight to the pane, once.
+pub fn press_background(pane_id: &str) -> Result<(), String> {
+    send_keys(pane_id, &["C-b"])
+}
+
 /// Moves the pane's foreground command to the background: Ctrl+B straight
 /// to the pane (not through tmux's prefix handling), then a look at the
 /// screen. Claude inside tmux wants it twice ("press again"), so the key is

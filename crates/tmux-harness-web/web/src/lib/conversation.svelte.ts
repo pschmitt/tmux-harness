@@ -16,6 +16,22 @@ export interface Outgoing {
   state: 'sending' | 'sent' | 'queued' | 'unsure'
   note?: string
   files?: Attachment[]
+  /** The agent's queue had it. */
+  held?: boolean
+}
+
+/** Whether a prompt of the transcript or the queue is that one. */
+const isSent = (o: Pick<Outgoing, 'text' | 'files'>, seen: string) =>
+  o.files?.length ? sameUpload(o.text, seen, o.files.map((f) => f.path!)) : samePrompt(o.text, seen)
+
+/** The queue without ours. */
+function others(queue: string[], ours: Outgoing[]): string[] {
+  const left = [...queue]
+  for (const o of ours) {
+    const at = left.findIndex((q) => isSent(o, q))
+    if (at >= 0) left.splice(at, 1)
+  }
+  return left
 }
 
 interface Pane {
@@ -24,6 +40,7 @@ interface Pane {
   dialog: Dialog | null
   paneError: string | null
   compacting: boolean
+  canBackground: boolean
 }
 
 /** One open conversation: its items, what its pane shows, and what we sent. */
@@ -39,6 +56,10 @@ export class Conversation {
   /** What stands unsent in the agent's own composer. */
   terminalDraft = $state('')
   outgoing = $state<Outgoing[]>([])
+  /** The prompts that wait in the agent's own queue, whoever sent them. */
+  #queue = $state.raw<string[]>([])
+  /** Those of them that did not come from here. */
+  waiting = $derived(others(this.#queue, this.outgoing.filter((o) => o.state === 'queued')))
 
   #host: string
   #stop = new AbortController()
@@ -165,18 +186,41 @@ export class Conversation {
           dialog: frame.dialog ?? null,
           paneError: frame.paneError ?? null,
           compacting: frame.compacting === true,
+          canBackground: frame.canBackground === true,
         }
-        if (frame.state !== 'working') this.outgoing = this.outgoing.filter((o) => o.state !== 'queued')
+        this.#queued(frame.queue ?? [], frame.state === 'working')
         break
     }
+  }
+
+  /** What the agent holds says better than the answer to a send whether ours waits. */
+  #queued(queue: string[], working: boolean) {
+    this.#queue = queue
+    const left = [...queue]
+    for (const o of this.outgoing) {
+      if (o.state === 'sending') continue
+      const at = left.findIndex((q) => isSent(o, q))
+      if (at >= 0) {
+        left.splice(at, 1)
+        Object.assign(o, { state: 'queued', note: undefined, held: true })
+      } else if (o.state === 'queued' && (o.held || !working)) {
+        // Taken up: the transcript shows it in a moment
+        o.state = 'sent'
+        this.#fade(o.id)
+      }
+    }
+  }
+
+  /** Commands such as /compact never show up as a prompt. */
+  #fade(id: string) {
+    setTimeout(() => { if (this.outgoing.find((o) => o.id === id)?.state === 'sent') this.drop(id) }, 10_000)
   }
 
   /** A prompt of ours that the transcript shows needs no stand-in. */
   #settle(items: Item[]) {
     for (const item of items) {
       if (item.kind !== 'user' || !this.outgoing.length) continue
-      const i = this.outgoing.findIndex((o) =>
-        o.files?.length ? sameUpload(o.text, item.text, o.files.map((f) => f.path!)) : samePrompt(o.text, item.text))
+      const i = this.outgoing.findIndex((o) => isSent(o, item.text))
       if (i >= 0) this.outgoing.splice(i, 1)
     }
   }
@@ -216,8 +260,8 @@ export class Conversation {
 
   #sent(id: string, delivery: Delivery) {
     this.#mark(id, delivery.queued ? 'queued' : 'sent')
-    // Commands such as /compact never show up as a prompt
-    if (!delivery.queued) setTimeout(() => this.drop(id), 10_000)
+    this.#queued(this.#queue, delivery.queued || this.pane?.state === 'working')
+    this.#fade(id)
   }
 
   #failed(id: string, error: unknown): string | undefined {

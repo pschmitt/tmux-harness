@@ -9,7 +9,7 @@
 //!
 //! All of it is pure (files aside) and tested with small made-up fixtures.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 
 use serde_json::Value;
@@ -43,6 +43,12 @@ fn is_task_notice(content: &str) -> bool {
 }
 
 impl TranscriptFacts {
+    /// The user's prompts in the queue, oldest first.
+    pub fn prompts(&self) -> Vec<String> {
+        let prompts = self.queue.iter().filter(|q| !is_task_notice(q));
+        crate::facts::queue_texts(prompts.cloned())
+    }
+
     /// Folds one transcript line (JSON, without the newline).
     pub fn fold_line(&mut self, line: &[u8]) {
         // Cheap filter before the parse: Claude writes compact JSON, the records of interest
@@ -112,7 +118,7 @@ impl TranscriptTail {
 
     /// Reads what was appended to `path`; true when the facts changed.
     pub fn poll(&mut self, path: &str) -> bool {
-        let seen = |f: &TranscriptFacts| (f.queued, f.permission_mode, f.mode_records);
+        let seen = |f: &TranscriptFacts| (f.queue.clone(), f.permission_mode, f.mode_records);
         let before = seen(&self.facts);
         if self.path != path {
             self.path = path.to_string();
@@ -200,11 +206,11 @@ pub struct HookFacts {
     /// The size of the context window, in tokens.
     pub context_size: Option<u64>,
     pub limit: Option<LimitHit>,
-    /// `tool_use_id`s of the `Bash` calls that run in the foreground: `PreToolUse` seen, no
-    /// `PostToolUse` or `PostToolUseFailure` yet.
-    foreground_bash: HashSet<String>,
+    /// The commands and subagents that run in the foreground, by `tool_use_id`, and since when:
+    /// `PreToolUse` seen, no `PostToolUse` or `PostToolUseFailure` yet.
+    foreground: HashMap<String, u64>,
     /// A `PreToolUse` of the main agent arrived: the session's tool hooks work, so an empty
-    /// `foreground_bash` means no command runs.
+    /// `foreground` means no command runs.
     tool_hooks: bool,
 }
 
@@ -213,10 +219,10 @@ fn field<'a>(event: &'a Value, key: &str) -> &'a str {
 }
 
 impl HookFacts {
-    /// Whether a foreground `Bash` call is in flight; `None` when this session's tool hooks
-    /// were never seen (an unhooked session: the screen decides).
-    pub fn foreground_bash_in_flight(&self) -> Option<bool> {
-        self.tool_hooks.then_some(!self.foreground_bash.is_empty())
+    /// The foreground calls in flight, by `tool_use_id`, and since when; `None` when this
+    /// session's tool hooks were never seen (an unhooked session: the screen decides).
+    pub fn foreground(&self) -> Option<&HashMap<String, u64>> {
+        self.tool_hooks.then_some(&self.foreground)
     }
 
     /// Folds one hook payload; true when a fact changed.
@@ -259,19 +265,20 @@ impl HookFacts {
                     .pointer("/tool_input/run_in_background")
                     .and_then(Value::as_bool)
                     == Some(true);
-                if field(event, "tool_name") == "Bash" && !background && !id.is_empty() {
-                    self.foreground_bash.insert(id.to_string());
+                let moves = matches!(field(event, "tool_name"), "Bash" | "Agent" | "Task");
+                if moves && !background && !id.is_empty() {
+                    self.foreground.insert(id.to_string(), now);
                 }
             }
             "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" if main_agent => {
-                self.foreground_bash.remove(id);
+                self.foreground.remove(id);
             }
             // The turn ended or the session began again: nothing runs
             "Stop" | "StopFailure" | "Interrupt" | "UserPromptSubmit" | "SessionStart"
             | "SessionEnd"
                 if main_agent =>
             {
-                self.foreground_bash.clear();
+                self.foreground.clear();
             }
             "PostModelSwitch" => {
                 let to = field(event, "to_model");
@@ -431,6 +438,7 @@ mod tests {
         ] {
             f.fold_line(line.trim().as_bytes());
         }
+        assert_eq!(f.prompts().len(), 2);
         assert_eq!(f.queued, 2);
         f.fold_line(op_with("remove", "second").trim().as_bytes());
         assert_eq!(f.queued, 1);
@@ -515,31 +523,32 @@ mod tests {
 
     #[test]
     fn a_foreground_bash_is_in_flight_between_pre_and_post() {
+        let flying = |h: &HookFacts| h.foreground().map(|f| !f.is_empty());
         let mut h = HookFacts::default();
         // No tool hook yet: unknown, the screen decides
-        assert_eq!(h.foreground_bash_in_flight(), None);
+        assert_eq!(flying(&h), None);
         h.apply(&pre("t1", false), 1);
-        assert_eq!(h.foreground_bash_in_flight(), Some(true));
+        assert_eq!(flying(&h), Some(true));
         h.apply(&post("PostToolUse", "other"), 2);
-        assert_eq!(h.foreground_bash_in_flight(), Some(true));
+        assert_eq!(flying(&h), Some(true));
         h.apply(&post("PostToolUse", "t1"), 3);
-        assert_eq!(h.foreground_bash_in_flight(), Some(false));
+        assert_eq!(flying(&h), Some(false));
         // Background calls and subagents' calls do not count
         h.apply(&pre("t2", true), 4);
         let mut sub = pre("t3", false);
         sub["agent_id"] = json!("a1");
         h.apply(&sub, 5);
-        assert_eq!(h.foreground_bash_in_flight(), Some(false));
+        assert_eq!(flying(&h), Some(false));
         // A failure and the end of the turn end a call too
         h.apply(&pre("t4", false), 6);
         h.apply(&post("PostToolUseFailure", "t4"), 7);
-        assert_eq!(h.foreground_bash_in_flight(), Some(false));
+        assert_eq!(flying(&h), Some(false));
         h.apply(&pre("t5", false), 8);
         h.apply(
             &json!({"hook_event_name": "Interrupt", "source": "user"}),
             9,
         );
-        assert_eq!(h.foreground_bash_in_flight(), Some(false));
+        assert_eq!(flying(&h), Some(false));
     }
 
     #[test]

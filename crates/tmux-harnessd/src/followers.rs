@@ -591,6 +591,8 @@ pub struct PaneView {
     /// How many, when a structured source says (Codex, OpenCode); 0 when
     /// none or unknown.
     pub queue_size: u32,
+    /// What the queued prompts say, oldest first, as far as a structured source tells.
+    pub queue: Vec<String>,
     /// A foreground command can be moved to the background (Claude).
     pub can_background: bool,
     /// The agent compacts the conversation (Claude: the `PreCompact` hook; the spinner line only
@@ -754,7 +756,7 @@ fn snapshot_of(capture: Option<&Capture>, images: &ImageStore) -> tmux::PaneSnap
 /// what the hub knows (a pending hook request, a backend's dialog).
 fn publish(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub, tx: &watch::Sender<PaneView>) {
     let hook_dialog = hub.permissions.dialog(pane_id);
-    let (queue_size, can_background) = structured_flags(pane_id, snap, hub);
+    let flags = structured_flags(pane_id, snap, hub);
     tx.send_if_modified(|view| {
         // A structured backend's dialog replaces the screen's;
         // a pending hook request is the same dialog, structured.
@@ -781,9 +783,10 @@ fn publish(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub, tx: &watch::Send
             } else {
                 Vec::new()
             },
-            queued: queue_size > 0,
-            queue_size,
-            can_background,
+            queued: flags.queue_size > 0,
+            queue_size: flags.queue_size,
+            queue: flags.queue,
+            can_background: flags.can_background,
             compacting: hub.compaction.compacting(pane_id, snap.compacting),
         };
         let changed = *view != next;
@@ -792,9 +795,9 @@ fn publish(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub, tx: &watch::Send
     });
 }
 
-/// The queue size and `canBackground` of a pane: Claude's structured channels first (the
+/// The queue and `canBackground` of a pane: Claude's structured channels first (the
 /// transcript's `queue-operation` records; the hooks' `PreToolUse` and `PostToolUse` of a
-/// foreground `Bash`), the screen's hints (`snap`) for what has none (agy, a session without
+/// foreground call), the screen's hints (`snap`) for what has none (agy, a session without
 /// hooks or transcript).
 /// The screen's error line, where no structured channel has it. Claude's API errors and usage
 /// limits come from its transcript and the `StopFailure` hook, Codex's from its rollout,
@@ -813,7 +816,19 @@ fn screen_pane_error(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub) -> Opt
     Some(line.clone())
 }
 
-fn structured_flags(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub) -> (u32, bool) {
+#[derive(Debug, PartialEq)]
+struct Flags {
+    queue_size: u32,
+    queue: Vec<String>,
+    can_background: bool,
+}
+
+fn structured_flags(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub) -> Flags {
+    let screen = || Flags {
+        queue_size: u32::from(snap.queued),
+        queue: Vec::new(),
+        can_background: snap.can_background,
+    };
     let session = hub
         .find(pane_id)
         .filter(|s| s.agent == tmux_harness_core::model::AgentKind::Claude);
@@ -821,24 +836,30 @@ fn structured_flags(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub) -> (u32
         // Codex's queue and OpenCode's inbox and foreground tools, through the facts laid over
         // the session (see `AgentFacts`)
         if let Some(facts) = hub.pane_facts(pane_id) {
-            let queue = facts.queue.unwrap_or_else(|| u32::from(snap.queued));
-            return (queue, facts.can_background);
+            return Flags {
+                queue_size: facts.queue.unwrap_or_else(|| u32::from(snap.queued)),
+                queue: facts.queued,
+                can_background: facts.can_background,
+            };
         }
         // Screen fallback: no channel for this agent (agy), or its backend is not attached
-        return (u32::from(snap.queued), snap.can_background);
+        return screen();
     };
+    let mut flags = screen();
     // Screen fallback while the transcript cannot be read
-    let queued = hub
-        .claude
-        .queued(pane_id, &session.transcript_path)
-        .unwrap_or_else(|| u32::from(snap.queued));
-    // The hint on the screen only counts while a foreground command runs; without tool hooks
-    // (`None`) the screen alone decides
-    let can_background = match hub.claude.foreground_bash(pane_id) {
-        Some(false) => false,
-        _ => snap.can_background,
-    };
-    (queued, can_background)
+    if let Some(queue) = hub.claude.queued(pane_id, &session.transcript_path) {
+        flags.queue_size = queue.len() as u32;
+        flags.queue = queue;
+    }
+    // The hooks say when a command runs; its hint may be scrolled away, cut off or folded into
+    // "Running 4 commands". One that still waits for its approval does not run yet. Without tool
+    // hooks (`None`) the screen alone decides
+    if let Some(running) = hub.claude.foreground(pane_id) {
+        let asks = snap.dialog.is_some() || hub.permissions.pending(pane_id);
+        let settled = hub.claude.can_background(pane_id) == Some(true);
+        flags.can_background = !running.is_empty() && !asks && (settled || snap.can_background);
+    }
+    flags
 }
 
 fn unix_now() -> u64 {
@@ -1397,20 +1418,29 @@ mod tests {
         snap.can_background = true;
         // The transcript counts the queue although the screen shows no hint; no tool hooks
         // yet, so the screen's hint decides
-        assert_eq!(structured_flags("%1", &snap, &hub), (2, true));
+        let flags = structured_flags("%1", &snap, &hub);
+        assert_eq!((flags.queue_size, flags.can_background), (2, true));
+        assert_eq!(flags.queue.len(), 2);
         // A foreground Bash is in flight: the hint counts
         let pre = serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "Bash",
             "tool_use_id": "t1", "tool_input": {"command": "sleep 9"}});
         hub.claude.on_hook("%1", &pre);
-        assert!(structured_flags("%1", &snap, &hub).1);
+        assert!(structured_flags("%1", &snap, &hub).can_background);
+        // It has run for a moment: no hint is needed
+        assert_eq!(hub.claude.can_background("%1"), Some(false));
+        std::thread::sleep(Duration::from_secs(3));
+        snap.can_background = false;
+        assert!(structured_flags("%1", &snap, &hub).can_background);
+        snap.can_background = true;
         // It ended: a hint left on the screen is stale
         let post = serde_json::json!({"hook_event_name": "PostToolUse", "tool_use_id": "t1"});
         hub.claude.on_hook("%1", &post);
-        assert!(!structured_flags("%1", &snap, &hub).1);
+        assert!(!structured_flags("%1", &snap, &hub).can_background);
         // An agent without these channels keeps the screen's reading
         let mut other = tmux::PaneSnapshot::empty();
         other.queued = true;
-        assert_eq!(structured_flags("%9", &other, &hub), (1, false));
+        let flags = structured_flags("%9", &other, &hub);
+        assert_eq!((flags.queue_size, flags.can_background), (1, false));
 
         // The agent's prose about a usage limit is no error: Claude's come from the transcript
         // and its hooks; only a retry line is taken from its screen

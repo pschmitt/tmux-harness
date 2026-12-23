@@ -67,6 +67,8 @@ pub struct AgentFacts {
     /// Prompts waiting in the agent's queue; `Some(0)` once the source
     /// confirmed that there are none.
     pub queue: Option<u32>,
+    /// What they say, oldest first (see [`queue_texts`]).
+    pub queued: Vec<String>,
     pub permission_mode: Option<PermissionMode>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -367,6 +369,32 @@ pub fn codex_queue_len(result: &Value) -> u32 {
         .get("data")
         .and_then(Value::as_array)
         .map_or(0, |a| a.len() as u32)
+}
+
+/// The texts of the queued prompts of a `thread/queue/list` result; one without text (an
+/// image alone) is empty.
+pub fn codex_queue_texts(result: &Value) -> Vec<String> {
+    let text = |submission: &Value| {
+        let parts = submission.get("input").and_then(Value::as_array);
+        let texts = parts.into_iter().flatten();
+        let texts = texts.filter_map(|i| i.get("text").and_then(Value::as_str));
+        texts.collect::<Vec<_>>().join("\n")
+    };
+    let data = result.get("data").and_then(Value::as_array);
+    queue_texts(data.into_iter().flatten().map(text))
+}
+
+/// Queued prompts as clients get them: the first ones, none longer than a screen or two.
+pub fn queue_texts(prompts: impl Iterator<Item = String>) -> Vec<String> {
+    const PROMPTS: usize = 20;
+    const LENGTH: usize = 4000;
+    prompts
+        .take(PROMPTS)
+        .map(|p| match p.char_indices().nth(LENGTH) {
+            Some((end, _)) => format!("{}\u{2026}", &p[..end]),
+            None => p,
+        })
+        .collect()
 }
 
 /// A line of at most `max` characters.
@@ -705,6 +733,12 @@ mod tests {
         );
         assert_eq!(codex_queue_len(&json!({"data": []})), 0);
         assert_eq!(codex_queue_len(&json!({})), 0);
+        let two = json!({"data": [
+            {"id": "a", "input": [{"type": "text", "text": "first"}, {"type": "localImage", "path": "/x.png"}]},
+            {"id": "b", "input": [{"type": "localImage", "path": "/x.png"}]}]});
+        assert_eq!(codex_queue_texts(&two), ["first", ""]);
+        let long = queue_texts(std::iter::once("\u{e4}".repeat(5000)));
+        assert_eq!(long[0].chars().count(), 4001);
     }
 
     #[test]

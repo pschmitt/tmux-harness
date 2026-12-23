@@ -1260,6 +1260,8 @@ def move_seed(home):
 
 def resume(b, url, watch, step):
     """Recorded conversations: searched, read, and opened again."""
+    import subprocess
+
     from playwright.sync_api import expect
 
     phone = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="light")
@@ -1335,11 +1337,91 @@ def resume(b, url, watch, step):
     sheet.get_by_role("combobox", name="tmux session").select_option(label="solo")
     sheet.get_by_role("button", name="Resume", exact=True).click()
     expect(sheet).to_have_count(0)
-    expect(g.locator(".answer").last).to_contain_text("cellar")
-    assert "00000006" in g.url, g.url
+    try:
+        expect(g.locator(".answer").last).to_contain_text("cellar")
+    except AssertionError:
+        print("opened", g.url, g.evaluate("[...document.querySelectorAll('nav a.row')].map((a) => a.hash)"))
+        raise
+    expect(g).to_have_url(re.compile("00000006"))
     expect(g.locator("header .window")).to_contain_text("solo:")
-    g.close()
     step("recorded conversations are searched, filtered and resumed in a tmux session")
+
+    # What waits in the agent's queue is shown, also to a page that did not send it
+    home = pathlib.Path(sys.argv[3]).parent
+    transcript = home / f".claude/projects/p/{conversation('archive')}.jsonl"
+
+    def record(**line):
+        with transcript.open("a") as f:
+            f.write(json.dumps({"timestamp": "2026-01-01T11:00:00.000Z", "sessionId": conversation("archive"), **line}) + "\n")
+        # Its screen moves, as Claude's does
+        subprocess.run(["tmux", "-S", sys.argv[3], "send-keys", "-t", "solo", "x"], check=True)
+
+    record(type="queue-operation", operation="enqueue", content="And the jam?")
+    waits = g.locator(".outgoing", has_text="And the jam?")
+    expect(waits).to_contain_text("Queued")
+    g.reload()
+    expect(waits).to_contain_text("Queued")
+    time.sleep(0.5)
+    g.screenshot(path="queued.png")
+    record(type="queue-operation", operation="remove", content="And the jam?")
+    record(type="attachment", uuid="q1", attachment={"type": "queued_command", "prompt": "And the jam?", "commandMode": "prompt", "origin": {"kind": "human"}})
+    expect(g.locator(".user", has_text="And the jam?")).to_have_count(1)
+    expect(waits).to_have_count(0)
+    g.close()
+    step("a queued prompt is shown until the agent takes it up")
+
+    phone = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
+    m = phone.new_page()
+    watch(m)
+    m.goto(url)
+    m.locator("nav a.row[href^='#/s/']").first.tap()
+    expect(m.locator(".answer").last).to_be_visible()
+    time.sleep(0.8)
+    cdp = phone.new_cdp_session(m)
+
+    # The fade into it takes no touches
+    fading = "document.getAnimations().some((a) => a.effect?.pseudoElement?.startsWith('::view-transition'))"
+    for _ in range(100):
+        if not m.evaluate(fading):
+            break
+        time.sleep(0.1)
+
+    def swipe(x, to, y=420, down=0, shot=None, rest=0.8):
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+        for i in range(1, 11):
+            cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": x + (to - x) * i / 10, "y": y + down * i / 10}]})
+            time.sleep(0.03)
+        if shot:
+            m.screenshot(path=shot)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        time.sleep(rest)
+
+    here = m.url
+    depth = m.evaluate("history.length")
+    swipe(300, 120)
+    there = m.url
+    assert there != here, "a swipe to the left goes to the next one"
+    swipe(100, 280)
+    assert m.url == here, (m.url, here)
+    # Two at once: neither is lost
+    swipe(300, 120, rest=0.05)
+    assert m.url == there, (m.url, there)
+    swipe(100, 280, rest=0.05)
+    assert m.url == here, (m.url, here)
+    time.sleep(0.6)
+    # Up and down, too short, or from the edge: nothing
+    swipe(300, 260, down=200)
+    swipe(200, 170)
+    swipe(5, 250)
+    assert m.url == here, (m.url, here)
+    assert m.evaluate("history.length") == depth
+    expect(m.locator(".peek")).to_have_count(0)
+    # A picture ends the touch in Chromium, so of one that nothing hangs on
+    swipe(300, 120, shot="swipe.png")
+    m.locator(".back").tap()
+    expect(m.locator("nav a.row").first).to_be_visible()
+    phone.close()
+    step("phone: a swipe goes to the conversation before or after")
 
 
 def move(url):

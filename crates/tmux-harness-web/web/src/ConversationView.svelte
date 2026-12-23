@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ChevronLeft, ChevronRight, Folder, Server, SquareTerminal, X } from '@lucide/svelte'
+  import { ArrowDown, ArrowDownToLine, ChevronLeft, ChevronRight, Folder, Server, SquareTerminal, X } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import AgentMark from './AgentMark.svelte'
@@ -24,11 +24,33 @@
   import { PanelDock } from './lib/panels.svelte'
   import { motion } from './lib/prefs.svelte'
   import { sessions } from './lib/sessions.svelte'
+  import { swipe } from './lib/swipe'
   import { blocks, lasting, shortPath } from './lib/timeline'
   import { toast } from './lib/toasts.svelte'
   import { tray } from './lib/uploads.svelte'
+  import type { Session } from './lib/types'
 
-  let { id, onreplaced }: { id: string; onreplaced: (now: string) => void } = $props()
+  let { id, turn, onreplaced, neighbour, onstep }: {
+    id: string
+    /** It came by a swipe to the next (1) or the one before (-1). */
+    turn: number
+    onreplaced: (now: string) => void
+    /** The conversation before (-1) or after (1) this one in the list. */
+    neighbour: (by: number) => Session | undefined
+    onstep: (by: number) => void
+  } = $props()
+
+  const arrived = untrack(() => turn)
+  /** A finger that goes to the side, and which way it would leave. */
+  let slide = $state.raw<{ dx: number; by: number; to?: Session }>()
+  const sliding = swipe({
+    move: (dx, by) => (slide = { dx, by, to: neighbour(dx < 0 ? 1 : -1) }),
+    end: (by) => {
+      const go = by && slide?.to
+      slide = undefined
+      if (go) onstep(by)
+    },
+  })
 
   // The parent makes a new view for each id
   const talk = untrack(() => new Conversation(id, (now) => onreplaced(now)))
@@ -49,6 +71,19 @@
 
   let session = $derived(sessions.find(id))
   $effect(() => { if (session) talk.listed() })
+  // While an agent starts it may be listed by another id than the one it then gets, in the same pane
+  let pane = ''
+  let left = 0
+  $effect(() => {
+    if (session) {
+      pane = session.paneId
+      left = 0
+      return
+    }
+    left ||= Date.now()
+    const now = pane && Date.now() - left < 5000 ? sessions.all.find((s) => s.paneId === pane) : undefined
+    if (now) untrack(() => onreplaced(now.id))
+  })
   let phase = $derived(talk.pane?.state ?? session?.state)
   let dialog = $derived(talk.pane ? talk.pane.dialog : session?.dialog)
   let list = $derived(blocks(talk.items))
@@ -149,6 +184,17 @@
       return false
     }
   }
+  /** The running command goes on in the background, and the agent with something else. */
+  let leaving = $state(false)
+  async function background() {
+    leaving = true
+    try {
+      await talk.respond('background')
+    } catch (error) {
+      toast(`Not in the background: ${reason(error)}`)
+    }
+    leaving = false
+  }
   /** From the card back to the prompt, for what one says next. */
   function answer(action: string, more?: object) {
     if (fine) foot?.querySelector('textarea')?.focus({ preventScroll: true })
@@ -178,7 +224,10 @@
     {#if session}<button class="plain close" title="Close this conversation" onclick={() => (closing.asked = { id, phase })}><X /><span>Close</span></button>{/if}
   </header>
 
-  <div class="scroll" bind:this={scroller} onscroll={scrolled} ontogglecapture={measure} onloadcapture={() => { if (atEnd) toEnd() }}>
+  {#if slide?.to}
+    <div class={['peek', { left: slide.dx > 0, ready: slide.by }]} aria-hidden="true"><StateIcon state={slide.to.state} /><span>{slide.to.title || slide.to.windowName}</span></div>
+  {/if}
+  <div class={['scroll', { slide, next: arrived > 0, before: arrived < 0 }]} style:translate={slide ? `${slide.to ? slide.dx * 0.6 : slide.dx * 0.12}px` : undefined} {@attach sliding} bind:this={scroller} onscroll={scrolled} ontogglecapture={measure} onloadcapture={() => { if (atEnd) toEnd() }}>
     <div class="column">
       {#if talk.older !== undefined}
         <button class="plain older" disabled={talk.loadingOlder} onclick={older}>{talk.loadingOlder ? 'Loading' : 'Show earlier messages'}</button>
@@ -215,16 +264,20 @@
           <p>{out.text}</p>
           <small class={{ problem: out.state === 'unsure' }}>
             {out.state === 'sending' ? (out.note ?? 'Sending')
-              : out.state === 'queued' ? 'Queued until the agent finishes this turn'
+              : out.state === 'queued' ? 'Queued until the agent gets to it'
               : out.state === 'unsure' ? `It may have arrived: ${out.note}` : 'Sent'}
           </small>
           {#if out.state === 'unsure'}<button class="plain" onclick={() => talk.drop(out.id)}>Dismiss</button>{/if}
         </div>
       {/each}
+      {#each talk.waiting as text, n (n)}
+        <div class="outgoing"><p>{text || 'An image'}</p><small>Queued until the agent gets to it</small></div>
+      {/each}
       {#if phase === 'working' && !talk.loading}
         <div class="busy">
           <svg viewBox="0 0 44 24" aria-hidden="true"><path d="M2 4C22 4 22 12 42 12" /><path d="M2 12H42" /><path d="M2 20C22 20 22 12 42 12" /></svg>
           <span>{talk.pane?.compacting ? 'Compacting' : 'Working'}{since ? ` for ${lasting(now - since)}` : ''}</span>
+          {#if talk.pane?.canBackground}<button class="plain icon" aria-label="Send to background" title="Send the running command to the background (Ctrl B)" disabled={leaving} onclick={background}><ArrowDownToLine /></button>{/if}
         </div>
       {/if}
       {#if talk.pane?.paneError}<p class="problem">{talk.pane.paneError}</p>{/if}
@@ -242,7 +295,7 @@
   <PanelDrawer dock={panels} {session} />
 
   {#if session}
-    <footer bind:this={foot} class={{ asking: dialog }}>
+    <footer bind:this={foot} class={{ asking: dialog, menu: !dialog && (talk.pane?.modal || (panels.open && innerWidth <= 800)) }}>
       {#if !atEnd}<button class="latest icon" aria-label="Go to latest" title="Go to latest" onclick={toEnd}><ArrowDown /></button>{/if}
       {#if dialog}
         {#key dialog.id ?? dialog.question}
@@ -293,6 +346,18 @@
   .notes details[open] summary :global(svg) { rotate: 90deg; }
   .notes details div { display: grid; gap: 0.3rem; margin-top: 0.3rem; }
   .older { justify-self: center; color: var(--link); }
+  /* Up and down is the browser's, to the side ours */
+  .scroll { touch-action: pan-y pinch-zoom; transition: translate 0.25s ease-out; }
+  .scroll.slide { transition: none; }
+  .scroll.next { animation: arrive 0.22s ease-out; }
+  .scroll.before { --from: -5rem; animation: arrive 0.22s ease-out; }
+  @keyframes arrive { from { translate: var(--from, 5rem); opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .scroll { transition: none; } .scroll.next, .scroll.before { animation: none; } }
+  .peek { --shift: 0.9rem; position: absolute; z-index: 1; top: 45%; right: var(--shift); display: flex; align-items: center; gap: 0.5rem; max-width: 60%; padding: 0.6rem 0.9rem; border: 1px solid var(--edge); border-radius: 999px; background: var(--raised); box-shadow: var(--shadow); font-weight: 600; opacity: 0.6; pointer-events: none; }
+  .peek.left { right: auto; left: var(--shift); }
+  .peek.ready { border-color: var(--link); opacity: 1; }
+  .peek span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .peek :global(svg) { flex: none; width: 1.2rem; height: 1.2rem; }
   .outgoing { justify-self: end; max-width: 85%; padding: 0.7rem 1.1rem; border: 1.5px dashed color-mix(in oklab, var(--link) 60%, transparent); border-radius: 20px 20px 6px 20px; }
   .sent-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.4rem; margin-block: 0.15rem 0.35rem; font-size: 0.875rem; }
   .sent-files img { width: 3.5rem; height: 3.5rem; border-radius: 10px; object-fit: cover; }
@@ -303,11 +368,12 @@
 
   /* Signals on the wires of the logo while the agent works */
   .busy { display: flex; align-items: center; gap: 0.75rem; color: var(--quiet); font-variant-numeric: tabular-nums; }
-  .busy svg { width: 2.75rem; height: 1.5rem; fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 10 14; }
-  .busy path { animation: run 0.9s linear infinite; }
-  .busy path:nth-child(1) { stroke: var(--blue); }
-  .busy path:nth-child(2) { stroke: var(--yellow); animation-duration: 1.3s; }
-  .busy path:nth-child(3) { stroke: var(--done); animation-duration: 1.1s; }
+  .busy > svg { width: 2.75rem; height: 1.5rem; fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 10 14; }
+  .busy > svg path { animation: run 0.9s linear infinite; }
+  .busy > svg path:nth-child(1) { stroke: var(--blue); }
+  .busy > svg path:nth-child(2) { stroke: var(--yellow); animation-duration: 1.3s; }
+  .busy > svg path:nth-child(3) { stroke: var(--done); animation-duration: 1.1s; }
+  .busy button { width: 2.25rem; min-height: 2.25rem; margin-block: -0.5rem; padding: 0; color: var(--link); }
   @keyframes run { to { stroke-dashoffset: -24; } }
 
   /* One tick for each prompt; it says which when pointed at */
@@ -323,6 +389,14 @@
   footer { position: relative; display: grid; gap: 0.4rem; width: 100%; max-width: 54rem; max-height: 75%; margin-inline: auto; padding: 0.25rem 1.5rem 0.6rem; }
   .latest { position: absolute; z-index: 1; top: -3rem; right: 0.75rem; border-radius: 50%; box-shadow: var(--shadow); }
   .compose { display: contents; }
+  /* As in TermuxPP the panels' tab stands in the page: left of it the messages go on. Not under what else asks
+     above the prompt */
+  footer:not(.asking, .menu) > .compose > :global(.pill:first-child > .tab:has(> .chips)) { position: absolute; z-index: 1; right: 0; bottom: 100%; max-width: calc(100% - 15rem); }
+  /* One row, or it would hide more than the last line */
+  footer:not(.asking, .menu) > .compose > :global(.pill:first-child > .tab > .chips) { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  footer:not(.asking, .menu):has(> .compose > :global(.pill:first-child .chips)) > .latest { top: -5.5rem; }
+  /* What the agent does is short and on the left; other last lines get out of its way */
+  article:has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child .chips)) .column:not(:has(> .busy)) { padding-bottom: 3.25rem; }
   .modal { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; color: var(--waiting); }
   @media (max-width: 50rem) {
     .back { display: grid; place-content: center; width: 2.5rem; height: 2.5rem; margin: 0 -0.5rem 0 -0.25rem; }

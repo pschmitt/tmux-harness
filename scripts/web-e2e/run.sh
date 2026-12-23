@@ -3,6 +3,7 @@
 # gateway, a stub `claude` and headless Chromium. Takes about half a minute.
 # Screenshots land in $OUT (default: ./web-e2e-out). Run it on an rworker:
 #   nix develop .#web-e2e -c scripts/web-e2e/run.sh
+# ONLY="move menus" runs just these.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -22,6 +23,9 @@ out=$(cd "$out" && pwd)
 dir=$(mktemp -d)
 far=$dir/far
 pids=()
+# ONLY="move menus": just these tests
+chosen() { [[ -z ${ONLY:-} || " $ONLY " == *" $1 "* ]]; }
+run() { ! chosen "$2" || timeout "$1" python3 "$here/e2e.py" "${@:2}"; }
 cleanup() {
   ((${#pids[@]})) && kill "${pids[@]}" 2>/dev/null
   tmux -S "$dir/tmux.sock" kill-server 2>/dev/null
@@ -187,19 +191,19 @@ pids+=($!)
 
 cd "$out"
 status=0
-timeout 150 python3 "$here/e2e.py" move "http://127.0.0.1:$((port + 7))/" "$mv/tmux.sock" &
+run 150 move "http://127.0.0.1:$((port + 7))/" "$mv/tmux.sock" &
 moves=$!
-"${menusenv[@]}" TMUX="$menus/tmux.sock,0,0" timeout 120 python3 "$here/e2e.py" menus "http://127.0.0.1:$((port + 6))/" "$menus" "$target/debug/tmux-harness" &
+! chosen menus || "${menusenv[@]}" TMUX="$menus/tmux.sock,0,0" timeout 120 python3 "$here/e2e.py" menus "http://127.0.0.1:$((port + 6))/" "$menus" "$target/debug/tmux-harness" &
 menued=$!
-timeout 100 python3 "$here/e2e.py" composer "http://127.0.0.1:$((port + 5))/" &
+run 100 composer "http://127.0.0.1:$((port + 5))/" &
 composer=$!
-timeout 100 python3 "$here/e2e.py" controls "http://127.0.0.1:$((port + 3))/" "$ctl/d.sock" &
+run 100 controls "http://127.0.0.1:$((port + 3))/" "$ctl/d.sock" &
 controls=$!
-"${penv[@]}" TMUX="$panels/tmux.sock,0,0" FAR="$far" timeout 150 python3 "$here/e2e.py" panels "http://127.0.0.1:$((port + 4))/" "$panels" "$target/debug/tmux-harness" "${gateway[@]}" &
+! chosen panels || "${penv[@]}" TMUX="$panels/tmux.sock,0,0" FAR="$far" timeout 150 python3 "$here/e2e.py" panels "http://127.0.0.1:$((port + 4))/" "$panels" "$target/debug/tmux-harness" "${gateway[@]}" &
 shown=$!
-timeout 100 python3 "$here/e2e.py" hosts "http://127.0.0.1:$((port + 1))/" "$far" &
+run 100 hosts "http://127.0.0.1:$((port + 1))/" "$far" &
 hosts=$!
-timeout 200 python3 "$here/e2e.py" test "http://127.0.0.1:$port/" "$dir" || status=1
+run 200 test "http://127.0.0.1:$port/" "$dir" || status=1
 wait "$hosts" || status=1
 wait "$shown" || status=1
 wait "$controls" || status=1

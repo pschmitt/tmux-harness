@@ -150,7 +150,9 @@ camelCase keys.
 - `{"type":"error","code":S,"message":S,"phase":P,"duplicateRisk":B}`: answer
   to a failed `send` or `draft`; see [Sending a prompt](#sending-a-prompt)
   for the codes, the phases and what `duplicateRisk` means. The `state`
-  frame also carries `queued` (the agent holds prompts sent while it works).
+  frame also carries `queued` (the agent holds prompts sent while it works) and,
+  when it holds some, `queue`: what they say, oldest first (at most 20, each cut
+  after 4000 characters; not for agy, which has no channel for it).
 - `{"type":"sent","delivered":B,"confirmedBy":S,"queued":B,"steered":B,"verified":B}`:
   answer to a `send` that went through (additive: older clients ignore it).
   The answer to a `send` with an `operationId`, this one or the `error`, has it too.
@@ -2242,10 +2244,13 @@ after it is raised again.
 ## Run in background
 
 A command the agent runs in the foreground (Claude's Bash tool) can be moved
-to the background with Ctrl+B. For Claude the hint on the screen only counts
-while the hooks say a foreground `Bash` call is in flight (`PreToolUse` without
-a `PostToolUse` of the same `tool_use_id`); a session without tool hooks falls
-back to the screen alone. The pane snapshot already taken for the `state`
+to the background with Ctrl+B. For Claude the hooks decide: a foreground `Bash`
+or subagent call is in flight (`PreToolUse` without a `PostToolUse` of the same
+`tool_use_id`) for 2 seconds, after which Claude takes the key, and no approval
+is open. The hint on the screen is not needed for that (it may be cut off or
+scrolled away) and only makes it sooner; a session without tool hooks falls
+back to the screen alone. `respond background` then presses the key and waits
+for the `PostToolUse` of one of those calls, again at most twice. The pane snapshot already taken for the `state`
 frame says when: `canBackground: true` while one of the last 15 non-empty
 lines of the screen holds the hint. No extra tmux call, no polling: it is one
 more field of the existing screen analysis (`detect_can_background`).
@@ -2634,8 +2639,8 @@ verification status in the Codex and OpenCode sections above.
 | Open picker or modal | screen (no channel) | screen (no channel) | screen (no channel) | screen (no channel) |
 | Errors | typed records, `StopFailure`; the in-flight retry line stays on the screen (no channel) | `error` notification | `session.error`, `session.retry.scheduled` | transcript `ERROR_MESSAGE` steps (see Errors above); the retry line stays on the screen (no channel); agy's log `errorreport.go` lines serve `limitHit` only |
 | Composer draft, image chips | screen (no channel) | screen (no channel) | screen (no channel) | screen (no channel) |
-| `queueSize`, `queued` | transcript `queue-operation` records (count); screen hint (counts as 1) only without a readable transcript | `thread/queue/*` | `session.inbox.*` | screen hint (no channel) |
-| `canBackground` | `PreToolUse`/`PostToolUse` of a foreground `Bash` gate the screen hint; hint alone without tool hooks | none (no key moves a running command) | tool events, `POST .../background` | screen hint (no channel) |
+| `queueSize`, `queued`, `queue` (the prompts) | transcript `queue-operation` records; screen hint (counts as 1) only without a readable transcript | `thread/queue/*` | `session.inbox.*` | screen hint (no channel) |
+| `canBackground` | `PreToolUse`/`PostToolUse` of a foreground `Bash`, `Agent` or `Task`; the screen hint without tool hooks | none (no key moves a running command) | tool events, `POST .../background` | screen hint (no channel) |
 | `tasks` | transcript tool results and `task_status` attachments | `thread/backgroundTerminals/list` | `session.shell.*` | none |
 | `permissionMode` | hook `permission_mode`, transcript `permission-mode` record; footer only as fallback | `thread/settings/updated`, rollout (mapped); set with `thread/settings/update` | `session.agent.selected` (`plan` only) | none |
 | `model` | status line `model.id`, `PostModelSwitch`, then the transcript | `thread/settings/updated`, rollout `turn_context` | `session.model.selected`, `GET /api/session/{id}` | transcript (`model` of each `PLANNER_RESPONSE` step) |

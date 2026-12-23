@@ -15,6 +15,9 @@ use tmux_harness_core::mode::PermissionMode;
 use tmux_harness_core::model::{AgentUsage, LimitInfo, Live};
 use tmux_harness_core::pace;
 
+/// Seconds after which Claude Code offers to move a running command to the background.
+const SETTLES: u64 = 2;
+
 /// Minimum interval between `session.updated` broadcasts driven solely by
 /// changing context percentage or cost in Claude's status line. Model and
 /// effort changes publish immediately.
@@ -120,14 +123,14 @@ impl ClaudeFacts {
         changed
     }
 
-    /// Prompts waiting in Claude's queue, from the transcript; `None` when the transcript cannot
+    /// The prompts waiting in Claude's queue, from the transcript; `None` when the transcript cannot
     /// be read (the screen's hint is the fallback then).
-    pub fn queued(&self, pane: &str, path: &str) -> Option<u32> {
+    pub fn queued(&self, pane: &str, path: &str) -> Option<Vec<String>> {
         if path.is_empty() || !std::path::Path::new(path).exists() {
             return None;
         }
         self.poll_transcript(pane, path);
-        Some(self.lock().get(pane)?.tail.facts().queued)
+        Some(self.lock().get(pane)?.tail.facts().prompts())
     }
 
     /// The count of `permission-mode` transcript records seen (a marker for
@@ -151,9 +154,21 @@ impl ClaudeFacts {
         self.lock().get(pane)?.mode
     }
 
-    /// Whether a foreground `Bash` call is in flight; `None` without tool hooks.
-    pub fn foreground_bash(&self, pane: &str) -> Option<bool> {
-        self.lock().get(pane)?.hook.foreground_bash_in_flight()
+    /// The commands and subagents that run in the foreground (`tool_use_id`s); `None` without
+    /// tool hooks.
+    pub fn foreground(&self, pane: &str) -> Option<Vec<String>> {
+        let panes = self.lock();
+        let calls = panes.get(pane)?.hook.foreground()?;
+        Some(calls.keys().cloned().collect())
+    }
+
+    /// Whether one of them can be moved to the background by now: Claude takes Ctrl+B for it
+    /// once it ran for [`SETTLES`]. `None` without tool hooks.
+    pub fn can_background(&self, pane: &str) -> Option<bool> {
+        let panes = self.lock();
+        let calls = panes.get(pane)?.hook.foreground()?;
+        let now = now();
+        Some(calls.values().any(|since| since + SETTLES <= now))
     }
 
     /// The model the status line or a model switch named; the transcript's is the fallback.
@@ -354,11 +369,11 @@ mod tests {
         std::fs::write(&path, format!("{}{}", op("enqueue"), op("enqueue"))).unwrap();
         let p = path.to_str().unwrap();
         let facts = ClaudeFacts::default();
-        assert_eq!(facts.queued("%1", p), Some(2));
+        assert_eq!(facts.queued("%1", p), Some(vec![String::new(); 2]));
         let mut text = std::fs::read_to_string(&path).unwrap();
         text.push_str(&op("dequeue"));
         std::fs::write(&path, text).unwrap();
-        assert_eq!(facts.queued("%1", p), Some(1));
+        assert_eq!(facts.queued("%1", p), Some(vec![String::new()]));
         // No transcript: unknown, the screen decides
         assert_eq!(facts.queued("%2", "/nonexistent/t.jsonl"), None);
         assert_eq!(facts.queued("%2", ""), None);

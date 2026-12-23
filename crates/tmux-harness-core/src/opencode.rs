@@ -681,23 +681,31 @@ pub fn parse_event(data: &str) -> Option<Event> {
 }
 
 /// The user items of the body of `GET /api/session/{id}/inbox`
-/// (`{"data": [{id, type, payload, delivery, ...}]}`) as `(id, delivery)`.
-pub fn parse_inbox(body: &Value) -> Vec<(String, String)> {
+/// (`{"data": [{id, type, payload, delivery, ...}]}`).
+pub fn parse_inbox(body: &Value) -> Vec<Waiting> {
     body.get("data")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter(|i| i.get("type").and_then(Value::as_str) == Some("user"))
         .filter_map(|i| {
-            Some((
-                i.get("id")?.as_str()?.to_string(),
-                i.get("delivery")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-            ))
+            let text = |p: &str| i.pointer(p).and_then(Value::as_str).unwrap_or_default();
+            Some(Waiting {
+                id: i.get("id")?.as_str()?.to_string(),
+                delivery: text("/delivery").to_string(),
+                text: text("/payload/text").to_string(),
+            })
         })
         .collect()
+}
+
+/// A user prompt that waits in a session's inbox.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Waiting {
+    pub id: String,
+    /// `steer` or `queue`.
+    pub delivery: String,
+    pub text: String,
 }
 
 /// The agent and model (id and variant) in the body of
@@ -733,8 +741,8 @@ pub struct SessionTrack {
     /// Open forms (questions), oldest first; shown when no permission
     /// request is open.
     pub forms: Vec<FormRequest>,
-    /// User prompts that wait in the inbox, oldest first: `(id, delivery)`.
-    pub inbox: Vec<(String, String)>,
+    /// User prompts that wait in the inbox, oldest first.
+    pub inbox: Vec<Waiting>,
     /// Whether `inbox` was read from the server (`GET /api/session/{id}/inbox`):
     /// until then the stream alone cannot tell that the queue is empty.
     pub inbox_synced: bool,
@@ -754,6 +762,7 @@ impl SessionTrack {
     pub fn facts(&self) -> AgentFacts {
         AgentFacts {
             queue: self.inbox_synced.then_some(self.inbox.len() as u32),
+            queued: crate::facts::queue_texts(self.inbox.iter().map(|w| w.text.clone())),
             permission_mode: (self.agent.as_deref() == Some("plan"))
                 .then_some(PermissionMode::Plan),
             model: self.model.as_ref().map(|m| m.0.clone()),
@@ -828,18 +837,20 @@ impl Tracker {
                 let track = self.entry(session);
                 track.prompt = Some(text.clone());
                 if let Some(id) = inbox
-                    && !track.inbox.iter().any(|(i, _)| i == id)
+                    && !track.inbox.iter().any(|w| w.id == *id)
                 {
-                    track
-                        .inbox
-                        .push((id.clone(), delivery.clone().unwrap_or_default()));
+                    track.inbox.push(Waiting {
+                        id: id.clone(),
+                        delivery: delivery.clone().unwrap_or_default(),
+                        text: text.clone(),
+                    });
                 }
                 Some(session.clone())
             }
             Event::InboxSettled { session, inbox } => {
                 let track = self.sessions.get_mut(session)?;
                 let before = track.inbox.len();
-                track.inbox.retain(|(i, _)| i != inbox);
+                track.inbox.retain(|w| w.id != *inbox);
                 (track.inbox.len() != before).then(|| session.clone())
             }
             Event::InboxDelivery {
@@ -848,9 +859,9 @@ impl Tracker {
                 delivery,
             } => {
                 let track = self.sessions.get_mut(session)?;
-                let item = track.inbox.iter_mut().find(|(i, _)| i == inbox)?;
-                (item.1 != *delivery).then(|| {
-                    item.1 = delivery.clone();
+                let item = track.inbox.iter_mut().find(|w| w.id == *inbox)?;
+                (item.delivery != *delivery).then(|| {
+                    item.delivery = delivery.clone();
                     session.clone()
                 })
             }
@@ -991,11 +1002,11 @@ impl Tracker {
         changed
     }
 
-    /// Replaces the waiting prompts of `session` with `items`, the `(id,
-    /// delivery)` of the user items of `GET /api/session/{id}/inbox`; `true`
+    /// Replaces the waiting prompts of `session` with `items`,
+    /// the user items of `GET /api/session/{id}/inbox`; `true`
     /// when that changed something. Also the first time, which makes the
     /// queue known.
-    pub fn sync_inbox(&mut self, session: &str, items: Vec<(String, String)>) -> bool {
+    pub fn sync_inbox(&mut self, session: &str, items: Vec<Waiting>) -> bool {
         let track = self.entry(session);
         let changed = track.inbox != items || !track.inbox_synced;
         track.inbox = items;
@@ -1167,6 +1178,14 @@ mod tests {
         ));
     }
 
+    fn waiting(id: &str, delivery: &str, text: &str) -> Waiting {
+        Waiting {
+            id: id.into(),
+            delivery: delivery.into(),
+            text: text.into(),
+        }
+    }
+
     #[test]
     fn the_inbox_is_the_queue() {
         let mut t = Tracker::default();
@@ -1177,13 +1196,14 @@ mod tests {
         assert_eq!(t.get("s").unwrap().facts().queue, None);
         assert!(t.sync_inbox(
             "s",
-            vec![("i1".into(), "queue".into()), ("i2".into(), "steer".into())]
+            vec![waiting("i1", "queue", "hi"), waiting("i2", "steer", "hi")]
         ));
         assert!(!t.sync_inbox(
             "s",
-            vec![("i1".into(), "queue".into()), ("i2".into(), "steer".into())]
+            vec![waiting("i1", "queue", "hi"), waiting("i2", "steer", "hi")]
         ));
         assert_eq!(t.get("s").unwrap().facts().queue, Some(2));
+        assert_eq!(t.get("s").unwrap().facts().queued, ["hi", "hi"]);
 
         t.apply(&event(
             "session.inbox.delivered",
@@ -1194,10 +1214,7 @@ mod tests {
             "session.inbox.delivery.changed",
             serde_json::json!({"sessionID": "s", "inboxID": "i1", "delivery": "steer"}),
         ));
-        assert_eq!(
-            t.get("s").unwrap().inbox,
-            [("i1".to_string(), "steer".to_string())]
-        );
+        assert_eq!(t.get("s").unwrap().inbox, [waiting("i1", "steer", "hi")]);
         // A cancelled one leaves too; an unknown one changes nothing
         assert_eq!(
             t.apply(&event(
@@ -1217,7 +1234,7 @@ mod tests {
             {"id": "a", "sessionID": "s", "type": "user", "payload": {"text": "x"}, "delivery": "queue", "time": {"created": 1}},
             {"id": "b", "sessionID": "s", "type": "synthetic", "payload": {"text": "y"}, "delivery": "steer", "time": {"created": 2}},
             {"id": "c", "sessionID": "s", "type": "compaction", "payload": {}, "delivery": "queue", "time": {"created": 3}}]});
-        assert_eq!(parse_inbox(&body), [("a".to_string(), "queue".to_string())]);
+        assert_eq!(parse_inbox(&body), [waiting("a", "queue", "x")]);
         assert!(parse_inbox(&serde_json::json!({})).is_empty());
     }
 

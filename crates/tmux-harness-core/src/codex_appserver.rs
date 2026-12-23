@@ -30,8 +30,8 @@ use serde_json::{Map, Value, json};
 
 use crate::activity::Task;
 use crate::facts::{
-    AgentFacts, CodexSettings, TokenInfo, codex_queue_len, codex_terminals, codex_tokens,
-    merge_rate_limits,
+    AgentFacts, CodexSettings, TokenInfo, codex_queue_len, codex_queue_texts, codex_terminals,
+    codex_tokens, merge_rate_limits,
 };
 use crate::mode::PermissionMode;
 use crate::model::{Dialog, DialogOption, DialogQuestion, QuestionAnswer, QuestionOption};
@@ -1261,6 +1261,7 @@ struct Thread {
     settings: CodexSettings,
     /// Prompts in the thread's queue; `None` until listed.
     queue: Option<u32>,
+    queued: Vec<String>,
     queue_inflight: bool,
     /// A `thread/queue/changed` came while a list was in flight.
     queue_stale: bool,
@@ -1292,6 +1293,7 @@ impl Thread {
             compacting: false,
             settings: CodexSettings::default(),
             queue: None,
+            queued: Vec::new(),
             queue_inflight: false,
             queue_stale: false,
             tokens: None,
@@ -1610,6 +1612,7 @@ impl ClientCore {
                     t.queue_inflight = false;
                     if let Ok(v) = result {
                         t.queue = Some(codex_queue_len(&v));
+                        t.queued = codex_queue_texts(&v);
                     }
                 }
             }
@@ -1905,6 +1908,7 @@ impl ClientCore {
                 .filter(|s| !s.is_empty());
             let facts = AgentFacts {
                 queue: t.queue,
+                queued: t.queued.clone(),
                 permission_mode: t.settings.permission_mode(),
                 model: t.settings.model.clone(),
                 effort: t.settings.effort.clone(),
@@ -2667,9 +2671,13 @@ mod tests {
         let t = method_ids(&out, "thread/backgroundTerminals/list")[0].clone();
 
         let out = c.on_frame(&frame(json!({"id": q, "result": {"data": [
-            {"id": "s1", "clientUserMessageId": "c1", "input": []},
+            {"id": "s1", "clientUserMessageId": "c1", "input": [{"type": "text", "text": "and then?"}]},
             {"id": "s2", "clientUserMessageId": "c2", "input": []}], "nextCursor": null}})));
-        assert_eq!(facts_of(&out).unwrap().queue, Some(2));
+        let f = facts_of(&out).unwrap();
+        assert_eq!(
+            (f.queue, f.queued),
+            (Some(2), vec!["and then?".to_string(), String::new()])
+        );
         let out = c.on_frame(&frame(json!({"id": t, "result": {"data": [
             {"processId": "p1", "itemId": "i", "command": "sleep 600", "cwd": "/home/user"}]}})));
         let f = facts_of(&out).unwrap();

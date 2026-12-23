@@ -189,7 +189,7 @@
 
 <style>
   /* TermuxPP's prompt: a flat pill, and on its right end a tab for the panels that runs into it with a small curve */
-  .pill { --fill: light-dark(color-mix(in oklab, var(--text) 6%, var(--solid)), color-mix(in oklab, var(--text) 8%, var(--solid))); --knob: color-mix(in oklab, var(--text) 13%, var(--solid)); display: grid; min-width: 0; }
+  .pill { position: relative; --fill: light-dark(color-mix(in oklab, var(--text) 6%, var(--solid)), color-mix(in oklab, var(--text) 8%, var(--solid))); --knob: color-mix(in oklab, var(--text) 13%, var(--solid)); display: grid; min-width: 0; }
   .tab { display: none; }
   .tab:has(> :global(.chips)) { position: relative; display: block; justify-self: end; max-width: calc(100% - 3rem); padding: 0.4rem 0.5rem 0.15rem; border-radius: 1.4rem 1.4rem 0 0; background: var(--fill); }
   .tab::before { content: ''; position: absolute; bottom: 0; left: -0.85rem; width: 0.85rem; height: 0.85rem; background: radial-gradient(circle at 0 0, transparent 0.83rem, var(--fill) 0.87rem); }

@@ -1810,6 +1810,7 @@ struct PaneSent {
     pane_error: Option<String>,
     queued: bool,
     queue_size: u32,
+    queue: Vec<String>,
     can_background: bool,
     compacting: bool,
     draft: Option<String>,
@@ -1834,6 +1835,7 @@ impl PaneSent {
             || view.pane_error != self.pane_error
             || view.queued != self.queued
             || view.queue_size != self.queue_size
+            || view.queue != self.queue
             || view.can_background != self.can_background
             || view.compacting != self.compacting
         {
@@ -1843,6 +1845,7 @@ impl PaneSent {
             self.pane_error = view.pane_error.clone();
             self.queued = view.queued;
             self.queue_size = view.queue_size;
+            self.queue = view.queue.clone();
             self.can_background = view.can_background;
             self.compacting = view.compacting;
             let mut frame = serde_json::json!({
@@ -1857,6 +1860,9 @@ impl PaneSent {
             // Omitted when none
             if view.queue_size > 0 {
                 frame["queueSize"] = view.queue_size.into();
+            }
+            if !view.queue.is_empty() {
+                frame["queue"] = view.queue.clone().into();
             }
             // Omitted when false
             if view.can_background {
@@ -2656,6 +2662,13 @@ async fn respond_any(
         return r.map_or_else(Respond::Refused, |()| Respond::Done);
     }
 
+    if action == "background"
+        && agent == AgentKind::Claude
+        && let Some(running) = hub.claude.foreground(pane_id)
+    {
+        return to_background(hub, pane_id, running).await;
+    }
+
     // The screen's dialog, with its keys
     let action = match answers {
         None => action.to_string(),
@@ -2687,6 +2700,37 @@ async fn respond_any(
         Ok(Err(ResponseError::Failed(e))) => Respond::Refused(e),
         Err(_) => Respond::Refused("worker join error".into()),
     }
+}
+
+/// Moves Claude's foreground commands (`running`, their `tool_use_id`s) to the background: Ctrl+B,
+/// a second time when it asks for that, until the hooks tell that one of them returned.
+async fn to_background(
+    hub: &crate::hub::Hub,
+    pane_id: &str,
+    running: Vec<String>,
+) -> crate::permissions::Respond {
+    use crate::permissions::Respond;
+    if running.is_empty() {
+        return Respond::Refused("no command is running in the foreground".into());
+    }
+    hub.nudge();
+    for _ in 0..2 {
+        let pane = pane_id.to_string();
+        let pressed = tokio::task::spawn_blocking(move || tmux::press_background(&pane)).await;
+        match pressed {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Respond::Refused(e),
+            Err(_) => return Respond::Refused("worker join error".into()),
+        }
+        for _ in 0..10 {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let now = hub.claude.foreground(pane_id).unwrap_or_default();
+            if running.iter().any(|id| !now.contains(id)) {
+                return Respond::Done;
+            }
+        }
+    }
+    Respond::Refused("the command is still in the foreground".into())
 }
 
 /// Why an answer was not given: the code of the WebSocket's error frame, the HTTP status and the
@@ -3302,6 +3346,27 @@ mod draft_frame_tests {
         assert!(state(&mut sent, true).is_none());
         let frame = state(&mut sent, false).expect("a state frame");
         assert!(frame.get("canBackground").is_none());
+    }
+
+    #[test]
+    fn the_state_frame_carries_the_queued_prompts() {
+        let mut sent = PaneSent::default();
+        let state = |sent: &mut PaneSent, queue: &[&str]| {
+            let view = PaneView {
+                queue: queue.iter().map(|q| q.to_string()).collect(),
+                queue_size: 1,
+                ..Default::default()
+            };
+            sent.frames(&view, false, |_| Vec::new()).pop()
+        };
+        let frame = state(&mut sent, &["one"]).expect("a state frame");
+        assert_eq!(frame["queue"], serde_json::json!(["one"]));
+        assert!(state(&mut sent, &["one"]).is_none());
+        // As many as before, yet another one
+        let frame = state(&mut sent, &["two"]).expect("a state frame");
+        assert_eq!(frame["queue"], serde_json::json!(["two"]));
+        let frame = state(&mut sent, &[]).expect("a state frame");
+        assert!(frame.get("queue").is_none());
     }
 
     #[test]

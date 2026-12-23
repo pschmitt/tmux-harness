@@ -291,7 +291,7 @@ mod tests {
             "permission_mode": "plan", "tool_input": {"command": "sleep 3"}}});
         let (status, _) = finish(send(&sock, &pre).await).await;
         assert_eq!(status, 204);
-        assert_eq!(hub.claude.foreground_bash("%1"), Some(true));
+        assert_eq!(hub.claude.foreground("%1").map(|f| f.len()), Some(1));
         assert_eq!(
             hub.claude.permission_mode("%1"),
             Some(tmux_harness_core::mode::PermissionMode::Plan)
@@ -299,7 +299,7 @@ mod tests {
         let post = json!({"pane_id": "%1", "event": {
             "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "t1"}});
         finish(send(&sock, &post).await).await;
-        assert_eq!(hub.claude.foreground_bash("%1"), Some(false));
+        assert_eq!(hub.claude.foreground("%1").map(|f| f.len()), Some(0));
 
         let line = json!({"pane_id": "%1", "status": {"model": {"id": "claude-x-1"}}});
         let mut s = UnixStream::connect(&sock).await.unwrap();

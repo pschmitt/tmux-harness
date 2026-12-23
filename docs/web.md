@@ -127,6 +127,11 @@ embeds a note instead of the page; the Nix package builds both.
   with a bar at its bottom: Search, Terminals, Resume, New. A host that is away
   is told at the top, and each account's usage limits are a line that opens on a
   tap (`lib/layout.ts` has the breakpoints).
+- A swipe to the side in a conversation goes to the one before or after it in
+  the list, in place (`lib/swipe.ts`). What scrolls to the side itself, and the
+  edges, where the system's back gesture begins, are left out.
+- Prompts in the agent's own queue (`queue` of the `state` frame) are shown
+  below the messages, whichever client sent them.
 - The back arrow goes back in the history when the list is the entry before,
   and else takes the conversation's place.
 - With a mouse the page's base size is 15px, on touch 16px.
