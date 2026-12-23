@@ -1,0 +1,138 @@
+<script lang="ts">
+  import { onMount } from 'svelte'
+  import { call, reason } from './lib/api'
+  import { sessions } from './lib/sessions.svelte'
+  import { shortPath } from './lib/timeline'
+  import type { Agent, Dirs, Session } from './lib/types'
+
+  let { onclose, onopen }: { onclose: () => void; onopen: (id: string) => void } = $props()
+
+  let box: HTMLDialogElement
+  let agents = $state.raw<Agent[]>([])
+  let agentId = $state('')
+  let model = $state('')
+  let tmux = $state('')
+  let folder = $state(localStorage.getItem('folder') ?? '~')
+  let filter = $state('')
+  let dirs = $state.raw<Dirs>()
+  let problem = $state('')
+  let busy = $state(false)
+
+  let agent = $derived(agents.find((a) => a.id === agentId))
+  let tmuxSessions = $derived([...new Map(sessions.all.map((s) => [s.tmuxSession, s.tmuxSessionName || s.tmuxSession]))])
+  // Where work goes on already is where a new conversation most often belongs
+  let recent = $derived([...new Set(sessions.all.map((s) => s.cwd))].filter(Boolean).sort().slice(0, 8))
+
+  onMount(async () => {
+    box.showModal()
+    try {
+      const answer = await call<Agent[] | { agents: Agent[] }>('GET', 'agents')
+      agents = Array.isArray(answer) ? answer : answer.agents
+      const last = localStorage.getItem('agent')
+      agentId = agents.find((a) => a.id === last)?.id ?? agents[0]?.id ?? ''
+    } catch (error) {
+      problem = reason(error)
+    }
+  })
+
+  $effect(() => {
+    const query = new URLSearchParams({ path: folder, q: filter })
+    let current = true
+    const timer = setTimeout(async () => {
+      try {
+        const answer = await call<Dirs>('GET', `dirs?${query}`)
+        if (current) dirs = answer
+      } catch (error) {
+        if (current) problem = reason(error)
+      }
+    }, filter ? 150 : 0)
+    return () => { current = false; clearTimeout(timer) }
+  })
+
+  function go(path: string) {
+    folder = path
+    filter = ''
+  }
+
+  async function start(event: SubmitEvent) {
+    event.preventDefault()
+    if (!agent || !dirs) return
+    busy = true
+    problem = ''
+    try {
+      const body = { agent: agent.kind, agentId: agent.id, cwd: dirs.current, model: model || undefined, tmuxSession: tmux || undefined }
+      const session = await call<Session>('POST', 'sessions/new', body)
+      localStorage.setItem('agent', agent.id)
+      localStorage.setItem('folder', dirs.current)
+      sessions.put(session)
+      onopen(session.id)
+    } catch (error) {
+      problem = `Not started: ${reason(error)}`
+      busy = false
+    }
+  }
+</script>
+
+<dialog bind:this={box} {onclose}>
+  <h2>New conversation</h2>
+  <form onsubmit={start}>
+    <label>Agent
+      <select bind:value={agentId} onchange={() => (model = '')}>
+        {#each agents as a (a.id)}<option value={a.id}>{a.label}</option>{/each}
+      </select>
+    </label>
+    {#if agent?.models?.length}
+      <label>Model
+        <select bind:value={model}>
+          <option value="">The agent's default</option>
+          {#each agent.models as m (m.id)}<option value={m.id}>{m.label}</option>{/each}
+        </select>
+      </label>
+    {/if}
+    {#if tmuxSessions.length > 1}
+      <label>tmux session
+        <select bind:value={tmux}>
+          <option value="">Let tmux choose</option>
+          {#each tmuxSessions as [id, name] (id)}<option value={id}>{name}</option>{/each}
+        </select>
+      </label>
+    {/if}
+    <div class="folder">
+      <span>Folder: <code>{dirs?.displayPath ?? folder}</code></span>
+      <input bind:value={filter} placeholder="Filter the folders in it" aria-label="Filter folders" onkeydown={(e) => {
+        if (e.key !== 'Enter') return
+        e.preventDefault()
+        const [only] = dirs?.entries ?? []
+        if (filter && only) go(only.path)
+      }} />
+      <div class="entries">
+        {#if dirs?.parent && !filter}<button type="button" class="plain" onclick={() => go(dirs!.parent!)}>Up one level</button>{/if}
+        {#each dirs?.entries ?? [] as d (d.path)}
+          <button type="button" class="plain" onclick={() => go(d.path)}>{d.name}{#if d.isGitRepo}<small>git</small>{/if}</button>
+        {:else}<p class="quiet">No folders here.</p>{/each}
+      </div>
+      {#if recent.length}
+        <details>
+          <summary>Folders in use</summary>
+          {#each recent as path (path)}<button type="button" class="plain" onclick={() => go(path)}>{shortPath(path)}</button>{/each}
+        </details>
+      {/if}
+    </div>
+    {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+    <div class="actions">
+      <button type="button" onclick={() => box.close()}>Cancel</button>
+      <button class="primary" disabled={busy || !agent || !dirs}>{busy ? 'Starting' : 'Start'}</button>
+    </div>
+  </form>
+</dialog>
+
+<style>
+  form { display: grid; gap: 0.9rem; }
+  label { display: grid; gap: 0.25rem; }
+  .folder { display: grid; gap: 0.4rem; overflow-wrap: anywhere; }
+  .entries { height: 12rem; overflow-y: auto; border: 1px solid var(--edge); border-radius: 14px; padding: 0.3rem; background: var(--well); }
+  .entries button, details button { display: block; width: 100%; text-align: left; overflow-wrap: anywhere; }
+  .entries p { padding: 0.5rem; }
+  small { margin-left: 0.5rem; color: var(--done); }
+  summary { cursor: pointer; color: var(--quiet); }
+</style>

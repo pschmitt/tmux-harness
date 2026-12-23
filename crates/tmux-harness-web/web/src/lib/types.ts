@@ -1,0 +1,90 @@
+// What the page reads of the daemon's API (docs/design.md, "Daemon API").
+
+export type State = 'working' | 'waiting' | 'done' | 'idle' | 'error'
+
+export interface QuickOption { label: string; action: string; value: string }
+
+export interface DialogQuestion {
+  header?: string
+  question: string
+  multiSelect: boolean
+  options: { key: string; label: string; description?: string; recommended?: boolean }[]
+}
+
+export interface Dialog {
+  id?: string
+  title?: string
+  question: string
+  detail?: string[]
+  options: { key: string; label: string; selected: boolean }[]
+  kind?: string
+  questions?: DialogQuestion[]
+}
+
+export interface Session {
+  id: string
+  agent: string
+  tmuxSession: string
+  tmuxSessionName: string
+  windowIndex: number
+  windowName: string
+  paneId: string
+  cwd: string
+  state?: State
+  since?: number
+  title?: string
+  lastSnippet?: string
+  options?: QuickOption[]
+  dialog?: Dialog
+  model?: string
+  label?: string
+  color?: string
+}
+
+export interface ImageRef { id: string; url: string; alt?: string }
+type ToolStatus = 'running' | 'ok' | 'error'
+interface Base { id: string; timestamp?: string }
+
+export type ToolItem =
+  | (Base & {
+      kind: 'tool_call'; name: string; summary: string; input?: string; output?: string
+      status: ToolStatus; images?: ImageRef[]; inputTruncated?: boolean; outputTruncated?: boolean
+    })
+  | (Base & { kind: 'diff'; path: string; diff: string; status: ToolStatus; diffTruncated?: boolean })
+  | (Base & { kind: 'shell'; command: string; output?: string; status: ToolStatus; outputTruncated?: boolean })
+  | (Base & { kind: 'thinking'; text: string })
+
+export type Item =
+  | ToolItem
+  | (Base & { kind: 'user'; text: string; images?: ImageRef[] })
+  | (Base & { kind: 'assistant'; markdown: string; images?: ImageRef[] })
+  | (Base & { kind: 'system'; text: string; status?: string; code?: string; httpStatus?: number })
+
+export interface Page { session: Session; items: Item[]; nextCursor?: number; byteOffset: number }
+
+export interface Agent {
+  id: string
+  kind: string
+  label: string
+  color?: string
+  models?: { id: string; label: string }[]
+}
+
+export interface Dirs {
+  current: string
+  displayPath: string
+  parent?: string
+  entries: { name: string; path: string; isGitRepo: boolean }[]
+}
+
+export interface Recorded {
+  agent: string
+  id: string
+  title?: string
+  cwd?: string
+  updatedAt: number
+  session?: string
+  missing?: boolean
+}
+
+export interface Delivery { delivered: boolean; queued: boolean }

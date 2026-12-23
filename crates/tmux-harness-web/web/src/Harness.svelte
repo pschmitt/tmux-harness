@@ -1,0 +1,118 @@
+<script lang="ts">
+  import { flip } from 'svelte/animate'
+  import { tick } from 'svelte'
+  import { motion } from './lib/prefs.svelte'
+  import { needsYou, sessions, stateLabel } from './lib/sessions.svelte'
+  import { shortPath } from './lib/timeline'
+  import type { Session } from './lib/types'
+
+  let { onnew }: { onnew: () => void } = $props()
+
+  const order = (a: Session, b: Session) => a.tmuxSession.localeCompare(b.tmuxSession, undefined, { numeric: true }) || a.windowIndex - b.windowIndex
+  let all = $derived([...sessions.all].sort(order))
+
+  let board: HTMLElement
+  let plug = $state.raw<HTMLElement>()
+  let wires = $state.raw<{ id: string; state?: string; d: string }[]>([])
+  let size = $state.raw([0, 0])
+
+  /** One wire from each window down into the connector, like in the logo. */
+  function draw() {
+    if (!plug) return
+    const from = board.getBoundingClientRect()
+    const to = plug.getBoundingClientRect()
+    const windows = [...board.querySelectorAll<HTMLElement>('[data-window]')]
+    const step = (to.width - 40) / Math.max(1, windows.length - 1)
+    // From left to right, so that the wires do not cross at the connector
+    const ranked = windows
+      .map((w) => ({ id: w.dataset.window!, state: w.dataset.state, box: w.getBoundingClientRect() }))
+      .sort((a, b) => a.box.left - b.box.left || b.box.top - a.box.top)
+    size = [from.width, from.height]
+    wires = ranked.map(({ id, state, box }, i) => {
+      const x = box.left + box.width / 2 - from.left
+      const y = box.bottom - from.top
+      const x2 = to.left - from.left + (windows.length === 1 ? to.width / 2 : 20 + i * step)
+      const y2 = to.top - from.top + 2
+      const bend = Math.max(40, (y2 - y) * 0.6)
+      return { id, state, d: `M${x} ${y}C${x} ${y + bend} ${x2} ${y2 - bend} ${x2} ${y2}` }
+    })
+  }
+  $effect(() => {
+    void all
+    void tick().then(draw)
+  })
+  $effect(() => {
+    const resized = new ResizeObserver(draw)
+    resized.observe(board)
+    return () => resized.disconnect()
+  })
+
+  let summary = $derived.by(() => {
+    const working = all.filter((s) => s.state === 'working').length
+    const waiting = all.filter(needsYou).length
+    if (!all.length) return sessions.link === 'live' ? 'No agent is running in tmux.' : 'Connecting to tmux.'
+    if (waiting) return `${waiting} of ${all.length} ${waiting === 1 ? 'needs' : 'need'} you.`
+    if (working) return `${working} of ${all.length} working. Nothing needs you.`
+    return 'All quiet. Nothing needs you.'
+  })
+</script>
+
+<div class="scroll">
+  <div class="board" bind:this={board}>
+    <svg width={size[0]} height={size[1]} viewBox="0 0 {size[0]} {size[1]}" aria-hidden="true">
+      {#each wires as wire (wire.id)}
+        <g class={wire.state}>
+          <path d={wire.d} />
+          {#if wire.state === 'working' || wire.state === 'waiting'}<path class="signal" d={wire.d} pathLength="100" />{/if}
+        </g>
+      {/each}
+    </svg>
+    <h2>{summary}</h2>
+    <div class={["windows", { many: all.length > 6 }]}>
+      {#each all as s (s.id)}
+        <a href="#/s/{encodeURIComponent(s.id)}" data-window={s.id} data-state={s.state} class={s.state} animate:flip={{ duration: motion(350) }}>
+          <span class="bar"><i></i>{s.windowIndex}:{s.windowName}<span>{s.state ? stateLabel[s.state] : ''}</span></span>
+          <strong>{s.title || s.windowName}</strong>
+          <span class="says">{s.dialog?.question || s.lastSnippet || 'Nothing said yet'}</span>
+          <span class="foot">{s.label ?? s.agent} in {shortPath(s.cwd).split('/').at(-1)}</span>
+        </a>
+      {/each}
+    </div>
+    <div class="plug" bind:this={plug}>
+      <span>{sessions.host || 'tmux'}</span>
+      <button class="primary" onclick={onnew}>Start a conversation</button>
+    </div>
+  </div>
+</div>
+
+<style>
+  .scroll { height: 100%; overflow-y: auto; }
+  .board { position: relative; display: flex; flex-direction: column; min-height: 100%; padding: clamp(1.5rem, 5vh, 3.5rem) clamp(1rem, 4vw, 3rem) 2rem; }
+  h2 { position: relative; max-width: 20ch; margin-bottom: clamp(1.5rem, 5vh, 3rem); font-size: clamp(1.9rem, 4vw, 3.2rem); font-weight: 700; line-height: 1.08; letter-spacing: -0.03em; }
+  .windows { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(17rem, 100%), 1fr)); gap: 1.5rem; }
+  a {
+    position: relative; display: grid; grid-template-rows: auto auto 1fr auto; gap: 0.3rem; min-height: 10.5rem; padding: 0 1rem 0.8rem; overflow: hidden;
+    border: 1px solid color-mix(in oklab, var(--state, var(--quiet)) 40%, transparent); border-radius: 18px;
+    background: var(--solid); color: inherit; text-decoration: none; box-shadow: var(--shadow);
+    transition: transform 0.45s var(--spring), border-color 0.2s, box-shadow 0.3s;
+  }
+  a:hover { transform: translateY(-5px); border-color: var(--state, var(--link)); box-shadow: var(--shadow), 0 0 2.5rem -1rem var(--state, var(--link)); }
+  .bar { display: flex; align-items: center; gap: 0.5rem; margin: 0 -1rem 0.4rem; padding: 0.35rem 1rem; background: color-mix(in oklab, var(--state, var(--quiet)) 14%, transparent); font: 0.84rem/1.5 var(--mono); white-space: nowrap; }
+  .bar i { width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--state, var(--quiet)); }
+  .bar span { margin-left: auto; color: color-mix(in oklab, var(--state, var(--quiet)) 75%, var(--text)); font-family: var(--sans); font-weight: 600; }
+  strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.08rem; }
+  .says { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; align-self: start; color: var(--quiet); font-size: 0.93rem; overflow-wrap: anywhere; }
+  .foot { color: var(--quiet); font-size: 0.86rem; }
+  svg { position: absolute; inset: 0; pointer-events: none; }
+  path { fill: none; stroke: color-mix(in oklab, var(--state, var(--quiet)) 45%, var(--ground)); stroke-width: 4; stroke-linecap: round; }
+  .signal { stroke: var(--state); stroke-width: 5; stroke-dasharray: 7 93; animation: run 1.9s linear infinite; filter: drop-shadow(0 0 6px var(--state)); }
+  .waiting .signal { stroke-dasharray: 3 9; animation-duration: 9s; }
+  @keyframes run { from { stroke-dashoffset: 107; } to { stroke-dashoffset: 7; } }
+  .plug { position: relative; display: flex; align-items: center; gap: 1rem; align-self: center; min-width: min(20rem, 100%); margin-top: auto; padding: 0.6rem 0.6rem 0.6rem 1.25rem; border: 1px solid var(--edge); border-radius: 18px; background: linear-gradient(var(--raised), var(--solid)); box-shadow: var(--shadow); }
+  .plug span { flex: 1; font-size: 1.1rem; font-weight: 700; }
+  .windows { padding-bottom: 7rem; }
+  /* So that the connector stays in sight */
+  .many { grid-template-columns: repeat(auto-fill, minmax(min(13.5rem, 100%), 1fr)); gap: 1.1rem; }
+  .many a { min-height: 0; border-radius: 14px; }
+  .many .says { -webkit-line-clamp: 1; line-clamp: 1; }
+</style>

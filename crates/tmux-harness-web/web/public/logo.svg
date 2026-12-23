@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="tmux-harness logo: a tmux window whose status line tabs are wired into one connector">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3b4252"/>
+      <stop offset="1" stop-color="#242933"/>
+    </linearGradient>
+    <linearGradient id="plug" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4c566a"/>
+      <stop offset="1" stop-color="#2e3440"/>
+    </linearGradient>
+    <clipPath id="win">
+      <rect x="16" y="8" width="224" height="172" rx="26"/>
+    </clipPath>
+  </defs>
+  <!-- the harness: one wire per window, bundled into the connector -->
+  <g fill="none" stroke-width="8" stroke-linecap="round">
+    <path d="M60 172C60 208 112 196 116 214" stroke="#81a1c1"/>
+    <path d="M128 172V214" stroke="#ebcb8b"/>
+    <path d="M196 172C196 208 144 196 140 214" stroke="#a3be8c"/>
+  </g>
+  <!-- tmux window: one pane on the left, two on the right, green status line -->
+  <g clip-path="url(#win)">
+    <rect x="16" y="8" width="224" height="172" fill="url(#bg)"/>
+    <rect x="16" y="140" width="224" height="40" fill="#1bb91f"/>
+    <rect x="125" y="8" width="5" height="132" fill="#4c566a"/>
+    <rect x="130" y="72" width="110" height="5" fill="#4c566a"/>
+  </g>
+  <rect x="16" y="8" width="224" height="172" rx="26" fill="none" stroke="#4c566a" stroke-width="4"/>
+  <!-- left pane: working -->
+  <path d="M38 34l13 10-13 10" fill="none" stroke="#81a1c1" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="60" y="40" width="44" height="8" rx="4" fill="#d8dee9"/>
+  <rect x="38" y="66" width="66" height="6" rx="3" fill="#4c566a"/>
+  <rect x="38" y="84" width="50" height="6" rx="3" fill="#4c566a"/>
+  <rect x="38" y="102" width="60" height="6" rx="3" fill="#4c566a"/>
+  <!-- right top pane: needs you -->
+  <path d="M148 28l11 9-11 9" fill="none" stroke="#ebcb8b" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="168" y="33" width="44" height="7" rx="3.5" fill="#d8dee9"/>
+  <rect x="148" y="54" width="60" height="5" rx="2.5" fill="#4c566a"/>
+  <!-- right bottom pane: done -->
+  <path d="M148 92l11 9-11 9" fill="none" stroke="#a3be8c" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="168" y="97" width="36" height="7" rx="3.5" fill="#d8dee9"/>
+  <rect x="148" y="118" width="54" height="5" rx="2.5" fill="#4c566a"/>
+  <!-- status line: one tab per agent, coloured by state -->
+  <rect x="38" y="150" width="44" height="20" rx="6" fill="#242933"/>
+  <circle cx="60" cy="160" r="5" fill="#81a1c1"/>
+  <rect x="106" y="150" width="44" height="20" rx="6" fill="#242933"/>
+  <circle cx="128" cy="160" r="5" fill="#ebcb8b"/>
+  <rect x="174" y="150" width="44" height="20" rx="6" fill="#242933"/>
+  <circle cx="196" cy="160" r="5" fill="#a3be8c"/>
+  <!-- the connector -->
+  <rect x="100" y="208" width="56" height="30" rx="9" fill="url(#plug)" stroke="#88c0d0" stroke-width="4"/>
+  <rect x="112" y="236" width="6" height="12" rx="2" fill="#88c0d0"/>
+  <rect x="125" y="236" width="6" height="12" rx="2" fill="#88c0d0"/>
+  <rect x="138" y="236" width="6" height="12" rx="2" fill="#88c0d0"/>
+</svg>

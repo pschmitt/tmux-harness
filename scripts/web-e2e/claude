@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Stands in for Claude Code: records what it is told in a transcript and echoes
+# it; "ask" opens an approval dialog. The daemon also runs it without a
+# terminal, to ask for models.
+[ -t 0 ] || exit 0
+id=0b6d4a52-1111-4222-8333-444455556666
+[ "$1" = --resume ] && id=$2
+c=$HOME/.claude; mkdir -p "$c/sessions" "$c/projects/p"
+printf '{"sessionId":"%s"}' "$id" > "$c/sessions/$$.json"
+f=$c/projects/p/$id.jsonl
+[ -s "$f" ] || cp "$HOME/seed.jsonl" "$f"
+n=0
+rec() { n=$((n+1)); jq -nc --arg t "$1" --arg x "$2" --arg u "r-$$-$n" --arg d "$(date -u +%FT%T.000Z)" \
+ 'if $t=="user" then {type:$t,uuid:$u,timestamp:$d,message:{role:$t,content:$x}} else {type:$t,uuid:$u,timestamp:$d,message:{role:$t,model:"claude-test-1",content:[{type:"text",text:$x}]}} end' >> "$f"; }
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  rec user "$line"
+  if [ "$line" = ask ]; then
+    clear; printf '\n Bash command\n\n   touch hello.txt\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n'
+    IFS= read -rsn1 k; clear; rec assistant "You pressed $k."
+  else sleep 1; rec assistant "Echo: **$line**"; fi
+done

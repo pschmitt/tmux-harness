@@ -27,13 +27,14 @@ must show up in the clients.
   The terminal is half of the workflow.
 - **Other multiplexers.** tmux only. The core does not abstract the
   multiplexer.
-- **A user interface.** No sidebar, no web UI. Clients draw;
-  [`tmux-harness pick`](pick.md) is one, outside the daemon.
+- **A user interface in the daemon.** Clients draw; [`tmux-harness pick`](pick.md)
+  and the [web UI](web.md) are two, each a process of its own.
 - **Network listeners.** The daemon listens on a Unix socket only, never on
   a TCP port. Reaching it from elsewhere goes through SSH, which forwards a
   local Unix socket to the remote one (`LocalForward /local.sock
   /remote.sock`); no TLS, tokens, relay or pairing in the daemon. The
-  socket's file mode is the access control.
+  socket's file mode is the access control. The web UI's gateway keeps to that:
+  it listens on a Unix socket too, and TLS and the login are a reverse proxy's.
 
 ## Where it comes from
 
@@ -287,7 +288,7 @@ harness schema uses it.
    |  Unix socket, forwarded over SSH:
    |     WebSocket event stream + HTTP commands
    v
- clients: TermuxPP chat view, tmux-harness CLI, later tmux-agentbar
+ clients: TermuxPP chat view, tmux-harness CLI, tmux-harness-web (browsers), tmux-agentbar
 ```
 
 ### Components

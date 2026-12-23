@@ -1,0 +1,164 @@
+//! Which requests are let in, and the security headers of every answer.
+
+use std::sync::Arc;
+
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+
+use crate::Config;
+
+const PAGE_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; \
+     img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; \
+     form-action 'none'; frame-ancestors 'none'";
+/// What the daemon serves can come from a transcript (an SVG, say). Opened on
+/// its own it must not run as our page.
+const API_CSP: &str = "default-src 'none'; sandbox; frame-ancestors 'none'";
+
+pub async fn check(State(config): State<Arc<Config>>, req: Request, next: Next) -> Response {
+    let api = req.uri().path().starts_with("/v1/");
+    let mut response = match refusal(&config, req.method(), req.headers()) {
+        Some(reason) => {
+            tracing::warn!(method = %req.method(), path = req.uri().path(), reason, "refused");
+            (StatusCode::FORBIDDEN, reason).into_response()
+        }
+        None => next.run(req).await,
+    };
+    let headers = response.headers_mut();
+    let mut set = |name: HeaderName, value| headers.insert(name, HeaderValue::from_static(value));
+    set(
+        header::CONTENT_SECURITY_POLICY,
+        if api { API_CSP } else { PAGE_CSP },
+    );
+    set(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    set(header::REFERRER_POLICY, "no-referrer");
+    set(
+        HeaderName::from_static("cross-origin-resource-policy"),
+        "same-origin",
+    );
+    response
+}
+
+/// Why a request is refused, `None` when it is fine.
+fn refusal(config: &Config, method: &Method, headers: &HeaderMap) -> Option<&'static str> {
+    let text = |name: HeaderName| {
+        // Two of a kind would let us check one and a proxy mean the other
+        let mut values = headers.get_all(name).iter();
+        match (values.next(), values.next()) {
+            (Some(value), None) => value.to_str().ok(),
+            _ => None,
+        }
+    };
+    let Some(host) = text(header::HOST) else {
+        return Some("no host");
+    };
+    // A foreign name that resolves to us (DNS rebinding) is another origin's page
+    if !serves(config, host) {
+        return Some("unknown host");
+    }
+    if !config.users.is_empty() {
+        let user = text(HeaderName::from_static("remote-user"));
+        if !user.is_some_and(|user| config.users.iter().any(|u| u == user)) {
+            return Some("user not allowed");
+        }
+    }
+    // Browsers send Origin with each POST and WebSocket, and no page can forge it.
+    // CORS does not cover WebSockets, so a foreign page could open one otherwise.
+    let changes = method != Method::GET && method != Method::HEAD;
+    if changes || headers.contains_key(header::UPGRADE) {
+        let origin = text(header::ORIGIN).and_then(|o| o.split_once("://"));
+        if !origin.is_some_and(|(_, from)| from.eq_ignore_ascii_case(host)) {
+            return Some("foreign origin");
+        }
+    }
+    None
+}
+
+fn serves(config: &Config, host: &str) -> bool {
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    };
+    ["localhost", "127.0.0.1", "[::1]"].contains(&name)
+        || config.hosts.iter().any(|h| h.eq_ignore_ascii_case(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(users: &[&str]) -> Config {
+        Config {
+            daemon: "/nonexistent".into(),
+            hosts: vec!["agents.example.org".into()],
+            users: users.iter().map(|u| u.to_string()).collect(),
+        }
+    }
+
+    fn headers(list: &[(&'static str, &str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (name, value) in list {
+            map.append(*name, value.parse().unwrap());
+        }
+        map
+    }
+
+    #[test]
+    fn only_known_hosts() {
+        let c = config(&[]);
+        let get = |host| refusal(&c, &Method::GET, &headers(&[("host", host)]));
+        assert_eq!(get("agents.example.org"), None);
+        assert_eq!(get("Agents.example.org:8443"), None);
+        assert_eq!(get("localhost:8080"), None);
+        assert_eq!(get("[::1]:8080"), None);
+        assert_eq!(get("evil.example"), Some("unknown host"));
+        assert_eq!(get("agents.example.org.evil.example"), Some("unknown host"));
+        assert_eq!(
+            refusal(&c, &Method::GET, &HeaderMap::new()),
+            Some("no host")
+        );
+    }
+
+    #[test]
+    fn changes_and_sockets_need_our_origin() {
+        let c = config(&[]);
+        let host = ("host", "agents.example.org");
+        let ours = ("origin", "https://agents.example.org");
+        let foreign = ("origin", "https://evil.example");
+        let upgrade = ("upgrade", "websocket");
+        let no = Some("foreign origin");
+        assert_eq!(refusal(&c, &Method::POST, &headers(&[host, ours])), None);
+        assert_eq!(refusal(&c, &Method::POST, &headers(&[host])), no);
+        assert_eq!(refusal(&c, &Method::POST, &headers(&[host, foreign])), no);
+        assert_eq!(
+            refusal(&c, &Method::POST, &headers(&[host, ("origin", "null")])),
+            no
+        );
+        assert_eq!(refusal(&c, &Method::GET, &headers(&[host, upgrade])), no);
+        assert_eq!(
+            refusal(&c, &Method::GET, &headers(&[host, upgrade, foreign])),
+            no
+        );
+        assert_eq!(
+            refusal(&c, &Method::GET, &headers(&[host, upgrade, ours])),
+            None
+        );
+    }
+
+    #[test]
+    fn only_allowed_users() {
+        let c = config(&["alice"]);
+        let host = ("host", "localhost");
+        let no = Some("user not allowed");
+        let get = |list: &[_]| refusal(&c, &Method::GET, &headers(list));
+        assert_eq!(get(&[host, ("remote-user", "alice")]), None);
+        assert_eq!(get(&[host]), no);
+        assert_eq!(get(&[host, ("remote-user", "")]), no);
+        assert_eq!(get(&[host, ("remote-user", "bob")]), no);
+        assert_eq!(
+            get(&[host, ("remote-user", "alice"), ("remote-user", "bob")]),
+            no
+        );
+    }
+}

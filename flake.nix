@@ -17,6 +17,34 @@
       let
         pkgs = nixpkgs.legacyPackages.${system};
         inherit ((builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package) version;
+        # The page of tmux-harness-web; its binary embeds it
+        webPage = pkgs.buildNpmPackage {
+          pname = "tmux-harness-web-page";
+          inherit version;
+          src = pkgs.lib.fileset.toSource {
+            root = ./crates/tmux-harness-web/web;
+            fileset = pkgs.lib.fileset.difference ./crates/tmux-harness-web/web (
+              pkgs.lib.fileset.unions [
+                (pkgs.lib.fileset.maybeMissing ./crates/tmux-harness-web/web/node_modules)
+                (pkgs.lib.fileset.maybeMissing ./crates/tmux-harness-web/web/dist)
+              ]
+            );
+          };
+          npmDeps = pkgs.importNpmLock { npmRoot = ./crates/tmux-harness-web/web; };
+          inherit (pkgs.importNpmLock) npmConfigHook;
+          doCheck = true;
+          checkPhase = ''
+            runHook preCheck
+            npm run check
+            npm test
+            runHook postCheck
+          '';
+          installPhase = ''
+            runHook preInstall
+            cp -r dist $out
+            runHook postInstall
+          '';
+        };
       in
       {
         packages = {
@@ -34,7 +62,10 @@
               ];
             };
             cargoLock.lockFile = ./Cargo.lock;
-            env.TMUX_HARNESS_REV = self.shortRev or self.dirtyShortRev or "unknown";
+            env = {
+              TMUX_HARNESS_REV = self.shortRev or self.dirtyShortRev or "unknown";
+              TMUX_HARNESS_WEB_DIST = webPage;
+            };
             nativeBuildInputs = [ pkgs.pkg-config ];
             buildInputs = [ pkgs.sqlite ];
             # The integration tests drive isolated tmux servers; the completion
@@ -57,12 +88,24 @@
           tmux-harness = self.packages.${system}.default;
         };
 
+        # For scripts/web-e2e/run.sh
+        devShells.web-e2e = pkgs.mkShell {
+          inputsFrom = [ self.devShells.${system}.default ];
+          packages = with pkgs; [
+            (python3.withPackages (ps: [ ps.playwright ]))
+            jq
+            socat
+          ];
+          PLAYWRIGHT_BROWSERS_PATH = pkgs.playwright-driver.browsers;
+        };
+
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [
             cargo
             rustc
             rustfmt
             clippy
+            nodejs
             pkg-config
             sqlite
             tmux

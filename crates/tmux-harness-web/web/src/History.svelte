@@ -1,0 +1,95 @@
+<script lang="ts">
+  import { onMount } from 'svelte'
+  import { ApiError, call, reason } from './lib/api'
+  import { sessions } from './lib/sessions.svelte'
+  import { ago, shortPath } from './lib/timeline'
+  import type { Recorded, Session } from './lib/types'
+
+  let { onclose, onopen }: { onclose: () => void; onopen: (id: string) => void } = $props()
+
+  let box: HTMLDialogElement
+  let query = $state('')
+  let items = $state.raw<Recorded[]>([])
+  let next = $state.raw<number>()
+  let loading = $state(true)
+  let problem = $state('')
+  /** What is being opened, or was refused because it is open outside tmux. */
+  let opening = $state('')
+  let elsewhere = $state.raw<Recorded>()
+
+  onMount(() => box.showModal())
+
+  async function load(q: string, before?: number, wanted = () => true) {
+    loading = true
+    problem = ''
+    const params = new URLSearchParams({ q, limit: '30' })
+    if (before !== undefined) params.set('before', String(before))
+    try {
+      const page = await call<{ items: Recorded[]; next?: number }>('GET', `history?${params}`)
+      if (!wanted()) return
+      items = before === undefined ? page.items : [...items, ...page.items]
+      next = page.next
+    } catch (error) {
+      if (wanted()) problem = reason(error)
+    }
+    if (wanted()) loading = false
+  }
+
+  $effect(() => {
+    const q = query.trim()
+    let current = true
+    const timer = setTimeout(() => void load(q, undefined, () => current), q ? 250 : 0)
+    return () => { current = false; clearTimeout(timer) }
+  })
+
+  async function open(item: Recorded, force = false) {
+    if (item.session) return onopen(item.session)
+    opening = item.id
+    problem = ''
+    elsewhere = undefined
+    try {
+      const session = await call<Session>('POST', 'history/resume', { agent: item.agent, id: item.id, force })
+      sessions.put(session)
+      onopen(session.id)
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'open_elsewhere') elsewhere = item
+      else problem = `Not opened: ${reason(error)}`
+    }
+    opening = ''
+  }
+</script>
+
+<dialog bind:this={box} {onclose}>
+  <h2>History</h2>
+  <input type="search" bind:value={query} placeholder="Search titles and folders" aria-label="Search recorded conversations" />
+  {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+  {#if elsewhere}
+    <div class="elsewhere" role="alert">
+      <p>“{elsewhere.title}” is open outside tmux. Two agents writing to one conversation can damage it.</p>
+      <button class="danger" onclick={() => open(elsewhere!, true)}>Open it anyway</button>
+    </div>
+  {/if}
+  <div class="list">
+    {#each items as item (item.agent + item.id)}
+      <button class="plain" disabled={!!opening || item.missing} onclick={() => open(item)}>
+        <span class="title">{item.title || 'Untitled'}</span>
+        <span class="quiet">{opening === item.id ? 'Opening' : item.session ? 'Open' : ago(item.updatedAt)}</span>
+        <span class="quiet where">{item.agent} in {shortPath(item.cwd ?? '')}{item.missing ? ' (folder is gone)' : ''}</span>
+      </button>
+    {:else}
+      {#if !problem}<p class="quiet">{loading ? 'Looking.' : 'No recorded conversation matches.'}</p>{/if}
+    {/each}
+    {#if next !== undefined}<button disabled={loading} onclick={() => load(query.trim(), next)}>Show more</button>{/if}
+  </div>
+  <div class="actions"><button onclick={() => box.close()}>Done</button></div>
+</dialog>
+
+<style>
+  .list { display: grid; gap: 0.15rem; height: 24rem; max-height: 55dvh; margin-top: 0.75rem; align-content: start; overflow-y: auto; }
+  .list .plain { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 0.75rem; justify-content: stretch; padding: 0.6rem 0.8rem; text-align: left; }
+  .title, .where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .title { font-weight: 650; }
+  .where { grid-column: 1 / -1; font-size: 0.875rem; }
+  .elsewhere { display: grid; gap: 0.5rem; justify-items: start; margin-top: 0.75rem; padding: 0.75rem; border: 1px solid var(--waiting); border-radius: 14px; }
+  .problem { margin-top: 0.75rem; }
+</style>

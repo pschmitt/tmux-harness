@@ -1,3 +1,4 @@
 /target
 /result*
 .direnv/
+/web-e2e-out/

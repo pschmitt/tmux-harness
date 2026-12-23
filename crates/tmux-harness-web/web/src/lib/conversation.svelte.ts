@@ -1,0 +1,214 @@
+import { ApiError, Unreachable, backoff, call, listen, newId, pause, reason, session } from './api'
+import { merge, samePrompt } from './timeline'
+import type { Delivery, Dialog, Item, Page, State } from './types'
+
+const COMPACT = 'compact=1&maxBody=600'
+
+export interface Outgoing {
+  id: string
+  text: string
+  state: 'sending' | 'sent' | 'queued' | 'unsure'
+  note?: string
+}
+
+interface Pane {
+  state: State | null
+  modal: string | null
+  dialog: Dialog | null
+  paneError: string | null
+  compacting: boolean
+}
+
+/** One open conversation: its items, what its pane shows, and what we sent. */
+export class Conversation {
+  items = $state.raw<Item[]>([])
+  /** Position of the oldest item we have, while there are older ones. */
+  older = $state<number>()
+  loading = $state(true)
+  loadingOlder = $state(false)
+  problem = $state('')
+  /** Null until the daemon told. */
+  pane = $state.raw<Pane | null>(null)
+  /** What stands unsent in the agent's own composer. */
+  terminalDraft = $state('')
+  outgoing = $state<Outgoing[]>([])
+
+  #stop = new AbortController()
+  #incoming: Item[] = []
+  #flush = 0
+  #offset = 0
+  /** Offset of the batch that is arriving; it is complete once a later one starts. */
+  #arriving = 0
+
+  constructor(
+    readonly id: string,
+    readonly onReplaced: (now: string) => void,
+  ) {
+    void this.#follow()
+  }
+
+  close() {
+    this.#stop.abort()
+    clearTimeout(this.#flush)
+  }
+
+  async #follow() {
+    const { signal } = this.#stop
+    let failures = 0
+    let loaded = false
+    while (!signal.aborted) {
+      try {
+        if (!loaded) await this.#load()
+        loaded = true
+        this.problem = ''
+        let restarted = false
+        const { opened } = await listen(`${session(this.id)}/ws?offset=${this.#offset}&${COMPACT}`, (frame) => {
+          failures = 0
+          // The transcript is shorter than what we have seen: it is another one
+          if (frame.type === 'ready' && frame.byteOffset < this.#offset) restarted = true
+          this.#take(frame)
+        }, signal)
+        // A refused socket says nothing about why; the next load does
+        if (!opened || restarted) loaded = false
+      } catch (error) {
+        if (signal.aborted) return
+        if (error instanceof ApiError && error.replacedBy) return this.onReplaced(error.replacedBy)
+        this.problem = reason(error)
+        this.loading = false
+        if (error instanceof ApiError && error.status === 404) return
+      }
+      await pause(backoff(failures++), signal)
+    }
+  }
+
+  async #load() {
+    const page = await call<Page>('GET', `${session(this.id)}/messages?limit=60&turns=2&${COMPACT}`)
+    if (this.#stop.signal.aborted) return
+    this.#incoming = []
+    this.items = page.items
+    this.older = page.nextCursor
+    this.#offset = this.#arriving = page.byteOffset
+    this.loading = false
+    this.#settle(page.items)
+  }
+
+  async loadOlder() {
+    const [first] = this.items
+    if (this.older === undefined || this.loadingOlder || !first) return
+    this.loadingOlder = true
+    try {
+      const path = `${session(this.id)}/messages?limit=60&before=${this.older}&beforeId=${encodeURIComponent(first.id)}`
+      const page = await call<Page>('GET', `${path}&${COMPACT}`)
+      const known = new Set(this.items.map((i) => i.id))
+      this.items = [...page.items.filter((i) => !known.has(i.id)), ...this.items]
+      this.older = page.nextCursor
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 410) await this.#load().catch(() => {})
+      else throw error
+    } finally {
+      this.loadingOlder = false
+    }
+  }
+
+  #take(frame: any) {
+    switch (frame.type) {
+      case 'item':
+        if (frame.byteOffset > this.#arriving) {
+          this.#offset = this.#arriving
+          this.#arriving = frame.byteOffset
+        }
+        this.#incoming.push(frame.item)
+        this.#flush ||= setTimeout(() => {
+          this.#flush = 0
+          const items = this.#incoming
+          this.#incoming = []
+          this.items = merge(this.items, items)
+          this.#settle(items)
+        }, 30) as unknown as number
+        break
+      case 'ready':
+        this.#offset = this.#arriving = frame.byteOffset
+        break
+      case 'draft':
+        this.terminalDraft = frame.text ?? ''
+        break
+      case 'state':
+        this.pane = {
+          state: frame.state ?? null,
+          modal: frame.modal ?? null,
+          dialog: frame.dialog ?? null,
+          paneError: frame.paneError ?? null,
+          compacting: frame.compacting === true,
+        }
+        if (frame.state !== 'working') this.outgoing = this.outgoing.filter((o) => o.state !== 'queued')
+        break
+    }
+  }
+
+  /** A prompt of ours that the transcript shows needs no stand-in. */
+  #settle(items: Item[]) {
+    for (const item of items) {
+      if (item.kind !== 'user' || !this.outgoing.length) continue
+      const i = this.outgoing.findIndex((o) => samePrompt(o.text, item.text))
+      if (i >= 0) this.outgoing.splice(i, 1)
+    }
+  }
+
+  /** Resolves to a problem when nothing was sent, so that the text can go back into the composer. */
+  async send(text: string, replaces?: string): Promise<string | undefined> {
+    const id = newId()
+    this.outgoing.push({ id, text, state: 'sending' })
+    try {
+      const body = { text, operationId: id, clearFirst: true, replaces }
+      this.#sent(id, await call<Delivery>('POST', `${session(this.id)}/send`, body))
+    } catch (error) {
+      return error instanceof Unreachable ? this.#lookUp(id) : this.#failed(id, error)
+    }
+  }
+
+  /** The answer to a send got lost: the daemon remembers what became of it. */
+  async #lookUp(id: string): Promise<string | undefined> {
+    const { signal } = this.#stop
+    this.#mark(id, 'sending', 'Connection lost. Checking whether it arrived.')
+    for (let tries = 0; !signal.aborted; tries++) {
+      await pause(backoff(tries), signal)
+      try {
+        const found = await call<any>('GET', `operations/${id}`)
+        if (found.state === 'sent') return void this.#sent(id, found.result)
+        if (found.state === 'failed') {
+          const { message, code, duplicateRisk } = found.error
+          return this.#failed(id, new ApiError(502, message, code, duplicateRisk))
+        }
+      } catch (error) {
+        // Never arrived, unless the daemon says nothing about sends at all
+        if (error instanceof ApiError && error.code === 'operation_unknown') return this.#failed(id, error)
+      }
+    }
+  }
+
+  #sent(id: string, delivery: Delivery) {
+    this.#mark(id, delivery.queued ? 'queued' : 'sent')
+    // Commands such as /compact never show up as a prompt
+    if (!delivery.queued) setTimeout(() => this.drop(id), 10_000)
+  }
+
+  #failed(id: string, error: unknown): string | undefined {
+    if (error instanceof ApiError && error.duplicateRisk) return void this.#mark(id, 'unsure', reason(error))
+    this.drop(id)
+    if (error instanceof ApiError && error.code === 'operation_unknown') return 'Not sent: the connection was lost.'
+    return `Not sent: ${reason(error)}`
+  }
+
+  #mark(id: string, state: Outgoing['state'], note?: string) {
+    const entry = this.outgoing.find((o) => o.id === id)
+    if (entry) Object.assign(entry, { state, note })
+  }
+
+  drop(id: string) {
+    this.outgoing = this.outgoing.filter((o) => o.id !== id)
+  }
+
+  respond(action: string, more: object = {}) {
+    return call('POST', `${session(this.id)}/respond`, { action, ...more })
+  }
+}

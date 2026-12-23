@@ -29,6 +29,8 @@ the [design](docs/design.md).
   transcript files.
 - **Input.** Prompts, approvals, answers to questions and interrupts, through
   the agent's API or hook where it has one, and the pane otherwise.
+- **Web UI.** `tmux-harness-web` shows the conversations in a browser and answers
+  prompts and questions there; it belongs behind a login (see [Web UI](docs/web.md)).
 - **Session picker.** `tmux-harness pick` lists the agent sessions in a
   full-screen terminal UI, for `tmux display-popup`: sorted by who needs you,
   with a preview of the last reply, a filter and a way to send a line. It
@@ -91,6 +93,7 @@ To reach it from another machine, forward the socket over SSH
 | [Production readiness](docs/reliability.md) | Reliability, performance budgets and hardening roadmap |
 | [Claude hooks](docs/claude-hooks.md) | The settings entries, how permission requests are answered and cancelled |
 | [Resume](docs/resume.md) | The `resume` command: picker, filters, options and where conversations are found |
+| [Web UI](docs/web.md) | `tmux-harness-web`: running it behind a proxy, what it checks, how the page works |
 | [Session picker](docs/pick.md) | `tmux-harness pick`: layout, keys, agent icons and the tmux binding |
 
 ## License
