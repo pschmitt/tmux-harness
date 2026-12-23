@@ -203,7 +203,7 @@ controls=$!
 shown=$!
 run 100 hosts "http://127.0.0.1:$((port + 1))/" "$far" &
 hosts=$!
-run 200 test "http://127.0.0.1:$port/" "$dir" || status=1
+run 280 test "http://127.0.0.1:$port/" "$dir" || status=1
 wait "$hosts" || status=1
 wait "$shown" || status=1
 wait "$controls" || status=1

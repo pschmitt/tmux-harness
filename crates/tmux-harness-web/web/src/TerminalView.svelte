@@ -14,6 +14,7 @@
   import type { Link, View, WindowTerminal } from './lib/terminal'
   import { sessions } from './lib/sessions.svelte'
   import { shortPath } from './lib/timeline'
+  import { prefs } from './lib/prefs.svelte'
   import { windows } from './lib/windows.svelte'
 
   let { window: key, onturned, onswitch, onpalette }: { window: string; onturned: (key: string) => void; onswitch: () => void; onpalette: () => void } = $props()
@@ -98,6 +99,10 @@
     localStorage.setItem('terminal-size', String(size))
     if (terminal) terminal.fontSize = size
   }
+  $effect(() => {
+    void prefs.theme
+    terminal?.recolour()
+  })
   function resize() {
     fit = !fit
     localStorage.setItem('terminal-fit', String(fit))
@@ -241,7 +246,7 @@
   .tools { display: flex; gap: 0.4rem; }
   .tools .icon span { display: none; }
   button[aria-pressed='true'] { color: var(--yellow); }
-  .stage { position: relative; flex: 1; min-height: 0; padding: 0.75rem 0.5rem 0.5rem 0.9rem; background: #12161f; }
+  .stage { position: relative; flex: 1; min-height: 0; padding: 0.75rem 0.5rem 0.5rem 0.9rem; background: var(--paper); }
   .box { height: 100%; overflow: hidden; touch-action: none; }
   /* Above the layers of xterm.js */
   .over { position: absolute; z-index: 5; inset: auto 0 1.5rem; display: flex; align-items: center; justify-content: center; gap: 1rem; width: max-content; max-width: calc(100% - 2rem); margin-inline: auto; padding: 0.6rem 0.7rem 0.6rem 1.25rem; border: 1px solid var(--edge); border-radius: 18px; background: var(--solid); box-shadow: var(--shadow); }

@@ -3,6 +3,27 @@
 @property --glow { syntax: '<color>'; inherits: true; initial-value: transparent; }
 :root {
   color-scheme: dark light;
+  --list: 22rem;
+  --spring: linear(0, 0.35 12%, 0.78 26%, 1.03 42%, 1.05 52%, 1.01 72%, 1);
+  --sans: 'Atkinson Hyperlegible Next Variable', system-ui, sans-serif;
+  --mono: 'Atkinson Hyperlegible Mono Variable', ui-monospace, monospace;
+  font: 16px/1.55 var(--sans);
+  background: var(--ground);
+  color: var(--text);
+  accent-color: var(--link);
+  scrollbar-width: thin;
+  scrollbar-color: var(--edge) transparent;
+}
+:root[data-slim] { --list: 4.5rem; }
+/* A mouse needs less than a finger. Phones keep 16px */
+@media (min-width: 50rem) and (pointer: fine) { :root { font-size: 15px; line-height: 1.45; } }
+/* The phone layout on a phone on its side too, where the others' `max-width` does not reach (lib/layout.ts) */
+:root[data-phone] a.back { display: grid; place-content: center; width: 2.5rem; height: 2.5rem; margin: 0 -0.5rem 0 -0.25rem; }
+:root[data-scheme='dark'] { color-scheme: dark; }
+:root[data-scheme='light'] { color-scheme: light; }
+
+/* Also on a sample of another theme (Appearance.svelte) */
+:root, [data-theme] {
   --hue: 258;
   --tint: 215;
   --ground: light-dark(oklch(0.93 0.014 var(--hue)), oklch(0.195 0.022 var(--hue)));
@@ -24,27 +45,42 @@
   --done: light-dark(oklch(0.52 0.12 145), oklch(0.82 0.13 145));
   --failed: light-dark(oklch(0.53 0.17 20), oklch(0.76 0.13 18));
   --shadow: 0 1rem 3rem -1rem light-dark(oklch(0.4 0.05 var(--hue) / 0.35), oklch(0.08 0.02 var(--hue) / 0.8));
-  --list: 22rem;
-  --spring: linear(0, 0.35 12%, 0.78 26%, 1.03 42%, 1.05 52%, 1.01 72%, 1);
-  --sans: 'Atkinson Hyperlegible Next Variable', system-ui, sans-serif;
-  --mono: 'Atkinson Hyperlegible Mono Variable', ui-monospace, monospace;
-  font: 16px/1.55 var(--sans);
-  background: var(--ground);
-  color: var(--text);
-  accent-color: var(--link);
-  scrollbar-width: thin;
-  scrollbar-color: var(--edge) transparent;
+  /* What the user wrote */
+  --bubble: linear-gradient(135deg, color-mix(in oklab, var(--link) 26%, transparent), color-mix(in oklab, var(--blue) 14%, transparent));
+  --bubble-edge: color-mix(in oklab, var(--link) 35%, transparent);
+  --bubble-text: var(--text);
+  /* Terminals and logs. Dark in both schemes: programs in tmux pick colours for the user's own terminal */
+  --paper: #12161f; --ink: #dde3ee; --cursor: #a9c7ff; --marked: #4a6a9c88;
+  --c0: #2b3242; --c1: #f08a93; --c2: #a5d492; --c3: #f0cf85; --c4: #8bb4f5; --c5: #cfa3ee; --c6: #86d2d8; --c7: #cfd6e3;
+  --c8: #6b768c; --c9: #ffa6ad; --c10: #bfe8ae; --c11: #ffe1a3; --c12: #adcbff; --c13: #e2c0fb; --c14: #a9e8ec; --c15: #f5f8fd;
 }
-:root[data-slim] { --list: 4.5rem; }
-/* A mouse needs less than a finger. Phones keep 16px */
-@media (min-width: 50rem) and (pointer: fine) { :root { font-size: 15px; line-height: 1.45; } }
-/* The phone layout on a phone on its side too, where the others' `max-width` does not reach (lib/layout.ts) */
-:root[data-phone] a.back { display: grid; place-content: center; width: 2.5rem; height: 2.5rem; margin: 0 -0.5rem 0 -0.25rem; }
-:root[data-scheme='dark'] { color-scheme: dark; }
-:root[data-scheme='light'] { color-scheme: light; }
-:root[data-theme='violet'] { --hue: 295; --tint: 310; }
-:root[data-theme='moss'] { --hue: 170; --tint: 160; }
-:root[data-theme='ember'] { --hue: 35; --tint: 55; }
+[data-theme='violet'] { --hue: 295; --tint: 310; }
+[data-theme='moss'] { --hue: 170; --tint: 160; }
+[data-theme='ember'] { --hue: 35; --tint: 55; }
+/* The app's own palette (its colors_ui.xml), the accent and terminal colours of our phones' configuration */
+[data-theme='termuxpp'] {
+  --hue: 305; --tint: 305;
+  --ground: light-dark(#f2ecfa, #0f0c13);
+  --pane: light-dark(#fcf8ff, #141118);
+  --side: light-dark(#efe6fa, #291f33);
+  --solid: light-dark(#fcf8ff, #211c29);
+  --raised: light-dark(#fff, #403450);
+  --well: light-dark(#f2ecfa, #100d14);
+  --edge: light-dark(#7b738540, #958e9f38);
+  --text: light-dark(#1d1a22, #e8e0ee);
+  --quiet: light-dark(#4a4453, #cbc3d3);
+  --link: light-dark(#6a3fb5, #d8b4fe);
+  --on-link: light-dark(#fff, #3b1d6a);
+  --blue: light-dark(#2463a8, #9ac5ff);
+  --yellow: light-dark(#7d5a00, #ffc940);
+  --done: light-dark(#247343, #77d496);
+  --failed: light-dark(#ad302f, #ff9a96);
+  --bubble: #6e48aa; --bubble-edge: #6e48aa; --bubble-text: #fff;
+  /* Tokyo Night */
+  --paper: #1a1b26; --ink: #c0caf5; --cursor: #c0caf5; --marked: #33467c99;
+  --c0: #15161e; --c1: #f7768e; --c2: #9ece6a; --c3: #e0af68; --c4: #7aa2f7; --c5: #bb9af7; --c6: #7dcfff; --c7: #a9b1d6;
+  --c8: #414868; --c9: #f7768e; --c10: #9ece6a; --c11: #e0af68; --c12: #7aa2f7; --c13: #bb9af7; --c14: #7dcfff; --c15: #c0caf5;
+}
 
 *, ::before, ::after { box-sizing: border-box; }
 body { margin: 0; overflow: hidden; }

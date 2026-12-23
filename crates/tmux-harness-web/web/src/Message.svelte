@@ -63,7 +63,7 @@
 {/if}
 
 <style>
-  .user { justify-self: end; max-width: 85%; max-height: 26rem; padding: 0.45rem 0.8rem; overflow-y: auto; border: 1px solid color-mix(in oklab, var(--link) 35%, transparent); border-radius: 20px 20px 6px 20px; background: linear-gradient(135deg, color-mix(in oklab, var(--link) 26%, transparent), color-mix(in oklab, var(--blue) 14%, transparent)); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .user { justify-self: end; max-width: 85%; max-height: 26rem; padding: 0.45rem 0.8rem; overflow-y: auto; border: 1px solid var(--bubble-edge); border-radius: 20px 20px 6px 20px; background: var(--bubble); color: var(--bubble-text); white-space: pre-wrap; overflow-wrap: anywhere; }
   .more { position: relative; justify-self: end; min-height: 1.75rem; margin-top: -0.25rem; padding: 0 0.5rem; color: var(--link); font-size: 0.85rem; }
   .more::after { content: ''; position: absolute; inset: -0.4rem 0; }
   @media (pointer: coarse) {

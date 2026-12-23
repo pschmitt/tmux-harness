@@ -2,7 +2,7 @@
 import {
   ArrowLeftRight, Ban, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, History,
   Link, Maximize, MessageSquare, OctagonX, Square, Palette, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
-  PanelLeft, SunMoon, TextSelect, Trash2, X,
+  PanelLeft, TextSelect, Trash2, X,
 } from '@lucide/svelte'
 import { call, reason, session as path } from './api'
 import { closing } from './closing.svelte'
@@ -14,14 +14,14 @@ import { phone, touch as coarse } from './layout'
 import { join, type MenuItem } from './menu'
 import { menu, type At } from './menu.svelte'
 import { moving } from './move.svelte'
-import { folded, prefs, schemes, setScheme, setSlim, setTheme, themes } from './prefs.svelte'
+import { folded, prefs, setSlim } from './prefs.svelte'
 import { sessions, verdicts } from './sessions.svelte'
 import { toast } from './toasts.svelte'
 import type { Item, Panel, Session, TmuxWindow, ToolItem } from './types'
 
 /** What only App and the composer can do; they fill these in. */
 export const app: {
-  start: (what: 'new' | 'history', host?: string) => void
+  start: (what: 'new' | 'history' | 'look', host?: string) => void
   newTerminal: (host?: string) => void
   bell: () => void
 } = { start: () => {}, newTerminal: () => {}, bell: () => {} }
@@ -109,8 +109,6 @@ export function terminalMenu(w: TmuxWindow): MenuItem[] {
 
 /** For the room around the things: what is about the page as a whole. */
 export function pageMenu(): MenuItem[] {
-  const names = { system: 'System colours', dark: 'Dark', light: 'Light' }
-  const theme = themes[(themes.indexOf(prefs.theme) + 1) % themes.length]!
   return join(
     [
       { label: 'New conversation', icon: Plus, keys: 'Alt N', run: () => app.start('new') },
@@ -119,8 +117,7 @@ export function pageMenu(): MenuItem[] {
     ],
     [{ label: prefs.bell ? 'Turn the bell off' : 'Turn the bell on', icon: prefs.bell ? BellOff : Bell, run: () => app.bell() }],
     !phone.current && [{ label: folded() ? 'Expand the sidebar' : 'Collapse the sidebar', icon: PanelLeft, keys: 'Alt B', run: () => void setSlim(!prefs.slim) }],
-    schemes.map((s) => ({ label: names[s], icon: SunMoon, checked: prefs.scheme === s, run: () => setScheme(s) })),
-    [{ label: `Theme: ${theme}`, hint: `Now ${prefs.theme}`, icon: Palette, run: () => setTheme(theme) }],
+    [{ label: 'Appearance', icon: Palette, run: () => app.start('look') }],
   )
 }
 

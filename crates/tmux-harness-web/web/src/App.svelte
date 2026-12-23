@@ -4,6 +4,7 @@
   import { fly } from 'svelte/transition'
   import CloseDialog from './CloseDialog.svelte'
   import ContextMenu from './ContextMenu.svelte'
+  import Appearance from './Appearance.svelte'
   import ConversationView from './ConversationView.svelte'
   import Harness from './Harness.svelte'
   import Resume from './Resume.svelte'
@@ -21,7 +22,7 @@
   import { at, hostOf, split, term, windowId, windowKey } from './lib/hosts'
   import { moving } from './lib/move.svelte'
   import { phone, touch } from './lib/layout'
-  import { folded, motion, prefs, schemes, setScheme, setSlim, setTheme, themes } from './lib/prefs.svelte'
+  import { folded, motion, prefs, schemes, setScheme, setSlim, setTheme, themeNames, themes } from './lib/prefs.svelte'
   import { grouped, needsYou, sessions } from './lib/sessions.svelte'
   import { shortPath } from './lib/timeline'
   import { installing, watchClicks } from './lib/pwa.svelte'
@@ -42,9 +43,9 @@
   let here = $derived(hostOf(current || terminal))
   /** The host the open sheet starts with. */
   let place = $state('')
-  let sheet = $state<'new' | 'history' | 'palette' | 'keys'>()
+  let sheet = $state<'new' | 'history' | 'palette' | 'keys' | 'look'>()
 
-  function start(what: 'new' | 'history', on = here) {
+  function start(what: 'new' | 'history' | 'look', on = here) {
     place = on
     sheet = what
   }
@@ -203,7 +204,8 @@
     { name: 'Keyboard shortcuts', keys: '?', icon: Keyboard, run: () => (sheet = 'keys') },
     ...(installing.prompt ? [{ name: 'Install as an app', hint: 'In a window of its own', icon: Download, run: () => void installing.ask() }] : []),
     { name: prefs.bell ? 'Turn the bell off' : 'Turn the bell on', hint: 'Rings when an agent needs you or is done', icon: prefs.bell ? BellOff : Bell, run: () => void bell() },
-    ...themes.filter((t) => t !== prefs.theme).map((t) => ({ name: `Theme: ${t}`, hint: 'Colours', icon: Paint, run: () => setTheme(t) })),
+    { name: 'Appearance', hint: 'Theme, light or dark', icon: Paint, run: () => start('look') },
+    ...themes.filter((t) => t !== prefs.theme).map((t) => ({ name: `Theme: ${themeNames[t]}`, hint: 'Colours', icon: Paint, run: () => setTheme(t) })),
     { name: `Light or dark: ${after(schemes, prefs.scheme)}`, hint: `Now ${prefs.scheme}`, icon: SunMoon, run: () => setScheme(after(schemes, prefs.scheme)) },
   ])
 
@@ -286,6 +288,8 @@
   <NewSession host={place} onclose={() => (sheet = undefined)} onopen={open} onresume={(host) => start('history', host)} />
 {:else if sheet === 'history'}
   <Resume host={place} onclose={() => (sheet = undefined)} onopen={open} />
+{:else if sheet === 'look'}
+  <Appearance onclose={() => { if (sheet === 'look') sheet = undefined }} />
 {:else if sheet === 'palette'}
   <Palette {commands} onclose={() => { if (sheet === 'palette') sheet = undefined }} onopen={open} />
 {:else if sheet === 'keys'}

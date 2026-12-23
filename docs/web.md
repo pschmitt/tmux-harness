@@ -176,6 +176,15 @@ browser. Nothing moves for those who ask their system for less motion.
 Agents and the programs in terminals have the icons TermuxPP gives them
 (`lib/programs.ts`), an agent's in its colour from the daemon's configuration.
 
+## Themes
+
+*Appearance* (the palette button above the list, the menu of an empty spot, or
+`Ctrl`/`⌘` `K`) has the themes with a sample of each, and light or dark. A
+theme is a block of variables in `app.css`: Slate, Violet, Moss and Ember only
+turn the hue; *TermuxPP* has the app's own palette (its `colors_ui.xml`), its
+accent for what the user wrote, and Tokyo Night in terminals and logs, in light
+and dark. To add one, write its block, and its name in `lib/prefs.svelte.ts`.
+
 ## The open conversation
 
 - With a mouse the prompt has the focus when a conversation opens, and again
@@ -225,7 +234,7 @@ Right click, the Menu key or `Shift` `F10`, or a long press on a touch screen
 | --- | --- |
 | a conversation: its row, card or header | open (also in a new tab, or its terminal), model, permission mode, copy title, directory or link, stop while it works, close; *Allow* and *Deny* with the command, where the list offers them |
 | a terminal's row | open, copy directory or link, a new terminal |
-| the room around them, a host's connector | new conversation or terminal, resume one; bell, light or dark, theme |
+| the room around them, a host's connector | new conversation or terminal, resume one; bell, appearance |
 | a message, a code block, a tool step, a link | copy it (an answer as Markdown or plain text), put a prompt into the composer again, expand or collapse |
 | an image, a panel, an attachment | viewer, copy, download; open, stop, close (asked twice while it runs); remove, retry |
 | a terminal with a selection (`Shift` drag where tmux takes the mouse) | copy, paste |

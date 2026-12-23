@@ -111,9 +111,6 @@
   .wrap { position: relative; display: flex; flex: 1; min-height: 0; }
   /* Dark in both schemes, as the terminal: programs pick their colours for one */
   .log {
-    --c0: #2b3242; --c1: #f08a93; --c2: #a5d492; --c3: #f0cf85; --c4: #8bb4f5; --c5: #cfa3ee; --c6: #86d2d8; --c7: #cfd6e3;
-    --c8: #6b768c; --c9: #ffa6ad; --c10: #bfe8ae; --c11: #ffe1a3; --c12: #adcbff; --c13: #e2c0fb; --c14: #a9e8ec; --c15: #f5f8fd;
-    --ink: #dde3ee; --paper: #12161f;
     flex: 1; min-width: 0; overflow: auto; overflow-anchor: auto; padding: 0.65rem 0.9rem; background: var(--paper); color: var(--ink); color-scheme: dark; font: 0.82rem/1.45 var(--mono);
   }
   .log:focus-visible { outline-offset: -2px; }

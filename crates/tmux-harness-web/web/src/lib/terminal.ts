@@ -1,7 +1,7 @@
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { WebglAddon } from '@xterm/addon-webgl'
-import { Terminal } from '@xterm/xterm'
+import { Terminal, type ITheme } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { account } from './account.svelte'
 import { split, term } from './hosts'
@@ -19,11 +19,17 @@ const FONT = "'Atkinson Hyperlegible Mono Variable', 'Symbols Nerd Font Mono', '
 
 const family = (own: string) => (own ? `'${own}', ${FONT}` : FONT)
 
-/** Dark in both schemes: programs in tmux pick colours for the user's own terminal. */
-const THEME = {
-  background: '#12161f', foreground: '#dde3ee', cursor: '#a9c7ff', cursorAccent: '#12161f', selectionBackground: '#4a6a9c88',
-  black: '#2b3242', red: '#f08a93', green: '#a5d492', yellow: '#f0cf85', blue: '#8bb4f5', magenta: '#cfa3ee', cyan: '#86d2d8', white: '#cfd6e3',
-  brightBlack: '#6b768c', brightRed: '#ffa6ad', brightGreen: '#bfe8ae', brightYellow: '#ffe1a3', brightBlue: '#adcbff', brightMagenta: '#e2c0fb', brightCyan: '#a9e8ec', brightWhite: '#f5f8fd',
+const NAMES = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white']
+
+/** The theme's colours for terminals (app.css). */
+function colours(): ITheme {
+  const look = getComputedStyle(document.documentElement)
+  const of = (name: string) => look.getPropertyValue(`--${name}`).trim()
+  const bright = (name: string) => `bright${name[0]!.toUpperCase()}${name.slice(1)}`
+  return {
+    background: of('paper'), foreground: of('ink'), cursor: of('cursor'), cursorAccent: of('paper'), selectionBackground: of('marked'),
+    ...Object.fromEntries(NAMES.flatMap((name, i) => [[name, of(`c${i}`)], [bright(name), of(`c${i + 8}`)]])),
+  }
 }
 
 /**
@@ -87,7 +93,7 @@ export class WindowTerminal {
   constructor(readonly box: HTMLElement, public window: string, look: { size: number; font: string; fit: boolean }, readonly onLink: (link: Link) => void) {
     this.#fit = look.fit
     this.#term = new Terminal({
-      fontFamily: family(look.font), fontSize: look.size, theme: THEME, cursorBlink: true, scrollback: 0, allowProposedApi: true, macOptionIsMeta: true,
+      fontFamily: family(look.font), fontSize: look.size, theme: colours(), cursorBlink: true, scrollback: 0, allowProposedApi: true, macOptionIsMeta: true,
       linkHandler: { activate: (_, uri) => openLink(uri) },
     })
     this.#term.loadAddon(this.#size)
@@ -204,6 +210,9 @@ export class WindowTerminal {
     this.#term.options.fontSize = size
     this.#fill()
   }
+
+  /** After the page's theme changed. */
+  recolour() { this.#term.options.theme = colours() }
 
   set font(own: string) {
     if (this.#term.options.fontFamily === family(own)) return

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Bell, BellOff, History, PanelLeftClose, Plus, Search, SquareTerminal, Unplug } from '@lucide/svelte'
+  import { Bell, BellOff, History, Palette, PanelLeftClose, Plus, Search, SquareTerminal, Unplug } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
@@ -15,7 +15,7 @@
   import { call, reason } from './lib/api'
   import { daemon, split } from './lib/hosts'
   import { context } from './lib/menu.svelte'
-  import { conversationMenu, pageMenu, terminalMenu } from './lib/menus'
+  import { app, conversationMenu, pageMenu, terminalMenu } from './lib/menus'
   import { swipeAway } from './lib/swipeaway'
   import { grouped, sessions, stateLabel, verdicts } from './lib/sessions.svelte'
   import { ago, shortPath } from './lib/timeline'
@@ -101,6 +101,7 @@
     <header>
       <a class="home" href="#/"><img src="/logo.svg" alt="" width="36" height="36" /><h1>{sessions.host || 'tmux-harness'}</h1></a>
       {#if !phone.current}<button class="plain icon" data-fold aria-label="Collapse the sidebar" title="Collapse the sidebar (Alt B)" onclick={() => setSlim(true, true)}><PanelLeftClose /></button>{/if}
+      <button class="plain icon" aria-label="Appearance" title="Appearance: theme, light or dark" onclick={() => app.start('look')}><Palette /></button>
       <button class="plain icon" aria-label="Bell" aria-pressed={prefs.bell} title={prefs.bell ? 'The bell is on' : 'The bell is off'} onclick={onbell}>
         {#if prefs.bell}<Bell />{:else}<BellOff />{/if}
       </button>

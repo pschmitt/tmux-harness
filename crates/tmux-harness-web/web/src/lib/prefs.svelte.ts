@@ -2,7 +2,8 @@ import { tick } from 'svelte'
 import { phone, tablet } from './layout'
 
 /** How this browser shows the page. */
-export const themes = ['slate', 'violet', 'moss', 'ember'] as const
+export const themes = ['slate', 'violet', 'moss', 'ember', 'termuxpp'] as const
+export const themeNames = { slate: 'Slate', violet: 'Violet', moss: 'Moss', ember: 'Ember', termuxpp: 'TermuxPP' }
 export const schemes = ['system', 'dark', 'light'] as const
 export type Theme = (typeof themes)[number]
 export type Scheme = (typeof schemes)[number]
@@ -23,6 +24,7 @@ export const prefs = new Prefs()
 export const folded = () => prefs.slim && !phone.current
 
 const barColors = { dark: '#1b2029', light: '#e6ebf3' }
+const ownBars: Partial<Record<Theme, typeof barColors>> = { termuxpp: { dark: '#141118', light: '#fcf8ff' } }
 
 export function applyLook() {
   document.documentElement.dataset.theme = prefs.theme
@@ -31,7 +33,7 @@ export function applyLook() {
   // The system bars of an installed page follow the choice too
   for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name=theme-color]')) {
     const own = meta.media.includes('light') ? 'light' : 'dark'
-    meta.content = barColors[prefs.scheme === 'system' ? own : prefs.scheme]
+    meta.content = (ownBars[prefs.theme] ?? barColors)[prefs.scheme === 'system' ? own : prefs.scheme]
   }
 }
 export function setTheme(theme: Theme) {
