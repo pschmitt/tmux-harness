@@ -117,3 +117,68 @@ Claude runs hooks from its environment: `$TMUX_PANE` identifies the pane and
 `$TMUX` the tmux server, which selects the daemon socket
 (`$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, or
 `$TMUX_HARNESS_SOCKET`).
+
+## Codex and agy
+
+Both run the same `tmux-harness hook`. Where the daemon is connected to the
+agent's own server, that says more; without a connection the hooks tell the state.
+`tmux-harness doctor` names those that are missing.
+
+Codex reads them from `~/.codex/hooks.json`, from `~/.codex/config.toml`, or from
+`/etc/codex/requirements.toml` (managed; the others have to be trusted once with
+`/hooks` in Codex):
+
+```toml
+[[hooks.SessionStart]]
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "tmux-harness hook"
+
+[[hooks.UserPromptSubmit]]
+[[hooks.UserPromptSubmit.hooks]]
+type = "command"
+command = "tmux-harness hook"
+
+[[hooks.PostToolUse]]
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "tmux-harness hook"
+
+[[hooks.PermissionRequest]]
+[[hooks.PermissionRequest.hooks]]
+type = "command"
+command = "tmux-harness hook"
+
+[[hooks.Interrupt]]
+[[hooks.Interrupt.hooks]]
+type = "command"
+command = "tmux-harness hook"
+
+[[hooks.Stop]]
+[[hooks.Stop.hooks]]
+type = "command"
+command = "tmux-harness hook"
+
+[[hooks.SessionEnd]]
+[[hooks.SessionEnd.hooks]]
+type = "command"
+command = "tmux-harness hook"
+```
+
+`PermissionRequest` only reports that Codex waits; the dialog is read from the
+screen and answered with its keys. Codex says nothing when it was answered in the
+terminal: the daemon notices that the dialog is gone.
+
+agy reads `~/.gemini/config/hooks.json`:
+
+```json
+{
+  "tmux-harness": {
+    "PreInvocation": [{"type": "command", "command": "tmux-harness hook"}],
+    "PostInvocation": [{"type": "command", "command": "tmux-harness hook"}],
+    "PreToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
+    "PostToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": "tmux-harness hook"}]}],
+    "Stop": [{"type": "command", "command": "tmux-harness hook"}]
+  }
+}
+```

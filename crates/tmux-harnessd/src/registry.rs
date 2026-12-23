@@ -845,6 +845,19 @@ impl Syncer {
                 .or_else(|| hub.overlay.dialog(&session.pane_id))
                 .or(screen)
                 .or_else(|| hub.agy.block(&session.pane_id));
+            // Codex has no hook for the answer to its request: the dialog that was on the
+            // screen is gone, and the tool runs (or the turn ends, which has a hook)
+            if session.agent == AgentKind::Codex
+                && state == Some("waiting")
+                && session.dialog.is_some()
+                && dialog.is_none()
+                && self.screens.contains_key(&session.pane_id)
+                && !self.from_dialog.contains(&session.pane_id)
+            {
+                hub.set_pane_dialog(&session.pane_id, None);
+                self.follow(hub, &session, &Action::Resume, Source::Screen, unix_now());
+                continue;
+            }
             let mut next = session.clone();
             if dialog.is_some() {
                 if !matches!(state, Some("waiting" | "error")) {
@@ -1862,6 +1875,32 @@ pub(crate) mod tests {
         syncer.end_silent_turns_with(&hub, quiet);
         assert_eq!(state().as_deref(), Some("done"));
         assert_eq!(source(), Source::Silence);
+    }
+
+    #[test]
+    fn a_codex_request_answered_in_the_terminal_is_over() {
+        let hub = Hub::new();
+        let mut s = session(&row("%1", 1, "codex"), "a");
+        s.agent = AgentKind::Codex;
+        s.state = Some("waiting".into());
+        hub.upsert_session(s);
+        let mut syncer = Syncer::default();
+        let mut look = |text: &str| {
+            syncer.screens.insert("%1".into(), Screen::of(text.into()));
+            syncer.scan_dialogs(&hub);
+            let s = hub.find("%1").unwrap();
+            (s.state.unwrap(), s.dialog.is_some())
+        };
+        // The hook comes before the dialog is drawn
+        assert_eq!(look("› hi"), ("waiting".into(), false));
+        let dialog = "  Would you like to run the following command?\n\n  $ touch a.txt\n\n\
+                      › 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n\
+                        Press enter to confirm or esc to cancel\n";
+        assert_eq!(look(dialog), ("waiting".into(), true));
+        assert_eq!(
+            look("• Working (2s • esc to interrupt)"),
+            ("working".into(), false)
+        );
     }
 
     #[test]

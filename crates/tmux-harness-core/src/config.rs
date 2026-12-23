@@ -680,6 +680,11 @@ struct Live {
     loaded: bool,
 }
 
+/// A TOML text as a JSON value.
+pub fn toml_value(text: &str) -> Result<serde_json::Value, String> {
+    toml::from_str(text).map_err(|e| e.message().to_string())
+}
+
 fn live() -> &'static RwLock<Live> {
     static LIVE: std::sync::OnceLock<RwLock<Live>> = std::sync::OnceLock::new();
     LIVE.get_or_init(|| {

@@ -1088,6 +1088,11 @@ Codex thread bound, the registry ignores Codex hook events of other sessions
 (see [Structured backends](#structured-backends)). A dialog the backend holds
 outranks one read from the screen.
 
+**Codex without a connection.** Its hooks tell the state (checked with 0.179):
+`PermissionRequest` when it asks, `Interrupt` for Esc, which sends no `Stop`. No
+hook tells that a request was answered in the terminal; once its dialog has left
+the screen, the session works again.
+
 OSC 7501 is a fallback because tmux does not pass the sequence on and control
 mode only delivers pane output for the attached session. Reading it needs a
 `pipe-pane -O` tap, one process per tapped pane that sees all of its output.

@@ -31,6 +31,23 @@ const CLAUDE_EVENTS: [&str; 17] = [
     "StopFailure",
     "SessionEnd",
 ];
+/// What the state of a session needs where no connection to the agent's server tells it.
+const CODEX_EVENTS: [&str; 7] = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PostToolUse",
+    "PermissionRequest",
+    "Interrupt",
+    "Stop",
+    "SessionEnd",
+];
+const AGY_EVENTS: [&str; 5] = [
+    "PreInvocation",
+    "PostInvocation",
+    "PreToolUse",
+    "PostToolUse",
+    "Stop",
+];
 /// Those whose hook must wait for the answer.
 const WAITING: [&str; 2] = ["PermissionRequest", "Elicitation"];
 const AGENTS: [&str; 4] = ["claude", "codex", "agy", "opencode"];
@@ -102,6 +119,13 @@ pub fn run(socket: Option<PathBuf>) -> bool {
     if let Some(path) = claude_settings().filter(|_| claude) {
         let text = std::fs::read_to_string(&path).ok();
         findings.push(settings_finding(&path, text.as_deref(), hooked));
+    }
+    let installed = |name| versions.iter().any(|(n, v)| *n == name && v.is_some());
+    if installed("codex") {
+        findings.push(event_hooks("codex", &codex_files(), &CODEX_EVENTS));
+    }
+    if installed("agy") {
+        findings.push(event_hooks("agy", &agy_files(), &AGY_EVENTS));
     }
     findings.extend(versions.into_iter().map(|(name, v)| match v {
         None => Note(format!("{name}: not installed")),
@@ -346,6 +370,84 @@ fn settings_finding(path: &Path, text: Option<&str>, hooked: bool) -> Finding {
     )
 }
 
+fn from_env(name: &str) -> Option<PathBuf> {
+    let value = std::env::var_os(name).filter(|v| !v.is_empty());
+    value.map(PathBuf::from)
+}
+
+/// Where Codex reads hooks: what the administrator set, and the user's files.
+fn codex_files() -> Vec<PathBuf> {
+    let home = from_env("CODEX_HOME").or_else(|| Some(from_env("HOME")?.join(".codex")));
+    let own = home.into_iter();
+    let own = own.flat_map(|dir| [dir.join("hooks.json"), dir.join("config.toml")]);
+    std::iter::once("/etc/codex/requirements.toml".into())
+        .chain(own)
+        .collect()
+}
+
+fn agy_files() -> Vec<PathBuf> {
+    let home = from_env("HOME").into_iter();
+    home.map(|h| h.join(".gemini/config/hooks.json")).collect()
+}
+
+/// The hooks of an agent that may have them in several files. `files` that do not exist are
+/// none.
+fn event_hooks(agent: &str, files: &[PathBuf], events: &[&str]) -> Finding {
+    let mut settings = Vec::new();
+    for path in files {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let parsed = if path.extension().is_some_and(|e| e == "toml") {
+            tmux_harness_core::config::toml_value(&text)
+        } else {
+            serde_json::from_str(&text).map_err(|e| e.to_string())
+        };
+        match parsed {
+            Ok(value) => settings.push(value),
+            Err(e) => {
+                let what = format!("{} cannot be read: {e}", path.display());
+                return problem(what, "correct the file");
+            }
+        }
+    }
+    let missing = missing_hooks(&settings, events);
+    if missing.is_empty() {
+        return Good(format!("{agent} hooks: all set up"));
+    }
+    let places: Vec<String> = files.iter().map(|p| p.display().to_string()).collect();
+    problem(
+        format!("{agent} hooks missing: {}", missing.join(", ")),
+        format!(
+            "add `tmux-harness hook` for them (docs/claude-hooks.md, \"Codex and agy\"); looked in {}",
+            places.join(", ")
+        ),
+    )
+}
+
+/// The events for which no settings run `tmux-harness hook`. Codex has them below `hooks`, agy
+/// below any name (`{"NAME": {"Stop": [...]}}`), which can be switched off.
+fn missing_hooks<'a>(settings: &[Value], events: &[&'a str]) -> Vec<&'a str> {
+    fn runs_ours(v: &Value) -> bool {
+        match v {
+            Value::Array(all) => all.iter().any(runs_ours),
+            Value::Object(o) => {
+                let command = o.get("command").and_then(Value::as_str);
+                command.is_some_and(|c| c.contains("tmux-harness"))
+                    || o.get("hooks").is_some_and(runs_ours)
+            }
+            _ => false,
+        }
+    }
+    let groups = settings.iter().filter_map(Value::as_object);
+    let groups: Vec<&Value> = groups
+        .flat_map(|o| o.values())
+        .filter(|g| g["enabled"] != false)
+        .collect();
+    let has = |event: &&&str| !groups.iter().any(|g| runs_ours(&g[**event]));
+    events.iter().filter(has).copied().collect()
+}
+
 type Version = Option<Result<String, String>>;
 
 /// What each agent's `--version` says; `None` when it is not installed.
@@ -407,6 +509,54 @@ mod tests {
         assert!(matches!(settings_finding(path, None, true), Note(_)));
         assert_eq!(problems(&[settings_finding(path, None, false)]), 1);
         assert_eq!(problems(&[settings_finding(path, Some("{"), true)]), 1);
+    }
+
+    #[test]
+    fn codex_and_agy_hooks() {
+        // The documented ones are complete
+        let doc = include_str!("../../../docs/claude-hooks.md");
+        let block = |lang: &str| {
+            let (_, own) = doc.split_once("## Codex and agy").unwrap();
+            let text = own.split(&format!("```{lang}\n")).nth(1).unwrap();
+            text.split("```").next().unwrap().to_string()
+        };
+        let mut codex = tmux_harness_core::config::toml_value(&block("toml")).unwrap();
+        let mut agy: Value = serde_json::from_str(&block("json")).unwrap();
+        let none = Vec::<&str>::new();
+        assert_eq!(missing_hooks(&[codex.clone()], &CODEX_EVENTS), none);
+        assert_eq!(missing_hooks(&[agy.clone()], &AGY_EVENTS), none);
+        // Spread over two files, and one that is not ours
+        let interrupt = codex["hooks"].as_object_mut().unwrap().remove("Interrupt");
+        assert_eq!(
+            missing_hooks(&[codex.clone()], &CODEX_EVENTS),
+            ["Interrupt"]
+        );
+        let own = json!({"hooks": {"Interrupt": interrupt}});
+        assert_eq!(missing_hooks(&[codex.clone(), own], &CODEX_EVENTS), none);
+        let other = json!({"hooks": {"Interrupt": [{"hooks": [{"command": "other"}]}]}});
+        assert_eq!(missing_hooks(&[codex, other], &CODEX_EVENTS), ["Interrupt"]);
+        agy["tmux-harness"]["enabled"] = false.into();
+        assert_eq!(missing_hooks(&[agy], &AGY_EVENTS), AGY_EVENTS);
+        assert_eq!(missing_hooks(&[], &AGY_EVENTS), AGY_EVENTS);
+    }
+
+    #[test]
+    fn hook_files() {
+        let dir = std::env::temp_dir().join(format!("th-doctor-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (good, bad) = (dir.join("good.toml"), dir.join("bad.toml"));
+        std::fs::write(
+            &good,
+            "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ncommand = \"tmux-harness hook\"\n",
+        )
+        .unwrap();
+        std::fs::write(&bad, "[[").unwrap();
+        let gone = dir.join("gone.json");
+        let found = event_hooks("codex", &[gone.clone(), good], &["Stop"]);
+        assert!(matches!(found, Good(_)), "{found:?}");
+        assert_eq!(problems(&[event_hooks("codex", &[gone], &["Stop"])]), 1);
+        assert_eq!(problems(&[event_hooks("codex", &[bad], &["Stop"])]), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

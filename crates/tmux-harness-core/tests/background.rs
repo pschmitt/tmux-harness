@@ -54,15 +54,18 @@ impl Server {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
-    /// A pane running the stub in `mode`; returns its id and the log of Ctrl+B presses.
-    fn stub(&mut self, mode: &str) -> (String, PathBuf) {
+    /// How often the stub got Ctrl+B, as it says itself.
+    fn presses(&self, pane: &str) -> usize {
+        let screen = self.tmux(&["capture-pane", "-p", "-t", pane]);
+        let (_, rest) = screen.split_once("presses=").expect(&screen);
+        rest.split_whitespace().next().unwrap().parse().unwrap()
+    }
+
+    /// A pane running the stub in `mode`; returns its id.
+    fn stub(&mut self, mode: &str) -> String {
         self.count += 1;
-        let log = self.dir.join(format!("log{}", self.count));
-        let cmd = format!(
-            "bash {} {} {mode}",
-            self.dir.join("fake_claude_bg.sh").display(),
-            log.display()
-        );
+        let stub = self.dir.join("fake_claude_bg.sh");
+        let cmd = format!("bash {} {mode}", stub.display());
         let pane = self
             .tmux(&[
                 "new-session",
@@ -89,15 +92,8 @@ impl Server {
             std::thread::sleep(Duration::from_millis(50));
         }
         // The stub switches the terminal to raw mode before it draws, nothing to wait for
-        (pane, log)
+        pane
     }
-}
-
-fn presses(log: &PathBuf) -> usize {
-    std::fs::read_to_string(log)
-        .unwrap_or_default()
-        .lines()
-        .count()
 }
 
 #[test]
@@ -105,43 +101,39 @@ fn background_presses_ctrl_b_once_or_twice() {
     let mut srv = Server::new();
 
     // One press is enough
-    let (pane, log) = srv.stub("single");
+    let pane = srv.stub("single");
     send_response(&pane, AgentKind::Claude, "background", None, None).unwrap();
-    assert_eq!(presses(&log), 1);
+    assert_eq!(srv.presses(&pane), 1);
     // Nothing runs in the foreground any more: refused, and no key is sent
     let e = send_response(&pane, AgentKind::Claude, "background", None, None)
         .unwrap_err()
         .to_string();
     assert!(e.contains("no command"), "{e}");
-    assert_eq!(presses(&log), 1);
+    assert_eq!(srv.presses(&pane), 1);
 
     // Inside tmux Claude asks to press again
-    let (pane, log) = srv.stub("twice");
+    let pane = srv.stub("twice");
     if let Err(e) = send_response(&pane, AgentKind::Claude, "background", None, None) {
         let screen = srv.tmux(&["capture-pane", "-p", "-t", &pane]);
-        panic!(
-            "{e}, {} presses, screen:\n{}",
-            presses(&log),
-            screen.trim_end()
-        );
+        panic!("{e}, screen:\n{}", screen.trim_end());
     }
-    assert_eq!(presses(&log), 2);
+    assert_eq!(srv.presses(&pane), 2);
 
     // A command that stays in the foreground: two presses at most, then an error
-    let (pane, log) = srv.stub("never");
+    let pane = srv.stub("never");
     let e = send_response(&pane, AgentKind::Claude, "background", None, None)
         .unwrap_err()
         .to_string();
     assert!(e.contains("still in the foreground"), "{e}");
-    assert_eq!(presses(&log), 2);
+    assert_eq!(srv.presses(&pane), 2);
 
     // Codex and OpenCode have no such key
-    let (pane, log) = srv.stub("single");
+    let pane = srv.stub("single");
     let e = send_response(&pane, AgentKind::Codex, "background", None, None)
         .unwrap_err()
         .to_string();
     assert!(e.contains("only Claude and agy"), "{e}");
-    assert_eq!(presses(&log), 0);
+    assert_eq!(srv.presses(&pane), 0);
 
     srv.tmux(&["kill-server"]);
 }
