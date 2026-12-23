@@ -75,6 +75,11 @@ pub async fn requested() {
 /// Resolves once the process is told to end and the running requests are done.
 pub async fn finished() {
     requested().await;
+    drained().await;
+}
+
+/// Resolves once the running requests are done, or their time is up.
+pub async fn drained() {
     let left = WORK.drain(LIMIT).await;
     if left > 0 {
         tracing::warn!(left, "requests cut off by the shutdown");

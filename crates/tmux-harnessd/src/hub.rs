@@ -175,6 +175,7 @@ pub struct Hub {
     /// Whether tmux answers the registry's listing.
     pub tmux_answer: TmuxAnswer,
     failed_workers: Mutex<std::collections::BTreeSet<&'static str>>,
+    worker_restarts: Mutex<std::collections::BTreeMap<&'static str, u64>>,
     pass_failures: Mutex<std::collections::BTreeMap<&'static str, PassFailures>>,
     /// The latest capture of each pane somebody reads (see `screens`).
     pub screens: ScreenCache,
@@ -326,6 +327,7 @@ impl Hub {
             registry_progress: Mutex::new(None),
             tmux_answer: TmuxAnswer::default(),
             failed_workers: Mutex::default(),
+            worker_restarts: Mutex::default(),
             pass_failures: Mutex::default(),
             screens: ScreenCache::default(),
         }
@@ -352,6 +354,27 @@ impl Hub {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(name);
+    }
+
+    /// It runs again.
+    pub fn note_worker_restart(&self, name: &'static str) {
+        self.failed_workers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(name);
+        *self
+            .worker_restarts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(name)
+            .or_default() += 1;
+    }
+
+    pub fn worker_restarts(&self) -> std::collections::BTreeMap<&'static str, u64> {
+        self.worker_restarts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn failed_workers(&self) -> Vec<&'static str> {
@@ -387,6 +410,12 @@ impl Hub {
                 }
             }
         }
+    }
+
+    /// How many passes of `worker` failed since the last that did not.
+    pub fn failures_in_a_row(&self, worker: &str) -> u32 {
+        let failures = self.pass_failures.lock().unwrap_or_else(|e| e.into_inner());
+        failures.get(worker).map_or(0, |f| f.consecutive as u32)
     }
 
     pub fn pass_failures(&self) -> std::collections::BTreeMap<&'static str, PassFailures> {
@@ -1173,7 +1202,9 @@ mod tests {
                 consecutive: 2
             }
         );
+        assert_eq!(hub.failures_in_a_row("codex"), 2);
         hub.note_pass_result("codex", Ok(()));
+        assert_eq!(hub.failures_in_a_row("codex"), 0);
         assert_eq!(
             hub.pass_failures()["codex"],
             PassFailures {

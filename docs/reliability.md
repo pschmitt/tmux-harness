@@ -63,7 +63,7 @@ the change concerns. Later milestones may be reordered; 1 and 2 come first.
   server (`opencode models` starts it when none runs) and the tmux server. They get
   a systemd scope of their own, or a session of their own without systemd. Not
   covered: `agy … usage`, in case agy ever leaves a shared server behind.
-- [ ] Supervise the registry, summary manager and structured backends:
+- [x] Supervise the registry, summary manager and structured backends:
   - A panic in one pass is logged and counted, and the next pass runs.
   - A backend whose task ends is restarted alone, with backoff.
   - The daemon exits only when the registry task ends or fails several passes in

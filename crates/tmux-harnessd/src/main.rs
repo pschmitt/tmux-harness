@@ -28,6 +28,7 @@ mod server;
 mod shutdown;
 mod socket;
 mod summaries;
+mod supervise;
 mod usage_pace;
 #[cfg(test)]
 mod ws_tests;
@@ -115,16 +116,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let _ = state.hub.socket.set(socket_path.clone());
-    supervise(&state.hub, "registry", registry::spawn(state.hub.clone()));
-    supervise(
-        &state.hub,
-        "summaries",
-        summaries::spawn(state.hub.clone(), state.followers.clone()),
-    );
-    supervise(&state.hub, "codex", codex::spawn(state.hub.clone()));
-    supervise(&state.hub, "opencode", opencode::spawn(state.hub.clone()));
+    let registry = registry::spawn(state.hub.clone());
+    let (hub, followers) = (state.hub.clone(), state.followers.clone());
+    supervise::keep(&state.hub, "summaries", move || {
+        summaries::spawn(hub.clone(), followers.clone())
+    });
+    for (name, spawn) in [
+        ("codex", codex::spawn as fn(Arc<hub::Hub>) -> _),
+        ("opencode", opencode::spawn),
+        ("agy", agy_server::spawn),
+    ] {
+        let hub = state.hub.clone();
+        supervise::keep(&state.hub, name, move || spawn(hub.clone()));
+    }
     agy_log::spawn(state.hub.clone());
-    supervise(&state.hub, "agy", agy_server::spawn(state.hub.clone()));
     let app = server::router(state);
     tracing::info!(%host, socket = %socket_path.display(), "tmux-harnessd listening");
     let app = app.layer(axum::middleware::from_fn(shutdown::count));
@@ -136,42 +141,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::select! {
         result = serve => result?,
         () = shutdown::finished() => {}
+        result = registry => {
+            // Without it every answer is old: better a new daemon than that
+            tracing::error!(?result, "the registry ended, and the daemon with it");
+            shutdown::drained().await;
+            std::process::exit(1)
+        }
     }
     tracing::info!("tmux-harnessd ends");
     // Not by returning: that would wait for every background query
     std::process::exit(0)
-}
-
-/// Record unexpected exits without taking down unrelated agent backends. The
-/// health check reports the failure; recovery of manager-owned state is separate.
-fn supervise(hub: &Arc<hub::Hub>, name: &'static str, worker: tokio::task::JoinHandle<()>) {
-    let hub = hub.clone();
-    tokio::spawn(async move {
-        let result = worker.await;
-        tracing::error!(
-            worker = name,
-            ?result,
-            "background worker exited unexpectedly"
-        );
-        hub.note_worker_failure(name);
-    });
-}
-
-#[cfg(test)]
-mod supervision_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn unexpected_worker_exit_is_visible_without_stopping_the_daemon() {
-        let hub = Arc::new(hub::Hub::new());
-        supervise(&hub, "test", tokio::spawn(async {}));
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            while hub.failed_workers().is_empty() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(hub.failed_workers(), ["test"]);
-    }
 }

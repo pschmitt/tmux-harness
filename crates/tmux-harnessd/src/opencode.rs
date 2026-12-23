@@ -71,14 +71,11 @@ type Discover = Box<dyn Fn() -> Option<Service> + Send + Sync>;
 
 static BACKEND: OnceLock<Arc<Backend>> = OnceLock::new();
 
-/// Starts the backend. Call once, from within the runtime.
+/// Starts the backend, or its manager again after that ended. Call it from
+/// within the runtime.
 pub fn spawn(hub: Arc<Hub>) -> tokio::task::JoinHandle<()> {
-    let backend = Arc::new(Backend::new(hub, Box::new(Service::discover)));
-    assert!(
-        BACKEND.set(backend.clone()).is_ok(),
-        "backend already started"
-    );
-    tokio::spawn(backend.run())
+    let backend = BACKEND.get_or_init(|| Arc::new(Backend::new(hub, Box::new(Service::discover))));
+    tokio::spawn(backend.clone().run())
 }
 
 /// Sends a prompt through the API. `None` when the pane is not attached (the

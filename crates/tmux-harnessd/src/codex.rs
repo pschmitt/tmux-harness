@@ -49,18 +49,17 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(10);
 const HOME_TTL: Duration = Duration::from_secs(60);
 const NO_HOME_TTL: Duration = Duration::from_secs(10);
 
-/// Starts the backend. Call once, from within the runtime.
+/// Starts the backend, or its manager again after that ended. Call it from
+/// within the runtime.
 pub fn spawn(hub: Arc<Hub>) -> tokio::task::JoinHandle<()> {
-    let backend = Arc::new(Backend {
-        hub,
-        inner: Mutex::new(Inner::default()),
-        homes: Mutex::new(HashMap::new()),
+    let backend = BACKEND.get_or_init(|| {
+        Arc::new(Backend {
+            hub,
+            inner: Mutex::new(Inner::default()),
+            homes: Mutex::new(HashMap::new()),
+        })
     });
-    assert!(
-        BACKEND.set(backend.clone()).is_ok(),
-        "backend already started"
-    );
-    tokio::spawn(manage(backend))
+    tokio::spawn(manage(backend.clone()))
 }
 
 /// Answers the open approval of the pane's Codex thread (`approve`, `deny`,
@@ -637,15 +636,24 @@ async fn manage(backend: Arc<Backend>) {
 /// One connection's life: connect, serve, and note the backoff.
 async fn run_client(backend: Arc<Backend>, sock: PathBuf) {
     let started = Instant::now();
-    match serve(&backend, &sock).await {
-        Ok(()) => tracing::debug!(sock = %sock.display(), "codex app-server connection closed"),
-        Err(e) => {
+    let (me, to) = (backend.clone(), sock.clone());
+    let served = crate::supervise::contained(async move { serve(&me, &to).await }).await;
+    match &served {
+        Ok(Ok(())) => tracing::debug!(sock = %sock.display(), "codex app-server connection closed"),
+        Ok(Err(e)) => {
             tracing::debug!(sock = %sock.display(), error = %e, "codex app-server connection failed")
         }
+        // Counted below; it is opened again like a lost one
+        Err(_) => {}
     }
+    backend
+        .hub
+        .note_pass_result("codex.connection", served.map(|_| ()));
     let mut inner = lock(&backend.inner);
     if let Some(slot) = inner.clients.get_mut(&sock) {
         slot.running = false;
+        // Left by a connection that panicked; without it a new one is opened
+        slot.tx = None;
         slot.backoff = if started.elapsed() > Duration::from_secs(30) {
             Duration::from_secs(1)
         } else {

@@ -32,14 +32,11 @@ type Find = Box<dyn Fn(&str) -> Option<Server> + Send + Sync>;
 
 static BACKEND: OnceLock<Arc<Backend>> = OnceLock::new();
 
-/// Starts the backend. Call once, from within the runtime.
+/// Starts the backend, or its manager again after that ended. Call it from
+/// within the runtime.
 pub fn spawn(hub: Arc<Hub>) -> tokio::task::JoinHandle<()> {
-    let backend = Arc::new(Backend::new(hub, Box::new(server_of)));
-    assert!(
-        BACKEND.set(backend.clone()).is_ok(),
-        "backend already started"
-    );
-    tokio::spawn(backend.run())
+    let backend = BACKEND.get_or_init(|| Arc::new(Backend::new(hub, Box::new(server_of))));
+    tokio::spawn(backend.clone().run())
 }
 
 /// Answers the open request of the pane's conversation (`approve`, `deny`, `option:N`, free
@@ -220,21 +217,22 @@ impl Backend {
     /// Keeps one connection to every server that a window uses.
     async fn run(self: Arc<Self>) {
         let mut events = self.hub.subscribe();
-        let mut streams: HashMap<Server, tokio::task::JoinHandle<()>> = HashMap::new();
+        // They end with this manager: the next one opens its own
+        let mut streams: HashMap<Server, tokio::task::JoinSet<()>> = HashMap::new();
         loop {
             let wanted: HashSet<Server> = self.windows().into_iter().map(|w| w.0).collect();
             streams.retain(|server, stream| {
                 let keep = wanted.contains(server);
                 if !keep {
-                    stream.abort();
                     self.lock().trackers.remove(server);
                 }
-                keep && !stream.is_finished()
+                keep && stream.try_join_next().is_none()
             });
             for server in &wanted {
                 if !streams.contains_key(server) {
                     let (me, to) = (self.clone(), server.clone());
-                    let stream = tokio::spawn(async move { me.follow(&to).await });
+                    let mut stream = tokio::task::JoinSet::new();
+                    stream.spawn(async move { me.follow(&to).await });
                     streams.insert(server.clone(), stream);
                 }
             }
@@ -250,9 +248,13 @@ impl Backend {
 
     /// Follows one server until its stream ends.
     async fn follow(self: &Arc<Self>, server: &Server) {
-        if let Err(e) = self.stream(server).await {
+        let (me, to) = (self.clone(), server.clone());
+        let ended = crate::supervise::contained(async move { me.stream(&to).await }).await;
+        if let Ok(Err(e)) = &ended {
             tracing::debug!(?server, "agy: no server connection: {e}");
         }
+        self.hub
+            .note_pass_result("agy.connection", ended.map(|_| ()));
         let was_connected = self.lock().trackers.remove(server).is_some();
         if was_connected {
             // Tells `run` too, through the session it gives back

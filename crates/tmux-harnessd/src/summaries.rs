@@ -60,6 +60,15 @@ struct Trackers {
     tracked: HashMap<String, Tracked>,
 }
 
+impl Drop for Trackers {
+    /// They end with their manager; the next one starts its own.
+    fn drop(&mut self) {
+        for t in self.tracked.values() {
+            t.task.abort();
+        }
+    }
+}
+
 impl Trackers {
     fn stop(&mut self, pane_id: &str) {
         if let Some(t) = self.tracked.remove(pane_id) {

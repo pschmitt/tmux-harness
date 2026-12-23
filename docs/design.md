@@ -286,10 +286,23 @@ performance acceptance criteria. The daemon takes an exclusive advisory lock
 beside its Unix socket before starting background work, and only removes a
 stale socket when no listener answers. The default socket directory is mode
 0700; an explicitly supplied socket path uses its existing parent permissions.
-An unexpected exit of the registry,
-summary manager or structured backend manager is logged and exposed in the
-health response. Individual failed blocking passes are logged; other managers
-and later passes continue.
+
+**Supervision** (`supervise`). A panic ends no more than what it happened in:
+
+- One pass of the registry or of a backend, or one connection to an agent's server:
+  it is logged and counted (`passFailures`), and the next pass runs or the
+  connection is opened again.
+- The manager of the summaries or of one agent's backend (Codex, OpenCode, agy): it
+  is started again alone, after 1 s, then 2, 4, up to 60 s, and after 1 s again once
+  it ran for five minutes. Until then `failedWorkers` names it, and
+  `workerRestarts` counts.
+- The registry, on which everything else builds: when it ends, or after five
+  passes in a row that panicked, the daemon finishes the actions it is working on
+  and exits with status 1. The service manager starts a new one, and should do so with
+  growing pauses (systemd: `RestartSteps`, `RestartMaxDelaySec`). Without one,
+  the next client that finds no daemon starts it.
+
+A tmux that does not answer is none of these: see "Asking tmux".
 
 **Servers the daemon starts outlive it.** `opencode models` (the model list)
 starts the user's shared OpenCode server when none runs, and opening the first
@@ -1067,7 +1080,8 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
 - **`GET /v1/health`** returns the version, host, and `registryAgeSeconds`
   (null until the initial scan completes). `ok` indicates whether a registry
   pass completed in the last 30 seconds and all tracked workers are alive;
-  `failedWorkers` names managers that ended unexpectedly and `passFailures`
+  `failedWorkers` names managers that ended and do not run yet again,
+  `workerRestarts` counts how often each was started again and `passFailures`
   gives total and consecutive counts of failed blocking passes. `tmux` is `ok`,
   `none` (no server) or `stale` (see "Asking tmux"). A host without a tmux server can
   still be healthy. The HTTP status stays 200 for older clients that use it

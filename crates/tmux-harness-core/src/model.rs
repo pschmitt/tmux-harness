@@ -616,6 +616,9 @@ pub struct HealthResponse {
     pub stale_seconds: Option<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub failed_workers: Vec<&'static str>,
+    /// How often each background worker was started again after it ended.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub worker_restarts: std::collections::BTreeMap<&'static str, u64>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub pass_failures: std::collections::BTreeMap<&'static str, PassFailures>,
     pub host: String,

@@ -167,6 +167,7 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
     Json(HealthResponse {
         ok: failed_workers.is_empty() && age.is_some_and(|age| age < Duration::from_secs(30)),
         failed_workers,
+        worker_restarts: state.hub.worker_restarts(),
         pass_failures: state.hub.pass_failures(),
         registry_age_seconds: age.map(|age| age.as_secs()),
         tmux: state.hub.tmux_answer.state(),

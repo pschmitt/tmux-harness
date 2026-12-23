@@ -56,6 +56,9 @@ use crate::model::SessionInfo;
 use crate::screens::Want;
 use crate::tmux::{self, PaneRow};
 
+/// After this many passes in a row that panicked the registry gives up, and
+/// the daemon with it (see `supervise`).
+const GIVE_UP: u32 = 5;
 /// The poll interval.
 const POLL: Duration = Duration::from_secs(2);
 /// Full rescans requested by user actions may run sooner than background scans.
@@ -1177,6 +1180,9 @@ async fn run(hub: Arc<Hub>, mut rescans: watch::Receiver<RescanRequest>) {
     let mut completed = 0;
     let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
     loop {
+        if hub.failures_in_a_row("registry") >= GIVE_UP {
+            return;
+        }
         tokio::select! {
             Ok(generation) = wait_rescan(&mut rescans, completed, last_rescan) => {
                 let successful = sync(Mode::Full).await;
