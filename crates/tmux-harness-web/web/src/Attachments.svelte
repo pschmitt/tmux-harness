@@ -57,7 +57,8 @@
   /* A phone has no height to spare: one row, scrolled sideways */
   @media (max-width: 50rem) {
     ul { flex-wrap: nowrap; overflow-x: auto; }
-    li { flex: none; max-width: 15rem; }
+    li { flex: none; max-width: 11rem; gap: 0.4rem; }
+    img, .kind { width: 2.25rem; height: 2.25rem; }
   }
   .attach { color: var(--quiet); }
 </style>

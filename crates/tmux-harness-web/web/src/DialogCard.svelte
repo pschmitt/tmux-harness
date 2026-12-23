@@ -1,11 +1,23 @@
 <script lang="ts">
+  import { onMount, tick } from 'svelte'
   import { fly } from 'svelte/transition'
   import { motion } from './lib/prefs.svelte'
   import type { Dialog } from './lib/types'
 
-  let { dialog, onrespond }: { dialog: Dialog; onrespond: (action: string, more?: object) => Promise<void> } = $props()
+  let { dialog, onrespond }: { dialog: Dialog; onrespond: (action: string, more?: object) => Promise<boolean> } = $props()
 
   let busy = $state(false)
+  /** As for the rows of the list: a double press meant for the question before must not answer this one. */
+  let moving = $state(true)
+  let release: ReturnType<typeof setTimeout>
+  let box: HTMLElement
+  onMount(() => {
+    const timer = setTimeout(() => (moving = false), 600)
+    return () => {
+      clearTimeout(timer)
+      clearTimeout(release)
+    }
+  })
   /** Per question: the chosen keys, and the text of an answer of one's own. */
   let chosen = $state<Record<number, string[]>>({})
   let written = $state<Record<number, string>>({})
@@ -14,10 +26,36 @@
   let complete = $derived(questions.every((_, i) => chosen[i]?.length || written[i]?.trim()))
 
   async function answer(action: string, more: object = {}) {
+    if (busy || moving) return
     busy = true
     // The id keeps the answer from reaching a question that came up since
-    await onrespond(action, { dialogId: dialog.id, ...more })
-    busy = false
+    const sent = await onrespond(action, { dialogId: dialog.id, ...more })
+    // Off until the question changes; asked again if the agent did not take it
+    if (sent) release = setTimeout(() => (busy = false), 4000)
+    else busy = false
+  }
+  /** 1 to 9 choose, unless one is writing. */
+  function digit(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey || !/^[1-9]$/.test(event.key)) return
+    const at = event.target as HTMLElement
+    if (document.querySelector('dialog[open]') || at.closest?.('.xterm, select, [contenteditable]')) return
+    if (at instanceof HTMLTextAreaElement && at.value) return
+    if (at instanceof HTMLInputElement && !['radio', 'checkbox'].includes(at.type) && at.value) return
+    const n = Number(event.key) - 1
+    let choice: HTMLElement | undefined
+    if (questions.length) {
+      const sets = [...box.querySelectorAll('fieldset')]
+      const focused = sets.findIndex((set) => set.contains(at))
+      const open = questions.findIndex((_, i) => !chosen[i]?.length && !written[i]?.trim())
+      const i = focused >= 0 && (questions[focused]!.multiSelect || open < 0) ? focused : Math.max(open, 0)
+      choice = sets[i]?.querySelectorAll<HTMLInputElement>('label input')[n]
+    } else if (dialog.options.length) choice = box.querySelectorAll<HTMLButtonElement>('.options button')[n]
+    if (!choice) return
+    event.preventDefault()
+    if (moving || busy) return
+    choice.click()
+    // With all answered, Enter sends it
+    if (questions.length) void tick().then(() => complete && choice.focus())
   }
   function submit(event: SubmitEvent) {
     event.preventDefault()
@@ -34,15 +72,18 @@
   }
 </script>
 
-<section aria-label="The agent asks" in:fly={{ y: 30, duration: motion(320) }}>
+<svelte:window onkeydown={digit} />
+
+<section bind:this={box} aria-label="The agent asks" in:fly={{ y: 30, duration: motion(320) }}>
   {#if questions.length}
     <form onsubmit={submit}>
       {#each questions as q, i}
-        <fieldset disabled={busy}>
+        <fieldset disabled={busy || moving}>
           <legend>{q.question}</legend>
-          {#each q.options as option (option.key)}
+          {#each q.options as option, n (option.key)}
             <label>
               <input type={q.multiSelect ? 'checkbox' : 'radio'} name="q{i}" checked={chosen[i]?.includes(option.key) ?? false} onchange={() => pick(i, option.key, q.multiSelect)} />
+              {#if n < 9}<kbd aria-hidden="true">{n + 1}</kbd>{/if}
               <span>{option.label}{option.recommended ? ' (recommended)' : ''}{#if option.description}<small>{option.description}</small>{/if}</span>
             </label>
           {/each}
@@ -50,8 +91,9 @@
         </fieldset>
       {/each}
       <div class="buttons">
-        <button class="primary" disabled={busy || !complete}>Answer</button>
-        <button type="button" disabled={busy} onclick={() => answer('deny')}>Decline to answer</button>
+        <button class="primary" disabled={busy || moving || !complete}>Answer</button>
+        <button type="button" disabled={busy || moving} onclick={() => answer('deny')}>Decline to answer</button>
+        {#if busy}<span class="sending" role="status">Sending answer</span>{/if}
       </div>
     </form>
   {:else}
@@ -60,21 +102,28 @@
     <p>{dialog.question}</p>
     <div class="options">
       {#each dialog.options as option, i (option.key)}
-        <button class={{ primary: i === 0 }} disabled={busy} onclick={() => answer(`option:${option.key}`)}>{option.label}</button>
+        <button class={{ primary: i === 0 }} disabled={busy || moving} onclick={() => answer(`option:${option.key}`)}>{#if i < 9}<kbd aria-hidden="true">{i + 1}</kbd>{/if}{option.label}</button>
       {:else}
-        <button disabled={busy} onclick={() => answer('escape')}>Cancel this</button>
+        <button disabled={busy || moving} onclick={() => answer('escape')}>Cancel this</button>
       {/each}
     </div>
+    {#if busy}<p class="sending" role="status">Sending answer</p>{/if}
   {/if}
 </section>
 
 <style>
-  section { min-height: 0; overflow-y: auto; padding: 1.1rem 1.25rem; border: 1.5px solid var(--waiting); border-radius: 20px; background: linear-gradient(color-mix(in oklab, var(--waiting) 10%, transparent), transparent), var(--solid); box-shadow: 0 0 3rem -1rem var(--waiting); }
+  section { --pad: 1.1rem; min-height: 0; overflow-y: auto; padding: var(--pad) 1.25rem; border: 1.5px solid var(--waiting); border-radius: 20px; background: linear-gradient(color-mix(in oklab, var(--waiting) 10%, transparent), transparent), var(--solid); box-shadow: 0 0 3rem -1rem var(--waiting); }
   h3 { font-size: 1.05rem; color: var(--waiting); }
   pre { max-height: 14rem; margin: 0.6rem 0; padding: 0.75rem 1rem; overflow: auto; border-radius: 14px; background: var(--well); font-size: 0.9rem; }
   .options { display: grid; gap: 0.45rem; margin-top: 0.8rem; }
   .options button { justify-content: flex-start; text-align: left; overflow-wrap: anywhere; }
-  .buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  /* A long form keeps its buttons in reach */
+  .buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; position: sticky; bottom: calc(-1 * var(--pad)); margin-bottom: calc(-1 * var(--pad)); padding-block: 0.5rem var(--pad); background: var(--solid); }
+  .sending { color: var(--quiet); font-size: 0.85rem; }
+  p.sending { margin-top: 0.4rem; }
+  kbd { flex: none; }
+  .options button kbd { background: color-mix(in oklab, var(--well) 70%, transparent); color: inherit; }
+  @media not (pointer: fine) { kbd { display: none; } }
   form { display: grid; gap: 1.2rem; }
   fieldset { display: grid; gap: 0.4rem; min-width: 0; margin: 0; padding: 0; border: 0; }
   legend { margin-bottom: 0.5rem; padding: 0; font-size: 1.05rem; font-weight: 650; }
@@ -83,4 +132,17 @@
   label:has(:checked) { border-color: var(--waiting); background: color-mix(in oklab, var(--waiting) 13%, transparent); }
   label input { margin-top: 0.3rem; accent-color: var(--waiting); }
   small { display: block; color: var(--quiet); font-size: 0.89rem; }
+  label kbd { align-self: flex-start; margin-top: 0.15rem; }
+  /* Room between the choices, so a thumb hits the one it means */
+  @media (pointer: coarse) {
+    .options, fieldset, .buttons { gap: 0.65rem; }
+  }
+  @media (max-width: 50rem) {
+    section { --pad: 0.75rem; padding-inline: 0.75rem; }
+    form { gap: 0.9rem; }
+    legend { margin-bottom: 0.35rem; font-size: 1rem; }
+    label { padding: 0.5rem 0.75rem; }
+    pre { max-height: min(14rem, 20dvh); margin-block: 0.4rem; padding: 0.5rem 0.75rem; }
+    .options { margin-top: 0.5rem; }
+  }
 </style>

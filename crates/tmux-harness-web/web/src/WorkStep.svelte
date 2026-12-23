@@ -4,6 +4,7 @@
   import { adoptItem, hostOf } from './lib/hosts'
   import { context } from './lib/menu.svelte'
   import { imageMenu, stepMenu } from './lib/menus'
+  import { brief, command } from './lib/timeline'
   import type { ToolItem } from './lib/types'
   import Diff from './Diff.svelte'
   import { getViewer, viewing } from './ImageViewer.svelte'
@@ -38,7 +39,7 @@
 
 <details bind:open {@attach menu}>
   <summary class={item.kind === 'thinking' ? '' : item.status}>
-    {#if item.kind === 'tool_call'}{#if item.name === 'Bash'}<SquareTerminal />{:else}<Wrench />{/if}<b>{item.name}</b> <code>{item.summary}</code>
+    {#if item.kind === 'tool_call'}{#if item.name === 'Bash'}<SquareTerminal />{:else}<Wrench />{/if}<b>{item.name}</b> <code>{brief(item.name, item.summary)}</code>
     {:else if item.kind === 'diff'}<Pencil /><b>Edit</b> <code>{item.path}</code>
     {:else if item.kind === 'shell'}<SquareTerminal /><b>You ran</b> <code>{item.command}</code>
     {:else}<Brain /><b>Thinking</b> <span>{item.text.slice(0, 120)}</span>{/if}
@@ -47,7 +48,7 @@
     <div class="body">
       {#if problem && cut && !full}<p class="problem">Could not load the rest: {problem}</p>{/if}
       {#if shown.kind === 'tool_call'}
-        {#if shown.input}<pre>{shown.input}</pre>{/if}
+        {#if shown.input}<pre>{command(shown.name, shown.input)}</pre>{/if}
         {#if shown.output}<pre class="output">{shown.output}</pre>{/if}
         {#each shown.images ?? [] as image (image.id)}
           <a href={image.url} target="_blank" rel="noopener" onclick={viewing(view, image)} {@attach context(() => imageMenu(image.url, () => view(image)))}><img src={image.url} alt={image.alt ?? 'Image of this step'} /></a>
@@ -71,7 +72,7 @@
   summary.error { color: var(--failed); }
   b { font-weight: 650; }
   .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; padding: 0.35rem 0 0.8rem; }
-  .body :global(pre) { margin: 0; max-height: 28rem; overflow: auto; padding: 0.8rem 1rem; border: 1px solid var(--edge); border-radius: 14px; background: var(--well); color: var(--text); font-size: 0.87rem; }
+  .body :global(pre) { margin: 0; max-height: 20rem; overflow: auto; padding: 0.8rem 1rem; border: 1px solid var(--edge); border-radius: 14px; background: var(--well); color: var(--text); font-size: 0.87rem; }
   .body pre.output { color: var(--quiet); }
   .thought { white-space: pre-wrap; overflow-wrap: anywhere; }
   img { display: block; cursor: zoom-in; max-width: 100%; max-height: 20rem; border-radius: 14px; }

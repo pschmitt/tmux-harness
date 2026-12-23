@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ChevronLeft, Folder, Server, SquareTerminal, X } from '@lucide/svelte'
+  import { ArrowDown, ChevronLeft, ChevronRight, Folder, Server, SquareTerminal, X } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import AgentMark from './AgentMark.svelte'
@@ -56,6 +56,8 @@
   let ended = $derived(host?.link === 'live' && !session)
 
   let scroller: HTMLElement
+  let foot = $state<HTMLElement>()
+  const fine = matchMedia('(pointer: fine)').matches
   let atEnd = $state.raw(true)
 
   /** An answer is on its way; the session still says it waits for one. */
@@ -103,13 +105,24 @@
 
   /** Whether that block ends a turn: a prompt follows, or nothing any more. */
   function closes(n: number) {
-    const next = list[n + 1]
+    const next = list.slice(n + 1).find((b) => b.type !== 'notes')
     return next ? next.type === 'item' && next.item.kind === 'user' : phase !== 'working'
   }
 
   let prompts = $derived(list.flatMap((b) => (b.type === 'item' && b.item.kind === 'user' ? [{ id: b.id, text: b.item.text }] : [])).slice(-40))
   function jump(to: string) {
     scroller.querySelector(`[data-block="${CSS.escape(to)}"]`)?.scrollIntoView({ block: 'start', behavior: motion(1) ? 'smooth' : 'auto' })
+  }
+  /** Of the ticks, the one that Tab reaches; the arrows walk the rest. */
+  let ticked = $state('')
+  let stop = $derived(prompts.some((p) => p.id === ticked) ? ticked : prompts.at(-1)?.id)
+  function walk(event: KeyboardEvent & { currentTarget: HTMLElement }) {
+    const ticks = [...event.currentTarget.parentElement!.querySelectorAll('button')]
+    const at = ticks.indexOf(event.currentTarget as HTMLButtonElement)
+    const to = { ArrowUp: at - 1, ArrowDown: at + 1, Home: 0, End: ticks.length - 1 }[event.key]
+    if (to === undefined || event.altKey || event.ctrlKey || event.metaKey) return
+    event.preventDefault()
+    ticks[to]?.focus()
   }
 
   async function older() {
@@ -128,9 +141,16 @@
     setTimeout(() => (answered = false), 4000)
     try {
       await talk.respond(action, more)
+      return true
     } catch (error) {
       toast(reason(error))
+      return false
     }
+  }
+  /** From the card back to the prompt, for what one says next. */
+  function answer(action: string, more?: object) {
+    if (fine) foot?.querySelector('textarea')?.focus({ preventScroll: true })
+    return respond(action, more)
   }
 </script>
 
@@ -144,10 +164,10 @@
     <div class="about">
       <h2>{session?.title || session?.windowName || 'Conversation'}</h2>
       <p>
-        {#if sessions.several}<span><Server />{host?.label}</span>{/if}
+        {#if sessions.several}<span><Server /><i>{host?.label}</i></span>{/if}
         {#if session}
-          <button class="window" title="Move this window" onclick={() => moving.start(session!)}><SquareTerminal />{session.tmuxSessionName || session.tmuxSession}:{session.windowIndex} {session.windowName}</button>
-          <span><Folder />{shortPath(session.cwd)}</span>
+          <button class="window" title="Move this window" onclick={() => moving.start(session!)}><SquareTerminal /><i>{session.tmuxSessionName || session.tmuxSession}:{session.windowIndex} {session.windowName}</i></button>
+          <span><Folder /><i>{shortPath(session.cwd)}</i></span>
         {:else if ended}<span>No longer in tmux</span>{:else if host?.problem}<span>{host.problem}</span>{/if}
       </p>
     </div>
@@ -162,9 +182,18 @@
         <button class="plain older" disabled={talk.loadingOlder} onclick={older}>{talk.loadingOlder ? 'Loading' : 'Show earlier messages'}</button>
       {/if}
       {#each list as block, n (block.id)}
-        <div class="block" data-block={block.id} in:rise>
+        <div class={['block', block.type]} data-block={block.id} in:rise>
           {#if block.type === 'work'}
             <Work items={block.items} conversation={id} />
+          {:else if block.type === 'notes'}
+            {#if block.items.length < 3}
+              {#each block.items as item (item.id)}<Message {item} />{/each}
+            {:else}
+              <details>
+                <summary><ChevronRight /><b>{block.items.length} notices</b><span>{block.items.at(-1)!.text}</span></summary>
+                <div>{#each block.items as item (item.id)}<Message {item} />{/each}</div>
+              </details>
+            {/if}
           {:else}
             <Message item={block.item} closing={closes(n)} />
           {/if}
@@ -203,7 +232,7 @@
   {#if prompts.length > 2}
     <div class="rail">
       {#each prompts as prompt (prompt.id)}
-        <button class="plain" aria-label="Jump to: {prompt.text.slice(0, 80)}" onclick={() => jump(prompt.id)}><span>{prompt.text.slice(0, 120)}</span></button>
+        <button class="plain" aria-label="Jump to: {prompt.text.slice(0, 80)}" tabindex={prompt.id === stop ? 0 : -1} onfocus={() => (ticked = prompt.id)} onkeydown={walk} onclick={() => jump(prompt.id)}><span>{prompt.text.slice(0, 120)}</span></button>
       {/each}
     </div>
   {/if}
@@ -211,11 +240,11 @@
   <PanelDrawer dock={panels} {session} />
 
   {#if session}
-    <footer>
-      {#if !atEnd}<button class="latest" onclick={toEnd}><ArrowDown />Go to latest</button>{/if}
+    <footer bind:this={foot} class={{ asking: dialog }}>
+      {#if !atEnd}<button class="latest icon" aria-label="Go to latest" title="Go to latest" onclick={toEnd}><ArrowDown /></button>{/if}
       {#if dialog}
         {#key dialog.id ?? dialog.question}
-          <DialogCard {dialog} onrespond={respond} />
+          <DialogCard {dialog} onrespond={answer} />
         {/key}
       {:else if talk.pane?.modal}
         <div class="modal">
@@ -224,7 +253,9 @@
         </div>
       {/if}
       <PanelChips dock={panels} {session} />
-      <Composer {talk} {session} working={phase === 'working'} blocked={!!dialog || !!talk.pane?.modal} {answered} onrespond={respond} onsend={toEnd} />
+      <div class="compose">
+        <Composer {talk} {session} working={phase === 'working'} blocked={!!dialog || !!talk.pane?.modal} {answered} onrespond={respond} onsend={toEnd} />
+      </div>
       <Controls {session} {phase} />
     </footer>
   {/if}
@@ -232,19 +263,32 @@
 
 <style>
   article { position: relative; display: flex; flex-direction: column; height: 100%; }
-  header { display: flex; align-items: center; gap: 0.85rem; padding: 0.8rem 0.9rem 0.8rem 1.25rem; border-bottom: 1px solid var(--edge); }
+  header { display: flex; align-items: center; gap: 0.75rem; padding: 0.45rem 0.9rem 0.45rem 1.25rem; border-bottom: 1px solid var(--edge); }
+  header :global(.mark) { width: 2rem; height: 2rem; border-radius: 11px; }
   .back { display: none; color: inherit; font-size: 1.4rem; }
   .about { flex: 1; min-width: 0; }
-  h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.18rem; line-height: 1.35; }
-  .about p { display: flex; gap: 1.1rem; overflow: hidden; color: var(--quiet); font-size: 0.875rem; white-space: nowrap; }
-  .about p span { display: inline-flex; align-items: center; gap: 0.35rem; }
-  .window { display: inline-flex; align-items: center; gap: 0.35rem; min-height: 0; padding: 0; border: 0; border-radius: 6px; background: none; font-family: var(--mono); }
+  h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.05rem; line-height: 1.3; }
+  .about p { display: flex; gap: 0.9rem; overflow: hidden; color: var(--quiet); font-size: 0.85rem; line-height: 1.3; white-space: nowrap; }
+  /* Each may shrink, but not down to a letter */
+  .about p > * { display: inline-flex; align-items: center; gap: 0.35rem; min-width: 4.5em; }
+  .about i { overflow: hidden; text-overflow: ellipsis; font-style: normal; }
+  .window { min-height: 0; padding: 0; border: 0; border-radius: 6px; background: none; font-family: var(--mono); }
   .window:hover { color: var(--link); }
-  .state { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--state); font-size: 0.92rem; font-weight: 650; white-space: nowrap; }
-  .state :global(svg) { width: 1.6rem; height: 1.6rem; }
-  .scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; mask: linear-gradient(transparent, #000 1.25rem calc(100% - 1.5rem), transparent); }
-  .column { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.3rem; max-width: 54rem; margin-inline: auto; padding: 1.75rem 1.5rem 2rem; }
-  .block { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; scroll-margin-top: 1.5rem; }
+  .state { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--state); font-size: 0.85rem; font-weight: 650; white-space: nowrap; }
+  .state :global(svg) { width: 1.3rem; height: 1.3rem; }
+  .close { min-height: 2.25rem; }
+  .scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; mask: linear-gradient(transparent, #000 0.9rem calc(100% - 1rem), transparent); }
+  .column { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.85rem; max-width: 54rem; margin-inline: auto; padding: 0.9rem 1.25rem 1rem; line-height: 1.45; }
+  .block { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.4rem; scroll-margin-top: 1rem; }
+  .block.notes { gap: 0.3rem; }
+  .notes details { color: var(--quiet); font-size: 0.85rem; }
+  .notes summary { position: relative; display: flex; align-items: center; justify-content: center; gap: 0.4rem; white-space: nowrap; cursor: pointer; list-style: none; }
+  .notes summary::after { content: ''; position: absolute; inset: -0.4rem 0; }
+  .notes summary b { flex: none; font-weight: 650; }
+  .notes summary span { overflow: hidden; text-overflow: ellipsis; }
+  .notes summary :global(svg) { transition: rotate 0.35s var(--spring); }
+  .notes details[open] summary :global(svg) { rotate: 90deg; }
+  .notes details div { display: grid; gap: 0.3rem; margin-top: 0.3rem; }
   .older { justify-self: center; color: var(--link); }
   .outgoing { justify-self: end; max-width: 85%; padding: 0.7rem 1.1rem; border: 1.5px dashed color-mix(in oklab, var(--link) 60%, transparent); border-radius: 20px 20px 6px 20px; }
   .sent-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.4rem; margin-block: 0.15rem 0.35rem; font-size: 0.875rem; }
@@ -274,16 +318,23 @@
   @media (min-width: 75rem) { .rail { display: grid; align-content: center; } }
 
   footer { position: relative; display: grid; gap: 0.4rem; width: 100%; max-width: 54rem; max-height: 75%; margin-inline: auto; padding: 0.25rem 1.5rem 0.6rem; }
-  .latest { position: absolute; top: -3.2rem; left: 50%; border-radius: 999px; box-shadow: var(--shadow); translate: -50% 0; }
+  .latest { position: absolute; z-index: 1; top: -3rem; right: 0.75rem; border-radius: 50%; box-shadow: var(--shadow); }
+  .compose { display: contents; }
   .modal { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; color: var(--waiting); }
   @media (max-width: 50rem) {
     .back { display: grid; place-content: center; width: 2.5rem; height: 2.5rem; margin: 0 -0.5rem 0 -0.25rem; }
-    header { gap: 0.6rem; padding: 0.6rem 0.5rem 0.6rem 0.75rem; }
+    header { gap: 0.4rem; padding: 0.3rem 0.5rem 0.3rem 0.75rem; }
+    header :global(.mark) { width: 1.75rem; height: 1.75rem; border-radius: 9px; }
+    h2 { font-size: 1rem; }
     .about p span:nth-child(n + 2) { display: none; }
-    .close span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-    .close { width: 2.5rem; padding: 0; }
-    .column { padding-inline: 1rem; }
+    .state :global(svg) { width: 1.15rem; height: 1.15rem; }
+    /* In the menu of a long press on the header */
+    .close { display: none; }
+    .column { gap: 0.75rem; padding-inline: 0.9rem; }
     footer { gap: 0.25rem; padding: 0.2rem 0.5rem 0.35rem; }
+    footer.asking { max-height: 85%; }
+    /* A question has the room; what was being written comes back after it */
+    footer.asking > .compose, footer.asking > :global(.controls) { display: none; }
   }
   /* The keyboard leaves no room for it */
   @media (max-width: 50rem) and (pointer: coarse) { :global(footer:has(textarea:focus) > .controls) { display: none; } }

@@ -138,7 +138,8 @@ colour of its state, and signals on the wires of those that work or wait.
 | `Alt` `↑` / `↓` | the conversation above or below |
 | `Alt` `T` | the terminal of the open conversation, and back |
 | `Alt` `N`, `Alt` `H` | a new conversation, History |
-| `/` | the prompt |
+| `/` | the prompt; `Esc` leaves it while it is empty |
+| `1` to `9` | the choice of an open dialog, unless one is writing |
 
 The bell rings when an agent needs an answer or is done, with a notification
 while the page is hidden. Theme, light or dark, and the bell are kept per
@@ -146,6 +147,22 @@ browser. Nothing moves for those who ask their system for less motion.
 
 Agents and the programs in terminals have the icons TermuxPP gives them
 (`lib/programs.ts`), an agent's in its colour from the daemon's configuration.
+
+## The open conversation
+
+- With a mouse the prompt has the focus when a conversation opens, and again
+  after an answer.
+- A dialog ignores presses for 600 ms after it appears, so a double tap cannot
+  answer the next one, and after an answer stays off until it changes (4 s
+  at most). *Stop* says *Stopping* until the state changes.
+- On a phone an open dialog takes the place of the composer and the settings;
+  what was written comes back. The header leaves *Close* to its long-press menu.
+- Notices that follow each other stand close together; three or more fold into
+  one line. Errors are never folded.
+- A long prompt of one's own is cut to eight lines on a touch screen, with
+  *Show more*.
+- The ticks of the prompts at the right edge are one stop for `Tab`; the arrows
+  walk them.
 
 ## Moving conversations
 

@@ -23,12 +23,13 @@
 
 <style>
   .switch { display: flex; flex: none; gap: 2px; padding: 3px; border: 1px solid var(--edge); border-radius: 12px; background: var(--well); }
-  a { display: inline-flex; align-items: center; gap: 0.4rem; min-height: 2rem; padding: 0 0.7rem; border-radius: 9px; color: var(--quiet); font-size: 0.92rem; text-decoration: none; transition: background 0.15s, color 0.15s; }
+  a { position: relative; display: inline-flex; align-items: center; gap: 0.4rem; min-height: 1.9rem; padding: 0 0.7rem; border-radius: 9px; color: var(--quiet); font-size: 0.92rem; text-decoration: none; transition: background 0.15s, color 0.15s; }
   a:hover { color: var(--text); }
   a[aria-current] { background: var(--raised); box-shadow: 0 1px 3px oklch(0 0 0 / 0.25); color: var(--text); }
   a[aria-current] :global(svg) { color: var(--link); }
   @media (max-width: 50rem) {
-    a { justify-content: center; width: 2.4rem; min-height: 2.1rem; padding: 0; }
+    a { justify-content: center; width: 2.25rem; padding: 0; }
+    a::after { content: ''; position: absolute; inset: -0.35rem 0; }
     span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   }
 </style>

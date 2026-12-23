@@ -147,6 +147,12 @@ def test(url):
         row.click()
         ans = g.locator(".answer").last
         expect(ans).to_contain_text("What changed")
+        prompt = g.get_by_label("Prompt", exact=True)
+        expect(prompt).to_be_focused()
+        g.keyboard.press("Escape")
+        expect(prompt).not_to_be_focused()
+        assert g.locator("article header").bounding_box()["height"] <= 56
+        step("prompt focused, Escape leaves it")
         assert g.evaluate("window.pwned") is None
         assert ans.locator("img,script").count() == 0
         assert ans.locator("a[href]").count() == 1
@@ -248,8 +254,10 @@ def test(url):
         expect(g).to_have_title(re.compile(r"^\(1\)"))
         gap("ask")
         shot("ask.png")
-        card.get_by_role("button", name="Yes").click()
+        expect(card.get_by_role("button", name="Yes")).to_be_enabled()
+        g.keyboard.press("1")
         expect(g.locator(".answer").last).to_contain_text("You pressed 1")
+        expect(box).to_be_focused()
         expect(card).to_have_count(0)
         gap("approve")
         assert g.get_by_role("button", name="Approve").count() == 0
@@ -418,11 +426,147 @@ def test(url):
         crowd.screenshot(path="crowd.png")
         crowd.close()
         step("board with many windows")
+        talk(b, url, errs)
         g.emulate_media(color_scheme="light")
         shot("light.png")
         print("console errors:", errs)
         b.close()
         sys.exit(bool(errs))
+
+
+def talk(b, url, errs):
+    """The open conversation with what the stub never says: notices, a long
+    prompt, tables, long forms and a running turn."""
+    from playwright.sync_api import expect
+
+    long = "\n".join(f"Line {i} of a long prompt" for i in range(20))
+    items = [
+        {"kind": "user", "id": "u0", "text": long},
+        {"kind": "tool_call", "id": "t", "name": "Bash", "summary": "Bash: Run the tests", "status": "ok",
+         "input": json.dumps({"command": "cargo test login", "description": "Run the tests"})},
+        {"kind": "assistant", "id": "a", "markdown": "Done.\n\n| Zone | Note |\n|---|---|\n| Berlin | " + "a long remark " * 8 + "|\n\n```sh\njust test\n```"},
+        *({"kind": "system", "id": f"n{i}", "text": f'Agent "check {i}" finished', "status": "completed"} for i in range(6)),
+        {"kind": "user", "id": "u1", "text": "Thanks."},
+        {"kind": "system", "id": "c", "text": "Conversation compacted", "status": "compacted"},
+    ]
+    question = {
+        "id": "q1", "question": "", "options": [],
+        "questions": [
+            {"question": f"Question {n}: how should the session expiry be stored?", "multiSelect": False,
+             "options": [{"key": str(k), "label": f"Choice {k}", "description": "A line that says what it means."} for k in (1, 2, 3)]}
+            for n in (1, 2)
+        ],
+    }
+    approval = {"id": "a1", "question": "Do you want to proceed?", "title": "Bash command", "detail": ["touch hello.txt"],
+                "options": [{"key": "1", "label": "Yes", "selected": True}, {"key": "2", "label": "No", "selected": False}]}
+
+    for name, size, touch in [("phone", (390, 844), True), ("small", (360, 640), True), ("laptop", (1280, 720), False), ("wide", (1440, 900), False)]:
+        for scheme in ("dark", "light"):
+            c = b.new_context(viewport={"width": size[0], "height": size[1]}, has_touch=touch, is_mobile=touch, color_scheme=scheme)
+            g = c.new_page()
+            g.on("pageerror", lambda e: errs.append(str(e)))
+            sockets, answered = [], []
+            g.route(re.compile(r"/messages\?"), lambda r: r.fulfill(json={"items": items, "byteOffset": 0, "session": {}}))
+            g.route(re.compile(r"/respond$"), lambda r: (answered.append(r.request.post_data_json), r.fulfill(json={})))
+
+            def connect(ws):
+                sockets.append(ws)
+                ws.send(json.dumps({"type": "ready", "byteOffset": 0}))
+
+            g.route_web_socket(re.compile(r"/sessions/.*/ws"), connect)
+
+            def state(value, dialog=None):
+                sockets[-1].send(json.dumps({"type": "state", "state": value, "dialog": dialog}))
+
+            def shot(what):
+                g.wait_for_timeout(600)
+                g.screenshot(path=f"talk-{name}-{scheme}-{what}.png")
+
+            g.goto(url)
+            g.locator("nav .row").first.click()
+            expect(g.locator(".notes summary")).to_contain_text("6 notices")
+            for _ in range(100):
+                if sockets:
+                    break
+                g.wait_for_timeout(100)
+            state("done")
+            tool = g.locator(".block.work > details")
+            tool.locator("summary").first.click()
+            step_ = tool.locator("details summary")
+            expect(step_).not_to_contain_text("Bash:")
+            step_.click()
+            expect(tool.locator("pre").first).to_have_text("cargo test login")
+            assert g.locator("td").nth(1).bounding_box()["width"] <= 290
+            header = g.locator("article header").bounding_box()["height"]
+            assert header <= (52 if touch else 56), header
+            more = g.get_by_role("button", name="Show more")
+            if touch:
+                expect(g.get_by_role("button", name="Close", exact=True)).to_have_count(0)
+                bubble = g.locator(".user").first
+                before = bubble.bounding_box()["height"]
+                assert before < 220, before
+                more.click()
+                assert bubble.bounding_box()["height"] > before + 150
+                g.get_by_role("button", name="Show less").click()
+            else:
+                expect(more).to_have_count(0)
+            g.locator("article .scroll").evaluate("e=>e.scrollTop=e.scrollHeight")
+            shot("talk")
+            g.locator("article .scroll").evaluate("e=>e.scrollTop=0")
+            latest = g.get_by_role("button", name="Go to latest")
+            box = latest.bounding_box()
+            assert (box["width"], box["height"]) == (40, 40) and box["x"] > size[0] / 2, box
+            shot("top")
+            latest.click()
+
+            state("waiting", question)
+            card = g.get_by_role("region", name="The agent asks")
+            send = card.get_by_role("button", name="Answer", exact=True)
+            expect(card.locator("input[type=radio]").first).to_be_enabled()
+            expect(send).to_be_in_viewport()
+            if touch:
+                expect(g.get_by_label("Prompt", exact=True)).to_be_hidden()
+                expect(g.locator(".controls")).to_be_hidden()
+            shot("form")
+            if not touch:
+                g.locator("article h2").click()
+                g.keyboard.press("2")
+                g.keyboard.press("3")
+                expect(card.locator("fieldset").nth(0).locator("input").nth(1)).to_be_checked()
+                expect(card.locator("fieldset").nth(1).locator("input").nth(2)).to_be_checked()
+                g.keyboard.press("Enter")
+                expect(card.get_by_role("status")).to_have_text("Sending answer")
+                expect(g.get_by_label("Prompt", exact=True)).to_be_focused()
+                assert answered[-1]["answers"] == [{"question": 0, "options": ["2"]}, {"question": 1, "options": ["3"]}], answered
+
+            state("waiting", approval)
+            yes = card.get_by_role("button", name="Yes")
+            # A press right after it appeared was meant for what stood there
+            expect(yes).to_be_disabled()
+            expect(yes).to_be_enabled()
+            no = card.get_by_role("button", name="No")
+            apart = no.bounding_box()["y"] - yes.bounding_box()["y"] - yes.bounding_box()["height"]
+            assert not touch or apart >= 10, apart
+            shot("approval")
+            count = len(answered)
+            yes.click()
+            expect(card.get_by_role("status")).to_have_text("Sending answer")
+            expect(no).to_be_disabled()
+            assert len(answered) == count + 1
+
+            state("working")
+            stop = g.get_by_role("button", name="Stop", exact=True)
+            expect(stop).to_be_visible()
+            queue = g.get_by_role("button", name="Queue")
+            assert queue.bounding_box()["x"] - stop.bounding_box()["x"] - stop.bounding_box()["width"] >= 12
+            shot("working")
+            stop.click()
+            expect(g.get_by_role("button", name="Stopping")).to_be_disabled()
+            state("done")
+            expect(g.get_by_role("button", name=re.compile("Stop"))).to_have_count(0)
+            assert g.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            c.close()
+        print("ok talk:", name, flush=True)
 
 
 def composer(url):

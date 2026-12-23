@@ -1,6 +1,6 @@
 <script lang="ts">
   import { ArrowUp, ListPlus, Square } from '@lucide/svelte'
-  import { tick, untrack } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import Attachments from './Attachments.svelte'
   import Completions from './Completions.svelte'
   import { complete, edit as insertion, type Choice } from './lib/completion'
@@ -17,7 +17,7 @@
     blocked: boolean
     answered: boolean
     onsend: () => void
-    onrespond: (action: string) => Promise<void>
+    onrespond: (action: string) => Promise<boolean>
   } = $props()
 
   const key = untrack(() => `draft:${session.id}`)
@@ -37,6 +37,23 @@
   const completer = untrack(() => new Completer(talk.id, () => session.agent))
   const listId = `completions-${Math.random().toString(36).slice(2)}`
   let field: HTMLTextAreaElement
+
+  // Ready to write on a laptop; on a phone that would open the keyboard
+  onMount(() => {
+    if (enterSends && !document.querySelector('dialog[open]')) field.focus({ preventScroll: true })
+  })
+
+  let stopping = $state(false)
+  let patience: ReturnType<typeof setTimeout>
+  $effect(() => { if (!working) stopping = false })
+  $effect(() => () => clearTimeout(patience))
+  async function stop() {
+    stopping = true
+    clearTimeout(patience)
+    // An agent may ignore it; then it can be pressed again
+    if (await onrespond('interrupt')) patience = setTimeout(() => (stopping = false), 10_000)
+    else stopping = false
+  }
 
   let ready = $derived(!blocked && (!!text.trim() || tray.items.length > 0) && tray.ready)
   let quick = $derived(!working && !blocked && !answered && !text && !tray.items.length ? (session.options ?? []) : [])
@@ -109,6 +126,8 @@
   }
   function onkeydown(event: KeyboardEvent) {
     if (completing(event)) return
+    // Out of an empty prompt, to the page's keys
+    if (event.key === 'Escape' && !text) return field.blur()
     if (event.key !== 'Enter' || event.isComposing || event.shiftKey) return
     if (!enterSends && !event.ctrlKey && !event.metaKey) return
     event.preventDefault()
@@ -144,7 +163,7 @@
     role="combobox" aria-autocomplete="list" aria-expanded={completer.open} aria-controls={completer.open ? listId : undefined}
     aria-activedescendant={completer.open ? `${listId}-${completer.active}` : undefined}
     rows="1" aria-label="Prompt" placeholder={blocked ? 'Answer the question first' : `Write to ${session.label ?? session.agent}`}></textarea>
-  {#if working}<button type="button" class="icon" aria-label="Stop" title="Stop the agent" onclick={() => onrespond('interrupt')}><Square /></button>{/if}
+  {#if working}<button type="button" class={['icon', 'stop', { stopping }]} aria-label={stopping ? 'Stopping' : 'Stop'} title="Stop the agent" disabled={stopping} onclick={stop}>{#if stopping}Stopping{:else}<Square />{/if}</button>{/if}
   <button class="primary icon" aria-label={working ? 'Queue' : 'Send'} title={tray.failed ? 'Remove or retry the failed upload first' : !tray.ready ? 'Uploading' : working ? 'Send once this turn is over' : 'Send'} disabled={!ready}>{#if working}<ListPlus />{:else}<ArrowUp />{/if}</button>
 </form>
 
@@ -160,8 +179,15 @@
     form > :global(button.icon) { width: 2.5rem; min-height: 2.5rem; }
     textarea { min-height: 2.5rem; padding-block: 0.5rem; }
   }
+  /* Not to be hit when meaning to queue */
+  form > .stop { margin-right: 0.5rem; }
+  form > .stop.stopping { width: auto; padding-inline: 0.6rem; font-size: 0.85rem; }
   .quick { display: flex; flex-wrap: wrap; gap: 0.45rem; }
   .quick button { border-radius: 999px; }
+  @media (max-width: 50rem) {
+    .quick { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+    .quick button { flex: none; }
+  }
   .draft { display: flex; align-items: center; gap: 0.5rem; color: var(--quiet); font-size: 0.92rem; }
   .draft span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .draft button { color: var(--link); white-space: nowrap; }

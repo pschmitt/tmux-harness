@@ -1,6 +1,43 @@
 {
+  "asked_after_the_list": [
+    {
+      "action": "send",
+      "label": "1 · Keep it",
+      "value": "1"
+    },
+    {
+      "action": "send",
+      "label": "2 · Rewrite it",
+      "value": "2"
+    }
+  ],
+  "asked_to_reply": [
+    {
+      "action": "send",
+      "label": "1 · Keep it",
+      "value": "1"
+    },
+    {
+      "action": "send",
+      "label": "2 · Rewrite it",
+      "value": "2"
+    }
+  ],
+  "asked_with_explained_options": [
+    {
+      "action": "send",
+      "label": "1 · Keep it",
+      "value": "1"
+    },
+    {
+      "action": "send",
+      "label": "2 · Rewrite it",
+      "value": "2"
+    }
+  ],
   "five_items_are_too_many": [],
   "idle_has_no_options": [],
+  "list_without_a_question": [],
   "long_label_is_shortened": [
     {
       "action": "send",
@@ -76,6 +113,12 @@
     }
   ],
   "overlong_label_is_skipped": [],
+  "question_answered_by_itself": [],
+  "question_long_before_the_end": [],
+  "report_of_reasons": [],
+  "report_then_a_summary": [],
+  "report_under_a_heading": [],
+  "report_what_changed": [],
   "single_item_is_not_a_choice": [],
   "waiting_approve_deny": [
     {

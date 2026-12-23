@@ -6,6 +6,7 @@
   import { getViewer, viewing } from './ImageViewer.svelte'
   import { context, type At } from './lib/menu.svelte'
   import { imageMenu, messageMenu } from './lib/menus'
+  import { failed } from './lib/timeline'
   import { toast } from './lib/toasts.svelte'
 
   /** `closing`: the last word of a turn, which is what one copies. */
@@ -23,21 +24,35 @@
   }
   let html = $derived(item.kind === 'assistant' ? render(item.markdown) : '')
   const menu = context((at: At) => messageMenu(item, at))
-  let failed = $derived(item.kind === 'system' && ['error', 'failed', 'retrying'].includes(item.status ?? ''))
+  // A long prompt is cut short on a touch screen, where scrolling inside it would catch the thumb
+  let long = $state(false)
+  let all = $state(false)
+  function fits(node: HTMLElement) {
+    const seen = new ResizeObserver(() => { if (!all) long = node.scrollHeight > node.clientHeight + 1 })
+    seen.observe(node)
+    return () => seen.disconnect()
+  }
 </script>
 
 {#if item.kind === 'user'}
   <!-- A prompt of images only has no words to show -->
-  {#if item.text}<div class="user" {@attach menu}>{item.text}</div>{/if}
+  {#if item.text}<div class="user" {@attach menu}><div class={['text', { all }]} {@attach fits}>{item.text}</div></div>{/if}
+  {#if long}<button class="plain more" aria-expanded={all} onclick={() => (all = !all)}>{all ? 'Show less' : 'Show more'}</button>{/if}
 {:else if item.kind === 'assistant'}
   <!-- Sanitized in lib/markdown.ts -->
   <div class="answer" {@attach menu} {@attach (node) => {
     void html
     for (const block of node.querySelectorAll('.code')) block.append(copyButton('Copy code', () => block.querySelector('code')!.textContent))
+    // A cell cannot be capped, a box in it can
+    for (const cell of node.querySelectorAll('td')) {
+      const box = document.createElement('div')
+      box.append(...cell.childNodes)
+      cell.append(box)
+    }
   }}>{@html html}</div>
   <button class={["copy", { copied, closing }]} aria-label={copied ? 'Copied' : 'Copy answer'} title="Copy answer" onclick={copy}>{#if copied}<Check />{:else}<Copy />{/if}</button>
 {:else}
-  <p class={["system", { problem: failed }]} {@attach menu}>{item.text}{item.status === 'retrying' ? ' (trying again)' : ''}</p>
+  <p class={["system", { problem: failed(item) }]} {@attach menu}>{item.text}{item.status === 'retrying' ? ' (trying again)' : ''}</p>
 {/if}
 {#if item.kind !== 'system' && item.images?.length}
   <div class={['images', { mine: item.kind === 'user' }]}>
@@ -48,8 +63,14 @@
 {/if}
 
 <style>
-  .user { justify-self: end; max-width: 85%; max-height: 26rem; padding: 0.75rem 1.15rem; overflow-y: auto; border: 1px solid color-mix(in oklab, var(--link) 35%, transparent); border-radius: 20px 20px 6px 20px; background: linear-gradient(135deg, color-mix(in oklab, var(--link) 26%, transparent), color-mix(in oklab, var(--blue) 14%, transparent)); white-space: pre-wrap; overflow-wrap: anywhere; }
-  .system { justify-self: center; color: var(--quiet); font-size: 0.9rem; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .user { justify-self: end; max-width: 85%; max-height: 26rem; padding: 0.45rem 0.8rem; overflow-y: auto; border: 1px solid color-mix(in oklab, var(--link) 35%, transparent); border-radius: 20px 20px 6px 20px; background: linear-gradient(135deg, color-mix(in oklab, var(--link) 26%, transparent), color-mix(in oklab, var(--blue) 14%, transparent)); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .more { position: relative; justify-self: end; min-height: 1.75rem; margin-top: -0.25rem; padding: 0 0.5rem; color: var(--link); font-size: 0.85rem; }
+  .more::after { content: ''; position: absolute; inset: -0.4rem 0; }
+  @media (pointer: coarse) {
+    .user { max-height: none; overflow: visible; }
+    .user .text:not(.all) { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 8; line-clamp: 8; }
+  }
+  .system { justify-self: center; color: var(--quiet); font-size: 0.85rem; line-height: 1.35; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }
   .system.problem { color: var(--failed); }
   .images { display: flex; flex-wrap: wrap; gap: 0.5rem; }
   .images.mine { justify-content: flex-end; }
@@ -63,13 +84,16 @@
   .answer :global(a[href]) { color: var(--link); text-underline-offset: 0.2em; }
   .answer :global(code) { padding: 0.12em 0.4em; border-radius: 6px; background: var(--well); font-size: 0.92em; }
   .answer :global(.code) { position: relative; overflow: hidden; border: 1px solid var(--edge); border-radius: 16px; background: var(--well); }
-  .answer :global(.code::before) { content: attr(data-lang); display: block; min-height: 2.3rem; padding: 0.4rem 1.1rem; border-bottom: 1px solid var(--edge); color: var(--quiet); font-size: 0.86rem; }
-  .answer :global(.code > button) { position: absolute; top: 0.15rem; right: 0.25rem; min-height: 2rem; font-size: 0.86rem; }
-  .answer :global(pre) { margin: 0; padding: 0.9rem 1.1rem; overflow-x: auto; }
+  .answer :global(.code::before) { content: attr(data-lang); display: block; min-height: 1.8rem; padding: 0.2rem 0.9rem; line-height: 1.35rem; border-bottom: 1px solid var(--edge); color: var(--quiet); font-size: 0.86rem; }
+  .answer :global(.code > button) { position: absolute; top: 0.1rem; right: 0.25rem; min-height: 1.6rem; padding-block: 0; font-size: 0.86rem; }
+  @media (pointer: coarse) { .answer :global(.code > button::after) { content: ''; position: absolute; inset: -0.2rem 0 -0.6rem; } }
+  .answer :global(pre) { margin: 0; padding: 0.6rem 0.9rem; overflow-x: auto; }
   .answer :global(pre code) { padding: 0; background: none; font-size: 0.9rem; overflow-wrap: normal; }
   .answer :global(blockquote) { margin-inline: 0; padding: 0.1rem 0 0.1rem 1rem; border-left: 3px solid var(--link); color: var(--quiet); }
-  .answer :global(table) { display: block; width: fit-content; max-width: 100%; overflow-x: auto; border: 1px solid var(--edge); border-spacing: 0; border-radius: 14px; overflow-wrap: normal; }
-  .answer :global(:is(th, td)) { padding: 0.5rem 1rem; text-align: left; vertical-align: top; }
+  .answer :global(table) { display: block; width: fit-content; max-width: 100%; overflow-x: auto; border: 1px solid var(--edge); border-spacing: 0; border-radius: 14px; overflow-wrap: normal; font-size: 0.9rem; }
+  .answer :global(:is(th, td)) { padding: 0.35rem 0.6rem; text-align: left; vertical-align: top; }
+  .answer :global(th) { white-space: nowrap; }
+  .answer :global(td > div) { width: max-content; max-width: 16rem; }
   .answer :global(th) { background: color-mix(in oklab, var(--quiet) 12%, transparent); font-weight: 650; }
   .answer :global(td) { border-top: 1px solid var(--edge); }
   .answer :global(hr) { border: 0; border-top: 1px solid var(--edge); }

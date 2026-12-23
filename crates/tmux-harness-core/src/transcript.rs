@@ -2340,7 +2340,7 @@ pub fn detect_quick_options(
     prompt: Option<&str>,
     last_assistant: Option<&str>,
 ) -> Vec<QuickOption> {
-    // 1. Look for explicit numbered options in the waiting prompt first, then the last assistant message.
+    // 1. Numbered options the waiting prompt or the last assistant message asks to choose from.
     for source in [prompt, last_assistant].into_iter().flatten() {
         let numbered = extract_numbered_options(source);
         if numbered.len() >= 2 {
@@ -2395,7 +2395,9 @@ fn extract_numbered_options(text: &str) -> Vec<QuickOption> {
     // Inspect only the tail of the message where options are presented.
     let start = lines.len().saturating_sub(14);
     let mut found: Vec<(u32, String)> = Vec::new();
-    for line in &lines[start..] {
+    // The lines around the list: the one that leads into it, and what follows
+    let (mut first, mut last) = (0, 0);
+    for (at, line) in lines.iter().enumerate().skip(start) {
         let trimmed = line.trim().trim_start_matches(['-', '*', '>', '•']).trim();
         let Some((num, rest)) = parse_option_prefix(trimmed) else {
             continue;
@@ -2412,9 +2414,15 @@ fn extract_numbered_options(text: &str) -> Vec<QuickOption> {
         } else if num == 1 {
             found.clear();
             found.push((1, clean.to_string()));
+        } else {
+            continue;
         }
+        if num == 1 {
+            first = at;
+        }
+        last = at;
     }
-    if found.len() < 2 || found.len() > 4 {
+    if found.len() < 2 || found.len() > 4 || !asks_to_choose(&lines[..first], &lines[last + 1..]) {
         return Vec::new();
     }
     found
@@ -2434,6 +2442,48 @@ fn extract_numbered_options(text: &str) -> Vec<QuickOption> {
             }
         })
         .collect()
+}
+
+/// Whether a numbered list is offered to choose from. A quick option sends its
+/// number at one tap, and most lists report something, so the text around the
+/// list has to ask: the line leading into it, or one of the few after it.
+fn asks_to_choose(before: &[&str], after: &[&str]) -> bool {
+    let after: Vec<&str> = after
+        .iter()
+        .copied()
+        // A wrapped or explained option goes on indented
+        .filter(|l| !l.trim().is_empty() && !l.starts_with([' ', '\t']))
+        .collect();
+    // Much text after the list: whatever it asked is not what the message ends on
+    if after.len() > 2 {
+        return false;
+    }
+    let lead = before.iter().rev().find(|l| !l.trim().is_empty());
+    lead.into_iter().chain(&after).any(|line| {
+        let line = line.trim().trim_end_matches(['*', '_', ' ']).to_lowercase();
+        // A heading names what follows, it asks nothing
+        if line.starts_with('#') {
+            return false;
+        }
+        let request = [
+            "reply with",
+            "pick one",
+            "choose one",
+            "pick a number",
+            "choose an option",
+            "pick an option",
+            "let me know which",
+            "tell me which",
+        ];
+        let addressed = [
+            "which", "you", "should i", "shall i", "prefer", "option", "approach", "proceed",
+            "continue",
+        ];
+        matches!(line.as_str(), "options:" | "choices:")
+            || line.ends_with("your options:")
+            || request.iter().any(|p| line.contains(p))
+            || (line.contains('?') && addressed.iter().any(|p| line.contains(p)))
+    })
 }
 
 fn parse_option_prefix(line: &str) -> Option<(u32, &str)> {

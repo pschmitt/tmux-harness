@@ -199,7 +199,7 @@ controls=$!
 shown=$!
 timeout 100 python3 "$here/e2e.py" hosts "http://127.0.0.1:$((port + 1))/" "$far" &
 hosts=$!
-timeout 120 python3 "$here/e2e.py" test "http://127.0.0.1:$port/" "$dir" || status=1
+timeout 200 python3 "$here/e2e.py" test "http://127.0.0.1:$port/" "$dir" || status=1
 wait "$hosts" || status=1
 wait "$shown" || status=1
 wait "$controls" || status=1

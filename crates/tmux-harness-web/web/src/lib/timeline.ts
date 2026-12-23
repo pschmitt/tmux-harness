@@ -18,11 +18,24 @@ export function merge(items: Item[], incoming: Item[]): Item[] {
 export type Block =
   | { type: 'item'; id: string; item: Exclude<Item, ToolItem> }
   | { type: 'work'; id: string; items: ToolItem[] }
+  | { type: 'notes'; id: string; items: Note[] }
 
-/** What the agent did between two messages is one block. */
+export type Note = Extract<Item, { kind: 'system' }>
+
+/** A system message that says something went wrong. */
+export const failed = (item: Note) => ['error', 'failed', 'retrying'].includes(item.status ?? '')
+
+/** What the agent did between two messages is one block, and so are notices that follow each other. */
 export function blocks(items: Item[]): Block[] {
   const out: Block[] = []
   for (const item of items) {
+    // Trouble stays on its own, where it cannot be folded away
+    if (item.kind === 'system' && !failed(item)) {
+      const last = out.at(-1)
+      if (last?.type === 'notes') last.items.push(item)
+      else out.push({ type: 'notes', id: item.id, items: [item] })
+      continue
+    }
     if (item.kind === 'user' || item.kind === 'assistant' || item.kind === 'system') {
       out.push({ type: 'item', id: item.id, item })
       continue
@@ -33,6 +46,31 @@ export function blocks(items: Item[]): Block[] {
     else out.push({ type: 'work', id: `work-${item.id}`, items: [item] })
   }
   return out
+}
+
+const bare = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '')
+
+/** A tool call's summary without the tool's name, which stands before it anyway. */
+export function brief(name: string, summary: string): string {
+  const prefix = /^([^\s:]+): /.exec(summary)
+  // The daemon shortens long names: "search/web/query" is "mcp__…_search__web__query"
+  if (prefix && bare(name).endsWith(bare(prefix[1]!))) return summary.slice(prefix[0].length)
+  return bare(name).endsWith(bare(summary)) ? '' : summary
+}
+
+/** The input of a shell tool as the command it is, not as its JSON. */
+export function command(name: string, input: string): string {
+  if (!/(bash|shell|exec_command|run_command)$/i.test(name)) return input
+  try {
+    const parsed = JSON.parse(input)
+    const found = parsed.command ?? parsed.cmd ?? parsed.CommandLine
+    // Codex gives the argument list, often of a shell around the command
+    if (Array.isArray(found)) return /sh$/.test(found[0]) && /^-l?c$/.test(found[1]) ? found.slice(2).join(' ') : found.join(' ')
+    return typeof found === 'string' ? found : input
+  } catch {
+    // Cut short, or no JSON at all
+    return input
+  }
 }
 
 const count = (n: number, one: string, many: string) => (n ? [`${n} ${n === 1 ? one : many}`] : [])

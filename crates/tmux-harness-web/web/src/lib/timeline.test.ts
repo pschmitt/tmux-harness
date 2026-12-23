@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ago, blocks, merge, samePrompt, shortPath, workSummary, lasting, matches } from './timeline'
+import { ago, blocks, brief, command, merge, samePrompt, shortPath, workSummary, lasting, matches } from './timeline'
 import type { Item } from './types'
 
 const user = (id: string, text = id): Item => ({ kind: 'user', id, text })
@@ -21,6 +21,25 @@ describe('timeline', () => {
     expect(list.map((b) => b.type)).toEqual(['item', 'work', 'item'])
     const work = list[1]!
     expect(work.type === 'work' && workSummary(work.items)).toBe('2 tool calls, 1 failed')
+  })
+
+  it('keeps notices together and trouble apart', () => {
+    const note = (id: string, status?: string): Item => ({ kind: 'system', id, text: id, status })
+    const list = blocks([note('a'), note('b', 'completed'), note('c', 'failed'), note('d', 'compacted'), user('u')])
+    expect(list.map((b) => [b.type, b.id])).toEqual([['notes', 'a'], ['item', 'c'], ['notes', 'd'], ['item', 'u']])
+  })
+
+  it('says a tool and its command once', () => {
+    expect(brief('Bash', 'Bash: List files')).toBe('List files')
+    expect(brief('mcp__plugin_hm_search__web__query', 'search/web/query: tempfile')).toBe('tempfile')
+    expect(brief('view_file', 'view_file')).toBe('')
+    expect(brief('Read', 'note: not the tool')).toBe('note: not the tool')
+    expect(command('Bash', '{"command": "ls\\necho", "description": "List"}')).toBe('ls\necho')
+    expect(command('exec_command', '{"cmd": "ls"}')).toBe('ls')
+    expect(command('shell', '{"command": ["bash", "-lc", "ls -a"]}')).toBe('ls -a')
+    expect(command('run_command', '{"CommandLine": "ls"}')).toBe('ls')
+    expect(command('Bash', '{"command": "cut')).toBe('{"command": "cut')
+    expect(command('Read', '{"command": "x"}')).toBe('{"command": "x"}')
   })
 
   it('formats', () => {
