@@ -182,6 +182,8 @@ fn is_stale(open: Option<&str>, seen: Option<&str>) -> bool {
 }
 
 /// The methods of the app-servers this daemon does not know.
+/// Names come from the server: no more than these are kept.
+const MOST_UNKNOWN: usize = 64;
 static UNKNOWN_METHODS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// How many panes a connected app-server tells about.
@@ -199,7 +201,8 @@ pub fn unknown_methods() -> Vec<String> {
 
 fn note_unknown(core: &mut ClientCore) {
     for method in std::mem::take(&mut core.unknown_methods) {
-        if lock(&UNKNOWN_METHODS).insert(method.clone()) {
+        let mut known = lock(&UNKNOWN_METHODS);
+        if known.len() < MOST_UNKNOWN && known.insert(method.clone()) {
             tracing::warn!(%method, "the Codex app-server sent something this daemon does not know");
         }
     }

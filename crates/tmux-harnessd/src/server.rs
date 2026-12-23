@@ -2092,7 +2092,26 @@ pub(crate) const MAX_UPLOAD: usize = crate::images::MAX_UPLOAD_BYTES;
 
 /// `POST /v1/sessions/{id}/upload` with its explicit body limit.
 fn upload_route() -> axum::routing::MethodRouter<AppState> {
-    post(upload_image).layer(axum::extract::DefaultBodyLimit::max(MAX_UPLOAD))
+    post(upload_image)
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_UPLOAD))
+        .layer(axum::middleware::from_fn(upload_turn))
+}
+
+/// An upload is in memory as a whole: a few at a time, the others wait before their
+/// bodies are read. One that stalls (a phone without network) gives its turn back.
+async fn upload_turn(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<Response, (StatusCode, &'static str)> {
+    const AT_A_TIME: usize = 4;
+    const LONGEST: Duration = Duration::from_secs(600);
+    static TURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(AT_A_TIME);
+    let work = async {
+        let _turn = TURNS.acquire().await;
+        next.run(request).await
+    };
+    let late = (StatusCode::REQUEST_TIMEOUT, "the upload took too long");
+    tokio::time::timeout(LONGEST, work).await.map_err(|_| late)
 }
 
 /// The body is read once into one `Bytes`, which goes to the blocking thread

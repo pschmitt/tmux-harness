@@ -129,6 +129,16 @@ impl Compaction {
         self.is_active(pane) || (on_screen && (!has(&self.hooked) || has(&self.preparing)))
     }
 
+    /// Forgets the panes that are gone: after a restart of tmux others get their ids.
+    fn retain(&self, live: &HashSet<String>) {
+        for set in [&self.hooked, &self.preparing] {
+            let mut set = set.lock().unwrap_or_else(|e| e.into_inner());
+            set.retain(|pane| live.contains(pane));
+        }
+        let mut panes = self.panes.lock().unwrap_or_else(|e| e.into_inner());
+        panes.retain(|pane, _| live.contains(pane));
+    }
+
     pub fn is_active(&self, pane: &str) -> bool {
         let panes = self.panes.lock().unwrap_or_else(|e| e.into_inner());
         panes.get(pane).is_some_and(|at| at.elapsed() < Self::MAX)
@@ -740,6 +750,7 @@ impl Hub {
                 .unwrap_or_else(|e| e.into_inner())
                 .retain(|pane, _| live.contains(pane));
             self.claude.retain(&live);
+            self.compaction.retain(&live);
             self.facts
                 .write()
                 .unwrap_or_else(|e| e.into_inner())

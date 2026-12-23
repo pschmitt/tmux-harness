@@ -322,6 +322,19 @@ place writes at most five a minute, the count goes on (`logged` in `GET /status`
 `tmux-harness doctor --report` prints a report for somebody else from a fixed list of
 fields: states, counts and versions, no host names, paths, titles, prompts or messages.
 
+**What the daemon keeps** has a limit or goes with what it belongs to:
+
+| What | Limit |
+| --- | --- |
+| Images out of transcripts | 64 MiB in memory, then 512 MiB in files that only the user may read (`.from-transcripts` in the upload directory, left-overs go after a day), the oldest first |
+| Uploads being received | 250 MiB each, 4 at a time, 10 minutes each |
+| Uploaded files | none: they are the user's, and transcripts name them |
+| Followers, file watches, pane pollers | one per transcript, directory or pane, gone with the last subscriber |
+| Facts, summaries, compactions, hook state | per pane, gone with it |
+| Updates for a slow client | 1024 events or 256 transcript updates, then it gets a snapshot |
+| Outcomes of sends | 256, for an hour |
+| Clients | none: only the user reaches the socket |
+
 **Versions.** The app, the CLI on other hosts and the daemon are upgraded separately,
 so each has to work with an older and a newer other side:
 

@@ -125,7 +125,7 @@ with those 60.
 - [ ] Record where each observation came from and how fresh it is. Reconcile
   conflicting or delayed hooks, transcripts, API events and screen reads. Expire
   ownership on disconnection and pane reuse.
-- [ ] Budgets for memory, uploads, watchers and clients. Free state when a session
+- [x] Budgets for memory, uploads, watchers and clients. Free state when a session
   or subscriber disappears.
 - [x] Supervise child connections, followers and log watchers with backoff.
 
