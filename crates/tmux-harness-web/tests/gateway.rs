@@ -351,6 +351,9 @@ async fn a_terminal_leaves_the_other_clients_alone() {
     wait(&|| !tmux.run(&["list-sessions"]).contains("web-")).await;
     assert!(tmux.run(&["list-windows", "-t", "main"]).contains("second"));
 
+    // As if the server had been started with more programs than the gateway has
+    let path = format!("/the/user's/own:{}", std::env::var("PATH").unwrap());
+    tmux.run(&["set-environment", "-g", "PATH", &path]);
     let answer = g
         .ask(
             &format!("POST /term/windows HTTP/1.1{ALICE}{OURS}\r\nContent-Type: application/json"),
@@ -359,6 +362,13 @@ async fn a_terminal_leaves_the_other_clients_alone() {
         .await;
     assert!(answer.contains(r#"{"id":"@"#), "{answer}");
     assert_eq!(tmux.run(&["list-windows", "-t", "main"]).lines().count(), 3);
+    let newest = answer.split('"').find(|s| s.starts_with('@')).unwrap();
+    tmux.run(&["send-keys", "-t", newest, "echo \"got=$PATH\"", "Enter"]);
+    wait(&|| {
+        let screen = tmux.run(&["capture-pane", "-p", "-J", "-t", newest]);
+        screen.contains("got=/the/user's/own:")
+    })
+    .await;
     // Not where the gateway runs
     let paths = tmux.run(&["list-panes", "-s", "-t", "main", "-F", "#{pane_start_path}"]);
     let home = std::env::var("HOME").unwrap();

@@ -258,7 +258,8 @@ pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
   *Fit window*, and from the start on a touch screen, the client is
   `ignore-size`: the window keeps the size its other clients give it. The page
   remembers the choice.
-- **A new terminal** starts in the home directory.
+- **A new terminal** starts in the home directory, with the `PATH` of the tmux
+  server: tmux would take that of the client opening it, a service here.
 - **The font** is the page's own monospace, or the files given with
   `--terminal-font`. They are served to who is signed in only, and are not kept
   for the start without a network.

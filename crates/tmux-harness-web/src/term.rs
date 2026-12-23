@@ -39,6 +39,11 @@ const MAX_INPUT: usize = 1 << 20;
 const FEATURES: &str = "256,RGB,clipboard,focus,hyperlinks,strikethrough,sync,usstyle";
 const NOT_VIEWERS: &str = "#{?@harness_viewer,0,1}";
 
+/// tmux gives a window the `PATH` of the client that opens it, even over `-e`,
+/// and this service's (or that of a bare ssh command) lacks the user's
+/// programs. From a client without one, the window gets the server's.
+const WITHOUT_PATH: &str = r#"tmux=$(command -v tmux) && unset PATH && exec "$tmux" "$@""#;
+
 fn tmux(config: &Config, at: &At, tty: bool, args: &[&str]) -> Command {
     // -N: never starts a server, which would live in this service's sandbox.
     // -u: without a UTF-8 locale tmux turns the tabs of our formats into "_"
@@ -63,6 +68,26 @@ fn tmux(config: &Config, at: &At, tty: bool, args: &[&str]) -> Command {
         line.push_str(&quote(arg));
     }
     remote.command(tty, &line)
+}
+
+/// `tmux`, for a command that opens a window.
+fn opener(config: &Config, at: &At, args: &[&str]) -> Command {
+    let mut line = vec!["-c", WITHOUT_PATH, "tmux", "-N", "-u"];
+    let Some(remote) = &at.0 else {
+        let mut command = Command::new("/bin/sh");
+        command
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .args(line);
+        if let Some(socket) = &config.tmux {
+            command.arg("-S").arg(socket);
+        }
+        command.args(args).kill_on_drop(true);
+        return command;
+    };
+    line.extend(args);
+    let line: Vec<String> = line.into_iter().map(quote).collect();
+    remote.command(false, &format!("exec /bin/sh {}", line.join(" ")))
 }
 
 async fn run(mut command: Command) -> Result<String, String> {
@@ -187,7 +212,7 @@ pub async fn create(
         "-t",
         &target,
     ];
-    match run(tmux(&config, &at, false, &args)).await {
+    match run(opener(&config, &at, &args)).await {
         Ok(id) => Json(serde_json::json!({ "id": id.trim() })).into_response(),
         Err(error) => failed(error),
     }
