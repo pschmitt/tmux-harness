@@ -204,11 +204,16 @@ of the pending draft, see the `draft` frame; omitted when empty).
   client sends `Accept-Encoding: gzip`, with `Vary: accept-encoding` and a weak
   `ETag` (`W/"..."`, which `If-None-Match` still matches for `304`).
 - `deltas=1` on `GET /v1/sessions/{id}/ws` (opt-in, capability `"item-deltas"`):
-  in-place updates of previously sent items emit `{"type":"item.append","id":ID,"field":"markdown"|"text","delta":S,"byteOffset":B}`
+  in-place updates of previously sent items emit
+  `{"type":"item.append","id":ID,"field":"markdown"|"text","from":N,"delta":S,"byteOffset":B}`
   for growing `assistant`/`thinking` text, or
   `{"type":"item.patch","id":ID,"patch":{...},"byteOffset":B}` for `tool_call`,
   `diff` and `shell` changes (eliding identical re-emissions and falling back to
-  a full `item` frame otherwise).
+  a full `item` frame otherwise). Each delta applies to the last version sent on
+  **this** WebSocket connection (reset on transcript retarget), not to whatever
+  a separate `/messages` fetch may have loaded; `from` is the UTF-8 byte length
+  of the base text the delta appends to, so clients can skip or resync when
+  their local copy differs.
 - Older daemons ignore both.
 
 **Image chips.** Claude Code shows an image in its composer as `[Image #N]`.
@@ -1187,10 +1192,12 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   `usage.updated`. Raw `hook` frames (`paneId`, `event`) are omitted by default
   (they carry full tool inputs/outputs up to 4 MiB that UI clients do not use);
   pass `?hooks=1` to receive them. With `?deltas=1` (opt-in, capability
-  `"session-deltas"`), updates to sessions already sent emit sparse
+  `"session-deltas"`), updates to sessions already sent on **this** connection
+  (reset on `snapshot` / lag) emit sparse
   `{"type":"session.patched","id":ID,"paneId":P,"patch":{...}}` frames carrying
   only changed keys (and `null` for removed keys) instead of full
-  `session.updated` objects.
+  `session.updated` objects. Clients must apply `session.patched` by `paneId`,
+  since `id` itself can change and appear inside `patch`.
   `session.replaced` (`old`, `new`, `paneId`) is published when the session of
   a pane gets another id: a new OpenCode TUI whose `pane-N` id becomes its
   session's (`opencode:ses_...`) once the session exists, or any agent that

@@ -1671,6 +1671,7 @@ fn compute_item_delta(prev: &ChatItem, next: &ChatItem, offset: u64) -> Option<s
                 "type": "item.append",
                 "id": id,
                 "field": "markdown",
+                "from": m1.len(),
                 "delta": &m2[m1.len()..],
                 "byteOffset": offset,
             }))
@@ -1691,6 +1692,7 @@ fn compute_item_delta(prev: &ChatItem, next: &ChatItem, offset: u64) -> Option<s
                 "type": "item.append",
                 "id": id,
                 "field": "text",
+                "from": s1.len(),
                 "delta": &s2[s1.len()..],
                 "byteOffset": offset,
             }))
@@ -4011,6 +4013,7 @@ mod activity_tests {
         assert_eq!(f2["type"], "item.append");
         assert_eq!(f2["id"], "a-1");
         assert_eq!(f2["field"], "markdown");
+        assert_eq!(f2["from"], 5);
         assert_eq!(f2["delta"], ", world!");
         assert_eq!(f2["byteOffset"], 20);
 
