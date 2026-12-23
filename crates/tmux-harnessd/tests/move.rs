@@ -450,3 +450,129 @@ async fn a_move_is_announced_and_refused_across_tmux_sessions() {
     assert_eq!(code, 404);
     assert_eq!(s.order(), "sh,b,c,a,d");
 }
+
+/// The window names of a tmux session, comma-separated, `*` on the active one.
+fn names(s: &Setup, session: &str) -> String {
+    s.env
+        .windows(session)
+        .iter()
+        .map(|w| w.split_once(':').unwrap().1.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn session_id(s: &Setup, name: &str) -> String {
+    s.env
+        .tmux_ok(&["display-message", "-p", "-t", name, "#{session_id}"])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_moves_to_another_tmux_session_and_stays_the_same_conversation() {
+    for renumber in [true, false] {
+        let s = setup(renumber).await;
+        let (main, other) = (session_id(&s, "main"), session_id(&s, "other"));
+        s.env.tmux_ok(&["select-window", "-t", "main:c"]);
+        s.env.tmux_ok(&["select-window", "-t", "other:sh2"]);
+        let before = sessions(&s.sock).await;
+        let a = before
+            .iter()
+            .find(|x| x["id"] == s.ids["a"].as_str())
+            .unwrap();
+        let mut ws = connect_events(&s.sock).await;
+        next_event(&mut ws, "snapshot", |e| e["type"] == "snapshot").await;
+
+        // To its end. Neither session changes its current window.
+        let (code, body) = s.mv("a", &format!(r#"{{"tmuxSession":"{other}"}}"#)).await;
+        assert_eq!(code, 200, "{body}");
+        assert!(body.contains(r#""moved":true"#), "{body}");
+        assert_eq!(names(&s, "main"), "sh,b,c*,d", "renumber {renumber}");
+        assert_eq!(names(&s, "other"), "sh2*,x,a");
+        assert_eq!(s.indices() == [0, 1, 2, 3], renumber, "{:?}", s.indices());
+        let id = s.ids["a"].clone();
+        let event = next_event(&mut ws, "a in other", |e| {
+            e["type"] == "session.updated"
+                && e["session"]["id"] == id.as_str()
+                && e["session"]["tmuxSession"] == other.as_str()
+        })
+        .await;
+        let now = &event["session"];
+        assert_eq!(now["tmuxSessionName"], "other");
+        for key in ["paneId", "windowId", "windowName", "agent", "model"] {
+            assert_eq!(now[key], a[key], "{key}");
+        }
+
+        // Back, before an anchor there; then behind one, from the other side.
+        let body = format!(r#"{{"tmuxSession":"{main}","before":"{}"}}"#, s.ids["b"]);
+        assert_eq!(s.mv("a", &body).await.0, 200);
+        assert_eq!(names(&s, "main"), "sh,a,b,c*,d");
+        let body = format!(r#"{{"tmuxSession":"{other}","after":"{}"}}"#, s.ids["x"]);
+        assert_eq!(s.mv("b", &body).await.0, 200);
+        assert_eq!(names(&s, "other"), "sh2*,x,b");
+        let body = format!(r#"{{"tmuxSession":"{other}","index":0}}"#);
+        assert_eq!(s.mv("d", &body).await.0, 200);
+        assert_eq!(names(&s, "other"), "d,sh2*,x,b");
+        assert_eq!(names(&s, "main"), "sh,a,c*");
+
+        // The current window of its session may leave.
+        let (code, body) = s.mv("c", &format!(r#"{{"tmuxSession":"{other}"}}"#)).await;
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(names(&s, "other"), "d,sh2*,x,b,c");
+        assert!(names(&s, "main").contains('*'));
+
+        // Naming its own tmux session: the end of it.
+        let (code, _) = s.mv("d", &format!(r#"{{"tmuxSession":"{other}"}}"#)).await;
+        assert_eq!(code, 200);
+        assert_eq!(names(&s, "other"), "sh2*,x,b,c,d");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_that_would_break_something_is_refused() {
+    let s = setup(true).await;
+    let (main, other) = (session_id(&s, "main"), session_id(&s, "other"));
+    let to = |id: &str| format!(r#"{{"tmuxSession":"{id}"}}"#);
+    let unchanged = || {
+        assert_eq!(s.order(), "sh,a,b,c,d");
+    };
+
+    // No such session, a name instead of an id.
+    assert_eq!(s.mv("a", &to("$99")).await.0, 404);
+    assert_eq!(s.mv("a", &to("other")).await.0, 400);
+    // An anchor that is not in the tmux session asked for.
+    let body = format!(r#"{{"tmuxSession":"{other}","before":"{}"}}"#, s.ids["b"]);
+    assert_eq!(s.mv("a", &body).await.0, 409);
+    unchanged();
+
+    // A terminal of the web UI is no target, and a session grouped with the
+    // source shows the same windows.
+    s.env
+        .tmux_ok(&["new-session", "-d", "-t", "main", "-s", "web-1"]);
+    s.env
+        .tmux_ok(&["set-option", "-t", "web-1", "@harness_viewer", "1"]);
+    let viewer = session_id(&s, "web-1");
+    assert_eq!(s.mv("a", &to(&viewer)).await.0, 404);
+    s.env
+        .tmux_ok(&["new-session", "-d", "-t", "main", "-s", "twin"]);
+    let (code, body) = s.mv("a", &to(&session_id(&s, "twin"))).await;
+    assert_eq!(code, 409, "{body}");
+    assert!(body.contains("grouped"), "{body}");
+    unchanged();
+    s.env.tmux_ok(&["kill-session", "-t", "twin"]);
+
+    // Out of a group, the whole group follows.
+    let (code, body) = s.mv("d", &to(&other)).await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(s.order(), "sh,a,b,c");
+    assert_eq!(s.env.windows("web-1").len(), 4);
+    s.env.tmux_ok(&["kill-session", "-t", "web-1"]);
+
+    // The last window of a tmux session.
+    s.env.tmux_ok(&["kill-window", "-t", "other:sh2"]);
+    s.env.tmux_ok(&["kill-window", "-t", "other:d"]);
+    assert_eq!(names(&s, "other"), "x*");
+    let (code, body) = s.mv("x", &to(&main)).await;
+    assert_eq!(code, 409, "{body}");
+    assert!(body.contains("last window"), "{body}");
+    assert_eq!(names(&s, "other"), "x*");
+    assert_eq!(s.order(), "sh,a,b,c");
+}

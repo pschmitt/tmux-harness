@@ -91,7 +91,7 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | `GET /sessions[?summary=1]` | session list, the app's answer for a host without a live event stream (a TCP endpoint, or before the stream is up); with `summary=1` titles, last snippet and quick options for the session sheet and the Live Update notification, from the cache the event stream maintains (no transcript is parsed per request) |
 | `POST /sessions/new` | start an agent in a new tmux window (bootstraps a tmux session if none runs) |
 | `POST /sessions/{id}/close` | close an agent: kill its pane (its window when it is the only pane) and return a token to reopen it (see [Closing and resuming](#closing-and-resuming)) |
-| `POST /sessions/{id}/move` | reorder: move the session's tmux window within its tmux session (see [Moving a window](#moving-a-window)) |
+| `POST /sessions/{id}/move` | move the session's tmux window: reorder it, or take it into another tmux session (see [Moving a window](#moving-a-window)) |
 | `POST /sessions/resume` | reopen a closed session from that token |
 | `GET /agents` | the configured agents a client can start (new in the harness) |
 | `GET /dirs` | folder picker for new sessions |
@@ -498,13 +498,41 @@ place already (or the anchor is the same window).
   `renumber-windows` (on or off) and gaps in the numbering make no difference,
   nothing is created or killed and the active window stays (selected again by id: which window `swap-window` leaves current is not stable across flags and versions). `move-window -a/-b`
   was not used: it shifts every later window up by one (and needs tmux 3.2).
-- Never across tmux sessions: an anchor in another tmux session is 409.
-  Neither body nor placement given, or several: 400. Unknown session or anchor:
-  404 (with the `replaced` hint as everywhere).
+- Never across tmux sessions unless asked (below): an anchor in another tmux
+  session is 409. Neither body nor placement given, or several: 400. Unknown
+  session or anchor: 404 (with the `replaced` hint as everywhere).
 - A window holding several agent panes moves as a whole.
 - Every window between the old and the new place got a new index: the daemon
   rescans at once, so each affected session is published as `session.updated`
   (new `windowIndex`) without waiting for the poll.
+
+**Into another tmux session** of the same server: the body also names it,
+`{"tmuxSession": "$1"}`. Alone, the window goes to its end; with `before`,
+`after` or `index` the placement counts there, and an anchor must be in it
+(409). Naming the session's own tmux session is the same as leaving it out,
+except that it alone means "to the end". Older clients never send the field, so
+nothing changes for them.
+
+- One tmux command: `move-window -d -s OLD:@W -t NEW:LAST+1` (`-t NEW:` would
+  fill the first gap), the swaps of a reorder, then `select-window` for the
+  window that was current there. The current window of the old session stays,
+  unless it is the one that leaves. Given `-s`, `move-window` leaves a gap
+  even with `renumber-windows` on, so the old session then gets a
+  `move-window -r` in the same command.
+- Window and pane ids survive, so the conversation keeps its id, state, pane
+  options, hooks, transcript and panels. The rescan publishes
+  `session.updated` with the new `tmuxSession`, `tmuxSessionName` and
+  `windowIndex`.
+- 404: no such tmux session, or it is a viewer of the web UI
+  (`@harness_viewer`). 400: not a session id (a name would be a target
+  pattern).
+- 409, with the reason as the body: the window is the last of its tmux session,
+  which tmux would close, detaching the clients on it; the two sessions are
+  grouped (they show the same windows); the window is linked into the target
+  already; the window is no longer in the session. A group with other members
+  follows its windows. These are checked on one `list-windows -a` just before
+  the move; a window that closes in between is not guarded against.
+- Moving to another host is not supported.
 
 ### Closing and resuming
 

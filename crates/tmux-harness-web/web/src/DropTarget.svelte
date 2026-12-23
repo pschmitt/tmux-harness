@@ -15,7 +15,9 @@
     if (!files(event)) return
     event.preventDefault()
     over = inside(event)
-    event.dataTransfer!.dropEffect = over ? 'copy' : 'none'
+    // A row elsewhere that takes files of its own has said so already
+    const target = event.target instanceof Element ? event.target : (event.target as Node).parentElement
+    if (!target?.closest('[data-takes-files]')) event.dataTransfer!.dropEffect = over ? 'copy' : 'none'
   }
   /** Nothing comes next: the drag left the window. */
   function leave(event: DragEvent) {

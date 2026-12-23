@@ -1,10 +1,12 @@
 <script lang="ts">
-  import { ArrowDown, ArrowUp, Bell, BellOff, Cpu, Download, History as Clock, LogOut, Network, Palette as Paint, Plus, Shield, SquareTerminal, SunMoon } from '@lucide/svelte'
+  import { ArrowDown, ArrowLeftRight, ArrowUp, Bell, BellOff, Cpu, Download, History as Clock, LogOut, Network, Palette as Paint, Plus, Shield, SquareTerminal, SunMoon } from '@lucide/svelte'
   import { onMount, tick } from 'svelte'
   import { fly } from 'svelte/transition'
   import ConversationView from './ConversationView.svelte'
   import Harness from './Harness.svelte'
   import History from './History.svelte'
+  import Move from './Move.svelte'
+  import Moving from './Moving.svelte'
   import NewSession from './NewSession.svelte'
   import Palette, { type Command } from './Palette.svelte'
   import SessionList from './SessionList.svelte'
@@ -15,6 +17,7 @@
   import { choices, modelName } from './lib/controls'
   import { controls } from './lib/controls.svelte'
   import { at, hostOf, split, term, windowKey } from './lib/hosts'
+  import { moving } from './lib/move.svelte'
   import { motion, prefs, schemes, setScheme, setTheme, themes } from './lib/prefs.svelte'
   import { grouped, needsYou, sessions } from './lib/sessions.svelte'
   import { shortPath } from './lib/timeline'
@@ -90,6 +93,11 @@
   const after = <T,>(all: readonly T[], one: T) => all[(all.indexOf(one) + 1) % all.length]!
   const bell = async () => toast(await toggleBell())
 
+  function move(): Command[] {
+    const s = sessions.find(current)
+    return s ? [{ name: 'Move to another tmux session', hint: "This conversation's tmux window", icon: ArrowLeftRight, run: () => moving.start(s) }] : []
+  }
+
   /** Model and mode of the conversation that is open. */
   function settings(): Command[] {
     const s = sessions.find(current)
@@ -103,6 +111,7 @@
 
   let commands = $derived<Command[]>([
     ...settings(),
+    ...move(),
     { name: 'New conversation', keys: 'Alt N', icon: Plus, run: () => start('new') },
     { name: 'New terminal', hint: 'A shell in a new tmux window', icon: SquareTerminal, run: () => void newTerminal() },
     ...sessions.hosts.filter((h) => h.name !== here && h.link === 'live').map((h) => ({ name: `New terminal on ${h.label}`, icon: SquareTerminal, run: () => void newTerminal(h.name) })),
@@ -150,7 +159,7 @@
   void account.check()
 
   // Windows come and go with conversations, and while one looks elsewhere
-  let held = $derived([...sessions.all.map((s) => s.windowId), ...sessions.hosts.map((h) => h.link)].join())
+  let held = $derived([...sessions.all.map((s) => `${s.windowId} ${s.tmuxSession} ${s.windowIndex}`), ...sessions.hosts.map((h) => h.link)].join())
   $effect(() => { void [held, terminal, sheet === 'palette']; void windows.refresh() })
 
   $effect(() => ring(sessions.all, current, open))
@@ -187,6 +196,9 @@
 {:else if sheet === 'palette'}
   <Palette {commands} onclose={() => { if (sheet === 'palette') sheet = undefined }} onopen={open} />
 {/if}
+
+{#if moving.sheet}<Move />{/if}
+<Moving />
 
 <div class="toasts" role="status">
   {#if account.out}

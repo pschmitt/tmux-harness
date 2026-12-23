@@ -5,17 +5,20 @@
   import ProgramIcon from './ProgramIcon.svelte'
   import StateIcon from './StateIcon.svelte'
   import Usage from './Usage.svelte'
+  import { takesFiles } from './lib/filedrop'
+  import { arranged } from './lib/move'
+  import { movable, moving } from './lib/move.svelte'
   import { usage } from './lib/usage.svelte'
   import { motion } from './lib/prefs.svelte'
   import { needsYou, sessions } from './lib/sessions.svelte'
   import { shortPath } from './lib/timeline'
-  import type { Session } from './lib/types'
 
   let { onnew }: { onnew: (host: string) => void } = $props()
 
-  const place = (s: Session) => sessions.hosts.findIndex((h) => h.name === s.host)
-  const order = (a: Session, b: Session) => place(a) - place(b) || a.tmuxSession.localeCompare(b.tmuxSession, undefined, { numeric: true }) || a.windowIndex - b.windowIndex
-  let all = $derived([...sessions.all].sort(order))
+  let all = $derived(arranged(sessions.all, sessions.hosts.map((h) => h.name), moving.shown))
+  /** Hosts where it needs saying which tmux session a card is in. */
+  let labelled = $derived(new Set(sessions.hosts.map((h) => h.name).filter((name) => moving.of(name).length > 1)))
+  let lifted = $derived(moving.drag && new Set(all.filter((s) => s.windowId === moving.drag!.session.windowId).map((s) => s.id)))
 
   let board: HTMLElement
   let wires = $state.raw<{ id: string; state?: string; d: string }[]>([])
@@ -33,7 +36,8 @@
     const step = (to.width - 40) / Math.max(1, windows.length - 1)
     // From left to right, so that the wires do not cross at the connector
     const ranked = windows
-      .map((w) => ({ id: w.dataset.window!, state: w.dataset.state, box: w.getBoundingClientRect() }))
+      // Where a card is laid out, not where it glides just now
+      .map((w) => ({ id: w.dataset.window!, state: w.dataset.state, box: new DOMRect(from.left + w.offsetLeft, from.top + w.offsetTop, w.offsetWidth, w.offsetHeight) }))
       .sort((a, b) => a.box.left - b.box.left || b.box.top - a.box.top)
     return ranked.map(({ id, state, box }, i) => {
       const x = box.left + box.width / 2 - from.left
@@ -68,7 +72,7 @@
   <div class="board" bind:this={board}>
     <svg width={size[0]} height={size[1]} viewBox="0 0 {size[0]} {size[1]}" aria-hidden="true">
       {#each wires as wire (wire.id)}
-        <g class={wire.state}>
+        <g class={[wire.state, { lifted: lifted?.has(wire.id) }]}>
           <path d={wire.d} />
           {#if wire.state === 'working' || wire.state === 'waiting'}<path class="signal" d={wire.d} pathLength="100" />{/if}
         </g>
@@ -76,10 +80,14 @@
     </svg>
     <h2>{summary}</h2>
     <div class="usage"><Usage /></div>
-    <div class={["windows", { many: all.length > 6 }]}>
+    <div class={["windows", { many: all.length > 6 }]} data-cards>
       {#each all as s (s.id)}
-        <a href="#/s/{encodeURIComponent(s.id)}" data-window={s.id} data-host={s.host} data-state={s.state} class={s.state} animate:flip={{ duration: motion(350) }}>
-          <span class="bar"><b>{s.windowIndex}:{s.windowName}</b><StateIcon state={s.state} /></span>
+        <a
+          href="#/s/{encodeURIComponent(s.id)}" data-window={s.id} data-host={s.host} data-state={s.state} animate:flip={{ duration: motion(350) }}
+          class={[s.state, { lifted: lifted?.has(s.id), elsewhere: moving.drag && moving.drag.session.host !== s.host }]}
+          {@attach movable(() => s, true)} {@attach takesFiles(() => s.id)}
+        >
+          <span class="bar">{#if labelled.has(s.host)}<em title="tmux session">{s.tmuxSessionName}</em>{/if}<b>{s.windowIndex}:{s.windowName}</b><StateIcon state={s.state} /></span>
           <strong>{s.title || s.windowName}</strong>
           <span class="says">{s.dialog?.question || s.lastSnippet || 'Nothing said yet'}</span>
           <span class="foot" style:--agent={s.color}><ProgramIcon of={s.agent} />{s.label ?? s.agent} in {shortPath(s.cwd).split('/').at(-1)}{sessions.several ? ` on ${sessions.on(s.host)?.label}` : ''}</span>
@@ -114,6 +122,11 @@
   a:hover { transform: translateY(-5px); border-color: var(--state, var(--link)); box-shadow: var(--shadow), 0 0 2.5rem -1rem var(--state, var(--link)); }
   .bar { display: flex; align-items: center; gap: 0.5rem; margin: 0 -1rem 0.4rem; padding: 0.35rem 1rem; background: color-mix(in oklab, var(--state, var(--quiet)) 14%, transparent); font: 0.84rem/1.5 var(--mono); white-space: nowrap; }
   .bar b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: inherit; }
+  .bar em { max-width: 45%; overflow: hidden; text-overflow: ellipsis; padding: 0 0.45rem; border-radius: 7px; background: var(--well); color: var(--quiet); font-style: normal; }
+  .lifted { opacity: 0.45; }
+  a.lifted { border-style: dashed; border-color: var(--link); }
+  g.lifted { opacity: 0.12; }
+  .elsewhere { opacity: 0.3; }
   .bar :global(svg) { position: static; width: 1.2rem; height: 1.2rem; }
   strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.08rem; }
   .says { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; align-self: start; color: var(--quiet); font-size: 0.93rem; overflow-wrap: anywhere; }

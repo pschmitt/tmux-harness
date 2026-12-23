@@ -1,6 +1,6 @@
 """The browser side of run.sh: `seed DIR` prints the transcript the stub starts
-with, `test URL` drives the page, and `hosts`, `controls`, `panels` and `composer`
-drive their parts of it."""
+with, `test URL` drives the page, and `hosts`, `controls`, `panels`, `composer` and
+`move` drive their parts of it (`move-seed DIR` writes the transcripts of the last)."""
 
 import base64
 import json
@@ -664,6 +664,304 @@ def hosts(url):
         sys.exit(bool(errs))
 
 
+MOVABLE = ["alpha", "beta", "gamma", "delta", "echo"]
+
+
+def conversation(name):
+    return f"00000000-0000-4000-8000-00000000000{MOVABLE.index(name) + 1}"
+
+
+def move_seed(home):
+    project = pathlib.Path(home) / ".claude/projects/p"
+    project.mkdir(parents=True)
+    for name in MOVABLE:
+        turns = [("user", f"Work on {name}"), ("assistant", [{"type": "text", "text": f"Looking into {name} now."}])]
+        lines = [
+            {"type": role, "uuid": f"{name}-{n}", "timestamp": "2026-01-01T10:00:00.000Z", "cwd": f"{home}/work/app",
+             "sessionId": conversation(name), "message": {"role": role, "content": content}}
+            for n, (role, content) in enumerate(turns)
+        ]
+        (project / f"{conversation(name)}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+
+def move(url):
+    """Moving conversations by drag and by the sheet, and files dropped on a row or card."""
+    import subprocess
+
+    from playwright.sync_api import expect, sync_playwright
+
+    expect.set_options(timeout=20000)
+    socket_path = sys.argv[3]
+    errs = []
+
+    def step(name):
+        print("ok move:", name, flush=True)
+
+    def windows(session):
+        out = subprocess.run(["tmux", "-S", socket_path, "list-windows", "-t", session, "-F", "#{window_name}"], capture_output=True, text=True, check=True)
+        return out.stdout.split()
+
+    def real(**want):
+        """tmux itself has the windows in this order."""
+        for _ in range(150):
+            if all(windows(session) == names.split() for session, names in want.items()):
+                return
+            time.sleep(0.1)
+        raise AssertionError({s: windows(s) for s in want})
+
+    def watch(page):
+        page.on("pageerror", lambda e: errs.append(str(e)))
+        # The refused move is meant
+        page.on("console", lambda m: errs.append(m.text) if m.type == "error" and "409" not in m.text else None)
+
+    def card(page, name):
+        return page.locator(f'[data-window="claude:{conversation(name)}"]')
+
+    def row(page, name):
+        return page.locator(f'nav a.row[href="#/s/claude%3A{conversation(name)}"]')
+
+    def cards(page, names):
+        """The board shows them in this order."""
+        want = [f"claude:{conversation(n)}" for n in names.split()]
+        for _ in range(150):
+            have = page.locator("[data-window]").evaluate_all("all => all.map(e => e.dataset.window)")
+            if have == want:
+                return
+            time.sleep(0.1)
+        raise AssertionError((names, have))
+
+    def centre(locator, side=0.5):
+        area = locator.bounding_box()
+        return area["x"] + area["width"] * side, area["y"] + area["height"] / 2
+
+    def chip(page, name):
+        return page.locator("[data-tmux]", has_text=name)
+
+    def drag(page, source, to, shot=None, side=0.5, end="drop"):
+        """`to` may be a function: the tmux sessions are only offered during the drag."""
+        # The cards of the last move still glide
+        time.sleep(0.6)
+        start = centre(source)
+        target = None if callable(to) else centre(to, side)
+        page.mouse.move(*start)
+        page.mouse.down()
+        page.mouse.move(start[0] + 12, start[1] + 12, steps=3)
+        if callable(to):
+            target = centre(to())
+        page.mouse.move(*target, steps=12)
+        if shot:
+            time.sleep(0.6)
+            page.screenshot(path=shot)
+        if end == "escape":
+            page.keyboard.press("Escape")
+        page.mouse.up()
+
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        g = b.new_page(viewport={"width": 1280, "height": 860}, color_scheme="dark")
+        watch(g)
+        g.goto(url)
+        cards(g, "alpha beta gamma delta echo")
+        expect(card(g, "delta").locator(".bar em")).to_have_text("work")
+        home = g.url
+        time.sleep(0.6)
+        g.screenshot(path="move-board.png")
+
+        drag(g, card(g, "alpha"), card(g, "gamma"), shot="move-dragging.png")
+        cards(g, "beta gamma alpha delta echo")
+        real(main="shell beta gamma alpha")
+        assert g.url == home, g.url
+        step("reorder by drag")
+
+        drag(g, card(g, "beta"), card(g, "alpha"), end="escape")
+        cards(g, "beta gamma alpha delta echo")
+        expect(g.locator(".ghost")).to_have_count(0)
+        time.sleep(1.2)
+        real(main="shell beta gamma alpha")
+        assert g.url == home, g.url
+        step("escape cancels, and no click follows")
+
+        drag(g, card(g, "beta"), card(g, "delta"), side=0.8)
+        cards(g, "gamma alpha delta beta echo")
+        real(main="shell gamma alpha", work="delta beta")
+        expect(card(g, "beta").locator(".bar em")).to_have_text("work")
+        step("into another tmux session, onto a card")
+
+        drag(g, card(g, "gamma"), lambda: chip(g, "work"), shot="move-targets.png")
+        real(main="shell alpha", work="delta beta gamma")
+        cards(g, "alpha delta beta gamma echo")
+        step("onto a tmux session")
+
+        drag(g, card(g, "echo"), card(g, "alpha"), side=0.2)
+        expect(g.locator(".toast")).to_contain_text("Not moved: it is the last window")
+        cards(g, "alpha delta beta gamma echo")
+        real(solo="echo", main="shell alpha")
+        step("a refused move goes back and says why")
+
+        card(g, "gamma").focus()
+        g.keyboard.press("m")
+        sheet = g.get_by_role("dialog", name="Move")
+        expect(sheet).to_be_visible()
+        expect(sheet.get_by_role("button", name="Last")).to_be_disabled()
+        time.sleep(0.6)
+        g.screenshot(path="move-sheet.png")
+        sheet.get_by_role("button", name="main").click()
+        expect(sheet).to_have_count(0)
+        real(main="shell alpha gamma", work="delta beta")
+        cards(g, "alpha gamma delta beta echo")
+        step("the sheet moves to another tmux session")
+
+        card(g, "gamma").click()
+        expect(g.locator(".answer").last).to_contain_text("Looking into gamma")
+        g.keyboard.press("Control+k")
+        g.get_by_role("combobox", name="Go to or do").fill("move to another")
+        g.keyboard.press("Enter")
+        sheet.get_by_role("button", name="First").click()
+        real(main="gamma shell alpha")
+        g.get_by_title("Move this window").click()
+        sheet.get_by_role("button", name="Right").click()
+        real(main="shell gamma alpha")
+        step("palette and header open the sheet: first, right")
+
+        g.locator(".home").click()
+        cards(g, "gamma alpha delta beta echo")
+        home = g.url
+        drag(g, row(g, "beta"), lambda: chip(g, "main"), shot="move-row.png")
+        real(main="shell gamma alpha beta", work="delta")
+        assert g.url == home, g.url
+        expect(g.locator("[data-tmux]")).to_have_count(0)
+        step("a row of the sidebar onto a tmux session")
+
+        def carried(name):
+            return g.evaluate_handle("""name => {
+                const transfer = new DataTransfer()
+                transfer.items.add(new File(['dropped'], name, { type: 'text/plain' }))
+                return transfer
+            }""", name)
+
+        def refused(selector, transfer):
+            """A file over what takes none: held back, so the browser does not open it."""
+            return g.evaluate("""([selector, t]) => ['dragover', 'drop'].map(type =>
+                !document.querySelector(selector).dispatchEvent(new DragEvent(type, { dataTransfer: t, bubbles: true, cancelable: true })))""", [selector, transfer])
+
+        stray = carried("stray.txt")
+        assert refused("h2", stray) == [True, True]
+        assert g.url == home, g.url
+        step("a file dropped elsewhere does not replace the page")
+
+        dropped = carried("on-card.txt")
+        card(g, "alpha").dispatch_event("dragenter", {"dataTransfer": dropped})
+        expect(card(g, "alpha")).to_have_attribute("data-receiving", "")
+        g.screenshot(path="move-drop-card.png")
+        card(g, "alpha").dispatch_event("drop", {"dataTransfer": dropped})
+        expect(g.locator(".answer").last).to_contain_text("Looking into alpha")
+        chips = g.get_by_role("list", name="Attachments").get_by_role("listitem")
+        expect(g.locator("li.done")).to_have_count(1)
+        expect(chips.first).to_contain_text("on-card.txt")
+        step("files onto a card")
+
+        # With a conversation open, which takes files itself
+        dropped = carried("on-row.txt")
+        # A DataTransfer made by a script keeps no dropEffect of its own
+        effect = row(g, "delta").evaluate("""(row, t) => {
+            Object.defineProperty(t, 'dropEffect', { value: 'none', writable: true })
+            row.dispatchEvent(new DragEvent('dragover', { dataTransfer: t, bubbles: true, cancelable: true }))
+            return t.dropEffect
+        }""", dropped)
+        assert effect == "copy", effect
+        expect(row(g, "delta")).to_have_attribute("data-receiving", "")
+        expect(g.get_by_text("Drop to attach to the prompt")).to_have_count(0)
+        # The view still changes to the conversation
+        time.sleep(0.6)
+        g.screenshot(path="move-drop-row.png")
+        row(g, "delta").dispatch_event("drop", {"dataTransfer": dropped})
+        expect(g.locator(".answer").last).to_contain_text("Looking into delta")
+        expect(g.locator("li.done")).to_have_count(1)
+        expect(chips.first).to_contain_text("on-row.txt")
+        expect(row(g, "delta")).not_to_have_attribute("data-receiving", "")
+        row(g, "alpha").click()
+        expect(g.locator(".answer").last).to_contain_text("Looking into alpha")
+        expect(chips).to_have_count(1)
+        expect(chips.first).to_contain_text("on-card.txt")
+        step("files onto a row, each conversation keeps its own")
+
+        g.locator(".home").click()
+        g.emulate_media(color_scheme="light")
+        start = centre(card(g, "alpha"))
+        g.mouse.move(*start)
+        g.mouse.down()
+        g.mouse.move(*centre(card(g, "delta")), steps=10)
+        assert g.evaluate("String(getSelection())") == "", "the drag selected text"
+        time.sleep(0.6)
+        g.screenshot(path="move-light.png")
+        g.keyboard.press("Escape")
+        g.mouse.up()
+        card(g, "gamma").focus()
+        g.keyboard.press("m")
+        time.sleep(0.6)
+        g.screenshot(path="move-sheet-light.png")
+        g.keyboard.press("Escape")
+        expect(sheet).to_have_count(0)
+        step("light")
+
+        # A tablet: the board and a finger
+        tablet = b.new_context(viewport={"width": 900, "height": 1100}, has_touch=True, is_mobile=True, color_scheme="dark")
+        t = tablet.new_page()
+        watch(t)
+        t.goto(url)
+        cards(t, "gamma alpha beta delta echo")
+        touch = tablet.new_cdp_session(t)
+
+        def finger(kind, at=None):
+            touch.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [] if at is None else [{"x": at[0], "y": at[1]}]})
+
+        def swipe(a, z, hold):
+            finger("touchStart", a)
+            time.sleep(hold)
+            for i in range(1, 11):
+                finger("touchMove", (a[0] + (z[0] - a[0]) * i / 10, a[1] + (z[1] - a[1]) * i / 10))
+                time.sleep(0.02)
+
+        a, z = centre(card(t, "gamma")), centre(card(t, "alpha"))
+        swipe(a, z, 0)
+        finger("touchEnd")
+        time.sleep(0.8)
+        expect(t.locator(".ghost")).to_have_count(0)
+        real(main="shell gamma alpha beta")
+        swipe(a, z, 0.7)
+        expect(t.locator(".ghost")).to_be_visible()
+        time.sleep(0.5)
+        t.screenshot(path="move-touch.png")
+        finger("touchEnd")
+        real(main="shell alpha gamma beta")
+        time.sleep(0.5)
+        assert "#/s/" not in t.url, t.url
+        card(t, "alpha").tap()
+        expect(t.locator(".answer").last).to_contain_text("Looking into alpha")
+        tablet.close()
+        step("touch: a swipe scrolls, a long press drags, a tap opens")
+
+        phone = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
+        m = phone.new_page()
+        watch(m)
+        m.goto(url)
+        row(m, "alpha").tap()
+        m.get_by_title("Move this window").tap()
+        sheet = m.get_by_role("dialog", name="Move")
+        expect(sheet).to_be_visible()
+        time.sleep(0.6)
+        m.screenshot(path="move-phone.png")
+        sheet.get_by_role("button", name="work").tap()
+        real(main="shell gamma beta", work="delta alpha")
+        expect(m.locator("header .window")).to_contain_text("work:")
+        assert m.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        phone.close()
+        step("phone: the sheet from the conversation")
+        print("console errors:", errs)
+        b.close()
+        sys.exit(bool(errs))
+
+
 def daemon(socket_path, method, path, body=None):
     import http.client
     import socket
@@ -1123,4 +1421,4 @@ def panels(url):
 
 
 if __name__ == "__main__":
-    {"seed": seed, "test": test, "hosts": hosts, "controls": controls, "panels": panels, "composer": composer}[sys.argv[1]](sys.argv[2])
+    {"seed": seed, "test": test, "hosts": hosts, "controls": controls, "panels": panels, "composer": composer, "move-seed": move_seed, "move": move}[sys.argv[1]](sys.argv[2])

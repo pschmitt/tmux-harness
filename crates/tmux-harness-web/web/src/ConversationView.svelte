@@ -16,6 +16,7 @@
   import { call, reason, session as path } from './lib/api'
   import { daemon, hostOf, windowKey } from './lib/hosts'
   import { Conversation } from './lib/conversation.svelte'
+  import { moving } from './lib/move.svelte'
   import { PanelDock } from './lib/panels.svelte'
   import { motion } from './lib/prefs.svelte'
   import { sessions } from './lib/sessions.svelte'
@@ -168,7 +169,7 @@
       <p>
         {#if sessions.several}<span><Server />{host?.label}</span>{/if}
         {#if session}
-          <span class="window"><SquareTerminal />{session.tmuxSessionName || session.tmuxSession}:{session.windowIndex} {session.windowName}</span>
+          <button class="window" title="Move this window" onclick={() => moving.start(session!)}><SquareTerminal />{session.tmuxSessionName || session.tmuxSession}:{session.windowIndex} {session.windowName}</button>
           <span><Folder />{shortPath(session.cwd)}</span>
         {:else if ended}<span>No longer in tmux</span>{:else if host?.problem}<span>{host.problem}</span>{/if}
       </p>
@@ -269,7 +270,8 @@
   h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.18rem; line-height: 1.35; }
   .about p { display: flex; gap: 1.1rem; overflow: hidden; color: var(--quiet); font-size: 0.875rem; white-space: nowrap; }
   .about p span { display: inline-flex; align-items: center; gap: 0.35rem; }
-  .window { font-family: var(--mono); }
+  .window { display: inline-flex; align-items: center; gap: 0.35rem; min-height: 0; padding: 0; border: 0; border-radius: 6px; background: none; font-family: var(--mono); }
+  .window:hover { color: var(--link); }
   .to-terminal { display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; min-height: 2.5rem; padding: 0 0.95rem; border: 1px solid var(--edge); border-radius: 12px; background: var(--raised); color: inherit; text-decoration: none; }
   .to-terminal:hover { border-color: color-mix(in oklab, var(--link) 60%, transparent); }
   .state { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--state); font-size: 0.92rem; font-weight: 650; white-space: nowrap; }

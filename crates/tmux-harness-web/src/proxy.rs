@@ -43,6 +43,7 @@ const ROUTES: &[(Method, &str)] = &[
     (Method::POST, "sessions/*/close"),
     (Method::POST, "sessions/*/model"),
     (Method::POST, "sessions/*/mode"),
+    (Method::POST, "sessions/*/move"),
     (Method::GET, "panels/*/content"),
     (Method::GET, "panels/*/stream"),
     (Method::POST, "panels/*/stop"),
@@ -243,6 +244,16 @@ mod tests {
         assert!(!get("/v1/sessions//messages"));
         assert!(!get("/v1/events/"));
         assert!(!get("/v2/events"));
+    }
+
+    #[test]
+    fn a_conversation_can_be_moved() {
+        assert!(allowed(&Method::POST, "/v1/sessions/claude%3A1/move"));
+        assert!(allowed(&Method::POST, "/v1/sessions/%2512/move"));
+        assert!(!allowed(&Method::GET, "/v1/sessions/claude%3A1/move"));
+        assert!(!allowed(&Method::POST, "/v1/sessions/../move"));
+        assert!(!allowed(&Method::POST, "/v1/sessions/claude%3A1/move/x"));
+        assert!(!allowed(&Method::POST, "/v1/move"));
     }
 
     #[test]

@@ -29,6 +29,7 @@ cleanup() {
   tmux -S "$dir/ctl/tmux.sock" kill-server 2>/dev/null
   tmux -S "$dir/panels/tmux.sock" kill-server 2>/dev/null
   tmux -S "$dir/comp/tmux.sock" kill-server 2>/dev/null
+  tmux -S "$dir/move/tmux.sock" kill-server 2>/dev/null
   rm -rf "$dir"
 }
 trap cleanup EXIT
@@ -145,8 +146,32 @@ pids+=($!)
 socat "TCP-LISTEN:$((port + 5)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$comp/w.sock" &
 pids+=($!)
 
+# Moving and dropping: conversations in three tmux sessions, one with a single window
+mv=$dir/move
+mkdir -p "$mv"/{run,work/app}
+python3 "$here/e2e.py" move-seed "$mv"
+mvenv=(env -u TMUX HOME="$mv" XDG_RUNTIME_DIR="$mv/run" XDG_STATE_HOME="$mv/state" XDG_DATA_HOME="$mv/data" XDG_CACHE_HOME="$mv/cache")
+mvtmux=("${mvenv[@]}" tmux -S "$mv/tmux.sock" -f /dev/null)
+agent() { echo "claude --resume 00000000-0000-4000-8000-00000000000$1"; }
+"${mvtmux[@]}" new-session -d -s main -n shell -x 120 -y 40 -c "$mv/work/app" "PS1='$ ' sh"
+n=0
+for name in alpha beta gamma; do
+  n=$((n + 1))
+  "${mvtmux[@]}" new-window -d -t main: -n $name -c "$mv/work/app" "$(agent $n)"
+done
+"${mvtmux[@]}" new-session -d -s work -n delta -x 120 -y 40 -c "$mv/work/app" "$(agent 4)"
+"${mvtmux[@]}" new-session -d -s solo -n echo -x 120 -y 40 -c "$mv/work/app" "$(agent 5)"
+"${mvenv[@]}" TMUX="$mv/tmux.sock,0,0" "$target/debug/tmux-harnessd" --socket "$mv/d.sock" 2>"$out/move-daemon.log" &
+pids+=($!)
+"$target/debug/tmux-harness-web" --daemon "$mv/d.sock" --tmux "$mv/tmux.sock" --socket "$mv/w.sock" 2>"$out/move-web.log" &
+pids+=($!)
+socat "TCP-LISTEN:$((port + 7)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$mv/w.sock" &
+pids+=($!)
+
 cd "$out"
 status=0
+timeout 100 python3 "$here/e2e.py" move "http://127.0.0.1:$((port + 7))/" "$mv/tmux.sock" &
+moves=$!
 timeout 100 python3 "$here/e2e.py" composer "http://127.0.0.1:$((port + 5))/" &
 composer=$!
 timeout 100 python3 "$here/e2e.py" controls "http://127.0.0.1:$((port + 3))/" "$ctl/d.sock" &
@@ -160,4 +185,5 @@ wait "$hosts" || status=1
 wait "$shown" || status=1
 wait "$controls" || status=1
 wait "$composer" || status=1
+wait "$moves" || status=1
 exit $status

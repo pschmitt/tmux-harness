@@ -34,6 +34,7 @@ use tmux_harness_core::config::{AgentConfig, AgentInfo};
 use tmux_harness_core::pace;
 use tmux_harness_core::run::{Answer, TmuxError, Tool, failed};
 use tmux_harness_core::send::{SendError, draft_chips};
+use tmux_harness_core::window_move::{self, MoveError};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -607,6 +608,10 @@ struct MoveRequest {
     after: Option<String>,
     /// Put the window at this position (0 is first) of its tmux session.
     index: Option<usize>,
+    /// The tmux session (`$N`) to move it to. Alone, the window goes to its
+    /// end; `before`, `after` and `index` then count there. Without it, a
+    /// window never leaves its tmux session.
+    tmux_session: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -618,11 +623,12 @@ struct MoveResponse {
     window_index: Option<u32>,
 }
 
-/// Moves the session's tmux window within its tmux session, so the order in
-/// every client (and in tmux's own status line and window picker) follows. A
-/// window with several agent panes moves as a whole. The anchor session must
-/// live in the same tmux session (409 otherwise). Windows are never created,
-/// killed or moved between tmux sessions.
+/// Moves the session's tmux window: within its tmux session, so the order in
+/// every client (and in tmux's own status line and window picker) follows, or,
+/// when `tmuxSession` asks for it, into another one. A window with several
+/// agent panes moves as a whole. An anchor session must live in the tmux
+/// session the window goes to (409 otherwise). Windows are never created or
+/// killed.
 async fn move_session(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -631,6 +637,24 @@ async fn move_session(
     let session = lookup_session(&state.hub, &id)
         .await
         .map_err(session_lookup_error)?;
+    let target = match req.tmux_session {
+        // An id only: tmux would take a name for a pattern
+        Some(t)
+            if !t
+                .strip_prefix('$')
+                .is_some_and(|n| n.parse::<u32>().is_ok()) =>
+        {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "tmuxSession is a session id ($N)".into(),
+            ));
+        }
+        Some(t) => Some(t),
+        None => None,
+    };
+    let into = target
+        .clone()
+        .unwrap_or_else(|| session.tmux_session.clone());
     let anchor = |anchor_id: &str| {
         state.hub.find(anchor_id).ok_or((
             StatusCode::NOT_FOUND,
@@ -641,7 +665,7 @@ async fn move_session(
     let placement = match (req.before, req.after, req.index) {
         (Some(other), None, None) | (None, Some(other), None) => {
             let other_session = anchor(&other)?;
-            if other_session.tmux_session != session.tmux_session {
+            if other_session.tmux_session != into {
                 return Err((
                     StatusCode::CONFLICT,
                     "the sessions live in different tmux sessions".into(),
@@ -664,6 +688,7 @@ async fn move_session(
             }
         }
         (None, None, Some(n)) => tmux::Placement::Index(n),
+        (None, None, None) if target.is_some() => tmux::Placement::Index(usize::MAX),
         _ => {
             return Err((
                 StatusCode::BAD_REQUEST,
@@ -671,9 +696,12 @@ async fn move_session(
             ));
         }
     };
-    let (tmux_session, window_id) = (session.tmux_session.clone(), session.window_id.clone());
+    let (from, window_id) = (session.tmux_session.clone(), session.window_id.clone());
     let moved = tokio::task::spawn_blocking(move || {
-        tmux::move_window(&tmux_session, &window_id, &placement)
+        if into == from {
+            return tmux::move_window(&from, &window_id, &placement).map_err(MoveError::Failed);
+        }
+        window_move::move_to_session(&from, &window_id, &into, &placement).map(|()| true)
     })
     .await
     .map_err(|_| {
@@ -682,7 +710,11 @@ async fn move_session(
             "worker join error".into(),
         )
     })?
-    .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    .map_err(|e| match e {
+        MoveError::NoTarget(message) => (StatusCode::NOT_FOUND, message),
+        MoveError::Refused(message) => (StatusCode::CONFLICT, message),
+        MoveError::Failed(message) => (StatusCode::BAD_GATEWAY, message),
+    })?;
     // Every window after the new place changed its index: a session.updated
     // for each, now rather than at the next poll.
     let complete = state.hub.rescan().await;

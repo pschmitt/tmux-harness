@@ -143,6 +143,26 @@ browser. Nothing moves for those who ask their system for less motion.
 Agents and the programs in terminals have the icons TermuxPP gives them
 (`lib/programs.ts`), an agent's in its colour from the daemon's configuration.
 
+## Moving conversations
+
+A conversation's tmux window can be reordered, and taken into another tmux
+session of its host, with all other windows of its panes:
+
+- **On the board** a card is dragged to another card's place; with a finger
+  after a long press. While something is dragged, the other tmux sessions of
+  its host are offered below, to move to their end. Cards of other hosts are
+  dimmed and take nothing; `Esc` cancels. With more than one tmux session on a
+  host, each card names its own.
+- **In the list**, which is sorted by state, a row is dragged (mouse or pen)
+  onto one of those tmux sessions, or onto a card.
+- **The sheet** (*Move*) has the tmux sessions, and first, left, right and last
+  within its own. It opens with `m` on a focused card or row, with *Move to
+  another tmux session* in the palette, and from the tmux window named above an
+  open conversation.
+
+The new order shows at once. When the daemon refuses (see [Moving a
+window](design.md#moving-a-window)), it goes back and a note says why.
+
 ## Model, mode and usage
 
 Under the composer: the model, the reasoning effort, the permission mode, how
@@ -190,7 +210,9 @@ insert what the daemon says the agent understands, `Esc` closes. `Enter` sends
 when no list is open, and when the word is complete already.
 
 **Files** are attached with the paperclip, dropped onto the conversation or
-pasted. They are uploaded at once, three at a time, and go with the next
+pasted. Dropped onto a row of the list or a card of the board, they are
+attached to that conversation, which opens. A file dropped anywhere else is
+ignored. They are uploaded at once, three at a time, and go with the next
 prompt; up to 20, of 250 MiB each. They stay with their conversation while
 others are shown, but not over a reload, which the text of the prompt does.
 Thumbnails are `data:` URLs drawn in the page, so the policy is as before.

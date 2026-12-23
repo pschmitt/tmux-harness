@@ -30,3 +30,4 @@ pub mod send;
 pub mod state;
 pub mod tmux;
 pub mod transcript;
+pub mod window_move;

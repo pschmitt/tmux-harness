@@ -6,7 +6,9 @@
   import ProgramIcon from './ProgramIcon.svelte'
   import StateIcon from './StateIcon.svelte'
   import Usage from './Usage.svelte'
+  import { takesFiles } from './lib/filedrop'
   import { windowKey } from './lib/hosts'
+  import { movable } from './lib/move.svelte'
   import { motion, prefs } from './lib/prefs.svelte'
   import { call, reason } from './lib/api'
   import { daemon, split } from './lib/hosts'
@@ -85,7 +87,7 @@
       <div class={["slot", state]} animate:flip={{ duration: motion(450) }} in:fade={{ duration: motion(250) }}>
         {#if s}
           {#if s.id === current}<span class="picked"></span>{/if}
-          <a href="#/s/{encodeURIComponent(s.id)}" class="row" aria-current={s.id === current ? 'page' : undefined} title="{s.label ?? s.agent} in {shortPath(s.cwd)}, {s.tmuxSessionName || s.tmuxSession}:{s.windowIndex}">
+          <a href="#/s/{encodeURIComponent(s.id)}" class="row" {@attach movable(() => s!, false)} {@attach takesFiles(() => s!.id)} aria-current={s.id === current ? 'page' : undefined} title="{s.label ?? s.agent} in {shortPath(s.cwd)}, {s.tmuxSessionName || s.tmuxSession}:{s.windowIndex}">
             <AgentMark agent={s.agent} color={s.color} />
             <span class="title">{s.title || s.windowName}</span>
             <span class="when">{#if s.host}<b>{sessions.on(s.host)?.label}</b>{/if}{s.since ? ago(s.since, now) : ''}</span>
