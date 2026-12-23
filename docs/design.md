@@ -34,7 +34,8 @@ must show up in the clients.
   local Unix socket to the remote one (`LocalForward /local.sock
   /remote.sock`); no TLS, tokens, relay or pairing in the daemon. The
   socket's file mode is the access control. The web UI's gateway keeps to that:
-  it listens on a Unix socket too, and TLS and the login are a reverse proxy's.
+  it listens on a Unix socket too, and TLS is a reverse proxy's. It signs users
+  in itself with OpenID Connect, or leaves that to the proxy as well.
 
 ## Where it comes from
 

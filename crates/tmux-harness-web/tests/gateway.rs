@@ -1,6 +1,7 @@
 //! The gateway in front of a stand-in for the daemon, over real sockets.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::Bytes;
@@ -9,6 +10,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::HeaderMap;
 use axum::routing::{any, get, post};
 use futures_util::{SinkExt, StreamExt};
+use tmux_harness_web::auth::Login;
 use tmux_harness_web::{Config, listen, router};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -49,6 +51,10 @@ struct Gateway {
 
 impl Gateway {
     fn start(with_daemon: bool) -> Self {
+        Self::start_with(with_daemon, None)
+    }
+
+    fn start_with(with_daemon: bool, login: Option<Arc<Login>>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("daemon.sock");
         if with_daemon {
@@ -60,6 +66,7 @@ impl Gateway {
             tmux: Some(dir.path().join("tmux.sock")),
             hosts: vec!["agents.example.org".into()],
             users: vec!["alice".into()],
+            login,
         };
         let listener = listen::bind(&dir.path().join("web.sock")).unwrap();
         tokio::spawn(async { axum::serve(listener, router(config)).await });
@@ -292,4 +299,251 @@ async fn a_terminal_leaves_the_other_clients_alone() {
         let answer = g.ask(&head, &format!(r#"{{"session":"{session}"}}"#)).await;
         assert!(answer.starts_with("HTTP/1.1 4"), "{answer}");
     }
+}
+
+/// A stand-in for the identity provider. The code it is asked for says what is
+/// wrong with the ID token it gives.
+mod provider {
+    use super::*;
+    use axum::extract::{Form, State};
+    use axum::{Json, http::StatusCode};
+    use base64::Engine;
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use openidconnect::core::{CoreEdDsaPrivateSigningKey, CoreJwsSigningAlgorithm};
+    use openidconnect::{JsonWebKeyId, PrivateSigningKey};
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+    use std::collections::HashMap;
+
+    pub struct Provider {
+        pub url: String,
+        /// What the browser was sent off with.
+        pub asked: Mutex<HashMap<String, String>>,
+    }
+
+    fn key(seed: u8) -> CoreEdDsaPrivateSigningKey {
+        let mut der = vec![48, 46, 2, 1, 0, 48, 5, 6, 3, 43, 101, 112, 4, 34, 4, 32];
+        der.extend([seed; 32]);
+        let kind = "PRIVATE KEY";
+        let pem = format!(
+            "-----BEGIN {kind}-----\n{}\n-----END {kind}-----\n",
+            STANDARD.encode(der)
+        );
+        CoreEdDsaPrivateSigningKey::from_ed25519_pem(&pem, Some(JsonWebKeyId::new("k".into())))
+            .unwrap()
+    }
+
+    async fn token(
+        State(p): State<Arc<Provider>>,
+        Form(form): Form<HashMap<String, String>>,
+    ) -> Result<Json<Value>, StatusCode> {
+        let asked = p.asked.lock().unwrap().clone();
+        let verifier = Sha256::digest(form["code_verifier"].as_bytes());
+        if URL_SAFE_NO_PAD.encode(verifier) != asked["code_challenge"]
+            || form["redirect_uri"] != asked["redirect_uri"]
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let wrong = form["code"].as_str();
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let or = |code, bad: &str, good: &str| if wrong == code { bad } else { good }.to_string();
+        let claims = json!({
+            "iss": or("issuer", "https://evil.example", &p.url),
+            "aud": or("audience", "another-app", "agents"),
+            "nonce": or("nonce", "another", &asked["nonce"]),
+            "sub": "1",
+            "iat": now - 120,
+            "exp": if wrong == "expired" { now - 60 } else { now + 60 },
+            "preferred_username": or("user", "bob", "alice"),
+            "groups": [or("group", "guests", "agents-users@id.example.org")],
+        });
+        let part = |v: Value| URL_SAFE_NO_PAD.encode(v.to_string());
+        let head = part(json!({ "alg": "EdDSA", "kid": "k" }));
+        let text = format!("{head}.{}", part(claims));
+        let signature = key(if wrong == "signature" { 2 } else { 1 })
+            .sign(&CoreJwsSigningAlgorithm::EdDsa, text.as_bytes())
+            .unwrap();
+        let id_token = format!("{text}.{}", URL_SAFE_NO_PAD.encode(signature));
+        Ok(Json(json!({
+            "access_token": "a", "token_type": "Bearer", "id_token": id_token,
+        })))
+    }
+
+    pub async fn start() -> Arc<Provider> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let provider = Arc::new(Provider {
+            url: url.clone(),
+            asked: Mutex::default(),
+        });
+        let config = json!({
+            "issuer": url,
+            "authorization_endpoint": format!("{url}/authorize"),
+            "token_endpoint": format!("{url}/token"),
+            "jwks_uri": format!("{url}/keys"),
+            "response_types_supported": ["code"],
+            "subject_types_supported": ["public"],
+            "id_token_signing_alg_values_supported": ["EdDSA"],
+        });
+        let keys = json!({ "keys": [key(1).as_verification_key()] });
+        let app = Router::new()
+            .route(
+                "/.well-known/openid-configuration",
+                get(|| async { Json(config) }),
+            )
+            .route("/keys", get(|| async { Json(keys) }))
+            .route("/token", post(token))
+            .with_state(provider.clone());
+        tokio::spawn(async { axum::serve(listener, app).await });
+        provider
+    }
+}
+
+fn header<'a>(answer: &'a str, name: &str) -> Vec<&'a str> {
+    answer
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_once(": "))
+        .filter(|(n, _)| *n == name)
+        .map(|(_, value)| value)
+        .collect()
+}
+
+#[tokio::test]
+async fn signs_in_with_openid_connect() {
+    let provider = provider::start().await;
+    let keys = tempfile::tempdir().unwrap();
+    let text = |s: &str| s.to_string();
+    let login = Login::new(
+        &provider.url,
+        text("agents"),
+        text("agents-users"),
+        text("groups"),
+        &keys.path().join("key"),
+    )
+    .unwrap();
+    let g = Gateway::start_with(true, Some(login));
+    let get = async |path: &str, cookie: &str| {
+        let head =
+            format!("GET {path} HTTP/1.1\r\nX-Forwarded-Proto: https\r\nCookie: {cookie}{ALICE}");
+        g.ask(&head, "").await
+    };
+
+    // Nothing without a session, whatever a client says it is
+    let answer = get("/", "").await;
+    assert_eq!(header(&answer, "location"), ["/auth/login"], "{answer}");
+    for path in [
+        "/v1/health",
+        "/term/windows",
+        "/index.html",
+        "/auth/session",
+    ] {
+        let answer = get(path, "").await;
+        assert!(answer.starts_with("HTTP/1.1 401"), "{path}: {answer}");
+    }
+    let head = format!("POST /v1/sessions/1/send HTTP/1.1{ALICE}{OURS}");
+    assert!(g.ask(&head, "x").await.starts_with("HTTP/1.1 401"));
+    let request = tungstenite::ClientRequestBuilder::new(
+        "ws://agents.example.org/v1/events".parse().unwrap(),
+    )
+    .with_header("Origin", "https://agents.example.org")
+    .with_header("Remote-User", "alice");
+    let stream = UnixStream::connect(g.socket()).await.unwrap();
+    assert!(
+        tokio_tungstenite::client_async(request, stream)
+            .await
+            .is_err()
+    );
+
+    // Goes off to the provider, and comes back with a code
+    let flow = async || {
+        let answer = get("/auth/login", "").await;
+        let to = header(&answer, "location")[0];
+        let query = to
+            .strip_prefix(&format!("{}/authorize?", provider.url))
+            .unwrap();
+        let asked: std::collections::HashMap<String, String> =
+            openidconnect::url::form_urlencoded::parse(query.as_bytes())
+                .into_owned()
+                .collect();
+        assert_eq!(
+            asked["redirect_uri"],
+            "https://agents.example.org/auth/callback"
+        );
+        assert_eq!(asked["code_challenge_method"], "S256");
+        assert_eq!(asked["scope"], "openid profile groups");
+        let state = asked["state"].clone();
+        *provider.asked.lock().unwrap() = asked;
+        let cookie = header(&answer, "set-cookie")[0];
+        assert!(
+            cookie.starts_with("__Host-") && cookie.contains("; HttpOnly"),
+            "{cookie}"
+        );
+        assert!(cookie.ends_with("; Secure"), "{cookie}");
+        (state, cookie.split_once(';').unwrap().0.to_string())
+    };
+    let signed_in = |answer: &str| {
+        header(answer, "set-cookie")
+            .iter()
+            .any(|c| c.starts_with("__Host-tmux-harness-session="))
+    };
+    for wrong in [
+        "issuer",
+        "audience",
+        "nonce",
+        "expired",
+        "signature",
+        "user",
+        "group",
+    ] {
+        let (state, cookie) = flow().await;
+        let answer = get(
+            &format!("/auth/callback?code={wrong}&state={state}"),
+            &cookie,
+        )
+        .await;
+        assert!(!signed_in(&answer), "{wrong}: {answer}");
+        let status = if ["user", "group"].contains(&wrong) {
+            "403"
+        } else {
+            "502"
+        };
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status}")),
+            "{wrong}: {answer}"
+        );
+    }
+    let (state, cookie) = flow().await;
+    for (state, cookie) in [("another", cookie.as_str()), (state.as_str(), "")] {
+        let answer = get(&format!("/auth/callback?code=good&state={state}"), cookie).await;
+        assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+    }
+    let denied = format!("/auth/callback?error=access_denied&state={state}");
+    assert!(get(&denied, &cookie).await.starts_with("HTTP/1.1 403"));
+
+    let answer = get(&format!("/auth/callback?code=good&state={state}"), &cookie).await;
+    assert!(signed_in(&answer), "{answer}");
+    assert_eq!(header(&answer, "location"), ["/"]);
+    let session = header(&answer, "set-cookie")[0].split_once(';').unwrap().0;
+    assert!(get("/", session).await.starts_with("HTTP/1.1 200"));
+    let answer = get("/v1/health", session).await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(!answer.contains("tmux-harness-session"), "{answer}");
+    assert!(
+        get("/auth/session", session)
+            .await
+            .ends_with(r#"{"user":"alice"}"#)
+    );
+    // Signed in is not enough for a foreign page
+    let head = format!(
+        "POST /v1/sessions/1/send HTTP/1.1\r\nX-Forwarded-Proto: https\r\nCookie: {session}\r\nOrigin: https://evil.example"
+    );
+    assert!(g.ask(&head, "x").await.starts_with("HTTP/1.1 403"));
+
+    let head = format!("POST /auth/logout HTTP/1.1\r\nX-Forwarded-Proto: https{OURS}");
+    let answer = g.ask(&head, "").await;
+    assert!(
+        header(&answer, "set-cookie")[0].contains("=; Max-Age=0;"),
+        "{answer}"
+    );
 }

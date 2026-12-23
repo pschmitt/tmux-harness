@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header}
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
-use crate::Config;
+use crate::{Config, auth};
 
 const PAGE_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; \
      img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; \
@@ -22,6 +22,12 @@ pub async fn check(State(config): State<Arc<Config>>, req: Request, next: Next) 
         Some(reason) => {
             tracing::warn!(method = %req.method(), path = req.uri().path(), reason, "refused");
             (StatusCode::FORBIDDEN, reason).into_response()
+        }
+        None if config.login.is_some()
+            && !auth::public(req.uri().path())
+            && auth::session(&config, req.headers()).is_none() =>
+        {
+            auth::challenge(&req)
         }
         None => next.run(req).await,
     };
@@ -57,7 +63,8 @@ fn refusal(config: &Config, method: &Method, headers: &HeaderMap) -> Option<&'st
     if !serves(config, host) {
         return Some("unknown host");
     }
-    if !config.users.is_empty() {
+    // With a sign-in of our own the header is only what a client claims
+    if config.login.is_none() && !config.users.is_empty() {
         let user = text(HeaderName::from_static("remote-user"));
         if !user.is_some_and(|user| config.users.iter().any(|u| u == user)) {
             return Some("user not allowed");
@@ -94,6 +101,7 @@ mod tests {
             tmux: None,
             hosts: vec!["agents.example.org".into()],
             users: users.iter().map(|u| u.to_string()).collect(),
+            login: None,
         }
     }
 

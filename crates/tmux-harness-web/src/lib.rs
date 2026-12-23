@@ -3,10 +3,11 @@
 //!
 //! Who reaches this API can type into the user's terminals, so the gateway
 //! adds the checks the daemon's socket does not need: the request must name a
-//! host we serve, come from our own page and, behind a login proxy, carry an
-//! allowed user.
+//! host we serve, come from our own page and be signed in: with OpenID
+//! Connect here, or at a login proxy that names the user.
 
 mod assets;
+pub mod auth;
 mod guard;
 pub mod listen;
 mod proxy;
@@ -17,9 +18,9 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::middleware::from_fn_with_state;
-use axum::routing::{any, get};
+use axum::routing::{any, get, post};
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Config {
     /// The daemon's Unix socket.
     pub daemon: PathBuf,
@@ -27,8 +28,10 @@ pub struct Config {
     pub tmux: Option<PathBuf>,
     /// Host names the page is served under, besides the loopback ones.
     pub hosts: Vec<String>,
-    /// Users the login proxy may name in `Remote-User`; empty: not checked.
+    /// The users let in; empty: all that the sign-in lets through. Without
+    /// `login`, a login proxy names them in `Remote-User`.
     pub users: Vec<String>,
+    pub login: Option<Arc<auth::Login>>,
 }
 
 pub fn router(config: Config) -> Router {
@@ -37,6 +40,12 @@ pub fn router(config: Config) -> Router {
         .route("/v1/{*rest}", any(proxy::forward))
         .route("/term/windows", get(term::list).post(term::create))
         .route("/term/{window}/ws", any(term::attach))
+        .route("/auth/login", get(auth::login))
+        .route("/auth/callback", get(auth::callback))
+        .route("/auth/session", get(auth::who))
+        .route("/auth/logout", post(auth::logout))
+        .route("/auth/signed-out", get(auth::signed_out))
+        .route("/auth/style.css", get(auth::style))
         .fallback(get(assets::serve))
         .layer(from_fn_with_state(config.clone(), guard::check))
         .with_state(config)

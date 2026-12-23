@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowUp, Bell, BellOff, History as Clock, Network, Palette as Paint, Plus, SquareTerminal, SunMoon } from '@lucide/svelte'
+  import { ArrowDown, ArrowUp, Bell, BellOff, History as Clock, LogOut, Network, Palette as Paint, Plus, SquareTerminal, SunMoon } from '@lucide/svelte'
   import { onMount, tick } from 'svelte'
   import { fly } from 'svelte/transition'
   import ConversationView from './ConversationView.svelte'
@@ -9,6 +9,7 @@
   import Palette, { type Command } from './Palette.svelte'
   import SessionList from './SessionList.svelte'
   import TerminalView from './TerminalView.svelte'
+  import { account } from './lib/account.svelte'
   import { call, reason } from './lib/api'
   import { ring, toggleBell } from './lib/bell'
   import { motion, prefs, schemes, setScheme, setTheme, themes } from './lib/prefs.svelte'
@@ -72,6 +73,7 @@
     { name: 'New terminal', hint: 'A shell in a new tmux window', icon: SquareTerminal, run: () => void newTerminal() },
     { name: 'History', hint: 'Reopen a recorded conversation', keys: 'Alt H', icon: Clock, run: () => (sheet = 'history') },
     { name: 'Overview', hint: 'All windows on one board', icon: Network, run: () => open('') },
+    ...(account.user ? [{ name: 'Sign out', hint: `${account.user}, in this browser`, icon: LogOut, run: () => void account.signOut() }] : []),
     ...windows.all.map((w) => ({ name: `Terminal: ${w.name}`, hint: `${w.sessionName}:${w.index} in ${shortPath(w.cwd)}`, key: w.id, program: w.command, icon: SquareTerminal, run: () => openTerminal(w.id) })),
     { name: 'Next conversation', keys: 'Alt ↓', icon: ArrowDown, run: () => step(1) },
     { name: 'Previous conversation', keys: 'Alt ↑', icon: ArrowUp, run: () => step(-1) },
@@ -107,6 +109,8 @@
     void sessions.follow(stop.signal)
     return () => stop.abort()
   })
+  void account.check()
+
   // Windows come and go with conversations, and while one looks elsewhere
   let held = $derived(sessions.all.map((s) => s.windowId).join())
   $effect(() => { void [held, terminal, sheet === 'palette']; void windows.refresh() })
@@ -145,6 +149,9 @@
 {/if}
 
 <div class="toasts" role="status">
+  {#if account.out}
+    <div class="toast"><span>You are signed out. Copy what you have not sent yet.</span><button class="plain" onclick={() => account.signIn()}>Sign in</button></div>
+  {/if}
   {#each toasts as t (t.id)}
     <div class="toast" transition:fly={{ y: 24, duration: motion(220) }}>
       <span>{t.text}</span>

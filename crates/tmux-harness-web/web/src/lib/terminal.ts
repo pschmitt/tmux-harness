@@ -3,6 +3,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
+import { account } from './account.svelte'
 import { backoff, pause } from './api'
 
 export type Link = 'connecting' | 'live' | 'lost' | 'ended'
@@ -160,6 +161,7 @@ export class WindowTerminal {
       if (signal.aborted) return
       if (ended) return this.onLink('ended')
       if (opened) failures = 0
+      else void account.check()
       this.onLink('lost')
       await pause(backoff(failures++), signal)
     }

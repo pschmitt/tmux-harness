@@ -1,3 +1,5 @@
+import { account } from './account.svelte'
+
 /** An answer of the daemon that is no success. */
 export class ApiError extends Error {
   constructor(
@@ -11,7 +13,7 @@ export class ApiError extends Error {
   }
 }
 
-/** No answer at all: offline, or the login has run out (its redirect is blocked). */
+/** No answer at all: offline, or a login proxy's session has run out (its redirect is blocked). */
 export class Unreachable extends Error {
   constructor() {
     super('No connection. If it does not come back, reload the page to sign in again.')
@@ -40,6 +42,7 @@ export async function call<T>(method: 'GET' | 'POST', path: string, body?: unkno
     json = undefined
   }
   if (response.ok) return json as T
+  if (response.status === 401) account.out = true
   const message = json?.message ?? (json ? undefined : text.trim().slice(0, 300))
   throw new ApiError(
     response.status,
@@ -77,6 +80,7 @@ export function listen(path: string, onFrame: (frame: any) => void, signal: Abor
       signal.removeEventListener('abort', end)
       socket.onopen = socket.onmessage = socket.onclose = null
       socket.close()
+      if (!opened && !signal.aborted) void account.check()
       resolve({ opened })
     }
     if (signal.aborted) return end()

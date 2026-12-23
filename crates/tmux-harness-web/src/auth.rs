@@ -1,0 +1,552 @@
+//! Sign-in with an OpenID Connect provider: the authorization code flow with
+//! PKCE, `state` and `nonce`, for a public client.
+//!
+//! Nothing is kept here: a sign-in in progress and the session are cookies
+//! signed with a key on disk. So nobody can fill the memory with sign-ins
+//! they never finish, and a restart signs nobody out.
+
+use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use axum::extract::{Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hmac::{Hmac, Mac};
+use openidconnect::core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata};
+use openidconnect::{
+    AuthorizationCode, ClientId, CsrfToken, IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier,
+    RedirectUrl, Scope, TokenResponse, reqwest,
+};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use tokio::sync::Mutex;
+
+use crate::Config;
+
+const CALLBACK: &str = "/auth/callback";
+const SESSION: &str = "tmux-harness-session";
+const FLOW: &str = "tmux-harness-sign-in";
+const SESSION_AGE: u64 = 7 * 24 * 3600;
+const FLOW_AGE: u64 = 600;
+/// How long the provider's endpoints and keys are taken as known.
+const PROVIDER_AGE: Duration = Duration::from_secs(600);
+
+pub struct Login {
+    issuer: IssuerUrl,
+    client: ClientId,
+    group: String,
+    group_scope: String,
+    key: [u8; 32],
+    http: reqwest::Client,
+    provider: Mutex<Option<(CoreProviderMetadata, Instant)>>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Session {
+    pub user: String,
+    expires: u64,
+}
+
+/// A sign-in in progress.
+#[derive(Serialize, Deserialize)]
+struct Flow {
+    state: String,
+    nonce: String,
+    verifier: String,
+    expires: u64,
+}
+
+trait Expires {
+    fn expires(&self) -> u64;
+}
+impl Expires for Session {
+    fn expires(&self) -> u64 {
+        self.expires
+    }
+}
+impl Expires for Flow {
+    fn expires(&self) -> u64 {
+        self.expires
+    }
+}
+
+type Failure = Box<dyn std::error::Error + Send + Sync>;
+
+impl Login {
+    /// `group`: the one a user must be in. `key`: the file with the signing
+    /// key, made when it is missing.
+    pub fn new(
+        issuer: &str,
+        client: String,
+        group: String,
+        group_scope: String,
+        key: &Path,
+    ) -> Result<Arc<Self>, Failure> {
+        let issuer = IssuerUrl::new(issuer.into())?;
+        let loopback = matches!(issuer.url().host_str(), Some("localhost" | "127.0.0.1"));
+        if issuer.url().scheme() != "https" && !loopback {
+            return Err("the issuer must be https".into());
+        }
+        if client.is_empty() || group.is_empty() {
+            return Err("the client and the group must not be empty".into());
+        }
+        Ok(Arc::new(Self {
+            issuer,
+            client: ClientId::new(client),
+            group,
+            group_scope,
+            key: signing_key(key).map_err(|e| format!("{}: {e}", key.display()))?,
+            // The provider's endpoints answer themselves; a redirect could lead anywhere
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(15))
+                .build()?,
+            provider: Mutex::new(None),
+        }))
+    }
+
+    fn mac(&self, name: &str, payload: &str) -> Hmac<Sha256> {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.key).expect("HMAC takes any key");
+        // With the cookie's name, so that one cannot pass for the other
+        mac.update(name.as_bytes());
+        mac.update(b"=");
+        mac.update(payload.as_bytes());
+        mac
+    }
+
+    fn seal(&self, name: &str, value: &impl Serialize) -> String {
+        let json = serde_json::to_vec(value).expect("plain data");
+        let payload = URL_SAFE_NO_PAD.encode(json);
+        let mac = self.mac(name, &payload).finalize().into_bytes();
+        format!("{payload}.{}", URL_SAFE_NO_PAD.encode(mac))
+    }
+
+    fn unseal<T: DeserializeOwned + Expires>(&self, name: &str, sealed: &str) -> Option<T> {
+        let (payload, mac) = sealed.split_once('.')?;
+        let mac = URL_SAFE_NO_PAD.decode(mac).ok()?;
+        self.mac(name, payload).verify_slice(&mac).ok()?;
+        let value: T = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()?;
+        (value.expires() > now()).then_some(value)
+    }
+
+    fn cookie<T: DeserializeOwned + Expires>(&self, headers: &HeaderMap, name: &str) -> Option<T> {
+        let full = full_name(name, https(headers));
+        headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(';'))
+            .filter_map(|pair| pair.trim().split_once('='))
+            .filter(|(n, _)| *n == full)
+            .find_map(|(_, value)| self.unseal(name, value))
+    }
+
+    /// Endpoints and keys. `fresh`: not those from before, as keys change.
+    async fn provider(&self, fresh: bool) -> Result<CoreProviderMetadata, Failure> {
+        let mut known = self.provider.lock().await;
+        if let Some((metadata, since)) = &*known {
+            let limit = if fresh {
+                Duration::from_secs(30)
+            } else {
+                PROVIDER_AGE
+            };
+            if since.elapsed() < limit {
+                return Ok(metadata.clone());
+            }
+        }
+        let metadata = CoreProviderMetadata::discover_async(self.issuer.clone(), &self.http)
+            .await
+            .map_err(|e| format!("the provider's configuration: {}", chain(&e)))?;
+        *known = Some((metadata.clone(), Instant::now()));
+        Ok(metadata)
+    }
+
+    async fn begin(&self, callback: RedirectUrl) -> Result<(String, Flow), Failure> {
+        let client = CoreClient::from_provider_metadata(
+            self.provider(false).await?,
+            self.client.clone(),
+            None,
+        )
+        .set_redirect_uri(callback);
+        let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
+        let (url, state, nonce) = client
+            .authorize_url(
+                CoreAuthenticationFlow::AuthorizationCode,
+                CsrfToken::new_random,
+                Nonce::new_random,
+            )
+            .set_pkce_challenge(challenge)
+            .add_scope(Scope::new("profile".into()))
+            .add_scope(Scope::new(self.group_scope.clone()))
+            .url();
+        let flow = Flow {
+            state: state.into_secret(),
+            nonce: nonce.secret().clone(),
+            verifier: verifier.into_secret(),
+            expires: now() + FLOW_AGE,
+        };
+        Ok((url.into(), flow))
+    }
+
+    /// The user the code stands for, and their groups.
+    async fn finish(
+        &self,
+        callback: RedirectUrl,
+        code: String,
+        flow: Flow,
+    ) -> Result<(String, Vec<String>), Failure> {
+        let client = CoreClient::from_provider_metadata(
+            self.provider(false).await?,
+            self.client.clone(),
+            None,
+        )
+        .set_redirect_uri(callback);
+        let answer = client
+            .exchange_code(AuthorizationCode::new(code))?
+            .set_pkce_verifier(PkceCodeVerifier::new(flow.verifier))
+            .request_async(&self.http)
+            .await
+            .map_err(|e| format!("the code: {}", chain(&e)))?;
+        let token = answer.id_token().ok_or("the provider sent no ID token")?;
+        let nonce = Nonce::new(flow.nonce);
+        // A code works once, so with keys that changed only the check is done again
+        let claims = match token.claims(&client.id_token_verifier(), &nonce) {
+            Ok(claims) => claims.clone(),
+            Err(_) => {
+                let fresh = self.provider(true).await?;
+                let client = CoreClient::from_provider_metadata(fresh, self.client.clone(), None);
+                token
+                    .claims(&client.id_token_verifier(), &nonce)
+                    .map_err(|e| format!("the ID token: {}", chain(&e)))?
+                    .clone()
+            }
+        };
+        let user = claims
+            .preferred_username()
+            .ok_or("the ID token names no user")?
+            .to_string();
+        Ok((user, groups(&token.to_string())))
+    }
+}
+
+/// The session of a request, if its user is still one of those let in.
+pub fn session(config: &Config, headers: &HeaderMap) -> Option<Session> {
+    let session: Session = config.login.as_ref()?.cookie(headers, SESSION)?;
+    allowed(config, &session.user).then_some(session)
+}
+
+fn allowed(config: &Config, user: &str) -> bool {
+    config.users.is_empty() || config.users.iter().any(|u| u == user)
+}
+
+/// What is served to those who are not signed in.
+pub fn public(path: &str) -> bool {
+    path.starts_with("/auth/") || path == "/app.webmanifest" || path == "/logo.svg"
+}
+
+/// The answer to a request without a session: a page goes to the sign-in.
+pub fn challenge(req: &Request) -> Response {
+    let page = req.method() == Method::GET && req.uri().path() == "/";
+    if page {
+        return go("/auth/login", []);
+    }
+    (StatusCode::UNAUTHORIZED, "Signed out.").into_response()
+}
+
+pub async fn login(State(config): State<Arc<Config>>, headers: HeaderMap) -> Response {
+    let Some(login) = &config.login else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if session(&config, &headers).is_some() {
+        return go("/", []);
+    }
+    let started = match callback_url(&headers) {
+        Ok(url) => login.begin(url).await,
+        Err(e) => Err(e),
+    };
+    match started {
+        Ok((url, flow)) => {
+            let sealed = login.seal(FLOW, &flow);
+            go(&url, [set_cookie(FLOW, &sealed, FLOW_AGE, &headers)])
+        }
+        Err(error) => {
+            tracing::warn!(%error, "sign-in could not start");
+            page(
+                StatusCode::BAD_GATEWAY,
+                "The sign-in service does not answer",
+                "Try again in a moment.",
+            )
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Answer {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+}
+
+pub async fn callback(
+    State(config): State<Arc<Config>>,
+    Query(answer): Query<Answer>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(login) = &config.login else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let flow = login
+        .cookie::<Flow>(&headers, FLOW)
+        .filter(|flow| answer.state.as_ref() == Some(&flow.state));
+    let Some(flow) = flow else {
+        // Another tab may have signed in meanwhile
+        if session(&config, &headers).is_some() {
+            return go("/", []);
+        }
+        return page(
+            StatusCode::BAD_REQUEST,
+            "This sign-in has expired",
+            "It was started too long ago, or in another tab.",
+        );
+    };
+    let refused = || {
+        page(
+            StatusCode::FORBIDDEN,
+            "This account has no access",
+            "Whoever gets in can run commands on this machine, so only its owner may.",
+        )
+    };
+    let code = match (answer.code, answer.error) {
+        (Some(code), None) => code,
+        (_, error) => {
+            tracing::warn!(?error, "the provider refused the sign-in");
+            return refused();
+        }
+    };
+    let signed_in = match callback_url(&headers) {
+        Ok(url) => login.finish(url, code, flow).await,
+        Err(e) => Err(e),
+    };
+    let (user, groups) = match signed_in {
+        Ok(found) => found,
+        Err(error) => {
+            tracing::warn!(%error, "sign-in failed");
+            return page(
+                StatusCode::BAD_GATEWAY,
+                "The sign-in did not work",
+                "The answer of the sign-in service could not be checked.",
+            );
+        }
+    };
+    if !is_in(&login.group, &groups) || !allowed(&config, &user) {
+        tracing::warn!(user, ?groups, "sign-in refused");
+        return refused();
+    }
+    tracing::info!(user, "signed in");
+    let expires = now() + SESSION_AGE;
+    let sealed = login.seal(SESSION, &Session { user, expires });
+    go(
+        "/",
+        [
+            set_cookie(SESSION, &sealed, SESSION_AGE, &headers),
+            set_cookie(FLOW, "", 0, &headers),
+        ],
+    )
+}
+
+/// Who is signed in, for the page. 204: there is no sign-in here.
+pub async fn who(State(config): State<Arc<Config>>, headers: HeaderMap) -> Response {
+    if config.login.is_none() {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    match session(&config, &headers) {
+        Some(session) => axum::Json(serde_json::json!({ "user": session.user })).into_response(),
+        None => (StatusCode::UNAUTHORIZED, "Signed out.").into_response(),
+    }
+}
+
+/// Ends the session of this browser; the provider's own goes on.
+pub async fn logout(headers: HeaderMap) -> Response {
+    let cookie = set_cookie(SESSION, "", 0, &headers);
+    (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
+}
+
+pub async fn signed_out() -> Response {
+    page(StatusCode::OK, "Signed out", "The agents keep running.")
+}
+
+pub async fn style() -> Response {
+    let css = include_str!("auth.css");
+    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], css).into_response()
+}
+
+fn page(status: StatusCode, title: &str, text: &str) -> Response {
+    let html = format!(
+        "<!doctype html><html lang=en><meta charset=utf-8>\
+         <meta name=viewport content=\"width=device-width,initial-scale=1\">\
+         <title>{title}</title><link rel=icon href=/logo.svg><link rel=stylesheet href=/auth/style.css>\
+         <main><img src=/logo.svg alt=\"\" width=72 height=72><h1>{title}</h1><p>{text}</p>\
+         <a href=/auth/login>Sign in</a></main>"
+    );
+    let headers = [
+        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+        (header::CACHE_CONTROL, "no-store"),
+    ];
+    (status, headers, html).into_response()
+}
+
+fn go<const N: usize>(to: &str, cookies: [HeaderValue; N]) -> Response {
+    let mut response = StatusCode::SEE_OTHER.into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Ok(to) = to.parse() {
+        headers.insert(header::LOCATION, to);
+    }
+    for cookie in cookies {
+        headers.append(header::SET_COOKIE, cookie);
+    }
+    response
+}
+
+/// `Host` is one we serve: the guard has checked it.
+fn callback_url(headers: &HeaderMap) -> Result<RedirectUrl, Failure> {
+    let host = headers.get(header::HOST).ok_or("no host")?.to_str()?;
+    let scheme = if https(headers) { "https" } else { "http" };
+    Ok(RedirectUrl::new(format!("{scheme}://{host}{CALLBACK}"))?)
+}
+
+fn https(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-forwarded-proto")
+        .is_some_and(|proto| proto == "https")
+}
+
+/// Browsers take a `__Host-` cookie only from this very host, over HTTPS.
+fn full_name(name: &str, https: bool) -> String {
+    format!("{}{name}", if https { "__Host-" } else { "" })
+}
+
+/// `Lax`: the way back from the provider is a navigation from another site.
+fn set_cookie(name: &str, value: &str, age: u64, headers: &HeaderMap) -> HeaderValue {
+    let https = https(headers);
+    let name = full_name(name, https);
+    let secure = if https { "; Secure" } else { "" };
+    format!("{name}={value}; Max-Age={age}; Path=/; HttpOnly; SameSite=Lax{secure}")
+        .parse()
+        .expect("base64 and names of ours")
+}
+
+/// The `groups` of an ID token whose signature was checked.
+fn groups(jwt: &str) -> Vec<String> {
+    #[derive(Deserialize)]
+    struct Claims {
+        #[serde(default)]
+        groups: Vec<String>,
+    }
+    jwt.split('.')
+        .nth(1)
+        .and_then(|payload| URL_SAFE_NO_PAD.decode(payload).ok())
+        .and_then(|json| serde_json::from_slice::<Claims>(&json).ok())
+        .map_or(Vec::new(), |claims| claims.groups)
+}
+
+/// Kanidm names a group with its domain (`name@id.example.org`) or without.
+fn is_in(group: &str, groups: &[String]) -> bool {
+    groups.iter().any(|g| {
+        g == group || (!group.contains('@') && g.split_once('@').is_some_and(|(g, _)| g == group))
+    })
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(error) = source {
+        text = format!("{text}: {error}");
+        source = error.source();
+    }
+    text
+}
+
+fn signing_key(path: &Path) -> io::Result<[u8; 32]> {
+    let mut key = [0; 32];
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            key = bytes
+                .try_into()
+                .map_err(|_| io::Error::other("not a key of 32 bytes"))?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            std::fs::File::open("/dev/urandom")?.read_exact(&mut key)?;
+            let new = path.with_extension("new");
+            let _ = std::fs::remove_file(&new);
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&new)?;
+            file.write_all(&key)?;
+            file.sync_all()?;
+            std::fs::rename(&new, path)?;
+        }
+        Err(e) => return Err(e),
+    }
+    Ok(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_group_counts_with_its_domain_or_without() {
+        let groups = |list: &[&str]| list.iter().map(|g| g.to_string()).collect::<Vec<_>>();
+        assert!(is_in("agents", &groups(&["others", "agents"])));
+        assert!(is_in("agents", &groups(&["agents@id.example.org"])));
+        assert!(!is_in("agents", &groups(&["agents-guests", "x@agents"])));
+        assert!(!is_in("agents", &[]));
+        let full = "agents@id.example.org";
+        assert!(!is_in(full, &groups(&["agents@evil.example"])));
+    }
+
+    #[test]
+    fn cookies_hold_only_what_we_signed() {
+        let dir = tempfile::tempdir().unwrap();
+        let login = |file: &str| {
+            let name = || "agents".to_string();
+            let issuer = "https://id.example.org/agents";
+            Login::new(issuer, name(), name(), name(), &dir.path().join(file)).unwrap()
+        };
+        let ours = login("key");
+        let session = |expires| Session {
+            user: "alice".into(),
+            expires,
+        };
+        let sealed = ours.seal(SESSION, &session(now() + 60));
+        let user = |login: &Login, name, sealed: &str| {
+            login.unseal::<Session>(name, sealed).map(|s| s.user)
+        };
+        assert_eq!(user(&ours, SESSION, &sealed), Some("alice".into()));
+        // The key outlives a restart
+        assert_eq!(user(&login("key"), SESSION, &sealed), Some("alice".into()));
+        assert_eq!(user(&login("other"), SESSION, &sealed), None);
+        assert_eq!(user(&ours, FLOW, &sealed), None);
+        let (_, mac) = sealed.split_once('.').unwrap();
+        let forged = URL_SAFE_NO_PAD.encode(r#"{"user":"bob","expires":99999999999}"#);
+        assert_eq!(user(&ours, SESSION, &format!("{forged}.{mac}")), None);
+        assert_eq!(user(&ours, SESSION, &format!("{forged}.")), None);
+        let old = ours.seal(SESSION, &session(now() - 1));
+        assert_eq!(user(&ours, SESSION, &old), None);
+    }
+}

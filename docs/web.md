@@ -10,7 +10,7 @@ It is a client like the TermuxPP Chat View and a process of its own, so the
 daemon stays free of a user interface and of network listeners.
 
 ```text
-browser --TLS, login--> reverse proxy --Unix socket--> tmux-harness-web --Unix socket--> tmux-harnessd
+browser --TLS--> reverse proxy --Unix socket--> tmux-harness-web --Unix socket--> tmux-harnessd
 ```
 
 **Whoever reaches the page can run commands as you**, through any agent. Keep
@@ -34,10 +34,34 @@ could open:
 | `--daemon PATH` | the daemon's socket (default `$XDG_RUNTIME_DIR/tmux-harness/default.sock`) |
 | `--tmux PATH` | the tmux server's socket, for terminals (default: tmux's own default) |
 | `--host NAME` | a host name the page is opened under; repeatable. Loopback names always work |
-| `--user NAME` | let in only this user, as the proxy names it in `Remote-User`; repeatable |
+| `--user NAME` | let in only this user; repeatable |
+| `--oidc-issuer URL` | sign in with this OpenID Connect provider ([below](#sign-in)) |
+| `--oidc-client ID`, `--oidc-group NAME` | the client id there, and the group a user must be in |
+| `--oidc-group-scope SCOPE` | the scope that puts the groups into the ID token (default `groups`; short names from Kanidm: `groups_name`) |
+| `--session-key PATH` | the key that signs the sessions, made if missing (default `$STATE_DIRECTORY/session.key`) |
 
-The proxy must pass `Host` unchanged and WebSocket upgrades through, and must
-set `Remote-User` itself, so that no client can.
+The proxy must pass `Host` unchanged and WebSocket upgrades through, and set
+`X-Forwarded-Proto`.
+
+## Sign-in
+
+**With OpenID Connect**, the gateway signs users in itself: the authorization
+code flow with PKCE, `state` and `nonce`, as a public client with the redirect
+URI `https://HOST/auth/callback`. A user must be in the group and, with
+`--user`, be named there as `preferred_username`. Without a session only the
+sign-in pages, the logo and the web manifest are served.
+
+The session is a signed cookie of 7 days, bound to the host. The gateway keeps
+no list of sessions: *Sign out* in the palette forgets it in that browser, and
+only a new key (delete the file, restart) ends all of them. A user who loses
+the group at the provider keeps an open session until it runs out; one taken
+out of `--user` loses it at once. A WebSocket that is open stays so until it
+closes.
+
+**With a login proxy** in front instead, `--user` is compared with
+`Remote-User`. The proxy must set that header itself, so that no client can.
+
+**With neither**, whoever can open the socket is let in.
 
 ## What the gateway checks
 
@@ -45,7 +69,7 @@ set `Remote-User` itself, so that no client can.
   rebinding) gets nothing.
 - **`Origin`** is the page's own for every POST and WebSocket. Browsers do not
   keep a foreign page from opening a WebSocket; this does.
-- **`Remote-User`**, with `--user`.
+- **The session**, or `Remote-User` behind a login proxy (see [Sign-in](#sign-in)).
 - **The route** is one the page uses. Agent hooks, tmux client commands and
   the rest of the daemon's API are not reachable.
 - Cookies and other headers of the login never go on to the daemon.
