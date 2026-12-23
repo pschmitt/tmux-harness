@@ -243,6 +243,8 @@ enum Control {
     Resize(Size),
     /// Whether this terminal's size counts for the size of the window.
     Fit(bool),
+    /// Back from the history, which is a mode of the pane.
+    Bottom(bool),
 }
 
 pub async fn attach(
@@ -328,6 +330,18 @@ fn viewer(
 struct Client {
     name: String,
     window: String,
+    view: View,
+}
+
+/// How what the client shows relates to the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+struct View {
+    /// Columns of the window.
+    cols: u32,
+    /// Columns of this client: less than `cols`, and the rest is out of reach.
+    shown: u32,
+    /// The pane is in its history.
+    mode: bool,
 }
 
 /// The first line is what the mark says; one line for each client follows. A
@@ -336,10 +350,19 @@ fn parse_client(out: &str) -> Option<Client> {
     let (mark, clients) = out.split_once('\n')?;
     let (name, _) = mark.rsplit_once(' ')?;
     clients.lines().find_map(|line| {
-        let (who, window) = line.split_once('\t')?;
-        (who == mark).then(|| Client {
+        let mut fields = line.split('\t');
+        if fields.next()? != mark {
+            return None;
+        }
+        let window = fields.next()?;
+        let shown = fields.next()?.parse().ok()?;
+        let cols = fields.next()?.parse().ok()?;
+        // Those that `send-keys -X cancel` leaves
+        let mode = matches!(fields.next()?, "copy-mode" | "view-mode");
+        Some(Client {
             name: name.into(),
             window: window.into(),
+            view: View { cols, shown, mode },
         })
     })
 }
@@ -349,10 +372,29 @@ async fn client(config: &Config, at: &At, mark: &str) -> Result<Option<Client>, 
     #[rustfmt::skip]
     let args = [
         "show-options", "-sqv", mark,
-        ";", "list-clients", "-F", "#{client_name} #{client_pid}\t#{window_id}",
+        ";", "list-clients", "-F",
+        "#{client_name} #{client_pid}\t#{window_id}\t#{client_width}\t#{window_width}\t#{pane_mode}",
     ];
     let out = run(tmux(config, at, false, &args)).await?;
     Ok(parse_client(&out))
+}
+
+/// The key that starts tmux's own bindings in that session, as tmux names it.
+async fn prefix(config: &Config, at: &At, session: &str) -> Result<String, String> {
+    let args = ["show-options", "-Aqv", "-t", session, "prefix"];
+    let out = run(tmux(config, at, false, &args)).await?;
+    Ok(out.trim().into())
+}
+
+/// Leaves the history of the pane the client shows, if it is in it.
+async fn to_bottom(config: &Config, at: &At, mark: &str) -> Result<(), String> {
+    let window = client(config, at, mark)
+        .await?
+        .ok_or("no such client")?
+        .window;
+    let cancel = format!("send-keys -t {window} -X cancel");
+    let args = ["if-shell", "-F", "-t", &window, "#{pane_in_mode}", &cancel];
+    run(tmux(config, at, false, &args)).await.map(drop)
 }
 
 /// Whether the viewer's size counts for the size of the window.
@@ -398,9 +440,7 @@ async fn serve(
                         return;
                     }
                 },
-                Some(window) = followed.recv() => {
-                    Message::Text(serde_json::json!({ "window": window }).to_string().into())
-                }
+                Some(news) = followed.recv() => Message::Text(String::into(news)),
                 _ = ping.tick() => Message::Ping(Vec::new().into()),
             };
             if to_page.send(message).await.is_err() {
@@ -410,15 +450,27 @@ async fn serve(
     };
     // tmux tells nobody which window a client shows, but it draws the new one
     let watch = async {
+        let say = async |news: serde_json::Value| {
+            let _ = follow.send(news.to_string()).await;
+        };
+        if let Ok(key) = prefix(config, at, &window.session).await {
+            say(serde_json::json!({ "prefix": key })).await;
+        }
         let mut shown = window.id.clone();
+        let mut view = View::default();
         loop {
             drawn.notified().await;
             sleep(FOLLOW).await;
-            if let Ok(Some(client)) = client(config, at, mark).await
-                && client.window != shown
-            {
+            let Ok(Some(client)) = client(config, at, mark).await else {
+                continue;
+            };
+            if client.window != shown {
                 shown.clone_from(&client.window);
-                let _ = follow.send(client.window).await;
+                say(serde_json::json!({ "window": client.window })).await;
+            }
+            if client.view != view {
+                view = client.view;
+                say(serde_json::json!({ "view": view })).await;
             }
         }
     };
@@ -431,6 +483,11 @@ async fn serve(
                     Ok(Control::Fit(fit)) => {
                         if let Err(error) = set_fit(config, at, mark, fit).await {
                             tracing::warn!(error, "refresh-client");
+                        }
+                    }
+                    Ok(Control::Bottom(asked)) => {
+                        if asked && let Err(error) = to_bottom(config, at, mark).await {
+                            tracing::warn!(error, "send-keys");
                         }
                     }
                     Err(error) => tracing::debug!(%error, "control message"),
@@ -568,10 +625,15 @@ mod tests {
 
     #[test]
     fn our_client_among_others() {
-        let others = "/dev/pts/1 11\t@1\n/dev/pts/2 22\t@5\n";
+        let others = "/dev/pts/1 11\t@1\t80\t80\t\n/dev/pts/2 22\t@5\t42\t160\tcopy-mode\n";
         let ours = Client {
             name: "/dev/pts/2".into(),
             window: "@5".into(),
+            view: View {
+                cols: 160,
+                shown: 42,
+                mode: true,
+            },
         };
         let found = |mark| parse_client(&format!("{mark}\n{others}"));
         assert_eq!(found("/dev/pts/2 22"), Some(ours));
@@ -585,6 +647,10 @@ mod tests {
         assert!(matches!(
             resize,
             Ok(Control::Resize(Size { cols: 80, rows: 24 }))
+        ));
+        assert!(matches!(
+            serde_json::from_str(r#"{"bottom":true}"#),
+            Ok(Control::Bottom(true))
         ));
         assert!(matches!(
             serde_json::from_str(r#"{"fit":true}"#),

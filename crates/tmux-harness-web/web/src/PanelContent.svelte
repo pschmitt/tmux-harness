@@ -12,7 +12,7 @@
   import { panelPath } from './lib/panels.svelte'
   import type { Panel, PanelSource } from './lib/types'
 
-  let { conversation, panel, onnote }: { conversation: string; panel: Panel; onnote: (note: string) => void } = $props()
+  let { conversation, panel, wrap, onnote }: { conversation: string; panel: Panel; wrap: boolean; onnote: (note: string) => void } = $props()
 
   let content = $state.raw<PanelSource>()
   let problem = $state('')
@@ -78,7 +78,7 @@
     {#each files as file (file.name)}
       <details open>
         <summary><ChevronRight /><code>{file.name}</code><span class="plus">+{file.added}</span><span class="minus">−{file.removed}</span></summary>
-        <Diff lines={file.lines} />
+        <Diff lines={file.lines} {wrap} />
       </details>
     {:else}
       <div class="say"><p class="quiet">No changes</p></div>

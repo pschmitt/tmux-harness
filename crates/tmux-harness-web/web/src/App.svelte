@@ -204,7 +204,7 @@
         <ConversationView id={current} onreplaced={(now) => replaced(current, now)} />
       {/key}
     {:else if terminal}
-      <TerminalView window={terminal} onturned={turned} onswitch={flip} />
+      <TerminalView window={terminal} onturned={turned} onswitch={flip} onpalette={() => (sheet = 'palette')} />
     {:else}
       <Harness onnew={(host) => { place = host; sheet = 'new' }} />
     {/if}

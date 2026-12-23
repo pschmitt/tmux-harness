@@ -286,7 +286,9 @@ pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
 - **Chat and terminal** of an agent's window are two views of the same thing:
   the switch in the header, or `Alt` `T`, goes from one to the other.
 - tmux does not say which window a client shows. The gateway looks (one tmux
-  command) at most every 2 s, and only after the terminal was drawn on.
+  command) at most every 2 s, and only after the terminal was drawn on. The
+  same command tells the columns of window and client, and whether the pane is
+  in its history.
 - The client writes its name and process to a server option
   (`@harness_web_…`), so that the gateway can tell it from the others. The
   option goes with the connection. A browser that says nothing for 90 s is
@@ -294,14 +296,27 @@ pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
 - After a lost connection the page attaches again without selecting a window.
 - What is copied in tmux (OSC 52) lands in the browser's clipboard. Programs
   cannot read the clipboard. `Ctrl` `Shift` `C` copies the selection.
-- On a touch screen a drag scrolls, and a row of keys has what its keyboard
-  lacks. The page's shortcuts are off while a terminal has the keyboard.
+- The page's shortcuts are off while a terminal has the keyboard, but for
+  `Alt` `T` (the chat) and `Ctrl` `Shift` `Space` (the palette).
+- A window wider than the terminal shows its left part only. The page says how
+  many columns are shown, with a button for *Fit window*.
+- After scrolling back, a round button leaves tmux's history.
+
+On a touch screen:
+
+- A drag scrolls, two fingers change the size of the text, and a long press
+  opens *Select text*: the visible screen as text, to select from or copy whole.
+- Two rows of keys have what the keyboard lacks: `Esc`, `Tab`, `Ctrl` and
+  `Alt` (for one key), `Prefix` (tmux's, hidden when it is no key that can be
+  sent), paste, show or hide the keyboard, the arrows and `PgUp` (again while
+  held), `^C`, `/`, `|`. A key brings up no keyboard. Where the height is under
+  32rem it is one row that scrolls.
 
 | Route | |
 | --- | --- |
 | `GET /term/windows` | all windows. tmux tells of no changes without a client, so the page asks when it has a reason to |
 | `POST /term/windows` | `{"session": "$0"}`: a new window with a shell |
-| `GET /term/{window}/ws?cols=&rows=` | binary messages are keys and output; `{"resize": {"cols", "rows"}}` and `{"fit": true}` are text, and `{"window": "@3"}` from the gateway: what is shown now. `fit=true`: the size counts from the start; `again=true`: leave the session at the window it shows |
+| `GET /term/{window}/ws?cols=&rows=` | binary messages are keys and output; `{"resize": {"cols", "rows"}}`, `{"fit": true}` and `{"bottom": true}` (leave the history) are text. From the gateway: `{"window": "@3"}`, what is shown now; `{"view": {"cols", "shown", "mode"}}`, the columns of window and client and whether the pane is in its history; `{"prefix": "C-b"}`, the session's, once. `fit=true`: the size counts from the start; `again=true`: leave the session at the window it shows |
 
 ## Tests
 
@@ -316,6 +331,9 @@ progress panel with its count, running step and a bar. A chip opens the panel,
 one at a time: beside the conversation when the view is wide enough (52 rem),
 else in a drawer above the input. The edge between them drags (or takes the
 arrow keys) and the size is kept; Escape hides the panel.
+What runs or has failed comes first among the chips. On a narrow screen the
+system's back closes the panel first, and where the keyboard leaves no room
+(under 35rem high) the panel shrinks to its header while one writes.
 
 - **Log:** the live stream in its colours, dark in both schemes as the terminal.
   It follows its end until one scrolls up. The stream is open only while the
@@ -323,7 +341,8 @@ arrow keys) and the size is kept; Escape hides the panel.
 - **Progress:** the steps with their times and the time left (by the browser's
   clock, so a skewed one shows).
 - **Diff, image, file:** fetched when shown and when the source changes; a file
-  is highlighted in the page, with its named line marked.
+  is highlighted in the page, with its named line marked. A
+  diff's long lines wrap or scroll; they wrap on a phone until told otherwise.
 
 **Stop** (Ctrl-C to a running log) and **Close** ask again while a command
 runs. The gateway passes `content`, `stream`, `stop` and `close` of

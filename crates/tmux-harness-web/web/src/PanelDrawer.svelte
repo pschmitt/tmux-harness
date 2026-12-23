@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { OctagonX, Trash2, X } from '@lucide/svelte'
+  import { OctagonX, Trash2, WrapText, X } from '@lucide/svelte'
   import PanelContent from './PanelContent.svelte'
   import PanelIcon from './PanelIcon.svelte'
   import PanelLog from './PanelLog.svelte'
@@ -14,6 +14,26 @@
 
   // Forget a panel the agent closed, so that its pane id does not open the next one
   $effect(() => { if (session && dock.open && !panel) dock.open = undefined })
+
+  // Long lines of a diff: folded on a phone, scrolled on a wide screen
+  let wrap = $state(localStorage.getItem('diff-wrap') === null ? matchMedia('(max-width: 50rem)').matches : localStorage.getItem('diff-wrap') === 'true')
+  function fold() {
+    wrap = !wrap
+    localStorage.setItem('diff-wrap', String(wrap))
+  }
+
+  // On a phone the system's back closes the panel first
+  let opened = $derived(!!panel)
+  $effect(() => {
+    if (!opened || !matchMedia('(max-width: 50rem)').matches) return
+    if (!history.state?.panel) history.pushState({ panel: true }, '')
+    const back = () => { if (!history.state?.panel) dock.open = undefined }
+    addEventListener('popstate', back)
+    return () => {
+      removeEventListener('popstate', back)
+      if (history.state?.panel) history.back()
+    }
+  })
 
   let box = $state<HTMLElement>()
   let beside = $state(false)
@@ -116,7 +136,9 @@
       class="handle" role="separator" tabindex="0" aria-label="Size of the panel" aria-orientation={beside ? 'vertical' : 'horizontal'}
       aria-valuemin={20} aria-valuemax={75} aria-valuenow={dock[side]} onpointerdown={drag} onkeydown={nudge}
     ></div>
-    <header {@attach context(() => panelMenu(panel!, {
+    <!-- A button pressed here must not take the focus: the panel would grow under the finger -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <header onpointerdown={(e) => { if ((e.target as Element).closest('button')) e.preventDefault() }} {@attach context(() => panelMenu(panel!, {
       shown: true, running, toggle: () => dock.dismiss(), act: (what) => void dock.act(session!.id, panel!.paneId, what),
     }))}>
       <PanelIcon kind={panel.kind} />
@@ -125,6 +147,9 @@
       {#if outcome}<span class={['outcome', { running, failed: !running && outcome !== 'Done' }]}>{outcome}</span>{/if}
       {#if link}<span class="note">{link}</span>{/if}
       <span class="buttons">
+        {#if panel.kind === 'diff'}
+          <button class="plain icon wrap" aria-label="Wrap lines" title="Wrap long lines" aria-pressed={wrap} onclick={fold}><WrapText /></button>
+        {/if}
         {#if running}
           <button class={['plain', 'danger', { armed: armed === 'stop' }]} title="Send Ctrl-C to the command" onclick={() => act('stop', panel)}>
             <OctagonX /><span>{armed === 'stop' ? 'Stop it?' : 'Stop'}</span>
@@ -143,7 +168,7 @@
         {:else if panel.kind === 'progress'}
           <PanelProgress {panel} />
         {:else}
-          <PanelContent conversation={session!.id} {panel} onnote={(n) => (note = n)} />
+          <PanelContent conversation={session!.id} {panel} {wrap} onnote={(n) => (note = n)} />
         {/if}
       {/key}
     </div>
@@ -175,6 +200,7 @@
   .buttons button { min-height: 2.25rem; padding: 0 0.6rem; font-size: 0.9rem; white-space: nowrap; }
   .buttons button.icon { width: 2.25rem; padding: 0; }
   .buttons button.armed { border-color: var(--failed); background: color-mix(in oklab, var(--failed) 18%, transparent); color: var(--failed); font-weight: 650; }
+  .buttons button.wrap[aria-pressed='true'] { color: var(--link); }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .body { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; border: 1px solid var(--edge); border-radius: 0 0 16px 16px; background: var(--well); box-shadow: var(--shadow); }
 
@@ -191,5 +217,14 @@
     .drawer { padding-inline: 0.5rem; }
     header { gap: 0.45rem; padding-left: 0.65rem; }
     .buttons button.danger:not(.armed) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  }
+  /* With the keyboard up, a panel shrinks to its header while one writes, or nothing is left to read */
+  @media (max-width: 50rem) and (max-height: 35rem) {
+    :global(main article:has(> footer textarea:focus)) > .drawer { flex: none; min-height: 0; padding-bottom: 0.25rem; }
+    :global(main article:has(> footer textarea:focus)) .handle { display: none; }
+    :global(main article:has(> footer textarea:focus)) header { padding-block: 0; border-bottom: 1px solid var(--edge); border-radius: 12px; }
+    :global(main article:has(> footer textarea:focus)) .buttons button { position: relative; min-height: 2.1rem; }
+    :global(main article:has(> footer textarea:focus)) .buttons button::after { content: ''; position: absolute; inset: -0.2rem 0; }
+    :global(main article:has(> footer textarea:focus)) .body { flex: none; height: 0; visibility: hidden; border: 0; }
   }
 </style>

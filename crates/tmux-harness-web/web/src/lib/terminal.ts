@@ -6,8 +6,14 @@ import '@xterm/xterm/css/xterm.css'
 import { account } from './account.svelte'
 import { split, term } from './hosts'
 import { backoff, pause } from './api'
+import { keyBytes, prefixBytes, typed, type Held, type Key } from './keys'
 
 export type Link = 'connecting' | 'live' | 'lost' | 'ended'
+
+/** What the gateway says of the window besides its output. */
+export interface View { cols: number; shown: number; mode: boolean }
+
+export const sizeOf = (size: number) => Math.min(28, Math.max(8, size))
 
 const FONT = "'Atkinson Hyperlegible Mono Variable', 'Symbols Nerd Font Mono', 'Symbols Nerd Font', 'JetBrainsMono Nerd Font', ui-monospace, monospace"
 
@@ -58,9 +64,21 @@ export class WindowTerminal {
   #fit = false
   #gpu = false
   #resized: ResizeObserver
-  /** The Ctrl key of the row below the terminal holds for one key. */
-  ctrl = false
-  onCtrl: () => void = () => {}
+  /** The Ctrl and Alt keys of the row below the terminal hold for one key. */
+  held: Held = { ctrl: false, alt: false }
+  onReleased: () => void = () => {}
+  onPrefix: (key: string) => void = () => {}
+  onView: (view: View) => void = () => {}
+  /** A finger stayed where it was. */
+  onHold: () => void = () => {}
+  /** Two fingers asked for another size of the text. */
+  onZoom: (size: number) => void = () => {}
+  onPalette: () => void = () => {}
+  #prefix = ''
+  /** The largest the page has been at this width: less, and a keyboard is up. */
+  #room = { width: 0, height: 0 }
+  /** That has happened, so this device tells of its keyboard. */
+  #tells = false
   /** Its client shows another window now: tmux's `@3`. */
   onTurned: (window: string) => void = () => {}
   /** The keys for the other view of this window. */
@@ -98,6 +116,11 @@ export class WindowTerminal {
         void navigator.clipboard?.writeText(this.#term.getSelection())
         return false
       }
+      if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && event.code === 'Space') {
+        event.preventDefault()
+        if (event.type === 'keydown') this.onPalette()
+        return false
+      }
       if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === 'KeyT') {
         event.preventDefault()
         if (event.type === 'keydown') this.onSwitch()
@@ -121,8 +144,29 @@ export class WindowTerminal {
 
   focus() { this.#term.focus() }
 
+  /** Whether the keyboard of a phone covers part of the page. */
+  #covered() {
+    const height = window.visualViewport?.height ?? innerHeight
+    if (this.#room.width !== innerWidth) this.#room = { width: innerWidth, height }
+    this.#room.height = Math.max(this.#room.height, height)
+    const covered = height < this.#room.height - 150
+    this.#tells ||= covered
+    return covered
+  }
+
+  /** Shows the keyboard of a phone, or puts it away. */
+  keyboard() {
+    const field = this.#term.textarea!
+    if (document.activeElement !== field) return this.focus()
+    const covered = this.#covered()
+    field.blur()
+    // Put away by the system, the field keeps the focus: then it is to come back
+    if (this.#tells && !covered) this.focus()
+  }
+
   /** Takes the size of the box. */
   #fill() {
+    this.#covered()
     // On the GPU a cell is as many whole pixels as fit into a letter, so up to one too few: letters touch
     const pen = document.createElement('canvas').getContext('2d')
     if (pen) {
@@ -137,8 +181,24 @@ export class WindowTerminal {
 
   paste(text: string) {
     this.#term.paste(text)
-    this.focus()
   }
+
+  /** The visible screen as text. */
+  get screen() {
+    const buffer = this.#term.buffer.active
+    const lines: string[] = []
+    for (let y = 0; y < this.#term.rows; y++) {
+      const line = buffer.getLine(buffer.viewportY + y)
+      if (!line) continue
+      const text = line.translateToString(!buffer.getLine(buffer.viewportY + y + 1)?.isWrapped)
+      if (line.isWrapped && lines.length) lines[lines.length - 1] += text
+      else lines.push(text)
+    }
+    return lines.join('\n').trimEnd()
+  }
+
+  /** Leaves tmux's history. */
+  bottom() { this.#tell({ bottom: true }) }
 
   set fontSize(size: number) {
     this.#term.options.fontSize = size
@@ -156,15 +216,11 @@ export class WindowTerminal {
     this.#tell({ fit })
   }
 
-  /** A key of the row below the terminal. */
-  press(key: 'esc' | 'tab' | 'up' | 'down' | 'left' | 'right' | 'interrupt') {
-    const arrows = { up: 'A', down: 'B', right: 'C', left: 'D' }
-    if (key in arrows) {
-      const arrow = arrows[key as keyof typeof arrows]
-      this.#send(this.ctrl ? `\x1b[1;5${arrow}` : (this.#term.modes.applicationCursorKeysMode ? '\x1bO' : '\x1b[') + arrow)
-      this.#release()
-    } else this.#send({ esc: '\x1b', tab: '\t', interrupt: '\x03' }[key as 'esc' | 'tab' | 'interrupt'])
-    this.focus()
+  /** A key of the row below the terminal. The focus stays where it is, or a phone's keyboard would pop up. */
+  press(key: Key | 'prefix') {
+    if (key === 'prefix') this.#send(prefixBytes(this.#prefix) ?? '')
+    else this.#send(keyBytes(key, this.held, this.#term.modes.applicationCursorKeysMode))
+    this.#release()
   }
 
   dispose() {
@@ -175,17 +231,15 @@ export class WindowTerminal {
   }
 
   #release() {
-    if (this.ctrl) {
-      this.ctrl = false
-      this.onCtrl()
+    if (this.held.ctrl || this.held.alt) {
+      this.held = { ctrl: false, alt: false }
+      this.onReleased()
     }
   }
 
   #type(data: string) {
-    if (this.ctrl && /^[a-z@[\\\]^_ ]$/i.test(data)) {
-      this.#send(String.fromCharCode(data.toUpperCase().charCodeAt(0) & 31))
-      this.#release()
-    } else this.#send(data)
+    this.#send(typed(data, this.held))
+    if (data.length === 1) this.#release()
   }
 
   #send(data: string | Uint8Array<ArrayBuffer>) {
@@ -232,20 +286,66 @@ export class WindowTerminal {
       }
       socket.onmessage = ({ data }) => {
         if (data instanceof ArrayBuffer) this.#term.write(new Uint8Array(data))
-        else this.onTurned((JSON.parse(data as string) as { window: string }).window)
+        else {
+          const news = JSON.parse(data as string) as { window?: string; prefix?: string; view?: View }
+          if (news.window) this.onTurned(news.window)
+          if (news.view) this.onView(news.view)
+          if (news.prefix !== undefined) {
+            this.#prefix = news.prefix
+            this.onPrefix(prefixBytes(news.prefix) === undefined ? '' : news.prefix)
+          }
+        }
       }
       socket.onclose = ({ reason }) => resolve({ opened, ended: reason === 'ended' })
     })
   }
 
-  /** A finger scrolls as the wheel does, which tmux takes for its history. */
+  /** A finger scrolls as the wheel does, which tmux takes for its history; held, or two, ask the page. */
   #touch() {
+    const HOLD = 450
     let last = 0
     let rest = 0
+    let start = { x: 0, y: 0 }
+    let timer = 0
+    let held = false
+    let pinch: { apart: number; size: number } | undefined
     const { signal } = this.#stop
-    this.box.addEventListener('touchstart', (event) => { last = event.touches[0]!.clientY; rest = 0 }, { signal, passive: true })
-    this.box.addEventListener('touchmove', (event) => {
+    const apart = ({ touches }: TouchEvent) => Math.hypot(touches[0]!.clientX - touches[1]!.clientX, touches[0]!.clientY - touches[1]!.clientY)
+    const drop = () => {
+      clearTimeout(timer)
+      timer = 0
+    }
+    const hold = () => {
+      drop()
+      held = true
+      this.onHold()
+    }
+    signal.addEventListener('abort', drop)
+    this.box.addEventListener('touchstart', (event) => {
+      drop()
+      if (event.touches.length > 1) {
+        pinch = { apart: apart(event), size: this.#term.options.fontSize! }
+        return
+      }
       const { clientX, clientY } = event.touches[0]!
+      start = { x: clientX, y: clientY }
+      last = clientY
+      rest = 0
+      held = false
+      pinch = undefined
+      timer = window.setTimeout(hold, HOLD)
+    }, { signal, passive: true })
+    this.box.addEventListener('touchmove', (event) => {
+      event.preventDefault()
+      if (pinch) {
+        if (event.touches.length < 2) return
+        const size = sizeOf(Math.round((pinch.size * apart(event)) / pinch.apart))
+        if (size !== this.#term.options.fontSize) this.onZoom(size)
+        return
+      }
+      if (held) return
+      const { clientX, clientY } = event.touches[0]!
+      if (Math.hypot(clientX - start.x, clientY - start.y) > 10) drop()
       const line = this.box.clientHeight / this.#term.rows
       rest += last - clientY
       last = clientY
@@ -253,7 +353,20 @@ export class WindowTerminal {
       for (; Math.abs(rest) >= line; rest -= Math.sign(rest) * line) {
         target?.dispatchEvent(new WheelEvent('wheel', { deltaY: Math.sign(rest) * line, clientX, clientY, bubbles: true, cancelable: true }))
       }
-      event.preventDefault()
     }, { signal, passive: false })
+    const lifted = (event: TouchEvent) => {
+      drop()
+      // Or the lift would count as a tap, and bring up the keyboard
+      if ((held || pinch) && event.cancelable) event.preventDefault()
+    }
+    this.box.addEventListener('touchend', lifted, { signal, passive: false })
+    this.box.addEventListener('touchcancel', lifted, { signal, passive: false })
+    // Android says so itself on a long press; xterm and the page's menu are not to see it
+    this.box.addEventListener('contextmenu', (event) => {
+      if (!timer && !held) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (timer) hold()
+    }, { signal, capture: true })
   }
 }

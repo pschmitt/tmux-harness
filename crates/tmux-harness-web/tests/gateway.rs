@@ -271,6 +271,25 @@ where
     seen
 }
 
+/// The next thing the gateway says of that kind.
+async fn said<S>(ws: &mut S, kind: &str) -> String
+where
+    S: StreamExt<Item = Result<tungstenite::Message, tungstenite::Error>> + Unpin,
+{
+    let start = format!(r#"{{"{kind}":"#);
+    let read = async {
+        loop {
+            if let tungstenite::Message::Text(text) = ws.next().await.unwrap().unwrap()
+                && text.starts_with(&start)
+            {
+                return text.to_string();
+            }
+        }
+    };
+    let text = tokio::time::timeout(std::time::Duration::from_secs(10), read).await;
+    text.unwrap_or_else(|_| panic!("nothing about {kind}"))
+}
+
 #[tokio::test]
 async fn a_terminal_is_a_client_of_the_users_session() {
     let g = Gateway::start(false);
@@ -307,6 +326,7 @@ async fn a_terminal_is_a_client_of_the_users_session() {
     };
     assert!(connect("7/ws?cols=80&rows=24").await.is_err());
     let (mut ws, _) = connect("1/ws?cols=60&rows=20").await.unwrap();
+    assert_eq!(said(&mut ws, "prefix").await, r#"{"prefix":"C-b"}"#);
     until(&mut ws, "second").await;
     let keys = tungstenite::Message::binary(b"echo in-$((40+2))\r".to_vec());
     ws.send(keys).await.unwrap();
@@ -326,15 +346,7 @@ async fn a_terminal_is_a_client_of_the_users_session() {
 
     // Another client goes to another window, and the page learns of it
     tmux.run(&["select-window", "-t", "main:0"]);
-    let told = async {
-        loop {
-            if let tungstenite::Message::Text(text) = ws.next().await.unwrap().unwrap() {
-                return text.to_string();
-            }
-        }
-    };
-    let told = tokio::time::timeout(std::time::Duration::from_secs(10), told).await;
-    assert_eq!(told.unwrap(), r#"{"window":"@0"}"#);
+    assert_eq!(said(&mut ws, "window").await, r#"{"window":"@0"}"#);
 
     let flags = || {
         tmux.run(&[
@@ -357,6 +369,21 @@ async fn a_terminal_is_a_client_of_the_users_session() {
         panic!("{} {}", flags(), tmux.run(&["list-sessions"]));
     };
     wait(&|| !flags().contains("ignore-size") && flags().contains("50x15")).await;
+
+    // In its history the pane says so, and the page can leave it
+    let mode = || tmux.run(&["display-message", "-p", "-t", "@0", "#{pane_in_mode}"]);
+    tmux.run(&["copy-mode", "-t", "@0"]);
+    while !said(&mut ws, "view").await.contains(r#""mode":true"#) {}
+    let bottom = tungstenite::Message::text(r#"{"bottom":true}"#);
+    ws.send(bottom).await.unwrap();
+    wait(&|| mode().trim() == "0").await;
+    // A window wider than the client, whose rest is out of reach
+    tmux.run(&["set-option", "-w", "-t", "@0", "window-size", "manual"]);
+    tmux.run(&["resize-window", "-t", "@0", "-x", "160", "-y", "14"]);
+    while !said(&mut ws, "view")
+        .await
+        .contains(r#""cols":160,"mode":false,"shown":50"#)
+    {}
 
     drop(ws);
     wait(&|| flags().is_empty()).await;

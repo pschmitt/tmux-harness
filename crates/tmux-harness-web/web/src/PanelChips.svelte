@@ -5,10 +5,12 @@
   import { panelMenu } from './lib/menus'
   import { finished, status } from './lib/panels'
   import type { PanelDock } from './lib/panels.svelte'
-  import type { Session } from './lib/types'
+  import type { Panel, Session } from './lib/types'
 
   let { dock, session }: { dock: PanelDock; session: Session } = $props()
-  let panels = $derived(dock.list(session))
+  /** What runs or has failed comes first. */
+  const urgent = (panel: Panel) => Number(['running', 'failed'].includes(status(panel)))
+  let panels = $derived(dock.list(session).toSorted((a, b) => urgent(b) - urgent(a)))
   let row = $state<HTMLElement>()
   // Where the row scrolls, the open one is in view
   $effect(() => {
