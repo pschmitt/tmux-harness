@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowDownToLine, ChevronLeft, ChevronRight, Folder, Server, SquareTerminal, X } from '@lucide/svelte'
+  import { ArrowDown, ArrowDownToLine, ChevronLeft, ChevronRight, Folder, Layers, Server, SquareTerminal, X } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import AgentMark from './AgentMark.svelte'
@@ -25,10 +25,11 @@
   import { motion } from './lib/prefs.svelte'
   import { sessions } from './lib/sessions.svelte'
   import { swipe } from './lib/swipe'
+  import { ACTIVITY, recent, running, setTasks, taskOf } from './lib/tasks'
   import { blocks, lasting, shortPath } from './lib/timeline'
   import { toast } from './lib/toasts.svelte'
   import { tray } from './lib/uploads.svelte'
-  import type { Session } from './lib/types'
+  import type { ImageRef, Session } from './lib/types'
 
   let { id, turn, onreplaced, neighbour, onstep }: {
     id: string
@@ -65,11 +66,16 @@
   })
 
   const panels = new PanelDock()
-  let viewed = $state.raw('')
-  setViewer((image) => (viewed = image.url))
-  let images = $derived([...new Map(talk.items.flatMap((i) => ('images' in i ? (i.images ?? []) : [])).map((i) => [i.url, i])).values()])
+  setTasks({ of: (item) => taskOf(item, session), open: (task) => panels.show(task) })
+  let viewed = $state.raw<ImageRef>()
+  setViewer((image) => (viewed = image))
+  let own = $derived([...new Map(talk.items.flatMap((i) => ('images' in i ? (i.images ?? []) : [])).map((i) => [i.url, i])).values()])
+
+  // One from a subagent stands for itself
+  let images = $derived(viewed && !own.some((i) => i.url === viewed!.url) ? [viewed] : own)
 
   let session = $derived(sessions.find(id))
+  let beside = $derived(running(session))
   $effect(() => { if (session) talk.listed() })
   // While an agent starts it may be listed by another id than the one it then gets, in the same pane
   let pane = ''
@@ -202,7 +208,11 @@
   }
 </script>
 
-{#if viewed}<ImageViewer {images} first={viewed} onclose={() => (viewed = '')} />{/if}
+{#if viewed}<ImageViewer {images} first={viewed.url} onclose={() => (viewed = undefined)} />{/if}
+
+{#snippet aside()}
+  <button class="plain aside" aria-label="{beside} running in the background" title="Show what runs in the background" onclick={() => panels.show()}><Layers />{beside} in background</button>
+{/snippet}
 
 <article>
   {#if session}<DropTarget tray={tray(id)} />{/if}
@@ -220,6 +230,13 @@
       </p>
     </div>
     {#if phase}<span class="state"><StateIcon state={phase} />{talk.pane?.compacting ? 'Compacting' : ''}</span>{/if}
+    {#if session?.tasks?.length}
+      <button
+        class={['plain', 'tasks', { live: beside, old: !beside && !recent(session.tasks, Date.now()) }]} data-panel={ACTIVITY} aria-expanded={panels.open === ACTIVITY}
+        aria-label={beside ? `Background tasks: ${beside} running` : 'Background tasks'} title={beside ? `${beside} running in the background` : 'What ran in the background'}
+        onclick={() => (panels.open === ACTIVITY ? panels.dismiss() : panels.show())}
+      ><Layers />{#if beside}<b>{beside}</b>{/if}</button>
+    {/if}
     {#if session}<ViewSwitch {session} view="chat" />{/if}
     {#if session}<button class="plain close" title="Close this conversation" onclick={() => (closing.asked = { id, phase })}><X /><span>Close</span></button>{/if}
   </header>
@@ -278,7 +295,10 @@
           <svg viewBox="0 0 44 24" aria-hidden="true"><path d="M2 4C22 4 22 12 42 12" /><path d="M2 12H42" /><path d="M2 20C22 20 22 12 42 12" /></svg>
           <span>{talk.pane?.compacting ? 'Compacting' : 'Working'}{since ? ` for ${lasting(now - since)}` : ''}</span>
           {#if talk.pane?.canBackground}<button class="plain icon" aria-label="Send to background" title="Send the running command to the background (Ctrl B)" disabled={leaving} onclick={background}><ArrowDownToLine /></button>{/if}
+          {#if beside}{@render aside()}{/if}
         </div>
+      {:else if beside && !talk.loading}
+        {@render aside()}
       {/if}
       {#if talk.pane?.paneError}<p class="problem">{talk.pane.paneError}</p>{/if}
       {#if talk.problem}<p class="problem" role="alert">{talk.problem}</p>{/if}
@@ -333,6 +353,9 @@
   .state { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--state); font-size: 0.85rem; font-weight: 650; white-space: nowrap; }
   .state :global(svg) { width: 1.3rem; height: 1.3rem; }
   .close { min-height: 2.25rem; }
+  .tasks { flex: none; gap: 0.3rem; min-width: 2.25rem; min-height: 2.25rem; padding: 0 0.5rem; color: var(--quiet); font-variant-numeric: tabular-nums; }
+  .tasks.live { color: var(--working); }
+  .tasks[aria-expanded='true'] { background: color-mix(in oklab, var(--link) 16%, transparent); }
   .scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; mask: linear-gradient(transparent, #000 0.9rem calc(100% - 1rem), transparent); }
   .column { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.85rem; max-width: 54rem; margin-inline: auto; padding: 0.9rem 1.25rem 1rem; line-height: 1.45; }
   .block { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.4rem; scroll-margin-top: 1rem; }
@@ -373,7 +396,8 @@
   .busy > svg path:nth-child(1) { stroke: var(--blue); }
   .busy > svg path:nth-child(2) { stroke: var(--yellow); animation-duration: 1.3s; }
   .busy > svg path:nth-child(3) { stroke: var(--done); animation-duration: 1.1s; }
-  .busy button { width: 2.25rem; min-height: 2.25rem; margin-block: -0.5rem; padding: 0; color: var(--link); }
+  .aside { justify-self: start; min-height: 2.25rem; margin-block: -0.5rem; padding: 0 0.6rem; color: var(--quiet); font-size: 0.93rem; white-space: nowrap; }
+  .busy button.icon { width: 2.25rem; min-height: 2.25rem; margin-block: -0.5rem; padding: 0; color: var(--link); }
   @keyframes run { to { stroke-dashoffset: -24; } }
 
   /* One tick for each prompt; it says which when pointed at */
@@ -407,6 +431,8 @@
     .state :global(svg) { width: 1.15rem; height: 1.15rem; }
     /* In the menu of a long press on the header */
     .close { display: none; }
+    .tasks { min-width: 2.5rem; min-height: 2.5rem; padding: 0 0.3rem; }
+    .tasks.old { display: none; }
     .column { gap: 0.75rem; padding-inline: 0.9rem; }
     footer { gap: 0.25rem; padding: 0.2rem 0.5rem 0.35rem; }
     footer.asking { max-height: 85%; }

@@ -1,7 +1,9 @@
 // What the chips at the composer and the drawer share.
 
+import { tick } from 'svelte'
 import { ApiError, call } from './api'
 import { daemon, hostOf } from './hosts'
+import { ACTIVITY } from './tasks'
 import { toast } from './toasts.svelte'
 import type { Panel, Session } from './types'
 
@@ -14,6 +16,8 @@ const stored = (key: string, otherwise: number) => Number(localStorage.getItem(k
 export class PanelDock {
   /** The pane of the panel that is shown; one at a time. */
   open = $state<string>()
+  /** Of the background tasks, the one that is shown; none: their list. */
+  task = $state<string>()
   /** Share of the view, in percent, below the conversation or beside it. */
   height = $state(stored('panel:height', 42))
   width = $state(stored('panel:width', 46))
@@ -24,6 +28,14 @@ export class PanelDock {
 
   toggle(pane: string) {
     this.open = this.open === pane ? undefined : pane
+  }
+
+  /** The background tasks, or what one of them does. */
+  show(task?: string) {
+    this.task = task
+    this.open = ACTIVITY
+    // What was pressed may be gone, and Escape belongs to the drawer
+    void tick().then(() => document.querySelector<HTMLElement>('section.drawer')?.focus({ preventScroll: true }))
   }
 
   /** Back to the chip the drawer came from. */

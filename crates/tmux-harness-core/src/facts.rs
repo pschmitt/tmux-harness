@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::activity::{Task, TaskKind, TaskStatus};
+use crate::activity::{Task, TaskKind};
 use crate::mode::PermissionMode;
 use crate::model::{AgentUsage, LimitInfo, Live, SessionInfo};
 use crate::pace;
@@ -419,19 +419,13 @@ pub fn codex_terminals(result: &Value, seen: &mut HashMap<String, u64>, now_ms: 
             continue;
         };
         let started_at = *seen.entry(id.to_string()).or_insert(now_ms);
-        tasks.push(Task {
-            id: id.to_string(),
-            kind: TaskKind::Shell,
-            label: clip(
-                t.get("command").and_then(Value::as_str).unwrap_or_default(),
-                120,
-            ),
-            detail: None,
-            status: TaskStatus::Running,
+        let command = t.get("command").and_then(Value::as_str);
+        tasks.push(Task::running(
+            id,
+            TaskKind::Shell,
+            clip(command.unwrap_or_default(), 120),
             started_at,
-            ended_at: None,
-            transcript: None,
-        });
+        ));
     }
     seen.retain(|id, _| tasks.iter().any(|t| t.id == *id));
     tasks

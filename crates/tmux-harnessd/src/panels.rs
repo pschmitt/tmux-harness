@@ -228,7 +228,7 @@ fn snapshot_frame(lines: &[String], panel: &Panel) -> Value {
 }
 
 /// The frame for the lines that changed since the last one sent, if any.
-fn update_frame(old: &[String], new: &[String]) -> Option<Value> {
+pub(crate) fn update_frame(old: &[String], new: &[String]) -> Option<Value> {
     let (count, changes) = tmux::diff_lines(old, new)?;
     let changes: Vec<Value> = changes
         .into_iter()

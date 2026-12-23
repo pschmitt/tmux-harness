@@ -35,6 +35,7 @@ cleanup() {
   tmux -S "$dir/comp/tmux.sock" kill-server 2>/dev/null
   tmux -S "$dir/move/tmux.sock" kill-server 2>/dev/null
   tmux -S "$dir/menus/tmux.sock" kill-server 2>/dev/null
+  tmux -S "$dir/tasks/tmux.sock" kill-server 2>/dev/null
   rm -rf "$dir"
 }
 trap cleanup EXIT
@@ -189,8 +190,23 @@ pids+=($!)
 socat "TCP-LISTEN:$((port + 6)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$menus/w.sock" &
 pids+=($!)
 
+# Subagents and background commands, whose files the test writes itself
+tasks=$dir/tasks
+mkdir -p "$tasks"/{run,work/app}
+python3 "$here/e2e.py" seed "$tasks/work/app" >"$tasks/seed.jsonl"
+tasksenv=(env -u TMUX HOME="$tasks" XDG_RUNTIME_DIR="$tasks/run" XDG_STATE_HOME="$tasks/state" XDG_DATA_HOME="$tasks/data" XDG_CACHE_HOME="$tasks/cache")
+"${tasksenv[@]}" tmux -S "$tasks/tmux.sock" -f /dev/null new-session -d -s main -x 120 -y 40 -c "$tasks/work/app" claude
+"${tasksenv[@]}" TMUX="$tasks/tmux.sock,0,0" "$target/debug/tmux-harnessd" --socket "$tasks/d.sock" 2>"$out/tasks-daemon.log" &
+pids+=($!)
+"$target/debug/tmux-harness-web" --daemon "$tasks/d.sock" --tmux "$tasks/tmux.sock" --socket "$tasks/w.sock" 2>"$out/tasks-web.log" &
+pids+=($!)
+socat "TCP-LISTEN:$((port + 8)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$tasks/w.sock" &
+pids+=($!)
+
 cd "$out"
 status=0
+run 120 tasks "http://127.0.0.1:$((port + 8))/" "$tasks" &
+tasked=$!
 run 150 move "http://127.0.0.1:$((port + 7))/" "$mv/tmux.sock" &
 moves=$!
 ! chosen menus || "${menusenv[@]}" TMUX="$menus/tmux.sock,0,0" timeout 120 python3 "$here/e2e.py" menus "http://127.0.0.1:$((port + 6))/" "$menus" "$target/debug/tmux-harness" &
@@ -210,4 +226,5 @@ wait "$controls" || status=1
 wait "$composer" || status=1
 wait "$moves" || status=1
 wait "$menued" || status=1
+wait "$tasked" || status=1
 exit $status

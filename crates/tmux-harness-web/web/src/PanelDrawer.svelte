@@ -1,19 +1,29 @@
 <script lang="ts">
-  import { OctagonX, Trash2, WrapText, X } from '@lucide/svelte'
+  import { ChevronLeft, Layers, OctagonX, Trash2, WrapText, X } from '@lucide/svelte'
   import PanelContent from './PanelContent.svelte'
   import PanelIcon from './PanelIcon.svelte'
   import PanelLog from './PanelLog.svelte'
   import PanelProgress from './PanelProgress.svelte'
+  import TaskIcon from './TaskIcon.svelte'
+  import TaskItems from './TaskItems.svelte'
+  import TaskList from './TaskList.svelte'
   import { context } from './lib/menu.svelte'
   import { panelMenu } from './lib/menus'
-  import type { PanelDock } from './lib/panels.svelte'
+  import { panelPath, type PanelDock } from './lib/panels.svelte'
+  import { ACTIVITY, outcome as endings, taskPath } from './lib/tasks'
   import type { Panel, Session } from './lib/types'
 
   let { dock, session }: { dock: PanelDock; session: Session | undefined } = $props()
   let panel = $derived(dock.list(session).find((p) => p.paneId === dock.open))
+  /** The drawer shows what runs beside the agent instead of a panel. */
+  let activity = $derived(dock.open === ACTIVITY && !!session)
+  let tasks = $derived(session?.tasks ?? [])
+  let task = $derived(activity && dock.task ? tasks.find((t) => t.id === dock.task) : undefined)
+  /** Only a subagent is still found when the session has forgotten it. */
+  let talks = $derived(!task || task.kind === 'agent')
 
   // Forget a panel the agent closed, so that its pane id does not open the next one
-  $effect(() => { if (session && dock.open && !panel) dock.open = undefined })
+  $effect(() => { if (session && dock.open && !panel && !activity) dock.open = undefined })
 
   // Long lines of a diff: folded on a phone, scrolled on a wide screen
   let wrap = $state(localStorage.getItem('diff-wrap') === null ? matchMedia('(max-width: 50rem)').matches : localStorage.getItem('diff-wrap') === 'true')
@@ -23,7 +33,7 @@
   }
 
   // On a phone the system's back closes the panel first
-  let opened = $derived(!!panel)
+  let opened = $derived(!!panel || activity)
   $effect(() => {
     if (!opened || !matchMedia('(max-width: 50rem)').matches) return
     if (!history.state?.panel) history.pushState({ ...history.state, panel: true }, '')
@@ -70,7 +80,7 @@
     return () => view?.style.removeProperty('--panel')
   })
 
-  let shown = $derived(panel?.paneId)
+  let shown = $derived(panel?.paneId ?? `${dock.open} ${dock.task}`)
   $effect(() => {
     void shown
     note = link = ''
@@ -128,14 +138,15 @@
   }
 </script>
 
-{#if panel}
+{#if panel || activity}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <section class={['drawer', { beside }]} bind:this={box} aria-label="Panel: {panel.title}" style:--height="{dock.height}%" {onkeydown}>
+  <section class={['drawer', { beside }]} bind:this={box} tabindex="-1" aria-label={panel ? `Panel: ${panel.title}` : dock.task ? `Background task: ${task?.label ?? 'Subagent'}` : 'Background tasks'} style:--height="{dock.height}%" {onkeydown}>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
     <div
       class="handle" role="separator" tabindex="0" aria-label="Size of the panel" aria-orientation={beside ? 'vertical' : 'horizontal'}
       aria-valuemin={20} aria-valuemax={75} aria-valuenow={dock[side]} onpointerdown={drag} onkeydown={nudge}
     ></div>
+    {#if panel}
     <!-- A button pressed here must not take the focus: the panel would grow under the finger -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <header onpointerdown={(e) => { if ((e.target as Element).closest('button')) e.preventDefault() }} {@attach context(() => panelMenu(panel!, {
@@ -161,10 +172,35 @@
         <button class="plain icon" title="Hide (Esc)" aria-label="Hide the panel" onclick={() => dock.dismiss()}><X /></button>
       </span>
     </header>
+    {:else}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <header onpointerdown={(e) => { if ((e.target as Element).closest('button')) e.preventDefault() }}>
+      {#if dock.task}
+        <button class="plain icon up" aria-label="All background tasks" title="All background tasks" onclick={() => dock.show()}><ChevronLeft /></button>
+        <TaskIcon kind={task?.kind ?? 'agent'} />
+        <h3 title={task?.label}>{task?.label ?? 'Subagent'}</h3>
+        {#if task?.detail}<span class="note detail">{task.detail}</span>{/if}
+        {#if task}<span class={['outcome', { running: task.status === 'running', failed: task.status === 'failed', stopped: task.status === 'killed' }]}>{endings[task.status]}</span>{/if}
+        {#if link}<span class="note">{link}</span>{/if}
+      {:else}
+        <Layers />
+        <h3>Background tasks</h3>
+      {/if}
+      <span class="buttons"><button class="plain icon" title="Hide (Esc)" aria-label="Hide the background tasks" onclick={() => dock.dismiss()}><X /></button></span>
+    </header>
+    {/if}
     <div class="body">
-      {#key panel.paneId}
-        {#if panel.kind === 'log'}
-          <PanelLog conversation={session!.id} pane={panel.paneId} onstatus={(s) => (live = s)} onlink={(l) => (link = l)} />
+      {#key shown}
+        {#if !panel}
+          {#if !dock.task}
+            <TaskList {tasks} onopen={(id) => dock.show(id)} />
+          {:else if talks}
+            <TaskItems conversation={session!.id} id={dock.task} {task} onlink={(l) => (link = l)} />
+          {:else}
+            <PanelLog path={taskPath(session!.id, dock.task, 'stream')} onlink={(l) => (link = l)} />
+          {/if}
+        {:else if panel.kind === 'log'}
+          <PanelLog path={panelPath(session!.id, panel.paneId, 'stream')} onstatus={(s) => (live = s)} onlink={(l) => (link = l)} />
         {:else if panel.kind === 'progress'}
           <PanelProgress {panel} />
         {:else}
@@ -176,6 +212,7 @@
 {/if}
 
 <style>
+  .drawer:focus { outline: none; }
   .drawer { position: relative; display: flex; flex-direction: column; flex: 0 1 var(--height); min-height: min(13rem, 40%); width: 100%; max-width: 54rem; margin-inline: auto; padding: 0 1.5rem 0.5rem; animation: rise 0.42s var(--spring); }
   .drawer.beside { min-height: 0; min-width: 0; max-width: none; padding: 0 0.75rem 0.75rem 0; animation-name: slide; }
   @keyframes rise { from { opacity: 0; transform: translateY(1.5rem); } }
@@ -196,6 +233,9 @@
   .outcome { --state: var(--done); padding: 0.05rem 0.6rem; border-radius: 999px; background: color-mix(in oklab, var(--state) 18%, transparent); color: var(--state); font-size: 0.82rem; font-weight: 650; white-space: nowrap; }
   .outcome.running { --state: var(--working); }
   .outcome.failed { --state: var(--failed); }
+  .outcome.stopped { --state: var(--quiet); }
+  .up { flex: none; width: 2.25rem; min-height: 2.25rem; margin-left: -0.6rem; padding: 0; }
+  .note.detail { overflow: hidden; text-overflow: ellipsis; }
   .buttons { display: flex; gap: 0.15rem; margin-left: auto; }
   .buttons button { min-height: 2.25rem; padding: 0 0.6rem; font-size: 0.9rem; white-space: nowrap; }
   .buttons button.icon { width: 2.25rem; padding: 0; }
@@ -216,6 +256,7 @@
   @media (max-width: 50rem) {
     .drawer { padding-inline: 0.5rem; }
     header { gap: 0.45rem; padding-left: 0.65rem; }
+    .note.detail { display: none; }
     .buttons button.danger:not(.armed) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   }
   /* With the keyboard up, a panel shrinks to its header while one writes, or nothing is left to read */

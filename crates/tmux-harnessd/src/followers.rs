@@ -104,6 +104,20 @@ pub fn raw_session_id(session_id: &str) -> Option<String> {
     (!raw.is_empty() && !raw.starts_with("pane-")).then(|| raw.to_string())
 }
 
+/// A parser for that file; one of Claude's subagents has only sidechain records.
+pub(crate) fn parser(
+    kind: AgentKind,
+    path: &Path,
+    session_id: &str,
+    images: &ImageStore,
+) -> TranscriptParser {
+    let sidechain = kind == AgentKind::Claude
+        && path.parent().and_then(Path::file_name) == Some("subagents".as_ref());
+    TranscriptParser::new(kind, images.clone())
+        .with_session_id(session_id)
+        .with_sidechain(sidechain)
+}
+
 struct Follower {
     key: FollowKey,
     kind: AgentKind,
@@ -129,8 +143,7 @@ impl Follower {
         if self.kind != AgentKind::Opencode
             && std::fs::metadata(&self.key.path).is_ok_and(|m| m.len() < parser.byte_offset)
         {
-            *parser = TranscriptParser::new(self.kind, self.images.clone())
-                .with_session_id(&self.session_id);
+            *parser = self::parser(self.kind, &self.key.path, &self.session_id, &self.images);
         }
         if let Ok(items) = parser.read_new(&self.key.path)
             && !items.is_empty()
@@ -164,8 +177,8 @@ impl Follower {
                 // Items can change in place (a tool call completing), so which
                 // ones changed after an offset only a parse from byte 0 knows.
                 // Only a reconnect that missed something pays for it.
-                let mut fresh = TranscriptParser::new(self.kind, self.images.clone())
-                    .with_session_id(&self.session_id);
+                let mut fresh =
+                    self::parser(self.kind, &self.key.path, &self.session_id, &self.images);
                 fresh
                     .read_new_after(&self.key.path, after)
                     .unwrap_or_default()
@@ -430,10 +443,7 @@ impl Followers {
                         kind,
                         session_id: session_id.to_string(),
                         images: self.shared.images.clone(),
-                        parser: Mutex::new(
-                            TranscriptParser::new(kind, self.shared.images.clone())
-                                .with_session_id(session_id),
-                        ),
+                        parser: Mutex::new(parser(kind, path, session_id, &self.shared.images)),
                         updates: broadcast::channel(256).0,
                         activity: watch::channel(Activity::default()).0,
                         wake: Notify::new(),
@@ -513,7 +523,7 @@ impl Followers {
                 f(&parser.items, parser.byte_offset)
             }
             None => {
-                let mut parser = TranscriptParser::new(kind, images).with_session_id(&session_id);
+                let mut parser = parser(kind, &path, &session_id, &images);
                 let _ = parser.read_new(&path);
                 f(&parser.items, parser.byte_offset)
             }

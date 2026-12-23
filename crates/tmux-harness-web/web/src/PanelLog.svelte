@@ -3,12 +3,11 @@
   import { onMount, untrack } from 'svelte'
   import { backoff, listen, pause } from './lib/api'
   import { BOLD, DIM, INVERSE, ITALIC, LogBuffer, STRIKE, UNDERLINE, parseAnsi, type Patch, type Span } from './lib/panels'
-  import { panelPath } from './lib/panels.svelte'
 
-  let { conversation, pane, onstatus, onlink }: {
-    conversation: string
-    pane: string
-    onstatus: (status: { running: boolean; exitStatus: number | null }) => void
+  let { path: from, onstatus, onlink }: {
+    /** The stream of a panel or of a command in the background. */
+    path: string
+    onstatus?: (status: { running: boolean; exitStatus: number | null }) => void
     onlink: (problem: string) => void
   } = $props()
 
@@ -74,19 +73,25 @@
     const stop = new AbortController()
     const resized = new ResizeObserver(() => { if (atEnd) toEnd() })
     resized.observe(scroller)
-    const path = untrack(() => panelPath(conversation, pane, 'stream'))
+    const path = untrack(() => from)
     void (async () => {
       for (let failures = 0; !stop.signal.aborted; failures++) {
+        let gone = false
         await listen(path, (frame) => {
+          if (frame.type === 'gone') return void (gone = true)
           failures = 0
           onlink('')
           const patch = log.apply(frame)
-          onstatus({ running: log.running, exitStatus: log.exitStatus })
+          onstatus?.({ running: log.running, exitStatus: log.exitStatus })
           if (!patch) return
           draw(patch)
           if (atEnd) toEnd()
         }, stop.signal)
         if (stop.signal.aborted) return
+        if (gone) {
+          if (!log.lines.length) empty = 'Its output is gone'
+          return onlink('')
+        }
         onlink('Reconnecting')
         await pause(backoff(failures), stop.signal)
       }

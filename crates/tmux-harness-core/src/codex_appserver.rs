@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use crate::activity::Task;
+use crate::activity::{Task, TaskKind, TaskStatus, keep_latest};
 use crate::facts::{
     AgentFacts, CodexSettings, TokenInfo, codex_queue_len, codex_queue_texts, codex_terminals,
     codex_tokens, merge_rate_limits,
@@ -291,7 +291,14 @@ pub struct ThreadMeta {
     /// Helper threads (titles) are ephemeral.
     pub ephemeral: bool,
     /// Sub-agent threads belong to another thread.
-    pub child: bool,
+    pub parent: Option<String>,
+    /// A sub-agent's role and nickname, and what it was asked.
+    pub role: Option<String>,
+    pub nickname: Option<String>,
+    pub preview: Option<String>,
+    /// Unix seconds.
+    pub created_at: u64,
+    pub updated_at: u64,
 }
 
 impl ThreadMeta {
@@ -308,13 +315,18 @@ impl ThreadMeta {
             path: text("path"),
             name: text("name"),
             ephemeral: v.get("ephemeral").and_then(Value::as_bool).unwrap_or(false),
-            child: v.get("parentThreadId").is_some_and(|p| !p.is_null()),
+            parent: text("parentThreadId"),
+            role: text("agentRole"),
+            nickname: text("agentNickname"),
+            preview: text("preview"),
+            created_at: v.get("createdAt").and_then(Value::as_u64).unwrap_or(0),
+            updated_at: v.get("updatedAt").and_then(Value::as_u64).unwrap_or(0),
         })
     }
 
     /// A thread a TUI in a pane can own.
     fn eligible(&self) -> bool {
-        !self.ephemeral && !self.child && self.cwd.is_some()
+        !self.ephemeral && self.parent.is_none() && self.cwd.is_some()
     }
 }
 
@@ -1247,6 +1259,8 @@ enum Pending {
 struct Thread {
     meta: Option<ThreadMeta>,
     status: ThreadStatus,
+    /// Unix seconds: when it stopped being active.
+    rested_at: Option<u64>,
     seen_at: u64,
     subscribed: bool,
     resuming: bool,
@@ -1278,10 +1292,41 @@ struct Thread {
 }
 
 impl Thread {
+    fn set_status(&mut self, status: ThreadStatus, now: u64) {
+        if status.is_active() {
+            self.rested_at = None;
+        } else if self.status.is_active() {
+            self.rested_at = Some(now);
+        }
+        self.status = status;
+    }
+
+    /// A sub-agent's thread as a task of its parent.
+    fn subagent(&self, meta: &ThreadMeta) -> Task {
+        let name = meta.preview.as_ref().or(meta.nickname.as_ref());
+        let label = crate::state::summarize(name.map_or("Subagent", String::as_str), 120);
+        let status = match self.status {
+            ThreadStatus::Active { .. } => TaskStatus::Running,
+            ThreadStatus::SystemError => TaskStatus::Failed,
+            ThreadStatus::Idle | ThreadStatus::NotLoaded => TaskStatus::Completed,
+        };
+        let ended = self.rested_at.unwrap_or(meta.updated_at);
+        let file = meta.path.as_ref().map(std::path::PathBuf::from);
+        Task {
+            detail: meta.role.clone().or_else(|| meta.nickname.clone()),
+            status,
+            ended_at: (status != TaskStatus::Running).then(|| ended.max(meta.created_at) * 1000),
+            transcript: file.is_some().then(|| meta.id.clone()),
+            ..Task::running(&meta.id, TaskKind::Agent, label, meta.created_at * 1000)
+                .with_file(file)
+        }
+    }
+
     fn new(now: u64) -> Self {
         Self {
             meta: None,
             status: ThreadStatus::Idle,
+            rested_at: None,
             seen_at: now,
             subscribed: false,
             resuming: false,
@@ -1661,9 +1706,10 @@ impl ClientCore {
             return;
         };
         let status = v.get("status").and_then(ThreadStatus::parse);
+        let now = self.now;
         let t = self.thread(&meta.id.clone());
         if let Some(s) = status {
-            t.status = s;
+            t.set_status(s, now);
         }
         t.meta = Some(meta);
     }
@@ -1673,10 +1719,11 @@ impl ClientCore {
         match (method, thread_id) {
             ("thread/started", _) => self.update_thread(p.get("thread")),
             ("thread/status/changed", Some(id)) => {
+                let now = self.now;
                 if let Some(status) = p.get("status").and_then(ThreadStatus::parse) {
                     let t = self.thread(id);
                     let became_active = status.is_active() && !t.status.is_active();
-                    t.status = status;
+                    t.set_status(status, now);
                     if became_active {
                         // The rollout exists once a turn runs
                         t.retry_resume_at = 0;
@@ -1685,7 +1732,21 @@ impl ClientCore {
                 }
             }
             ("thread/closed", Some(id)) => {
-                self.threads.remove(id);
+                let now = self.now;
+                match self.threads.get_mut(id) {
+                    // A sub-agent that ended stays with its parent's tasks
+                    Some(t) if t.meta.as_ref().is_some_and(|m| m.parent.is_some()) => {
+                        t.set_status(ThreadStatus::NotLoaded, now);
+                    }
+                    _ => {
+                        self.threads.remove(id);
+                        self.threads.retain(|_, t| {
+                            t.meta
+                                .as_ref()
+                                .is_none_or(|m| m.parent.as_deref() != Some(id))
+                        });
+                    }
+                }
                 self.approvals.retain(|a| a.thread_id != id);
             }
             ("thread/name/updated", Some(id)) => {
@@ -1773,6 +1834,18 @@ impl ClientCore {
                 self.unknown_methods.insert(method.to_string());
             }
         }
+    }
+
+    /// The sub-agents of a thread and its background terminals.
+    fn tasks_of(&self, id: &str, thread: &Thread) -> Vec<Task> {
+        let children = self.threads.values().filter_map(|t| {
+            let meta = t.meta.as_ref()?;
+            (meta.parent.as_deref() == Some(id)).then(|| t.subagent(meta))
+        });
+        let mut tasks: Vec<Task> = children.collect();
+        tasks.extend(thread.terminals.iter().flatten().cloned());
+        keep_latest(&mut tasks);
+        tasks
     }
 
     /// The thread of a pane, if the pane has one that is loaded.
@@ -1913,7 +1986,7 @@ impl ClientCore {
                 model: t.settings.model.clone(),
                 effort: t.settings.effort.clone(),
                 tokens: t.tokens.clone(),
-                tasks: t.terminals.clone().unwrap_or_default(),
+                tasks: self.tasks_of(&thread_id, t),
                 title,
                 ..AgentFacts::default()
             };
@@ -2720,6 +2793,49 @@ mod tests {
         let out = c.on_frame(&frame(json!({"method": "turn/completed", "params": {
             "threadId": "main", "turn": {"id": "u"}}})));
         assert_eq!(method_ids(&out, "thread/backgroundTerminals/list").len(), 1);
+    }
+
+    /// Built from the schema of codex 0.179 (`Thread.parentThreadId`, `agentRole`).
+    #[test]
+    fn child_threads_are_the_subagents_of_their_parent() {
+        let (mut c, _) = subscribed();
+        c.now = 1000;
+        let out = c.on_frame(&frame(
+            json!({"method": "thread/started", "params": {"thread": {
+            "id": "kid", "parentThreadId": "main", "cwd": "/home/user/src/project",
+            "path": "/home/user/.codex/sessions/rollout-kid.jsonl", "ephemeral": false,
+            "agentRole": "explorer", "agentNickname": "Ada", "preview": "Find the\nparser",
+            "createdAt": 990, "updatedAt": 995,
+            "status": {"type": "active", "activeFlags": []}}}}),
+        ));
+        let tasks = facts_of(&out).unwrap().tasks;
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].kind, TaskKind::Agent);
+        assert_eq!(tasks[0].label, "Find the parser");
+        assert_eq!(tasks[0].detail.as_deref(), Some("explorer"));
+        assert_eq!(tasks[0].status, TaskStatus::Running);
+        assert_eq!(tasks[0].started_at, 990_000);
+        assert_eq!(tasks[0].transcript.as_deref(), Some("kid"));
+        assert!(tasks[0].stream);
+        // The pane still shows its own thread
+        assert_eq!(c.bound_thread("%3"), Some("main"));
+
+        c.now = 1010;
+        let out = c.on_frame(&frame(json!({"method": "thread/status/changed",
+            "params": {"threadId": "kid", "status": {"type": "idle"}}})));
+        let tasks = facts_of(&out).unwrap().tasks;
+        assert_eq!(tasks[0].status, TaskStatus::Completed);
+        assert_eq!(tasks[0].ended_at, Some(1_010_000));
+        // Closing it changes nothing: what it did can still be read
+        c.now = 1020;
+        c.on_frame(&frame(
+            json!({"method": "thread/closed", "params": {"threadId": "kid"}}),
+        ));
+        assert_eq!(c.tasks_of("main", &c.threads["main"]), tasks);
+        c.on_frame(&frame(
+            json!({"method": "thread/closed", "params": {"threadId": "main"}}),
+        ));
+        assert!(c.threads.is_empty());
     }
 
     #[test]

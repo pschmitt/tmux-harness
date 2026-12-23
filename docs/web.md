@@ -205,6 +205,25 @@ and dark. To add one, write its block, and its name in `lib/prefs.svelte.ts`.
 - The ticks of the prompts at the right edge are one stop for `Tab`; the arrows
   walk them.
 
+## Subagents and background commands
+
+What runs beside the agent is counted in the list, on the cards, in the
+conversation's header (the stack of layers) and next to *Working for…*
+(`lib/tasks.ts`). On a phone the header's button is there while something runs
+and for ten minutes after. It opens the panels' drawer with everything the
+session has started: running first, then the latest 20 that ended, each with
+how long it took and how it ended.
+
+- **A subagent** opens as a conversation of its own, live and read-only. It
+  starts with the latest 300 messages.
+- **A command** opens as a log, like a panel's.
+- *Open* on the step that started one leads to the same place, also when the
+  list has forgotten a subagent of Claude's.
+
+Which agents offer what is in [design.md](design.md) ("Activity"). What cannot
+be opened is listed without a button. A host whose daemon has no `stream` yet
+shows a subagent as it was when it was opened, once it has ended.
+
 ## Moving conversations
 
 A conversation's tmux window can be reordered, and taken into another tmux

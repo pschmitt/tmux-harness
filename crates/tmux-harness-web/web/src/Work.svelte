@@ -4,7 +4,7 @@
   import { brief, workSummary } from './lib/timeline'
   import type { ToolItem } from './lib/types'
 
-  let { items, conversation }: { items: ToolItem[]; conversation: string } = $props()
+  let { items, conversation, whole }: { items: ToolItem[]; conversation: string; whole?: boolean } = $props()
   let open = $state(false)
   let running = $derived(items.findLast((i) => i.kind !== 'thinking' && i.status === 'running'))
   const name = (i: ToolItem) => (i.kind === 'tool_call' ? brief(i.name, i.summary) || i.name : i.kind === 'diff' ? i.path : i.kind === 'shell' ? i.command : 'Thinking')
@@ -17,7 +17,7 @@
   </summary>
   {#if open}
     <div class="steps">
-      {#each items as item (item.id)}<WorkStep {item} {conversation} />{/each}
+      {#each items as item (item.id)}<WorkStep {item} {conversation} {whole} />{/each}
     </div>
   {/if}
 </details>

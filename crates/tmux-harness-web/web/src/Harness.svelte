@@ -4,6 +4,7 @@
   import { tick } from 'svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import StateIcon from './StateIcon.svelte'
+  import TaskCount from './TaskCount.svelte'
   import Usage from './Usage.svelte'
   import { takesFiles } from './lib/filedrop'
   import { arranged } from './lib/move'
@@ -97,7 +98,7 @@
           class={[s.state, { lifted: lifted?.has(s.id), elsewhere: moving.drag && moving.drag.session.host !== s.host }]}
           {@attach movable(() => s, true)} {@attach takesFiles(() => s.id)} {@attach context(() => conversationMenu(s))} {@attach swipeAway(() => s)}
         >
-          <span class="bar">{#if labelled.has(s.host)}<em title="tmux session">{s.tmuxSessionName}</em>{/if}<b>{s.windowIndex}:{s.windowName}</b><StateIcon state={s.state} /></span>
+          <span class="bar">{#if labelled.has(s.host)}<em title="tmux session">{s.tmuxSessionName}</em>{/if}<b>{s.windowIndex}:{s.windowName}</b><TaskCount session={s} /><StateIcon state={s.state} /></span>
           <strong>{s.title || s.windowName}</strong>
           <span class="says">{s.dialog?.question || s.lastSnippet || 'Nothing said yet'}</span>
           <span class="foot" style:--agent={s.color}><ProgramIcon of={s.agent} />{s.label ?? s.agent} in {shortPath(s.cwd).split('/').at(-1)}{sessions.several ? ` on ${sessions.on(s.host)?.label}` : ''}</span>

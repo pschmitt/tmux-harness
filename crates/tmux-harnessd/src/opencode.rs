@@ -222,6 +222,8 @@ struct Inner {
     /// Sessions whose agent and model were asked of the server this
     /// connection.
     info_tried: HashSet<String>,
+    /// Sessions whose subagents were listed this connection.
+    children_tried: HashSet<String>,
 }
 
 pub struct Backend {
@@ -444,6 +446,18 @@ impl Backend {
             .filter_map(|s| raw_session_id(&s.id))
             .collect();
         for id in ids {
+            if self.lock().children_tried.insert(id.clone())
+                && let Ok((200, body)) = http(
+                    service,
+                    "GET",
+                    &format!("/api/session?parentID={}&limit=20", percent_encode(&id)),
+                    None,
+                )
+                .await
+                && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body)
+            {
+                self.lock().tracker.sync_children(&id, &v);
+            }
             let (want_inbox, want_info) = {
                 let mut inner = self.lock();
                 let track = inner.tracker.get(&id);

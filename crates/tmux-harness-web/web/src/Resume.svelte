@@ -3,6 +3,7 @@
   import { onMount, untrack } from 'svelte'
   import HostPicker from './HostPicker.svelte'
   import { setViewer } from './ImageViewer.svelte'
+  import { setTasks } from './lib/tasks'
   import Message from './Message.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import { ApiError, call, pause, reason } from './lib/api'
@@ -23,6 +24,7 @@
 
   // Recorded messages come without their images
   setViewer(() => {})
+  setTasks({ of: () => undefined, open: () => {} })
 
   let box: HTMLDialogElement
   let search: HTMLInputElement

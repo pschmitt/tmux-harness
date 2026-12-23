@@ -1,24 +1,33 @@
 <script lang="ts">
-  import { Brain, Pencil, SquareTerminal, Wrench } from '@lucide/svelte'
+  import { Brain, PanelRight, Pencil, SquareTerminal, Wrench } from '@lucide/svelte'
   import { call, reason, session } from './lib/api'
   import { adoptItem, hostOf } from './lib/hosts'
   import { context } from './lib/menu.svelte'
   import { imageMenu, stepMenu } from './lib/menus'
+  import { getTasks } from './lib/tasks'
   import { brief, command } from './lib/timeline'
   import type { ToolItem } from './lib/types'
   import Diff from './Diff.svelte'
   import { getViewer, viewing } from './ImageViewer.svelte'
 
-  let { item, conversation }: { item: ToolItem; conversation: string } = $props()
+  let { item, conversation, whole = false }: {
+    item: ToolItem
+    conversation: string
+    /** There is no more of it than this: it is a subagent's. */
+    whole?: boolean
+  } = $props()
   const view = getViewer()
+  const tasks = getTasks()
+  /** What this step started and still can be looked into. */
+  let started = $derived(tasks.of(item))
   let open = $state(false)
   let full = $state.raw<ToolItem>()
   let problem = $state('')
 
-  let cut = $derived(
+  let cut = $derived(!whole && (
     (item.kind === 'tool_call' && (item.inputTruncated || item.outputTruncated)) ||
-      (item.kind === 'diff' && item.diffTruncated) || (item.kind === 'shell' && item.outputTruncated),
-  )
+      (item.kind === 'diff' && item.diffTruncated) || (item.kind === 'shell' && item.outputTruncated)
+  ))
   let shown = $derived(cut && full ? full : item)
 
   const fetched = () =>
@@ -43,6 +52,7 @@
     {:else if item.kind === 'diff'}<Pencil /><b>Edit</b> <code>{item.path}</code>
     {:else if item.kind === 'shell'}<SquareTerminal /><b>You ran</b> <code>{item.command}</code>
     {:else}<Brain /><b>Thinking</b> <span>{item.text.slice(0, 120)}</span>{/if}
+    {#if started}<button class="plain open" onclick={(e) => { e.preventDefault(); tasks.open(started) }}><PanelRight />Open</button>{/if}
   </summary>
   {#if open}
     <div class="body">
@@ -71,6 +81,8 @@
   summary.running { color: var(--working); }
   summary.error { color: var(--failed); }
   b { font-weight: 650; }
+  .open { flex: none; min-height: 1.9rem; margin: -0.3rem 0 -0.3rem auto; padding: 0 0.6rem; border-radius: 8px; color: var(--link); font-size: 0.875rem; }
+  @media (pointer: coarse) { .open { min-height: 2.5rem; } }
   .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; padding: 0.35rem 0 0.8rem; }
   .body :global(pre) { margin: 0; max-height: 20rem; overflow: auto; padding: 0.8rem 1rem; border: 1px solid var(--edge); border-radius: 14px; background: var(--well); color: var(--text); font-size: 0.87rem; }
   .body pre.output { color: var(--quiet); }

@@ -117,7 +117,7 @@ fn tasks_have_the_wire_shape_clients_read() {
             "detail": "explorer · model-two",
             "status": "running",
             "startedAt": 1_772_359_201_000u64,
-            "transcript": "agent_async",
+            "stream": true, "transcript": "agent_async",
         })
     );
 }

@@ -40,6 +40,23 @@ export interface Panel {
 /** What a diff, image or file panel shows. */
 export interface PanelSource { path: string; name: string; isText: boolean; content?: string; truncated?: boolean; imageUrl?: string }
 
+/** Something that runs beside the agent. */
+export interface Task {
+  /** The id of the tool call that started it. */
+  id: string
+  kind: 'shell' | 'monitor' | 'agent'
+  label: string
+  detail?: string
+  status: 'running' | 'completed' | 'failed' | 'killed'
+  /** Unix milliseconds. */
+  startedAt: number
+  endedAt?: number
+  /** The transcript of a subagent. */
+  transcript?: string
+  /** What it does can be followed. */
+  stream?: boolean
+}
+
 export interface Session {
   /** The host it is on; empty: the one that serves this page. Added by the page. */
   host: string
@@ -62,6 +79,7 @@ export interface Session {
   label?: string
   color?: string
   panels?: Panel[]
+  tasks?: Task[]
   agentId?: string
   permissionMode?: string
   effort?: string

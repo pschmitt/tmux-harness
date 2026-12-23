@@ -32,6 +32,7 @@ mod socket;
 mod status;
 mod summaries;
 mod supervise;
+mod tasks;
 mod usage_pace;
 mod watchdog;
 #[cfg(test)]

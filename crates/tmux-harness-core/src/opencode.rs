@@ -14,7 +14,7 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::activity::{Task, TaskKind, TaskStatus};
+use crate::activity::{Task, TaskKind, TaskStatus, keep_latest};
 use crate::facts::{AgentFacts, TokenInfo, opencode_tokens};
 use crate::mode::PermissionMode;
 use crate::model::{Dialog, DialogOption, DialogQuestion, QuestionAnswer, QuestionOption};
@@ -466,6 +466,12 @@ pub enum Event {
     SessionCreated {
         session: String,
         directory: Option<String>,
+        /// The session whose subagent it is.
+        parent: Option<String>,
+        title: Option<String>,
+        agent: Option<String>,
+        /// Unix milliseconds.
+        at: u64,
     },
     SessionDeleted {
         session: String,
@@ -515,6 +521,8 @@ pub enum Event {
         command: String,
         /// Milliseconds since the epoch: the event's time.
         at: u64,
+        /// Where its output goes.
+        file: Option<String>,
         ended: bool,
     },
     /// A tool call began (`session.tool.called`) and whether it looks like a
@@ -575,6 +583,10 @@ pub fn parse_event(data: &str) -> Option<Event> {
         "session.created" => Event::SessionCreated {
             session: session()?,
             directory,
+            parent: text(body, "parentID"),
+            title: text(body, "title"),
+            agent: text(body, "agent"),
+            at: v.get("created").and_then(Value::as_u64).unwrap_or(0),
         },
         "session.deleted" => Event::SessionDeleted {
             session: session()?,
@@ -634,6 +646,7 @@ pub fn parse_event(data: &str) -> Option<Event> {
                     .unwrap_or_default()
                     .to_string(),
                 at: v.get("created").and_then(Value::as_u64).unwrap_or(0),
+                file: text(shell, "file"),
                 ended: kind == "session.shell.ended",
             }
         }
@@ -750,8 +763,12 @@ pub struct SessionTrack {
     pub agent: Option<String>,
     pub model: Option<(String, Option<String>)>,
     pub tokens: Option<TokenInfo>,
-    /// Shells the session started and did not see end: `(id, command, ms)`.
-    pub shells: Vec<(String, String, u64)>,
+    /// Shells the session started and did not see end.
+    pub shells: Vec<Task>,
+    /// Its subagents: sessions of their own that name this one as parent.
+    pub children: Vec<Task>,
+    /// The session whose subagent this one is.
+    pub parent: Option<String>,
     /// Shell-like tool calls in flight: a foreground command that
     /// `POST /api/session/{id}/background` can move to the background.
     pub foreground: Vec<String>,
@@ -769,20 +786,7 @@ impl SessionTrack {
             effort: self.model.as_ref().and_then(|m| m.1.clone()),
             agent_name: self.agent.clone(),
             tokens: self.tokens.clone(),
-            tasks: self
-                .shells
-                .iter()
-                .map(|(id, command, at)| Task {
-                    id: id.clone(),
-                    kind: TaskKind::Shell,
-                    label: command.split_whitespace().collect::<Vec<_>>().join(" "),
-                    detail: None,
-                    status: TaskStatus::Running,
-                    started_at: *at,
-                    ended_at: None,
-                    transcript: None,
-                })
-                .collect(),
+            tasks: self.children.iter().chain(&self.shells).cloned().collect(),
             can_background: self.running && !self.foreground.is_empty(),
             ..AgentFacts::default()
         }
@@ -795,6 +799,27 @@ impl SessionTrack {
             .first()
             .map(permission_dialog)
             .or_else(|| self.forms.first().map(FormRequest::dialog))
+    }
+}
+
+fn now_ms() -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.map_or(0, |d| d.as_millis() as u64)
+}
+
+fn text(v: &Value, key: &str) -> Option<String> {
+    let text = v.get(key).and_then(Value::as_str);
+    text.filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// A child session as a task of its parent.
+fn subagent(id: &str, title: Option<String>, agent: Option<String>, at: u64) -> Task {
+    let label = title.as_deref().unwrap_or("Subagent");
+    Task {
+        detail: agent,
+        transcript: Some(id.to_string()),
+        stream: true,
+        ..Task::running(id, TaskKind::Agent, crate::state::summarize(label, 120), at)
     }
 }
 
@@ -819,14 +844,101 @@ impl Tracker {
 
     /// Applies an event; returns the session it changed, if any.
     pub fn apply(&mut self, event: &Event) -> Option<String> {
+        let changed = self.fold(event)?;
+        self.tell_parent(&changed);
+        Some(changed)
+    }
+
+    /// A subagent started or came to rest: its parent's task says so.
+    fn tell_parent(&mut self, session: &str) {
+        let Some(child) = self.sessions.get(session) else {
+            return;
+        };
+        let (running, failed) = (child.running, child.failed);
+        let Some(parent) = child.parent.clone() else {
+            return;
+        };
+        let children = &mut self.entry(&parent).children;
+        let Some(task) = children.iter_mut().find(|t| t.id == session) else {
+            return;
+        };
+        let status = match (running, failed) {
+            (true, _) => TaskStatus::Running,
+            (false, true) => TaskStatus::Failed,
+            (false, false) => TaskStatus::Completed,
+        };
+        if task.status != status {
+            task.status = status;
+            task.ended_at = (!running).then(|| now_ms().max(task.started_at));
+            keep_latest(children);
+        }
+    }
+
+    /// Adds the subagents of `session` that started before the stream did
+    /// (`GET /api/session?parentID=`); `true` when there were any.
+    pub fn sync_children(&mut self, session: &str, list: &Value) -> bool {
+        let mut added = false;
+        for info in list
+            .get("data")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let ms = |k: &str| info.pointer(k).and_then(Value::as_f64).map(|n| n as u64);
+            let (Some(id), Some(at)) = (text(info, "id"), ms("/time/created")) else {
+                continue;
+            };
+            if self.entry(session).children.iter().any(|t| t.id == id) {
+                continue;
+            }
+            let child = self.entry(&id);
+            child.parent = Some(session.to_string());
+            let running = child.running;
+            let mut task = subagent(&id, text(info, "title"), text(info, "agent"), at);
+            if !running {
+                let failed = info.get("outcome").and_then(Value::as_str) == Some("failed");
+                task.status = if failed {
+                    TaskStatus::Failed
+                } else {
+                    TaskStatus::Completed
+                };
+                task.ended_at = ms("/time/idle").or(ms("/time/updated")).map(|n| n.max(at));
+            }
+            self.entry(session).children.push(task);
+            added = true;
+        }
+        keep_latest(&mut self.entry(session).children);
+        added
+    }
+
+    fn fold(&mut self, event: &Event) -> Option<String> {
         match event {
-            Event::SessionCreated { session, directory } => {
+            Event::SessionCreated {
+                session,
+                directory,
+                parent,
+                title,
+                agent,
+                at,
+            } => {
                 let track = self.entry(session);
                 track.directory = directory.clone().or(track.directory.take());
+                track.parent = parent.clone();
+                if let Some(parent) = parent {
+                    let children = &mut self.entry(parent).children;
+                    children.retain(|t| t.id != *session);
+                    children.push(subagent(session, title.clone(), agent.clone(), *at));
+                    // Its turn starts with the next event
+                    self.entry(session).running = true;
+                }
                 Some(session.clone())
             }
             Event::SessionDeleted { session } => {
-                self.sessions.remove(session).map(|_| session.clone())
+                let gone = self.sessions.remove(session)?;
+                if let Some(parent) = gone.parent.and_then(|p| self.sessions.get_mut(&p)) {
+                    parent.children.retain(|t| t.id != *session);
+                }
+                Some(session.clone())
             }
             Event::PromptQueued {
                 session,
@@ -896,13 +1008,18 @@ impl Tracker {
                 id,
                 command,
                 at,
+                file,
                 ended,
             } => {
                 let track = self.entry(session);
                 let before = track.shells.len();
-                track.shells.retain(|(i, _, _)| i != id);
+                track.shells.retain(|t| t.id != *id);
                 if !ended {
-                    track.shells.push((id.clone(), command.clone(), *at));
+                    let label = command.split_whitespace().collect::<Vec<_>>().join(" ");
+                    track.shells.push(
+                        Task::running(id, TaskKind::Shell, label, *at)
+                            .with_file(file.as_ref().map(std::path::PathBuf::from)),
+                    );
                     return Some(session.clone());
                 }
                 (track.shells.len() != before).then(|| session.clone())
@@ -998,6 +1115,9 @@ impl Tracker {
                 self.entry(id).running = true;
                 changed.push(id.clone());
             }
+        }
+        for id in &changed {
+            self.tell_parent(id);
         }
         changed
     }
@@ -1296,6 +1416,64 @@ mod tests {
         assert_eq!(t.get("s2").unwrap().facts().model.as_deref(), Some("m2"));
     }
 
+    /// Built from the server's own description of its events (2.6.6).
+    #[test]
+    fn child_sessions_are_the_subagents_of_their_parent() {
+        let mut t = Tracker::default();
+        let created = |id: &str, title: &str| {
+            event(
+                "session.created",
+                serde_json::json!({"sessionID": id, "parentID": "s", "title": title,
+                    "agent": "explore", "projectID": "p", "slug": "x", "version": "2.6.6"}),
+            )
+        };
+        t.apply(&created("ses_a", "Find the   parser"));
+        t.apply(&Event::ExecutionStarted {
+            session: "ses_a".into(),
+        });
+        let tasks = t.get("s").unwrap().facts().tasks;
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].kind, TaskKind::Agent);
+        assert_eq!(tasks[0].label, "Find the parser");
+        assert_eq!(tasks[0].detail.as_deref(), Some("explore"));
+        assert_eq!(tasks[0].status, TaskStatus::Running);
+        assert_eq!(tasks[0].transcript.as_deref(), Some("ses_a"));
+        assert!(tasks[0].stream);
+
+        t.apply(&Event::ExecutionEnded {
+            session: "ses_a".into(),
+            outcome: Outcome::Succeeded,
+        });
+        t.apply(&created("ses_b", "Fix it"));
+        t.apply(&Event::ExecutionEnded {
+            session: "ses_b".into(),
+            outcome: Outcome::Failed,
+        });
+        let status = |t: &Tracker| -> Vec<TaskStatus> {
+            let tasks = t.get("s").unwrap().facts().tasks;
+            tasks.iter().map(|t| t.status).collect()
+        };
+        assert_eq!(status(&t), [TaskStatus::Completed, TaskStatus::Failed]);
+
+        // Those that were there before the stream; known ones stay as they are
+        let list = serde_json::json!({"data": [
+            {"id": "ses_a", "title": "Again", "time": {"created": 1, "updated": 2}},
+            {"id": "ses_old", "title": "Before", "outcome": "succeeded",
+             "time": {"created": 1000, "updated": 3000, "idle": 2000}}]});
+        assert!(t.sync_children("s", &list));
+        assert!(!t.sync_children("s", &list));
+        let tasks = t.get("s").unwrap().facts().tasks;
+        assert_eq!(tasks.len(), 3);
+        assert_eq!(
+            (tasks[0].label.as_str(), tasks[0].ended_at),
+            ("Before", Some(2000))
+        );
+        t.apply(&Event::SessionDeleted {
+            session: "ses_b".into(),
+        });
+        assert_eq!(t.get("s").unwrap().facts().tasks.len(), 2);
+    }
+
     #[test]
     fn shells_are_tasks_and_a_running_command_can_go_to_the_background() {
         let mut t = Tracker::default();
@@ -1335,6 +1513,8 @@ mod tests {
             (f.tasks[0].label.as_str(), f.tasks[0].started_at),
             ("npm run dev", 1_797_600_000_000)
         );
+        assert_eq!(f.tasks[0].file.as_deref(), Some("/x".as_ref()));
+        assert!(f.tasks[0].stream);
         t.apply(&event("session.shell.ended", serde_json::json!({
             "sessionID": "s", "shell": {"id": "shl_1", "status": "exited", "command": "npm run dev"},
             "output": {"output": "", "cursor": 0, "size": 0, "truncated": false}})));

@@ -5,6 +5,7 @@
   import AgentMark from './AgentMark.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import Rail from './Rail.svelte'
+  import TaskCount from './TaskCount.svelte'
   import StateIcon from './StateIcon.svelte'
   import Usage from './Usage.svelte'
   import { takesFiles } from './lib/filedrop'
@@ -125,7 +126,7 @@
             <a href="#/s/{encodeURIComponent(s.id)}" class="row" {@attach movable(() => s!, false)} {@attach takesFiles(() => s!.id)} aria-current={s.id === current ? 'page' : undefined} title="{s.label ?? s.agent} in {shortPath(s.cwd)}, {s.tmuxSessionName || s.tmuxSession}:{s.windowIndex}">
               <AgentMark agent={s.agent} color={s.color} />
               <span class="title">{s.title || s.windowName}</span>
-              <span class="when">{#if s.host}<b>{sessions.on(s.host)?.label}</b>{/if}{s.since ? ago(s.since, now) : ''}</span>
+              <span class="when">{#if s.host}<b>{sessions.on(s.host)?.label}</b>{/if}<TaskCount session={s} /> {s.since ? ago(s.since, now) : ''}</span>
               {#if state === 'waiting' && s.dialog?.detail?.length}
                 <span class="snippet">{s.dialog.title ?? s.dialog.question}<code>{s.dialog.detail.join('\n')}</code></span>
               {:else if state !== 'idle'}

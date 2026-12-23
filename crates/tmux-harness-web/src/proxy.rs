@@ -45,6 +45,8 @@ const ROUTES: &[(Method, &str)] = &[
     (Method::POST, "sessions/*/model"),
     (Method::POST, "sessions/*/mode"),
     (Method::POST, "sessions/*/move"),
+    (Method::GET, "sessions/*/tasks/*/items"),
+    (Method::GET, "sessions/*/tasks/*/stream"),
     (Method::GET, "panels/*/content"),
     (Method::GET, "panels/*/stream"),
     (Method::POST, "panels/*/stop"),
@@ -265,6 +267,11 @@ mod tests {
     fn panels_can_be_watched_stopped_and_closed() {
         let get = |path| allowed(&Method::GET, path);
         let post = |path| allowed(&Method::POST, path);
+        assert!(get("/v1/sessions/claude%3A1/tasks/tu_1/stream"));
+        assert!(get("/v1/sessions/claude%3A1/tasks/a1/items"));
+        assert!(!post("/v1/sessions/claude%3A1/tasks/tu_1/stream"));
+        assert!(!get("/v1/sessions/claude%3A1/tasks/../stream"));
+        assert!(!get("/v1/sessions/claude%3A1/tasks/tu_1"));
         assert!(get("/v1/panels/%2531/content"));
         assert!(get("/v1/panels/%2531/stream"));
         assert!(post("/v1/panels/%2531/stop"));

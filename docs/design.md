@@ -1275,24 +1275,26 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   *Activity.* Sessions also carry `model` (as the agent names it, for example
   `claude-opus-4-7`) and `tasks`, both left out while unknown or empty. A
   task is `{id, kind, label, detail?, status, startedAt, endedAt?,
-  transcript?}`: `kind` is `shell` (a command started in the background),
+  transcript?, stream?}`: `kind` is `shell` (a command started in the background),
   `monitor` or `agent` (a subagent); `label` the description or command,
   shortened; `detail` a subagent's type and model (`explorer · model-x`);
   `status` `running`, `completed`, `failed` or `killed`; times are Unix
   milliseconds; `transcript` names the subagent's transcript for
-  `GET /v1/sessions/{id}/tasks/{transcript}/items`. All running tasks and the
+  `GET /v1/sessions/{id}/tasks/{transcript}/items`; `stream` is true when what
+  the task does can be followed (`GET /v1/sessions/{id}/tasks/{task}/stream`),
+  the file it is read from stays inside the daemon. All running tasks and the
   latest 20 finished ones are kept. The parser's `ActivityFold` (core crate,
   `activity.rs`) reads the raw records as it already walks them, so no
   transcript is parsed twice; the follower publishes its snapshot on a
   `watch` channel, because the record that ends a task is no chat item. The
   tracker hands it to the hub with the summary (same debounce).
 
-  | Agent | `model` from | `tasks` |
+  | Agent | `model` from | `tasks` and what of them can be followed |
   | --- | --- | --- |
-  | Claude Code | `message.model` of the latest assistant record (not `<synthetic>`, no sidechain records) | yes |
-  | Codex | `model` of the latest `turn_context` record | no |
-  | OpenCode | `modelID` of the latest message | no |
-  | Antigravity | unknown | no |
+  | Claude Code | `message.model` of the latest assistant record (not `<synthetic>`, no sidechain records) | subagents (their transcript), background commands (the output file their result names, `backgroundOutputPath`), monitors |
+  | Codex | `model` of the latest `turn_context` record | with the app-server: child threads (`Thread.parentThreadId`; their rollout file) and background terminals, whose output the server does not offer; without it none |
+  | OpenCode | `modelID` of the latest message | with the server attached: child sessions (`parentID`, in the shared database) and shells (`shell.file`); without it none |
+  | Antigravity | unknown | none: it reports no subagents or background commands |
 
   *Artifacts.* Claude Code sessions also carry `artifacts`
   (`[{url, title, slug, kind?, updatedAt, created}]`, left out when empty):
@@ -1372,9 +1374,31 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   transcript of a subagent (a task's `transcript`), read-only, as
   `{"items": [...], "nextCursor": n, "total": n}` with the items of
   `/messages` and the same paging parameters (the newest page
-  first). Claude Code only; it is read from
-  `<session>/subagents/agent-<id>.jsonl` next to the session's transcript,
-  parsed per request (the file is not followed). `404` for anything else.
+  first). Claude Code: `<session>/subagents/agent-<id>.jsonl` next to the
+  session's transcript; Codex: the child thread's rollout; OpenCode: the child
+  session in the database. Parsed per request. `404` for anything else.
+- **`GET /v1/sessions/{id}/tasks/{task}/stream`**, implemented: a WebSocket
+  with what a task does, live. `{task}` is the id of a task, or of the Claude
+  tool call that started a subagent: `agent-<id>.meta.json` names that call
+  (`toolUseId`) from the subagent's start, so one the agent waits for can be
+  watched before its result names it, and one the list has dropped is still
+  found.
+  - A subagent: `{"type": "items", "reset": true, "earlier": n, "items":
+    [...]}` with the latest `?last=` items (default 300; `earlier` were left
+    out), then `{"type": "items", "items": [...]}` with the new and changed
+    ones, to be merged by id. Bodies of tool calls are cut at 20,000
+    characters. The followers of `/messages` read the file, so several
+    clients share one.
+  - A command: the frames of a [panel's stream](#panels), `snapshot` and
+    `update`. A long output starts with its last 256 KiB, at most 5000 lines
+    (6000 while it grows). A line is what follows its last carriage return.
+  - `{"type": "gone"}` and the end when there is nothing to show (yet).
+
+  A request never names a file: tasks are looked up in the session, ids of
+  subagents may contain only letters, digits, `-` and `_`, and an output is
+  opened only when it is a regular file of this user and no link. Claude's
+  output path must be absolute and end in `/tasks/<task id>.output`. A file is
+  watched (inotify) only while a stream is open and read only when it changed.
 - **File preview highlighting**, implemented: `GET .../file?path=...&highlight=dark|light`
   adds `highlight` to the JSON of a text preview, from `syntect` (pure-Rust
   `fancy-regex`) with the syntaxes of `two-face` (Nix, TOML, Kotlin,

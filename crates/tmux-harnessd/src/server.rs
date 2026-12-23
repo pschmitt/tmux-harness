@@ -29,7 +29,6 @@ use crate::model::{
 };
 use crate::order::{self, Place, Target};
 use crate::tmux;
-use crate::transcript::TranscriptParser;
 use tmux_harness_core::config::{AgentConfig, AgentInfo};
 use tmux_harness_core::pace;
 use tmux_harness_core::run::{Answer, TmuxError, Tool, failed};
@@ -106,6 +105,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::hooks::routes())
         .merge(crate::modes::routes())
         .merge(crate::panels::routes())
+        .merge(crate::tasks::routes())
         .merge(crate::clients::routes())
         .merge(crate::events_api::routes())
         .merge(crate::history::routes())
@@ -2473,35 +2473,21 @@ struct TaskItemsResponse {
     total: usize,
 }
 
-/// The transcript of a subagent of a Claude Code session, read-only, paged
-/// like `/messages`. It lives next to the session's transcript, in
-/// `<session>/subagents/agent-<id>.jsonl`.
+/// The transcript of a subagent, read-only, paged like `/messages`. Where it
+/// lives is [`crate::tasks::transcript`]'s business.
 async fn get_task_items(
     State(state): State<AppState>,
     AxumPath((id, transcript)): AxumPath<(String, String)>,
     Query(query): Query<MessagesQuery>,
 ) -> Result<Json<TaskItemsResponse>, StatusCode> {
     let session = lookup_session(&state.hub, &id).await?;
-    if session.agent != AgentKind::Claude
-        || session.transcript_path.is_empty()
-        || transcript.is_empty()
-        || !transcript
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    let path = PathBuf::from(&session.transcript_path)
-        .with_extension("")
-        .join("subagents")
-        .join(format!("agent-{transcript}.jsonl"));
-    if !path.is_file() {
-        return Err(StatusCode::NOT_FOUND);
-    }
+    let found =
+        tokio::task::spawn_blocking(move || crate::tasks::transcript(&session, &transcript));
+    let from = found.await.ok().flatten().ok_or(StatusCode::NOT_FOUND)?;
     let images = state.images.clone();
     let response = tokio::task::spawn_blocking(move || {
-        let mut parser = TranscriptParser::new(AgentKind::Claude, images).with_sidechain(true);
-        parser.read_new(&path).ok()?;
+        let mut parser = crate::followers::parser(from.agent, &from.path, &from.session, &images);
+        parser.read_new(&from.path).ok()?;
         Some(query.range(&parser.items).map(|range| TaskItemsResponse {
             next_cursor: (range.start > 0).then_some(range.start),
             total: parser.items.len(),
@@ -3138,7 +3124,10 @@ async fn get_image(
 
 /// A session by id, window id or pane id from the registry; one rescan when
 /// it is not there, so a session created a moment ago is still found.
-async fn lookup_session(hub: &crate::hub::Hub, id: &str) -> Result<SessionInfo, StatusCode> {
+pub(crate) async fn lookup_session(
+    hub: &crate::hub::Hub,
+    id: &str,
+) -> Result<SessionInfo, StatusCode> {
     if let Some(session) = hub.find(id) {
         return Ok(session);
     }
@@ -3595,14 +3584,14 @@ mod upload_tests {
 }
 
 #[cfg(test)]
-mod activity_tests {
+pub(crate) mod activity_tests {
     use std::io::Write;
 
     use super::*;
     use crate::followers::{PaneWatchers, isolate_tmux};
     use crate::hub::Hub;
 
-    fn state(dir: &std::path::Path) -> AppState {
+    pub(crate) fn state(dir: &std::path::Path) -> AppState {
         let images = ImageStore::new(dir.join("images"));
         let hub = Arc::new(Hub::new());
         AppState {
@@ -3615,7 +3604,7 @@ mod activity_tests {
         }
     }
 
-    fn session(agent: AgentKind, pane: &str, transcript: &str) -> SessionInfo {
+    pub(crate) fn session(agent: AgentKind, pane: &str, transcript: &str) -> SessionInfo {
         SessionInfo {
             id: format!("{}:s-{pane}", agent.as_str()),
             agent,

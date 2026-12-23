@@ -1,6 +1,6 @@
 """The browser side of run.sh: `seed DIR` prints the transcript the stub starts
-with, `test URL` drives the page, and `hosts`, `controls`, `panels`, `composer`, `move`
-and `menus` drive their parts of it. `move-seed DIR` sets up the home for `move`."""
+with, `test URL` drives the page, and `hosts`, `controls`, `panels`, `composer`, `move`,
+`menus` and `tasks` drive their parts of it. `move-seed DIR` sets up the home for `move`."""
 
 import base64
 import json
@@ -2807,5 +2807,194 @@ def menus(url):
         sys.exit(bool(errs))
 
 
+def tasks(url):
+    """What runs beside the agent: a subagent and a command whose files grow while one looks."""
+    from playwright.sync_api import expect, sync_playwright
+
+    expect.set_options(timeout=15000)
+    home = pathlib.Path(sys.argv[3])
+    transcript = home / f".claude/projects/p/{CONVERSATION}.jsonl"
+    beside = transcript.with_suffix("") / "subagents"
+    beside.mkdir(parents=True, exist_ok=True)
+    output = home / "agent/tasks/b1.output"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    errs = []
+
+    def step(name):
+        print("ok tasks:", name, flush=True)
+
+    def now():
+        return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+
+    def record(kind, content, file=transcript, **more):
+        message = {"role": kind, "content": content}
+        if kind == "assistant":
+            message["model"] = "claude-test-1"
+        line = {"type": kind, "uuid": f"x-{time.time_ns()}", "timestamp": now(), "message": message, **more}
+        with file.open("a") as f:
+            f.write(json.dumps(line) + "\n")
+        if file == transcript:
+            # Its screen moves, as Claude's does
+            subprocess.run(["tmux", "-S", home / "tmux.sock", "send-keys", "-t", "main:0", "x"], check=True)
+
+    def call(id, name, **given):
+        return [{"type": "tool_use", "id": id, "name": name, "input": given}]
+
+    def result(id, text, **more):
+        record("user", [{"type": "tool_result", "tool_use_id": id, "content": text}], **more)
+
+    def ended(task, call, status):
+        record("user", f"<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>{call}</tool-use-id>\n<status>{status}</status>\n<summary>Over</summary>\n</task-notification>", origin={"kind": "task-notification"})
+
+    def agent(id, call, kind, prompt):
+        (beside / f"agent-{id}.meta.json").write_text(json.dumps({"agentType": kind, "toolUseId": call}))
+        file = beside / f"agent-{id}.jsonl"
+        record("user", prompt, file, isSidechain=True, agentId=id)
+        return lambda content, kind="assistant": record(kind, content, file, isSidechain=True, agentId=id)
+
+    # Both started a while ago; the subagent is waited for, so only its own files name it
+    record("user", "Survey the parser and build it.")
+    output.write_text("".join(f"\x1b[32mCompiling\x1b[0m part {i}\n" for i in range(200)))
+    record("assistant", call("bg1", "Bash", command="make -j8 all", description="Build", run_in_background=True))
+    result("bg1", "Command running in background", toolUseResult={"backgroundTaskId": "b1", "backgroundOutputPath": str(output)})
+    record("assistant", call("ag1", "Agent", description="Survey the parser", subagent_type="Explore", prompt="Find every caller of the parser."))
+    says = agent("a1", "ag1", "Explore", "Find every caller of the **parser**.")
+    says([{"type": "text", "text": "I will search for it."}])
+    says(call("s1", "Grep", pattern="parse\\("))
+    says([{"type": "tool_result", "tool_use_id": "s1", "content": "src/a.rs:4: parse(x)"}], "user")
+
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        g = b.new_page(viewport={"width": 1280, "height": 860}, color_scheme="dark")
+
+        def watch(page):
+            page.on("pageerror", lambda e: errs.append(str(e)))
+            page.on("console", lambda m: errs.append(m.text) if m.type == "error" else None)
+
+        def shot(name, page=g):
+            time.sleep(0.6)
+            page.screenshot(path=name)
+
+        watch(g)
+        g.goto(url)
+        row = g.locator("nav a.row[href^='#/s/claude']")
+        expect(row.locator(".count")).to_contain_text("2")
+        expect(g.locator("[data-cards] a").first.locator(".count")).to_contain_text("2")
+        shot("tasks-board.png")
+        step("a count in the list and on the card")
+
+        row.click()
+        button = g.locator("header button.tasks")
+        expect(button).to_have_text("2")
+        expect(button).to_have_accessible_name("Background tasks: 2 running")
+        expect(g.locator(".busy")).to_contain_text("2 in background")
+        shot("tasks-indicator.png")
+        g.locator(".busy").get_by_role("button", name="in the background").first.click()
+        drawer = g.locator("section.drawer")
+        lines = drawer.locator("li")
+        expect(lines).to_have_count(2)
+        expect(lines.nth(0)).to_contain_text("Build")
+        expect(lines.nth(1)).to_contain_text("Survey the parser")
+        expect(lines.nth(1)).to_contain_text("Running")
+        shot("tasks-list.png")
+        step("indicator and list")
+
+        lines.nth(1).get_by_role("button").click()
+        talk = drawer.get_by_role("log")
+        expect(talk.locator(".user")).to_contain_text("Find every caller")
+        expect(talk).to_contain_text("I will search for it.")
+        expect(talk.locator("details")).to_have_count(1)
+        says([{"type": "text", "text": "There are **three** callers."}])
+        expect(talk.locator("strong", has_text="three")).to_be_visible()
+        shot("tasks-agent.png")
+        for i in range(30):
+            says([{"type": "text", "text": f"Caller {i} is in its own file."}])
+        expect(talk).to_contain_text("Caller 29")
+        time.sleep(0.5)
+        below = lambda: talk.evaluate("e=>e.scrollHeight-e.scrollTop-e.clientHeight")
+        assert below() < 48, below()
+        talk.evaluate("e=>e.scrollTop=0")
+        expect(drawer.get_by_role("button", name="Follow")).to_be_visible()
+        says([{"type": "text", "text": "One more."}])
+        expect(talk).to_contain_text("One more.")
+        assert talk.evaluate("e=>e.scrollTop") < 100, "stays where one reads"
+        step("a subagent's conversation, live")
+
+        drawer.get_by_role("button", name="All background tasks").click()
+        lines.nth(0).get_by_role("button").click()
+        log = drawer.get_by_role("log")
+        expect(log).to_contain_text("part 199")
+        assert log.locator(".f2").count() > 100, "colours"
+        with output.open("a") as f:
+            f.write("linking 10%\rlinking 90%\r")
+        expect(log).to_contain_text("linking 90%")
+        expect(log).not_to_contain_text("linking 10%")
+        shot("tasks-output.png")
+        step("a command's output, live")
+
+        # What ended stays, and its step in the conversation still opens it
+        says([{"type": "text", "text": "Three callers, all in `src`."}])
+        result("ag1", "Three callers.", toolUseResult={"status": "completed", "agentId": "a1"})
+        ended("b1", "bg1", "failed")
+        expect(drawer.locator(".outcome")).to_have_text("Failed")
+        expect(button).to_have_text("")
+        expect(row.locator(".count")).to_have_count(0)
+        drawer.get_by_role("button", name="All background tasks").click()
+        expect(drawer.locator("li.failed")).to_have_count(1)
+        expect(drawer.locator("li.completed")).to_contain_text("Done")
+        shot("tasks-ended.png")
+        drawer.get_by_role("button", name="Hide the background tasks").click()
+        expect(drawer).to_have_count(0)
+        record("assistant", [{"type": "text", "text": "All looked at."}])
+        expect(g.locator(".answer").last).to_contain_text("All looked at.")
+        opens = g.locator(".scroll button.open")
+        g.locator(".scroll details > summary", has_text="2 tool calls").last.click()
+        expect(opens).to_have_count(2)
+        opens.last.click()
+        expect(talk).to_contain_text("Three callers, all in src.")
+        shot("tasks-step.png")
+        g.emulate_media(color_scheme="light")
+        shot("tasks-light.png")
+        g.keyboard.press("Escape")
+        expect(drawer).to_have_count(0)
+        step("what ended stays and opens from its step")
+
+        phone = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
+        m = phone.new_page()
+        watch(m)
+        record("assistant", call("bg2", "Bash", command="sleep 600", run_in_background=True))
+        result("bg2", "Command running in background", toolUseResult={"backgroundTaskId": "b2"})
+        record("assistant", [{"type": "text", "text": "Waiting for it."}])
+        m.goto(url)
+        line = m.locator("nav a.row[href^='#/s/claude']")
+        expect(line.locator(".count")).to_contain_text("1")
+        shot("tasks-phone-list.png", m)
+        line.tap()
+        aside = m.get_by_role("button", name="Background tasks: 1 running")
+        expect(aside).to_be_visible()
+        expect(m.locator(".answer").last).to_be_visible()
+        shot("tasks-phone.png", m)
+        aside.tap()
+        sheet = m.locator("section.drawer")
+        expect(sheet.locator("li")).to_have_count(3)
+        # Without a file there is nothing to open
+        expect(sheet.locator("li.running").get_by_role("button")).to_have_count(0)
+        shot("tasks-phone-tasks.png", m)
+        sheet.locator("li.completed").get_by_role("button").tap()
+        expect(sheet.get_by_role("log")).to_contain_text("Three callers")
+        shot("tasks-phone-agent.png", m)
+        m.emulate_media(color_scheme="light")
+        shot("tasks-phone-light.png", m)
+        assert m.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        here = m.url
+        m.go_back()
+        expect(sheet).to_have_count(0)
+        assert m.url == here, "back closed the drawer only"
+        step("on a phone")
+        print("tasks page errors:", errs)
+        b.close()
+        sys.exit(bool(errs))
+
+
 if __name__ == "__main__":
-    {"seed": seed, "test": test, "hosts": hosts, "controls": controls, "panels": panels, "composer": composer, "move-seed": move_seed, "move": move, "menus": menus}[sys.argv[1]](sys.argv[2])
+    {"seed": seed, "test": test, "hosts": hosts, "controls": controls, "panels": panels, "composer": composer, "move-seed": move_seed, "move": move, "menus": menus, "tasks": tasks}[sys.argv[1]](sys.argv[2])

@@ -30,9 +30,11 @@
 //!
 //! Codex names its model in the `turn_context` records, OpenCode in the
 //! message data and agy in each `PLANNER_RESPONSE` step (`model`, the id
-//! `agy models` lists, e.g. `gemini-4-neon-high`); none has tasks here.
+//! `agy models` lists, e.g. `gemini-4-neon-high`); none has tasks here. Those
+//! of Codex and OpenCode come with the facts of their servers.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -85,6 +87,69 @@ pub struct Task {
     /// (`GET /v1/sessions/{id}/tasks/{transcript}/items`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<String>,
+    /// What it does can be watched (`GET /v1/sessions/{id}/tasks/{task}/stream`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stream: bool,
+    /// Where a command's output or a Codex subagent's rollout is. Only the
+    /// daemon reads it, so it never goes on the wire.
+    #[serde(skip)]
+    pub file: Option<PathBuf>,
+}
+
+impl Task {
+    /// A task that runs, of which nothing more is known.
+    pub fn running(id: &str, kind: TaskKind, label: String, started_at: u64) -> Self {
+        Self {
+            id: id.to_string(),
+            kind,
+            label,
+            detail: None,
+            status: TaskStatus::Running,
+            started_at,
+            ended_at: None,
+            transcript: None,
+            stream: false,
+            file: None,
+        }
+    }
+
+    /// The same with a file to follow.
+    pub fn with_file(mut self, file: Option<PathBuf>) -> Self {
+        self.stream = file.is_some();
+        self.file = file;
+        self
+    }
+}
+
+/// Orders by start and keeps what runs and the latest [`KEEP_FINISHED`] others.
+pub fn keep_latest(tasks: &mut Vec<Task>) {
+    tasks.sort_by(|a, b| (a.started_at, &a.id).cmp(&(b.started_at, &b.id)));
+    let ended = |t: &Task| t.status != TaskStatus::Running;
+    let mut drop = tasks
+        .iter()
+        .filter(|t| ended(t))
+        .count()
+        .saturating_sub(KEEP_FINISHED);
+    tasks.retain(|t| {
+        let gone = drop > 0 && ended(t);
+        drop -= usize::from(gone);
+        !gone
+    });
+}
+
+/// The output file Claude names in the result of a background command:
+/// `<somewhere>/tasks/<task id>.output`. Anything else is not taken for one.
+fn output_file(result: &Value, task_id: &str) -> Option<PathBuf> {
+    let path = ["backgroundOutputPath", "outputFile"]
+        .iter()
+        .find_map(|k| result.get(*k).and_then(Value::as_str))
+        .map(Path::new)?;
+    let named = path.file_name()?.to_str()? == format!("{task_id}.output");
+    let tasks = path.parent()?.file_name()?.to_str()? == "tasks";
+    let plain = path
+        .components()
+        .all(|c| !matches!(c, std::path::Component::ParentDir));
+    (path.is_absolute() && plain && named && tasks).then(|| path.to_path_buf())
 }
 
 /// How many artifacts a session keeps (the most recently updated).
@@ -547,14 +612,11 @@ impl ActivityFold {
             return;
         }
         self.activity.tasks.push(Task {
-            id: id.to_string(),
-            kind,
-            label,
             detail,
-            status: TaskStatus::Running,
-            started_at: ts,
-            ended_at: None,
-            transcript: None,
+            // A subagent's transcript is found by the id of its tool call,
+            // also before the result names it
+            stream: kind == TaskKind::Agent,
+            ..Task::running(id, kind, label, ts)
         });
     }
 
@@ -620,6 +682,12 @@ impl ActivityFold {
                 .insert(task_id.to_string(), tool_id.to_string());
         }
         let task = &mut self.activity.tasks[idx];
+        if task.kind != TaskKind::Agent
+            && let Some(file) = task_id.and_then(|id| output_file(tur, id))
+        {
+            task.stream = true;
+            task.file = Some(file);
+        }
         if task.kind == TaskKind::Agent {
             if let Some(agent_id) = tur_str("agentId") {
                 task.transcript = Some(agent_id.to_string());
@@ -944,6 +1012,40 @@ mod tests {
         json!({"type": "user", "timestamp": ts, "origin": {"kind": "task-notification"},
             "message": {"role": "user", "content": format!(
                 "<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>{tool}</tool-use-id>\n<status>{status}</status>\n<summary>done</summary>\n</task-notification>")}})
+    }
+
+    #[test]
+    fn a_background_command_names_its_output() {
+        let started = |id: &str, path: &str| {
+            let mut f = ActivityFold::default();
+            f.observe_claude(
+                &json!({"type": "assistant", "timestamp": "2026-01-01T00:00:00Z",
+                "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tu",
+                    "name": "Bash", "input": {"command": "make", "run_in_background": true}}]}}),
+            );
+            f.observe_claude(&result(
+                "tu",
+                json!({"backgroundTaskId": id, "backgroundOutputPath": path}),
+                "2026-01-01T00:00:01Z",
+            ));
+            f.activity().tasks[0].clone()
+        };
+        let path = "/tmp/agent/p/s/tasks/b1.output";
+        let task = started("b1", path);
+        assert!(task.stream);
+        assert_eq!(task.file.as_deref(), Some(Path::new(path)));
+        // The path stays here
+        let wire = serde_json::to_value(&task).unwrap();
+        assert_eq!(wire["stream"], true);
+        assert!(wire.get("file").is_none());
+        for path in [
+            "/etc/passwd",
+            "/tmp/tasks/b2.output",
+            "tasks/b1.output",
+            "/tmp/../etc/tasks/b1.output",
+        ] {
+            assert!(!started("b1", path).stream, "{path}");
+        }
     }
 
     #[test]
