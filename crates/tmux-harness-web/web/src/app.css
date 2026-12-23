@@ -15,8 +15,11 @@
   --quiet: light-dark(oklch(0.48 0.035 var(--hue)), oklch(0.75 0.028 var(--hue)));
   --link: light-dark(oklch(0.5 0.12 var(--tint)), oklch(0.82 0.105 var(--tint)));
   --on-link: light-dark(#fff, oklch(0.2 0.04 var(--tint)));
-  --working: light-dark(oklch(0.52 0.13 250), oklch(0.77 0.11 245));
-  --waiting: light-dark(oklch(0.56 0.12 75), oklch(0.86 0.12 87));
+  --blue: light-dark(oklch(0.52 0.13 250), oklch(0.77 0.11 245));
+  --yellow: light-dark(oklch(0.56 0.12 75), oklch(0.86 0.12 87));
+  /* As in TermuxPP and the tmux status bar */
+  --working: var(--yellow);
+  --waiting: var(--failed);
   --done: light-dark(oklch(0.52 0.12 145), oklch(0.82 0.13 145));
   --failed: light-dark(oklch(0.53 0.17 20), oklch(0.76 0.13 18));
   --shadow: 0 1rem 3rem -1rem light-dark(oklch(0.4 0.05 var(--hue) / 0.35), oklch(0.08 0.02 var(--hue) / 0.8));
@@ -50,6 +53,7 @@ svg.lucide { flex: none; width: 1.15em; height: 1.15em; }
 .waiting { --state: var(--waiting); }
 .done { --state: var(--done); }
 .error { --state: var(--failed); }
+.idle { --state: var(--quiet); }
 
 button {
   display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem;
@@ -66,7 +70,7 @@ button:active:not(:disabled) { scale: 0.96; }
 button:disabled { opacity: 0.45; cursor: default; }
 button.primary {
   border-color: transparent; color: var(--on-link); font-weight: 650;
-  background: linear-gradient(135deg, var(--link), color-mix(in oklch, var(--link), var(--working) 55%));
+  background: linear-gradient(135deg, var(--link), color-mix(in oklch, var(--link), var(--blue) 55%));
 }
 button.primary:hover:not(:disabled) { box-shadow: 0 0.4rem 1.4rem -0.4rem var(--link); }
 button.danger { color: var(--failed); }
@@ -105,9 +109,9 @@ dialog h2 { margin-bottom: 1rem; font-size: 1.4rem; }
 
 /* Highlighted code, in the state colours */
 .hljs-comment, .hljs-quote { color: var(--quiet); font-style: italic; }
-.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-type, .hljs-tag, .hljs-name { color: var(--working); }
+.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-type, .hljs-tag, .hljs-name { color: var(--blue); }
 .hljs-string, .hljs-regexp, .hljs-addition, .hljs-symbol { color: var(--done); }
-.hljs-number, .hljs-built_in, .hljs-variable, .hljs-template-variable { color: var(--waiting); }
+.hljs-number, .hljs-built_in, .hljs-variable, .hljs-template-variable { color: var(--yellow); }
 .hljs-title, .hljs-section, .hljs-attr, .hljs-attribute, .hljs-property { color: var(--link); }
 .hljs-deletion, .hljs-meta { color: var(--failed); }
 

@@ -2,7 +2,8 @@
   import { onMount, type Component } from 'svelte'
   import AgentMark from './AgentMark.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
-  import { sessions, stateLabel } from './lib/sessions.svelte'
+  import StateIcon from './StateIcon.svelte'
+  import { sessions } from './lib/sessions.svelte'
   import { matches, shortPath } from './lib/timeline'
 
   export interface Command { name: string; key?: string; program?: string; hint?: string; keys?: string; icon: Component; run: () => void }
@@ -16,7 +17,7 @@
   let found = $derived.by(() => {
     const talks = sessions.all.map((s) => ({
       key: s.id, session: s, command: undefined, name: s.title || s.windowName,
-      hint: `${s.label ?? s.agent} in ${shortPath(s.cwd)}${sessions.several ? ` on ${sessions.on(s.host)?.label}` : ''}`, keys: s.state ? stateLabel[s.state] : '', run: () => onopen(s.id),
+      hint: `${s.label ?? s.agent} in ${shortPath(s.cwd)}${sessions.several ? ` on ${sessions.on(s.host)?.label}` : ''}`, keys: '', run: () => onopen(s.id),
     }))
     const rest = commands.map((c) => ({ key: c.key ?? c.name, session: undefined, command: c, name: c.name, hint: c.hint ?? '', keys: c.keys ?? '', run: c.run }))
     return [...talks, ...rest]
@@ -56,12 +57,12 @@
     {#each found as entry, i (entry.key)}
       <button id="entry-{i}" type="button" tabindex="-1" role="option" aria-selected={i === at} class={["plain", entry.session?.state]} onpointermove={() => (at = i)} onclick={() => run(i)}>
         {#if entry.session}
-          <AgentMark agent={entry.session.agent} color={entry.session.color} phase={entry.session.state} />
+          <AgentMark agent={entry.session.agent} color={entry.session.color} />
         {:else if entry.command}
           <span class="glyph">{#if entry.command.program}<ProgramIcon of={entry.command.program} />{:else}<entry.command.icon />{/if}</span>
         {/if}
         <span class="name">{entry.name}<small>{entry.hint}</small></span>
-        {#if entry.session}<span class="state">{entry.keys}</span>{:else if entry.keys}<kbd>{entry.keys}</kbd>{/if}
+        {#if entry.session}<StateIcon state={entry.session.state} />{:else if entry.keys}<kbd>{entry.keys}</kbd>{/if}
       </button>
     {:else}<p class="quiet">Nothing matches “{typed}”.</p>{/each}
   </div>
@@ -77,6 +78,5 @@
   .glyph { display: grid; place-items: center; width: 2.4rem; height: 2.4rem; border-radius: 13px; background: var(--well); color: var(--link); }
   .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
   small { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--quiet); font-size: 0.86rem; font-weight: 400; }
-  .state { color: color-mix(in oklab, var(--state, var(--quiet)) 80%, var(--text)); font-size: 0.9rem; }
   p { padding: 1rem; }
 </style>

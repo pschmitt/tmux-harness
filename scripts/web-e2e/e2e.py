@@ -242,7 +242,8 @@ def test(url):
         box.press("Enter")
         card = g.get_by_role("region", name="The agent asks")
         expect(card).to_contain_text("Do you want to proceed?")
-        expect(g.locator("h2.urgent")).to_be_visible()
+        expect(g.locator("nav .waiting h2")).to_have_text(re.compile("Needs you"))
+        expect(g.locator("nav .waiting code")).to_have_text("touch hello.txt")
         expect(g).to_have_title(re.compile(r"^\(1\)"))
         gap("ask")
         shot("ask.png")
@@ -292,7 +293,8 @@ def test(url):
         expect(g.locator(".signal")).to_have_count(1)
         shot("board.png")
         g.keyboard.press("Alt+ArrowDown")
-        card.get_by_role("button", name="Yes").click()
+        expect(card).to_be_visible()
+        g.locator("nav").get_by_role("button", name="Allow").click()
         expect(card).to_have_count(0)
         g.keyboard.press("Control+k")
         g.get_by_role("combobox", name="Go to or do").fill("theme slate")
@@ -345,6 +347,7 @@ def test(url):
         crowd.goto(url)
         expect(crowd.locator("[data-window]")).to_have_count(11)
         expect(crowd.locator("svg g path:first-child")).to_have_count(11 + crowd.locator("svg.lucide g path:first-child").count())
+        assert crowd.locator("nav .slot h2").all_inner_texts() == ["Needs you\n1", "Working\n3", "Done\n3", "Failed\n1", "Idle\n3"]
         time.sleep(0.6)
         crowd.screenshot(path="crowd.png")
         crowd.close()
@@ -834,6 +837,55 @@ def controls(url):
         # Playwright's contexts are private ones, which install nothing
         assert not [e for e in found if e["errorId"] != "in-incognito"], found
         step("installable")
+
+        g.goto(url)
+        kept = """async () => {
+            const names = (await (await caches.open('shell')).keys()).map((r) => new URL(r.url).pathname)
+            return names.includes('/') && names.some((n) => n.endsWith('.js')) && names.some((n) => n.endsWith('.woff2')) && names
+        }"""
+        g.wait_for_function(kept)
+        names = g.evaluate(kept)
+        assert all(n in ("/", "/logo.svg") or n.startswith("/assets/") for n in names), names
+        c.grant_permissions(["notifications"], origin=url.rstrip("/"))
+        n = c.new_page()
+        n.on("pageerror", lambda e: errs.append(str(e)))
+        streams = []
+        crowd = many()
+        n.route_web_socket(re.compile("/v1/events"), lambda ws: (streams.append(ws), ws.send(json.dumps(crowd))))
+        n.goto(url)
+        expect(n.locator("nav a.row")).not_to_have_count(0)
+        n.get_by_role("button", name="Bell").click()
+        expect(n.locator(".toasts")).to_contain_text("and a notification")
+        n.evaluate("Object.defineProperty(document, 'hidden', { get: () => true })")
+        # A headless browser shows none and takes its permission back, so the call is what can be seen
+        n.evaluate("""() => {
+            Object.defineProperty(Notification, 'permission', { get: () => 'granted' })
+            window.notes = []
+            ServiceWorkerRegistration.prototype.showNotification = async (title, { data }) => void notes.push([title, data.id])
+        }""")
+        asks = {**crowd["sessions"][3], "state": "waiting", "since": time.time()}
+        streams[0].send(json.dumps({"type": "session.updated", "session": asks}))
+        for _ in range(50):
+            if n.evaluate("window.notes.length"):
+                break
+            time.sleep(0.1)
+        assert n.evaluate("window.notes") == [[asks["title"], asks["id"]]], n.evaluate("window.notes")
+        # What the service worker says after a click on it
+        n.evaluate("id => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { open: id } }))", asks["id"])
+        n.wait_for_url(re.compile(r"#/s/x%3A3$"))
+        n.close()
+        step("notification from the service worker")
+        lost = len(errs)
+        c.set_offline(True)
+        g.reload()
+        expect(g.locator("nav")).to_contain_text("Connection lost")
+        assert g.evaluate("fetch('/v1/health').then(() => false, () => true)")
+        shot("controls-offline.png")
+        c.set_offline(False)
+        # The browser's own words about the network that was gone
+        errs[lost:] = [e for e in errs[lost:] if "ERR_INTERNET_DISCONNECTED" not in e]
+        expect(g.locator("nav a.row")).not_to_have_count(0)
+        step("starts offline, and comes back")
         print("console errors:", errs)
         b.close()
         sys.exit(bool(errs))

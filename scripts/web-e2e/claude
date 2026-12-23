@@ -43,7 +43,7 @@ while IFS= read -r line; do
   [ -n "$line" ] || continue
   rec user "$line"
   if [ "$line" = ask ]; then
-    clear; printf '\n Bash command\n\n   touch hello.txt\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n'
+    clear; printf '\n────────────────\n Bash command\n\n   touch hello.txt\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n'
     IFS= read -rsn1 k; clear; rec assistant "You pressed $k."
   else sleep 1; rec assistant "Echo: **$line**"; fi
 done

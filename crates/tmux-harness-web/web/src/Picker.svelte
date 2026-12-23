@@ -93,7 +93,7 @@
   .rows { display: grid; gap: 0.25rem; max-height: min(22rem, 45dvh); overflow-y: auto; }
   .rows button { justify-content: space-between; gap: 0.75rem; min-height: 3rem; padding: 0.35rem 0.8rem; text-align: left; }
   .rows button.current { background: color-mix(in oklab, var(--link) 18%, transparent); }
-  .rows button.risky span { color: color-mix(in oklab, var(--waiting) 80%, var(--text)); }
+  .rows button.risky span { color: color-mix(in oklab, var(--yellow) 80%, var(--text)); }
   .rows span { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
   small { display: block; color: var(--quiet); font-size: 0.83rem; font-weight: 400; }
   form { display: flex; gap: 0.4rem; }

@@ -12,5 +12,5 @@
   .diff span { display: block; width: max-content; min-width: 100%; padding-inline: 1rem; }
   .plus { background: color-mix(in oklab, var(--done) 16%, transparent); color: var(--done); }
   .minus { background: color-mix(in oklab, var(--failed) 16%, transparent); color: var(--failed); }
-  .place { color: var(--working); }
+  .place { color: var(--blue); }
 </style>

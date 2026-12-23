@@ -140,8 +140,8 @@
 <style>
   @property --angle { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
   form { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.4rem; padding: 0.45rem; border: 1.5px solid transparent; border-radius: 22px; background: linear-gradient(var(--solid), var(--solid)) padding-box, linear-gradient(var(--edge), var(--edge)) border-box; box-shadow: var(--shadow); }
-  form:focus-within { background: linear-gradient(var(--solid), var(--solid)) padding-box, linear-gradient(120deg, var(--link), var(--working)) border-box; }
-  form.live { background: linear-gradient(var(--solid), var(--solid)) padding-box, conic-gradient(from var(--angle), var(--edge) 55%, var(--link), var(--working), var(--edge)) border-box; animation: orbit 3.5s linear infinite; }
+  form:focus-within { background: linear-gradient(var(--solid), var(--solid)) padding-box, linear-gradient(120deg, var(--link), var(--blue)) border-box; }
+  form.live { background: linear-gradient(var(--solid), var(--solid)) padding-box, conic-gradient(from var(--angle), var(--edge) 55%, var(--link), var(--blue), var(--edge)) border-box; animation: orbit 3.5s linear infinite; }
   @keyframes orbit { to { --angle: 360deg; } }
   textarea { flex: 1 1 0; min-width: 0; max-height: 14rem; min-height: 2.75rem; padding: 0.6rem 0.8rem; border: 0; background: none; outline: none; resize: none; field-sizing: content; }
   form button.icon { width: 2.75rem; min-height: 2.75rem; border-radius: 15px; }

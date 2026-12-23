@@ -3,6 +3,7 @@
   import { onMount, tick, untrack } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import AgentMark from './AgentMark.svelte'
+  import StateIcon from './StateIcon.svelte'
   import Composer from './Composer.svelte'
   import Controls from './Controls.svelte'
   import DialogCard from './DialogCard.svelte'
@@ -17,7 +18,7 @@
   import { Conversation } from './lib/conversation.svelte'
   import { PanelDock } from './lib/panels.svelte'
   import { motion } from './lib/prefs.svelte'
-  import { sessions, stateLabel } from './lib/sessions.svelte'
+  import { sessions } from './lib/sessions.svelte'
   import { blocks, lasting, shortPath } from './lib/timeline'
   import { toast } from './lib/toasts.svelte'
   import { tray } from './lib/uploads.svelte'
@@ -161,7 +162,7 @@
   {#if session}<DropTarget tray={tray(id)} />{/if}
   <header class={phase}>
     <a class="back" href="#/" aria-label="All conversations"><ChevronLeft /></a>
-    {#if session}<AgentMark agent={session.agent} color={session.color} {phase} />{/if}
+    {#if session}<AgentMark agent={session.agent} color={session.color} />{/if}
     <div class="about">
       <h2>{session?.title || session?.windowName || 'Conversation'}</h2>
       <p>
@@ -172,7 +173,7 @@
         {:else if ended}<span>No longer in tmux</span>{:else if host?.problem}<span>{host.problem}</span>{/if}
       </p>
     </div>
-    <span class="state">{talk.pane?.compacting ? 'Compacting' : phase ? stateLabel[phase] : ''}</span>
+    {#if phase}<span class="state"><StateIcon state={phase} />{talk.pane?.compacting ? 'Compacting' : ''}</span>{/if}
     {#if session?.windowId}<a class="to-terminal" href="#/t/{windowKey(session.windowId)}" title="Open the terminal of this window"><SquareTerminal /><span>Terminal</span></a>{/if}
     {#if session}<button class="plain close" title="Close this conversation" onclick={() => asking.showModal()}><X /><span>Close</span></button>{/if}
   </header>
@@ -271,8 +272,8 @@
   .window { font-family: var(--mono); }
   .to-terminal { display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; min-height: 2.5rem; padding: 0 0.95rem; border: 1px solid var(--edge); border-radius: 12px; background: var(--raised); color: inherit; text-decoration: none; }
   .to-terminal:hover { border-color: color-mix(in oklab, var(--link) 60%, transparent); }
-  .state { padding: 0.2rem 0.8rem; border-radius: 999px; background: color-mix(in oklab, var(--state, transparent) 18%, transparent); color: color-mix(in oklab, var(--state, var(--quiet)) 85%, var(--text)); font-size: 0.92rem; font-weight: 650; white-space: nowrap; }
-  .state:empty { display: none; }
+  .state { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--state); font-size: 0.92rem; font-weight: 650; white-space: nowrap; }
+  .state :global(svg) { width: 1.6rem; height: 1.6rem; }
   .scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; mask: linear-gradient(transparent, #000 1.25rem calc(100% - 1.5rem), transparent); }
   .column { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.3rem; max-width: 54rem; margin-inline: auto; padding: 1.75rem 1.5rem 2rem; }
   .block { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; scroll-margin-top: 1.5rem; }
@@ -289,8 +290,8 @@
   .busy { display: flex; align-items: center; gap: 0.75rem; color: var(--quiet); font-variant-numeric: tabular-nums; }
   .busy svg { width: 2.75rem; height: 1.5rem; fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 10 14; }
   .busy path { animation: run 0.9s linear infinite; }
-  .busy path:nth-child(1) { stroke: var(--working); }
-  .busy path:nth-child(2) { stroke: var(--waiting); animation-duration: 1.3s; }
+  .busy path:nth-child(1) { stroke: var(--blue); }
+  .busy path:nth-child(2) { stroke: var(--yellow); animation-duration: 1.3s; }
   .busy path:nth-child(3) { stroke: var(--done); animation-duration: 1.1s; }
   @keyframes run { to { stroke-dashoffset: -24; } }
 

@@ -3,10 +3,11 @@
   import { flip } from 'svelte/animate'
   import { tick } from 'svelte'
   import ProgramIcon from './ProgramIcon.svelte'
+  import StateIcon from './StateIcon.svelte'
   import Usage from './Usage.svelte'
   import { usage } from './lib/usage.svelte'
   import { motion } from './lib/prefs.svelte'
-  import { needsYou, sessions, stateLabel } from './lib/sessions.svelte'
+  import { needsYou, sessions } from './lib/sessions.svelte'
   import { shortPath } from './lib/timeline'
   import type { Session } from './lib/types'
 
@@ -78,7 +79,7 @@
     <div class={["windows", { many: all.length > 6 }]}>
       {#each all as s (s.id)}
         <a href="#/s/{encodeURIComponent(s.id)}" data-window={s.id} data-host={s.host} data-state={s.state} class={s.state} animate:flip={{ duration: motion(350) }}>
-          <span class="bar"><i></i>{s.windowIndex}:{s.windowName}<span>{s.state ? stateLabel[s.state] : ''}</span></span>
+          <span class="bar"><b>{s.windowIndex}:{s.windowName}</b><StateIcon state={s.state} /></span>
           <strong>{s.title || s.windowName}</strong>
           <span class="says">{s.dialog?.question || s.lastSnippet || 'Nothing said yet'}</span>
           <span class="foot" style:--agent={s.color}><ProgramIcon of={s.agent} />{s.label ?? s.agent} in {shortPath(s.cwd).split('/').at(-1)}{sessions.several ? ` on ${sessions.on(s.host)?.label}` : ''}</span>
@@ -112,8 +113,8 @@
   }
   a:hover { transform: translateY(-5px); border-color: var(--state, var(--link)); box-shadow: var(--shadow), 0 0 2.5rem -1rem var(--state, var(--link)); }
   .bar { display: flex; align-items: center; gap: 0.5rem; margin: 0 -1rem 0.4rem; padding: 0.35rem 1rem; background: color-mix(in oklab, var(--state, var(--quiet)) 14%, transparent); font: 0.84rem/1.5 var(--mono); white-space: nowrap; }
-  .bar i { width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--state, var(--quiet)); }
-  .bar span { margin-left: auto; color: color-mix(in oklab, var(--state, var(--quiet)) 75%, var(--text)); font-family: var(--sans); font-weight: 600; }
+  .bar b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: inherit; }
+  .bar :global(svg) { position: static; width: 1.2rem; height: 1.2rem; }
   strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.08rem; }
   .says { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; align-self: start; color: var(--quiet); font-size: 0.93rem; overflow-wrap: anywhere; }
   .foot { --agent-ink: color-mix(in oklab, var(--agent, var(--link)) 70%, var(--text)); display: flex; align-items: center; gap: 0.45rem; color: var(--quiet); font-size: 0.86rem; }

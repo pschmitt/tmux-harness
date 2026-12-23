@@ -112,6 +112,11 @@ Svelte and TypeScript in `crates/tmux-harness-web/web`, built by Vite and
 embedded in the binary (`build.rs`). `cargo build` works without Node and then
 embeds a note instead of the page; the Nix package builds both.
 
+- The list is sorted by state: needs you, working, done, failed, idle, with the
+  symbols and colours of TermuxPP. Allow and Deny stand in the list only for a
+  plain yes or no whose command is there in full (`verdicts` in
+  `lib/sessions.svelte.ts`), name the question they answer (`dialogId`), and
+  are off for a moment after the questions moved.
 - The list follows `GET /v1/events`. An open conversation loads its latest page
   from `/messages` and follows `/ws` from that offset, so a reconnect loses
   nothing; items change in place by id.
@@ -161,9 +166,20 @@ accounts. They are asked once when a host's events connect and then follow
 
 ## Installing
 
-The page has a web manifest and can be installed from the browser's menu on
-Android and on a computer. It needs HTTPS (or `localhost`). There is no service
-worker: nothing is kept for offline use.
+The page is an installable app (PWA): from the browser's menu, or *Install as
+an app* in the palette where the browser offers it. It needs HTTPS (or
+`localhost`).
+
+- **Without a network** it still starts. The service worker (`public/sw.js`)
+  keeps the page and the files its last load used, and nothing else: it does not
+  touch requests to the daemon, so no conversation is stored. The page itself
+  comes from the network first, for updates and for the sign-in.
+- **Notifications** go through the service worker, the only way on Android, and
+  a click opens the conversation. They need the bell on and the page running,
+  if hidden: there is no push, so an app the system has put to sleep is silent.
+- **The icon** carries the number of conversations that need the user, where
+  the system shows badges, and has shortcuts to a new conversation and the
+  history.
 
 ## The composer
 

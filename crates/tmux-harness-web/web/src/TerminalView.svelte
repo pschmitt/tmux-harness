@@ -110,7 +110,7 @@
   .about p { display: flex; gap: 1.1rem; min-height: 1.35rem; overflow: hidden; color: var(--quiet); font-size: 0.875rem; white-space: nowrap; }
   .about p span { display: inline-flex; align-items: center; gap: 0.35rem; }
   .mono { font-family: var(--mono); }
-  button[aria-pressed='true'] { color: var(--waiting); }
+  button[aria-pressed='true'] { color: var(--yellow); }
   .stage { position: relative; flex: 1; min-height: 0; padding: 0.75rem 0.5rem 0.5rem 0.9rem; background: #12161f; }
   .box { height: 100%; overflow: hidden; touch-action: none; }
   .over { position: absolute; inset: auto 0 1.5rem; display: flex; align-items: center; justify-content: center; gap: 1rem; width: max-content; max-width: calc(100% - 2rem); margin-inline: auto; padding: 0.6rem 0.7rem 0.6rem 1.25rem; border: 1px solid var(--edge); border-radius: 18px; background: var(--solid); box-shadow: var(--shadow); }

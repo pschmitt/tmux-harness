@@ -146,6 +146,7 @@ socat "TCP-LISTEN:$((port + 5)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$co
 pids+=($!)
 
 cd "$out"
+status=0
 timeout 100 python3 "$here/e2e.py" composer "http://127.0.0.1:$((port + 5))/" &
 composer=$!
 timeout 100 python3 "$here/e2e.py" controls "http://127.0.0.1:$((port + 3))/" "$ctl/d.sock" &
@@ -154,8 +155,7 @@ controls=$!
 shown=$!
 timeout 100 python3 "$here/e2e.py" hosts "http://127.0.0.1:$((port + 1))/" "$far" &
 hosts=$!
-timeout 120 python3 "$here/e2e.py" test "http://127.0.0.1:$port/" "$dir"
-status=0
+timeout 120 python3 "$here/e2e.py" test "http://127.0.0.1:$port/" "$dir" || status=1
 wait "$hosts" || status=1
 wait "$shown" || status=1
 wait "$controls" || status=1

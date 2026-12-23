@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowUp, Bell, BellOff, Cpu, History as Clock, LogOut, Network, Palette as Paint, Plus, Shield, SquareTerminal, SunMoon } from '@lucide/svelte'
+  import { ArrowDown, ArrowUp, Bell, BellOff, Cpu, Download, History as Clock, LogOut, Network, Palette as Paint, Plus, Shield, SquareTerminal, SunMoon } from '@lucide/svelte'
   import { onMount, tick } from 'svelte'
   import { fly } from 'svelte/transition'
   import ConversationView from './ConversationView.svelte'
@@ -18,6 +18,7 @@
   import { motion, prefs, schemes, setScheme, setTheme, themes } from './lib/prefs.svelte'
   import { grouped, needsYou, sessions } from './lib/sessions.svelte'
   import { shortPath } from './lib/timeline'
+  import { installing, watchClicks } from './lib/pwa.svelte'
   import { dismiss, toast, toasts } from './lib/toasts.svelte'
   import { windows } from './lib/windows.svelte'
 
@@ -65,7 +66,15 @@
     history.replaceState(null, '', link(now))
     current = now
   }
+  /** The shortcuts of the installed app's icon. */
+  function shortcut() {
+    const what = { '#/new': 'new', '#/history': 'history' }[location.hash] as 'new' | 'history' | undefined
+    if (!what) return
+    history.replaceState(null, '', link(''))
+    start(what)
+  }
   function moved() {
+    shortcut()
     const next = fromHash()
     const nextTerminal = terminalFromHash()
     if (next === current && nextTerminal === terminal) return
@@ -75,7 +84,7 @@
   }
   /** The conversation above or below in the list. */
   function step(by: number) {
-    const ids = grouped(sessions.all, sessions.hosts.map((h) => h.name)).flatMap((g) => g.sessions.map((s) => s.id))
+    const ids = grouped(sessions.all).flatMap((g) => g.sessions.map((s) => s.id))
     if (ids.length) open(ids[(ids.indexOf(current) + by + ids.length + (current ? 0 : by < 0 ? 1 : 0)) % ids.length]!)
   }
   const after = <T,>(all: readonly T[], one: T) => all[(all.indexOf(one) + 1) % all.length]!
@@ -103,6 +112,7 @@
     ...windows.all.map((w) => ({ name: `Terminal: ${w.name}`, hint: `${w.sessionName}:${w.index} in ${shortPath(w.cwd)}${sessions.several ? ` on ${sessions.on(w.host)?.label}` : ''}`, key: w.id, program: w.command, icon: SquareTerminal, run: () => openTerminal(w.id) })),
     { name: 'Next conversation', keys: 'Alt ↓', icon: ArrowDown, run: () => step(1) },
     { name: 'Previous conversation', keys: 'Alt ↑', icon: ArrowUp, run: () => step(-1) },
+    ...(installing.prompt ? [{ name: 'Install as an app', hint: 'In a window of its own', icon: Download, run: () => void installing.ask() }] : []),
     { name: prefs.bell ? 'Turn the bell off' : 'Turn the bell on', hint: 'Rings when an agent needs you or is done', icon: prefs.bell ? BellOff : Bell, run: () => void bell() },
     ...themes.filter((t) => t !== prefs.theme).map((t) => ({ name: `Theme: ${t}`, hint: 'Colours', icon: Paint, run: () => setTheme(t) })),
     { name: `Light or dark: ${after(schemes, prefs.scheme)}`, hint: `Now ${prefs.scheme}`, icon: SunMoon, run: () => setScheme(after(schemes, prefs.scheme)) },
@@ -133,6 +143,8 @@
     const stop = new AbortController()
     sessions.onReplaced = replaced
     sessions.follow(stop.signal)
+    watchClicks(open)
+    shortcut()
     return () => stop.abort()
   })
   void account.check()
@@ -144,6 +156,8 @@
   $effect(() => ring(sessions.all, current, open))
 
   let waiting = $derived(sessions.all.filter(needsYou).length)
+  // On the icon of the installed app
+  $effect(() => void navigator.setAppBadge?.(waiting).catch(() => {}))
   let shown = $derived(sessions.find(current))
   let title = $derived(shown?.title ?? windows.find(terminal)?.name ?? (sessions.host || 'tmux-harness'))
 </script>

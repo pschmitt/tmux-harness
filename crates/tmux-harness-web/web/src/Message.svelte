@@ -44,7 +44,7 @@
 {/if}
 
 <style>
-  .user { justify-self: end; max-width: 85%; max-height: 26rem; padding: 0.75rem 1.15rem; overflow-y: auto; border: 1px solid color-mix(in oklab, var(--link) 35%, transparent); border-radius: 20px 20px 6px 20px; background: linear-gradient(135deg, color-mix(in oklab, var(--link) 26%, transparent), color-mix(in oklab, var(--working) 14%, transparent)); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .user { justify-self: end; max-width: 85%; max-height: 26rem; padding: 0.75rem 1.15rem; overflow-y: auto; border: 1px solid color-mix(in oklab, var(--link) 35%, transparent); border-radius: 20px 20px 6px 20px; background: linear-gradient(135deg, color-mix(in oklab, var(--link) 26%, transparent), color-mix(in oklab, var(--blue) 14%, transparent)); white-space: pre-wrap; overflow-wrap: anywhere; }
   .system { justify-self: center; color: var(--quiet); font-size: 0.9rem; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }
   .system.problem { color: var(--failed); }
   .images { display: flex; flex-wrap: wrap; gap: 0.5rem; }

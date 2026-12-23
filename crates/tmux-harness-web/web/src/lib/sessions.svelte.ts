@@ -1,6 +1,6 @@
 import { ApiError, backoff, call, listen, pause } from './api'
 import { adoptSession, at, daemon } from './hosts'
-import type { Session, State } from './types'
+import type { Dialog, Session, State } from './types'
 import { usage } from './usage.svelte'
 
 export interface Host {
@@ -125,19 +125,31 @@ export const stateLabel: Record<State, string> = {
   error: 'Failed',
 }
 
-export interface Group { host: string; name: string; urgent: boolean; sessions: Session[] }
+export interface Group { state: State; sessions: Session[] }
 
-/** Those that wait for the user first, then the tmux sessions of each host in window order. */
-export function grouped(all: Session[], hosts = ['']): Group[] {
-  const order = (a: Session, b: Session) => a.windowIndex - b.windowIndex || a.paneId.localeCompare(b.paneId)
-  const urgent = all.filter(needsYou).sort((a, b) => (a.since ?? 0) - (b.since ?? 0))
-  const rest = all.filter((s) => !needsYou(s))
-  return [
-    ...(urgent.length ? [{ host: '', name: 'Needs you', urgent: true, sessions: urgent }] : []),
-    ...hosts.flatMap((host) => {
-      const byTmux = Map.groupBy(rest.filter((s) => s.host === host), (s) => s.tmuxSessionName || s.tmuxSession)
-      const groups = [...byTmux].sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
-      return groups.map(([name, list]) => ({ host, name, urgent: false, sessions: list.sort(order) }))
-    }),
-  ]
+const states: State[] = ['waiting', 'working', 'done', 'error', 'idle']
+
+/** By state, what needs the user first. A row that joins the first two groups goes to their end, so that none above it moves. */
+export function grouped(all: Session[]): Group[] {
+  const by = Map.groupBy(all, (s) => s.state ?? 'idle')
+  return states.flatMap((state) => {
+    const newest = state === 'waiting' || state === 'working' ? 1 : -1
+    const list = by.get(state)?.toSorted((a, b) => newest * ((a.since ?? 0) - (b.since ?? 0)) || a.id.localeCompare(b.id))
+    return list ? [{ state, sessions: list }] : []
+  })
+}
+
+/**
+ * Allow and Deny for the list. Only for a plain yes or no that can be read there in full;
+ * the rest is answered in the conversation.
+ */
+export function verdicts(dialog?: Dialog): { label: string; action: string }[] {
+  if (!dialog || dialog.questions?.length) return []
+  const detail = dialog.detail ?? []
+  // The daemon marks what it cut off
+  if (!detail.length || detail.length > 5 || detail.join('').length > 240 || detail.some((line) => line.includes('…'))) return []
+  const yes = dialog.options[0]
+  const no = dialog.options.find((o) => /^(no|deny|reject|decline)\b/i.test(o.label))
+  if (!yes || !no || !/^(yes|allow|approve|accept)\b/i.test(yes.label)) return []
+  return [{ label: 'Allow', action: `option:${yes.key}` }, { label: 'Deny', action: `option:${no.key}` }]
 }

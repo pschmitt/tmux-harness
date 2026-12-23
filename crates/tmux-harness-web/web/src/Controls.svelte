@@ -74,12 +74,12 @@
   .effort { border: 1px solid var(--edge); min-height: 1.6rem; }
   .mode.acceptEdits, .mode.auto { color: var(--link); }
   .mode.plan { color: var(--done); }
-  .mode.bypassPermissions { color: var(--waiting); }
+  .mode.bypassPermissions { color: var(--yellow); }
   .hit { color: var(--failed); }
   .numbers { gap: 0.8rem; margin-left: auto; font-variant-numeric: tabular-nums; }
   .numbers span { display: inline-flex; align-items: center; gap: 0.3rem; color: var(--text); }
   .numbers small { color: var(--quiet); }
-  .numbers .limit.waiting, .numbers .context.waiting { color: var(--waiting); }
+  .numbers .limit.waiting, .numbers .context.waiting { color: var(--yellow); }
   .numbers .limit.error, .numbers .context.error { color: var(--failed); }
   svg:not(.lucide) { width: 1.15rem; height: 1.15rem; rotate: -90deg; }
   circle { fill: none; stroke: var(--edge); stroke-width: 3.5; }

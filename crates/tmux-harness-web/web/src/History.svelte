@@ -98,6 +98,6 @@
   .title { font-weight: 650; }
   .where { grid-column: 1 / -1; font-size: 0.875rem; }
   .where :global(svg) { width: 0.95rem; height: 0.95rem; margin-right: 0.4rem; vertical-align: -0.12rem; }
-  .elsewhere { display: grid; gap: 0.5rem; justify-items: start; margin-top: 0.75rem; padding: 0.75rem; border: 1px solid var(--waiting); border-radius: 14px; }
+  .elsewhere { display: grid; gap: 0.5rem; justify-items: start; margin-top: 0.75rem; padding: 0.75rem; border: 1px solid var(--yellow); border-radius: 14px; }
   .problem { margin-top: 0.75rem; }
 </style>

@@ -1,4 +1,5 @@
 import { prefs } from './prefs.svelte'
+import { notify } from './pwa.svelte'
 import type { Session, State } from './types'
 
 let audio: AudioContext | undefined
@@ -48,19 +49,6 @@ export function ring(all: Session[], looking: string, open: (id: string) => void
     if (!document.hidden && s.id === looking) continue
     chime(asks)
     if (!document.hidden || !('Notification' in window) || Notification.permission !== 'granted') continue
-    try {
-      const note = new Notification(s.title || s.windowName, {
-        body: asks ? (s.dialog?.question ?? 'Needs you') : (s.lastSnippet ?? 'Done'),
-        icon: '/logo.svg',
-        tag: s.id,
-      })
-      note.onclick = () => {
-        window.focus()
-        open(s.id)
-        note.close()
-      }
-    } catch {
-      // Android allows notifications from service workers only
-    }
+    void notify(s.id, s.title || s.windowName, asks ? (s.dialog?.question ?? 'Needs you') : (s.lastSnippet ?? 'Done'), open)
   }
 }

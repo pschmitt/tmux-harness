@@ -1,13 +1,19 @@
 <script lang="ts">
   import { Bell, BellOff, History, Plus, Search, Unplug } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
+  import { fade } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
+  import StateIcon from './StateIcon.svelte'
   import Usage from './Usage.svelte'
   import { windowKey } from './lib/hosts'
   import { motion, prefs } from './lib/prefs.svelte'
-  import { grouped, sessions, stateLabel } from './lib/sessions.svelte'
+  import { call, reason } from './lib/api'
+  import { daemon, split } from './lib/hosts'
+  import { grouped, sessions, stateLabel, verdicts } from './lib/sessions.svelte'
   import { ago, shortPath } from './lib/timeline'
+  import { toast } from './lib/toasts.svelte'
+  import type { Session, State } from './lib/types'
   import { windows } from './lib/windows.svelte'
 
   let { current, terminal, onterminal, onnew, onhistory, onpalette, onbell }: {
@@ -26,7 +32,36 @@
     return () => clearInterval(timer)
   })
   let shells = $derived(windows.plain(sessions.all))
-  let groups = $derived(grouped(sessions.all, sessions.hosts.map((h) => h.name)))
+  interface Entry { key: string; state: State; count?: number; s?: Session }
+  let entries = $derived(grouped(sessions.all).flatMap(({ state, sessions: list }): Entry[] => [
+    { key: state, state, count: list.length },
+    ...list.map((s) => ({ key: s.id, state, s })),
+  ]))
+
+  /** What a row asks, to tell one question from the next. */
+  const asked = (s: Session) => `${s.id} ${s.dialog?.id ?? s.since}`
+  let questions = $derived(entries.flatMap((e) => (e.s && e.state === 'waiting' ? [asked(e.s)] : [])).join())
+  /** Just after the questions moved or changed, a click may be meant for what was there before. */
+  let moving = $state(false)
+  $effect.pre(() => {
+    void questions
+    moving = true
+    const timer = setTimeout(() => (moving = false), 600)
+    return () => clearTimeout(timer)
+  })
+  let answered = $state('')
+  async function answer(s: Session, action: string) {
+    const question = (answered = asked(s))
+    try {
+      const [host, id] = split(s.id)
+      await call('POST', daemon(host, `sessions/${encodeURIComponent(id)}/respond`), { action, dialogId: s.dialog?.id })
+      // Asked again if the agent did not take it
+      setTimeout(() => { if (answered === question) answered = '' }, 4000)
+    } catch (error) {
+      answered = ''
+      toast(reason(error))
+    }
+  }
   let away = $derived(sessions.hosts.filter((h) => h.name && h.link !== 'live'))
   const command = /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘ K' : 'Ctrl K'
 </script>
@@ -45,23 +80,32 @@
     <p class="lost" role="status">Connection lost. Trying again. If it stays away, reload to sign in.</p>
   {/if}
   <div class="scroll">
-    {#each groups as group (`${group.host}/${group.name}/${group.urgent}`)}
-      <section>
-        <h2 class={{ urgent: group.urgent }}>{#if sessions.several && !group.urgent}<b>{sessions.on(group.host)?.label}</b>{/if}{group.name}</h2>
-        {#each group.sessions as s (s.id)}
-          <a href="#/s/{encodeURIComponent(s.id)}" class={["row", s.state]} aria-current={s.id === current ? 'page' : undefined} animate:flip={{ duration: motion(350) }}>
-            {#if s.id === current}<span class="picked"></span>{/if}
-            <AgentMark agent={s.agent} color={s.color} phase={s.state} />
+    <!-- One list, so that a row glides to its new group -->
+    {#each entries as { key, state, count, s } (key)}
+      <div class={["slot", state]} animate:flip={{ duration: motion(450) }} in:fade={{ duration: motion(250) }}>
+        {#if s}
+          {#if s.id === current}<span class="picked"></span>{/if}
+          <a href="#/s/{encodeURIComponent(s.id)}" class="row" aria-current={s.id === current ? 'page' : undefined} title="{s.label ?? s.agent} in {shortPath(s.cwd)}, {s.tmuxSessionName || s.tmuxSession}:{s.windowIndex}">
+            <AgentMark agent={s.agent} color={s.color} />
             <span class="title">{s.title || s.windowName}</span>
-            <span class="when">{s.since ? ago(s.since, now) : ''}</span>
-            <span class="snippet">{s.dialog?.question || s.lastSnippet || shortPath(s.cwd)}</span>
-            <span class="meta">
-              <span>{s.label ?? s.agent} in {shortPath(s.cwd).split('/').at(-1)}{group.urgent && sessions.several ? ` on ${sessions.on(s.host)?.label}` : ''}</span>
-              <span class="state">{s.state ? stateLabel[s.state] : ''}</span>
-            </span>
+            <span class="when">{#if s.host}<b>{sessions.on(s.host)?.label}</b>{/if}{s.since ? ago(s.since, now) : ''}</span>
+            {#if state === 'waiting' && s.dialog?.detail?.length}
+              <span class="snippet">{s.dialog.title ?? s.dialog.question}<code>{s.dialog.detail.join('\n')}</code></span>
+            {:else if state !== 'idle'}
+              <span class="snippet">{s.dialog?.question || s.lastSnippet || shortPath(s.cwd)}</span>
+            {/if}
           </a>
-        {/each}
-      </section>
+          {#if state === 'waiting' && s.dialog && verdicts(s.dialog).length}
+            <div class="verdicts">
+              {#each verdicts(s.dialog) as v, i (v.action)}
+                <button class={{ primary: i === 0 }} disabled={moving || answered === asked(s)} aria-label="{v.label}: {s.title || s.windowName}" onclick={() => answer(s, v.action)}>{v.label}</button>
+              {/each}
+            </div>
+          {/if}
+        {:else}
+          <h2><StateIcon {state} label="" />{stateLabel[state]}<small>{count}</small></h2>
+        {/if}
+      </div>
     {:else}
       <p class="none">{sessions.link === 'live' ? 'No agent is running in tmux.' : 'Connecting.'}</p>
     {/each}
@@ -94,7 +138,7 @@
   .home img { transition: rotate 0.6s var(--spring); }
   .home:hover img { rotate: -8deg; }
   h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 1.2rem; }
-  button[aria-pressed='true'] { color: var(--waiting); }
+  button[aria-pressed='true'] { color: var(--yellow); }
   .find { justify-content: flex-start; margin: 0 0.9rem 0.5rem; padding-right: 0.5rem; background: var(--well); color: var(--quiet); }
   .find span { flex: 1; text-align: left; }
   .lost { margin: 0 0.9rem 0.5rem; padding: 0.6rem 0.8rem; border-radius: 12px; background: color-mix(in oklab, var(--failed) 20%, transparent); font-size: 0.9rem; }
@@ -103,23 +147,31 @@
   h2 { padding: 0.8rem 0.6rem 0.35rem; color: var(--quiet); font-size: 0.88rem; font-weight: 600; letter-spacing: 0; }
   .heading { display: flex; align-items: center; justify-content: space-between; margin-top: 0.3rem; }
   .glyph { display: grid; grid-row: 1 / 3; place-items: center; width: 2.4rem; height: 2.4rem; border-radius: 13px; background: var(--well); color: var(--link); }
-  h2 b { margin-right: 0.5rem; padding: 0.1rem 0.5rem; border-radius: 7px; background: color-mix(in oklab, var(--link) 16%, transparent); color: var(--text); font-weight: 650; }
   .away { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.4rem; padding: 0.35rem 0.7rem; color: var(--quiet); font-size: 0.875rem; overflow-wrap: anywhere; }
   .away :global(svg) { flex: none; }
-  h2.urgent { color: var(--waiting); }
   .row {
     position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 0.75rem; align-items: center; isolation: isolate;
     padding: 0.65rem 0.7rem; border-radius: 16px; color: inherit; text-decoration: none; transition: background 0.15s;
   }
-  .row :global(.mark) { grid-row: 1 / 4; align-self: start; margin-top: 0.2rem; }
+  .row :global(.mark) { grid-row: 1 / 3; align-self: start; }
   .row:hover { background: color-mix(in oklab, var(--quiet) 11%, transparent); }
-  .picked { position: absolute; inset: 0; z-index: -1; border: 1px solid color-mix(in oklab, var(--state, var(--link)) 45%, transparent); border-radius: 16px; background: linear-gradient(100deg, color-mix(in oklab, var(--state, var(--link)) 24%, transparent), color-mix(in oklab, var(--state, var(--link)) 7%, transparent)); view-transition-name: picked; }
+  .picked { position: absolute; inset: 0; z-index: -1; border: 1px solid color-mix(in oklab, var(--link) 45%, transparent); border-radius: 16px; background: linear-gradient(100deg, color-mix(in oklab, var(--link) 24%, transparent), color-mix(in oklab, var(--link) 7%, transparent)); view-transition-name: picked; }
   .title, .snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .title { font-weight: 650; }
-  .when, .snippet, .meta { color: var(--quiet); font-size: 0.875rem; }
-  .snippet, .meta { grid-column: 2 / -1; }
-  .meta { display: flex; justify-content: space-between; gap: 0.75rem; white-space: nowrap; overflow: hidden; }
-  .state { color: color-mix(in oklab, var(--state, var(--quiet)) 80%, var(--text)); font-weight: 600; }
+  .when, .snippet { color: var(--quiet); font-size: 0.875rem; }
+  .when b { margin-right: 0.45rem; padding: 0.05rem 0.45rem; border-radius: 7px; background: color-mix(in oklab, var(--link) 16%, transparent); color: var(--text); font-weight: 600; }
+  .snippet { grid-column: 2 / -1; }
+  .slot h2 { display: flex; align-items: center; gap: 0.5rem; padding-top: 0.9rem; color: var(--state); font-size: 0.95rem; font-weight: 700; }
+  .slot h2 :global(svg) { width: 1.25rem; height: 1.25rem; }
+  .slot h2 small { margin-left: auto; color: var(--quiet); font-weight: 400; }
+  .slot.waiting .snippet { color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 10; line-clamp: 10; }
+  .slot { position: relative; isolation: isolate; }
+  .slot.waiting code { display: block; margin-top: 0.25rem; padding: 0.3rem 0.6rem; border-radius: 9px; background: var(--well); }
+  .verdicts { display: flex; gap: 0.5rem; padding: 0 0.7rem 0.7rem 3.85rem; }
+  .slot.idle .row { padding-block: 0.35rem; }
+  .slot.idle .row :global(.mark) { grid-row: 1; width: 1.75rem; height: 1.75rem; margin-inline: 0.32rem; border-radius: 10px; }
+  .slot.idle .row :global(.mark svg) { width: 1rem; height: 1rem; }
+  .slot.idle .title { color: var(--quiet); font-weight: 400; }
   @media (max-width: 50rem) { nav { border: 0; border-radius: 0; } .find kbd { display: none; } }
   .limits { display: none; }
   @media (max-width: 50rem) { .limits { display: block; padding-block: 0.75rem; } }

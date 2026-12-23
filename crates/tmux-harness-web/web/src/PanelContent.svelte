@@ -115,6 +115,6 @@
   pre code { font-size: inherit; }
   .numbers { position: sticky; left: 0; z-index: 1; padding: 0 0.7rem 0 0.8rem; background: var(--well); color: var(--quiet); text-align: right; opacity: 0.8; user-select: none; }
   .text { padding-right: 1rem; }
-  .mark { position: absolute; top: calc(0.6rem + var(--line) * 1.55em); right: 0; left: 0; z-index: 2; height: 1.55em; border-left: 3px solid var(--waiting); background: color-mix(in oklab, var(--waiting) 18%, transparent); pointer-events: none; }
+  .mark { position: absolute; top: calc(0.6rem + var(--line) * 1.55em); right: 0; left: 0; z-index: 2; height: 1.55em; border-left: 3px solid var(--yellow); background: color-mix(in oklab, var(--yellow) 18%, transparent); pointer-events: none; }
   .cut { padding: 0.5rem 1rem; font-size: 0.86rem; }
 </style>

@@ -1,0 +1,31 @@
+import { expect, test } from 'vitest'
+import { grouped, verdicts } from './sessions.svelte'
+import type { Dialog, Session, State } from './types'
+
+const session = (id: string, state?: State, since = 0) => ({ id, state, since }) as Session
+const dialog = (more: Partial<Dialog> = {}): Dialog => ({
+  id: 'd', question: 'Do you want to proceed?', detail: ['touch hello.txt'],
+  options: [{ key: '1', label: 'Yes', selected: true }, { key: '2', label: "Yes, and don't ask again", selected: false }, { key: '3', label: 'No', selected: false }],
+  ...more,
+})
+
+test('groups by state, what needs the user first', () => {
+  const all = [session('a', 'idle'), session('b', 'error'), session('c'), session('d', 'done'), session('e', 'working'), session('f', 'waiting')]
+  expect(grouped(all).map((g) => [g.state, g.sessions.map((s) => s.id).join('')])).toEqual([['waiting', 'f'], ['working', 'e'], ['done', 'd'], ['error', 'b'], ['idle', 'ac']])
+})
+test('a new question goes below those that wait already, a finished one on top', () => {
+  expect(grouped([session('new', 'waiting', 9), session('old', 'waiting', 5)])[0]!.sessions.map((s) => s.id)).toEqual(['old', 'new'])
+  expect(grouped([session('old', 'done', 5), session('new', 'done', 9)])[0]!.sessions.map((s) => s.id)).toEqual(['new', 'old'])
+})
+test('allow and deny are the plain yes and no of the dialog', () => {
+  expect(verdicts(dialog())).toEqual([{ label: 'Allow', action: 'option:1' }, { label: 'Deny', action: 'option:3' }])
+})
+test('no verdict on what the list does not show in full, or that is no yes or no', () => {
+  expect(verdicts(undefined)).toEqual([])
+  expect(verdicts(dialog({ detail: ['x'.repeat(241)] }))).toEqual([])
+  expect(verdicts(dialog({ detail: [] }))).toEqual([])
+  expect(verdicts(dialog({ detail: ['rm -rf …'] }))).toEqual([])
+  expect(verdicts(dialog({ detail: Array(6).fill('x') }))).toEqual([])
+  expect(verdicts(dialog({ questions: [{ question: 'Which?', multiSelect: false, options: [] }] }))).toEqual([])
+  expect(verdicts(dialog({ options: [{ key: '1', label: 'Stop and wait', selected: true }, { key: '2', label: 'Switch to credits', selected: false }] }))).toEqual([])
+})
