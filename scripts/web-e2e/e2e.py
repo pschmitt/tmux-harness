@@ -1507,8 +1507,54 @@ def resume(b, url, watch, step):
     swipe(300, 120, shot="swipe.png")
     m.locator(".back").tap()
     expect(m.locator("nav a.row").first).to_be_visible()
-    phone.close()
     step("phone: a swipe goes to the conversation before or after")
+
+    # In the list it closes
+    time.sleep(1)
+    mine = m.locator(f'nav a.row[href="#/s/claude%3A{conversation("archive")}"]')
+    count = m.locator("nav a.row[href^='#/s/']").count()
+    away = []
+    m.on("request", lambda r: away.append(r.url) if r.url.endswith("/close") else None)
+
+    def row(x, to, **more):
+        area = mine.bounding_box()
+        swipe(x, to, y=area["y"] + area["height"] / 2, **more)
+
+    row(300, 215)
+    row(300, 260, down=120)
+    row(300, 200, shot="swipe-away-near.png")
+    expect(mine).to_be_visible()
+    assert not away and "#/s/" not in m.url, (away, m.url)
+    assert m.evaluate("document.querySelectorAll('.going').length") == 0
+    row(320, 90)
+    expect(mine).to_have_count(0)
+    expect(m.locator("nav a.row[href^='#/s/']")).to_have_count(count - 1)
+    assert len(away) == 1, away
+    m.screenshot(path="swipe-away.png")
+    m.get_by_role("button", name="Reopen").tap()
+    expect(m.locator("nav a.row[href^='#/s/']")).to_have_count(count)
+    phone.close()
+    step("phone: a conversation is swiped away in the list, and reopened")
+
+    # The board of a tablet
+    tablet = b.new_context(viewport={"width": 900, "height": 1100}, has_touch=True, is_mobile=True, color_scheme="dark")
+    m = tablet.new_page()
+    watch(m)
+    m.goto(url)
+    card = m.locator(f'[data-window="claude:{conversation("archive")}"]')
+    expect(card).to_be_visible()
+    time.sleep(1.5)
+    cdp = tablet.new_cdp_session(m)
+    area = card.bounding_box()
+    x, y = area["x"] + area["width"] / 2, area["y"] + area["height"] / 2
+    swipe(x, x - 60, y=y)
+    expect(card).to_be_visible()
+    swipe(x, x - 170, y=y)
+    expect(card).to_have_count(0)
+    m.get_by_role("button", name="Reopen").tap()
+    expect(card).to_be_visible()
+    tablet.close()
+    step("tablet: a card is swiped away, and reopened")
 
 
 def move(url):
@@ -1750,7 +1796,8 @@ def move(url):
                 time.sleep(0.02)
 
         a, z = centre(card(t, "gamma")), centre(card(t, "alpha"))
-        swipe(a, z, 0)
+        # Up and down: to the side it would close the conversation
+        swipe(a, (a[0], a[1] + 150), 0)
         finger("touchEnd")
         time.sleep(0.8)
         expect(t.locator(".ghost")).to_have_count(0)
@@ -2562,6 +2609,31 @@ def menus(url):
         g.goto(url)
         # A menu holds what was there when it opened
         expect(g.locator("nav .waiting code")).to_have_text("touch hello.txt")
+        # In a turn, swiping it away asks first
+        phone = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="light")
+        m = phone.new_page()
+        m.goto(url)
+        waiting = m.locator("nav .slot.waiting a.row")
+        expect(waiting).to_be_visible()
+        time.sleep(1.2)
+        cdp = phone.new_cdp_session(m)
+        area = waiting.bounding_box()
+        y = area["y"] + 20
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": 330, "y": y}]})
+        for x in range(310, 80, -20):
+            cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": x, "y": y}]})
+            time.sleep(0.03)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        sure = m.get_by_role("dialog").filter(has_text="waiting for your answer")
+        expect(sure).to_be_visible()
+        time.sleep(0.4)
+        m.screenshot(path="swipe-away-asks.png")
+        sure.get_by_role("button", name="Keep open").tap()
+        expect(waiting).to_be_visible()
+        assert abs(waiting.bounding_box()["x"] - area["x"]) < 1
+        phone.close()
+        step("phone: swiped away in a turn, it asks first")
+
         right(card)
         expect(menu.locator("code")).to_have_text("touch hello.txt")
         shot("menus-allow.png")

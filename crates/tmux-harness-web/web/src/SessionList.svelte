@@ -16,6 +16,7 @@
   import { daemon, split } from './lib/hosts'
   import { context } from './lib/menu.svelte'
   import { conversationMenu, pageMenu, terminalMenu } from './lib/menus'
+  import { swipeAway } from './lib/swipeaway'
   import { grouped, sessions, stateLabel, verdicts } from './lib/sessions.svelte'
   import { ago, shortPath } from './lib/timeline'
   import { toast } from './lib/toasts.svelte'
@@ -117,7 +118,7 @@
     <div class="scroll" bind:this={scroll} onkeydown={rows}>
       <!-- One list, so that a row glides to its new group -->
       {#each entries as { key, state, count, s } (key)}
-        <div class={["slot", state]} animate:flip={{ duration: motion(450) }} in:fade={{ duration: motion(250) }} {@attach context(() => s && conversationMenu(s))}>
+        <div class={["slot", state]} animate:flip={{ duration: motion(450) }} in:fade={{ duration: motion(250) }} {@attach context(() => s && conversationMenu(s))} {@attach swipeAway(() => s)}>
           {#if s}
             {#if s.id === current}<span class="picked"></span>{/if}
             <a href="#/s/{encodeURIComponent(s.id)}" class="row" {@attach movable(() => s!, false)} {@attach takesFiles(() => s!.id)} aria-current={s.id === current ? 'page' : undefined} title="{s.label ?? s.agent} in {shortPath(s.cwd)}, {s.tmuxSessionName || s.tmuxSession}:{s.windowIndex}">
@@ -197,7 +198,7 @@
   .find { justify-content: flex-start; margin: 0 0.6rem 0.25rem; padding-right: 0.5rem; background: var(--well); color: var(--quiet); }
   .find span { flex: 1; text-align: left; }
   .lost { margin: 0 0.6rem 0.4rem; padding: 0.5rem 0.8rem; border-radius: 12px; background: color-mix(in oklab, var(--failed) 20%, transparent); font-size: 0.9rem; }
-  .scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 0.6rem 0.75rem; }
+  .scroll { flex: 1; min-height: 0; overflow: hidden auto; padding: 0 0.6rem 0.75rem; }
   .none { padding: 0.75rem; color: var(--quiet); }
   h2 { padding: 0.35rem 0.6rem 0.15rem; color: var(--quiet); font-size: 0.88rem; font-weight: 600; line-height: 1.3; letter-spacing: 0; }
   .heading { display: flex; align-items: center; justify-content: space-between; margin-top: 0.3rem; }
@@ -221,6 +222,15 @@
   .slot h2 small { margin-left: auto; color: var(--quiet); font-weight: 400; }
   .slot.waiting .snippet { color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 10; line-clamp: 10; }
   .slot { position: relative; isolation: isolate; }
+  /* Swiped: what it does comes in from the side it leaves free */
+  .slot:has(> .row) { touch-action: pan-y pinch-zoom; }
+  .slot:global(.going)::before, .slot:global(.going)::after {
+    content: 'Close'; position: absolute; inset-block: 1px; width: 100vw; padding-inline: 1.25rem; border-radius: 13px; display: flex; align-items: center;
+    background: color-mix(in oklab, var(--failed) 22%, transparent); color: var(--failed); font-weight: 650; transition: background 0.15s, color 0.15s;
+  }
+  .slot:global(.going)::before { right: calc(100% + 0.4rem); justify-content: flex-end; }
+  .slot:global(.going)::after { left: calc(100% + 0.4rem); }
+  .slot:global(.sure)::before, .slot:global(.sure)::after { background: var(--failed); color: var(--side); }
   .slot.waiting .row { padding-bottom: 0.2rem; }
   .slot.waiting code { display: block; margin-top: 0.15rem; padding: 0.2rem 0.55rem; border-radius: 9px; background: var(--well); }
   .verdicts { display: flex; gap: 0.5rem; padding: 0 0.6rem 0.25rem 3.25rem; }

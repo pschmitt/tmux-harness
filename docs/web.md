@@ -127,6 +127,10 @@ embeds a note instead of the page; the Nix package builds both.
   with a bar at its bottom: Search, Terminals, Resume, New. A host that is away
   is told at the top, and each account's usage limits are a line that opens on a
   tap (`lib/layout.ts` has the breakpoints).
+- A row of the list, or a card of the board, swiped away to either side closes
+  that conversation (`lib/swipeaway.ts`). *Reopen* brings it back for 15 s. In
+  a turn it is asked first, as reopening does not bring the turn back. It takes
+  a longer swipe than the one between conversations.
 - A swipe to the side in a conversation goes to the one before or after it in
   the list, in place (`lib/swipe.ts`). What scrolls to the side itself, and the
   edges, where the system's back gesture begins, are left out.

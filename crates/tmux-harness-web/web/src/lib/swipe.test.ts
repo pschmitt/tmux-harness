@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { direction, verdict } from './swipe'
+import { away, direction, verdict } from './swipe'
 
 test('far or quick goes on, the rest comes back', () => {
   expect(verdict(-120, 900)).toBe(1)
@@ -14,4 +14,14 @@ test('scrolling goes first', () => {
   expect(direction(30, 20)).toBe('other')
   expect(direction(-30, 10)).toBe('side')
   expect(direction(2, 40)).toBe('other')
+})
+
+test('closing takes a longer swipe than going to the next conversation', () => {
+  expect(away(-100, 900, 366)).toBe(0)
+  expect(away(-140, 900, 366)).toBe(1)
+  expect(away(140, 900, 366)).toBe(-1)
+  expect(away(-90, 100, 366)).toBe(1)
+  expect(away(-60, 40, 366)).toBe(0)
+  // A narrow card
+  expect(away(-100, 900, 200)).toBe(0)
 })

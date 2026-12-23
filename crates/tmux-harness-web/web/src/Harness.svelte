@@ -12,6 +12,7 @@
   import { context } from './lib/menu.svelte'
   import { conversationMenu, hostMenu, pageMenu } from './lib/menus'
   import { motion } from './lib/prefs.svelte'
+  import { swipeAway } from './lib/swipeaway'
   import { needsYou, sessions } from './lib/sessions.svelte'
   import { shortPath } from './lib/timeline'
 
@@ -94,7 +95,7 @@
         <a
           href="#/s/{encodeURIComponent(s.id)}" data-window={s.id} data-host={s.host} data-state={s.state} animate:flip={{ duration: motion(350) }}
           class={[s.state, { lifted: lifted?.has(s.id), elsewhere: moving.drag && moving.drag.session.host !== s.host }]}
-          {@attach movable(() => s, true)} {@attach takesFiles(() => s.id)} {@attach context(() => conversationMenu(s))}
+          {@attach movable(() => s, true)} {@attach takesFiles(() => s.id)} {@attach context(() => conversationMenu(s))} {@attach swipeAway(() => s)}
         >
           <span class="bar">{#if labelled.has(s.host)}<em title="tmux session">{s.tmuxSessionName}</em>{/if}<b>{s.windowIndex}:{s.windowName}</b><StateIcon state={s.state} /></span>
           <strong>{s.title || s.windowName}</strong>
@@ -116,7 +117,7 @@
 </div>
 
 <style>
-  .scroll { height: 100%; overflow-y: auto; }
+  .scroll { height: 100%; overflow: hidden auto; }
   .board { position: relative; display: flex; flex-direction: column; min-height: 100%; padding: clamp(1rem, 2.5vh, 1.75rem) clamp(1rem, 3vw, 2rem) 1.25rem; }
   h2 { position: relative; margin-bottom: 1rem; font-size: clamp(1.4rem, 2vw, 1.75rem); font-weight: 700; line-height: 1.2; letter-spacing: -0.02em; }
   .usage { position: relative; }
@@ -128,6 +129,10 @@
     background: var(--solid); color: inherit; text-decoration: none; box-shadow: var(--shadow);
     transition: transform 0.45s var(--spring), border-color 0.2s, box-shadow 0.3s;
   }
+  a { touch-action: pan-y pinch-zoom; }
+  /* Swiped: the card says what it does */
+  a:global(.going)::after { content: 'Close'; position: absolute; inset: 0; display: grid; place-items: center; border-radius: inherit; background: color-mix(in oklab, var(--failed) 30%, var(--solid)); color: var(--failed); font-size: 1.1rem; font-weight: 700; opacity: calc(var(--go) * 0.85); }
+  a:global(.sure)::after { background: var(--failed); color: var(--solid); opacity: 0.95; }
   a:hover { transform: translateY(-5px); border-color: var(--state, var(--link)); box-shadow: var(--shadow), 0 0 2.5rem -1rem var(--state, var(--link)); }
   .bar { display: flex; align-items: center; gap: 0.5rem; margin: 0 -1rem 0.4rem; padding: 0.35rem 1rem; background: color-mix(in oklab, var(--state, var(--quiet)) 14%, transparent); font: 0.84rem/1.5 var(--mono); white-space: nowrap; }
   .bar b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: inherit; }

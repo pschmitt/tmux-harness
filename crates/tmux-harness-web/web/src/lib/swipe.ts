@@ -10,6 +10,12 @@ export function verdict(dx: number, ms: number): -1 | 0 | 1 {
   return far ? (dx < 0 ? 1 : -1) : 0
 }
 
+/** Further than a swipe between conversations, as this one ends something: a good third of the row, or a real flick. */
+export function away(dx: number, ms: number, width: number): -1 | 0 | 1 {
+  const far = Math.abs(dx) >= Math.max(110, width * 0.36) || (Math.abs(dx) >= 80 && Math.abs(dx) / Math.max(1, ms) >= 0.7)
+  return far ? (dx < 0 ? 1 : -1) : 0
+}
+
 /** Undecided near its start, then sideways only when that is clearly meant: scrolling goes first. */
 export function direction(dx: number, dy: number): 'side' | 'other' | undefined {
   if (Math.hypot(dx, dy) < 12) return
@@ -32,9 +38,13 @@ export interface Swipe {
   move: (dx: number, by: -1 | 0 | 1) => void
   /** It is off the screen. */
   end: (by: -1 | 0 | 1) => void
+  /** How far is far enough. */
+  far?: typeof verdict
+  /** It has to set off within this many ms: held longer, a finger means something else. */
+  within?: number
 }
 
-export const swipe = ({ move, end }: Swipe) => (node: HTMLElement) => {
+export const swipe = ({ move, end, far = verdict, within = Infinity }: Swipe) => (node: HTMLElement) => {
   let from: { x: number; y: number; at: number } | undefined
   let side = false
   const off = (by: -1 | 0 | 1) => {
@@ -57,16 +67,16 @@ export const swipe = ({ move, end }: Swipe) => (node: HTMLElement) => {
     const dx = touch.clientX - from.x
     if (!side) {
       const where = direction(dx, touch.clientY - from.y)
-      if (where === 'other') from = undefined
+      if (where === 'other' || event.timeStamp - from.at > within) return void (from = undefined)
       side = where === 'side'
       if (!side) return
     }
     if (event.cancelable) event.preventDefault()
-    move(dx, verdict(dx, Infinity))
+    move(dx, far(dx, Infinity))
   }
   const up = (event: TouchEvent) => {
     const [touch] = event.changedTouches
-    off(from && touch ? verdict(touch.clientX - from.x, event.timeStamp - from.at) : 0)
+    off(from && touch ? far(touch.clientX - from.x, event.timeStamp - from.at) : 0)
   }
   const cancel = () => off(0)
   node.addEventListener('touchstart', start, { passive: true })

@@ -26,7 +26,7 @@
   import { shortPath } from './lib/timeline'
   import { installing, watchClicks } from './lib/pwa.svelte'
   import { app, stopAgent } from './lib/menus'
-  import { closing } from './lib/closing.svelte'
+  import { after as afterClosing, closing } from './lib/closing.svelte'
   import { dismiss, toast, toasts } from './lib/toasts.svelte'
   import { windows } from './lib/windows.svelte'
 
@@ -52,6 +52,8 @@
     sheet = undefined
     location.hash = link(id)
   }
+  afterClosing.closed = (id) => { if (id === current) open('') }
+  afterClosing.opened = open
   function openTerminal(id: string) {
     sheet = undefined
     location.hash = `#/t/${windowKey(id)}`
@@ -297,7 +299,7 @@
 
 {#if moving.sheet}<Move />{/if}
 <Moving />
-<CloseDialog onclosed={(id) => { if (id === current) open('') }} onopen={open} />
+<CloseDialog />
 <ContextMenu {current} />
 
 <div class="toasts" role="status">
