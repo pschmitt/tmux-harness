@@ -248,6 +248,7 @@
   button[aria-pressed='true'] { color: var(--yellow); }
   .stage { position: relative; flex: 1; min-height: 0; padding: 0.75rem 0.5rem 0.5rem 0.9rem; background: var(--paper); }
   .box { height: 100%; overflow: hidden; touch-action: none; }
+  .box :global(.pictures) { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
   /* Above the layers of xterm.js */
   .over { position: absolute; z-index: 5; inset: auto 0 1.5rem; display: flex; align-items: center; justify-content: center; gap: 1rem; width: max-content; max-width: calc(100% - 2rem); margin-inline: auto; padding: 0.6rem 0.7rem 0.6rem 1.25rem; border: 1px solid var(--edge); border-radius: 18px; background: var(--solid); box-shadow: var(--shadow); }
   .wide { position: absolute; z-index: 5; top: 0.4rem; right: 0.4rem; display: flex; align-items: center; gap: 0.4rem; max-width: calc(100% - 0.8rem); padding: 0.15rem 0.2rem 0.15rem 0.8rem; border: 1px solid var(--edge); border-radius: 999px; background: var(--solid); box-shadow: var(--shadow); color: var(--quiet); font-size: 0.85rem; white-space: nowrap; }

@@ -607,6 +607,9 @@ def test(url):
         g.set_viewport_size({"width": 1280, "height": 860})
         g.emulate_media(color_scheme="dark")
         step("a key out of the terminal")
+        terminal_images(g, tmux, pathlib.Path(sys.argv[3]), shot)
+        assert not errs, errs
+        step("images in the terminal: Sixel, kitty, iTerm2")
         # tmux ignores the size of a phone only while another client has one that counts
         g.get_by_role("button", name="Fit window").click()
         expect(g.get_by_role("button", name="Fit window")).to_have_attribute("aria-pressed", "true")
@@ -1365,6 +1368,111 @@ def hosts(url):
 MOVABLE = ["alpha", "beta", "gamma", "delta", "echo"]
 # Not open; the folder of the second is gone
 RECORDED = ["archive", "lost"]
+
+
+def solid(width, height, color):
+    """A PNG of one colour."""
+    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = (b"\0" + bytes(color) * width) * height
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+# Pixels of each colour on the canvases that lie over the text
+COLORS = """() => {
+  const sums = { red: 0, green: 0, blue: 0 }
+  for (const c of document.querySelectorAll('.xterm-image-layer, .pictures')) {
+    if (!c.width || !c.height) continue
+    const { data } = c.getContext('2d').getImageData(0, 0, c.width, c.height)
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] < 200) continue
+      const [r, g, b] = [data[i] > 200, data[i + 1] > 200, data[i + 2] > 200]
+      if (r && !g && !b) sums.red++
+      if (g && !r && !b) sums.green++
+      if (b && !r && !g) sums.blue++
+    }
+  }
+  return sums
+}"""
+
+
+def terminal_images(g, tmux, home, shot):
+    """The open terminal shows the shell's window: images that programs draw in it."""
+    through = lambda command: b"\x1bPtmux;" + command.replace(b"\x1b", b"\x1b\x1b") + b"\x1b\\"
+
+    def kitty(keys, data):
+        data = base64.b64encode(data)
+        pieces = [data[i:i + 64] for i in range(0, len(data), 64)]
+        out = b""
+        for n, piece in enumerate(pieces):
+            more = b"m=%d" % (n < len(pieces) - 1)
+            out += through(b"\x1b_G" + (keys.encode() + b"," if n == 0 else b"") + more + b";" + piece + b"\x1b\\")
+        return out
+
+    def seen(what, wanted):
+        for _ in range(60):
+            colors = g.evaluate(COLORS)
+            if wanted(colors):
+                return colors
+            time.sleep(0.1)
+        g.screenshot(path="pictures-failed.png")
+        raise AssertionError(f"{what}: {colors}")
+
+    sixel = b"\x1bPq#1;2;100;0;0" + b"#1!60~-" * 6 + b"\x1b\\\n"
+    marks = "\u0305\u030d\u030e\u0310\u0312\u033d"
+    # One of the marks that xterm.js takes for a character of its own
+    number = 127 << 24 | 0x40FF30
+    cells = "".join("\x1b[38;2;64;255;48m" + "".join(f"\U0010eeee{marks[y]}{marks[x]}\u082c" for x in range(6)) + "\x1b[39m\n" for y in range(2))
+    files = {
+        "sixel": sixel,
+        "placed": kitty(f"a=T,q=2,f=100,U=1,c=6,r=2,i={number}", solid(120, 80, (0, 255, 0))) + cells.encode(),
+        "cursor": kitty("a=T,q=2,f=100,c=4,r=2", solid(40, 40, (0, 0, 255))) + b"\n\n\n",
+        "iterm": through(b"\x1b]1337;File=inline=1;size=%d:" % len(solid(40, 40, (0, 0, 255))) + base64.b64encode(solid(40, 40, (0, 0, 255))) + b"\x07") + b"\n\n\n",
+        # The id would be typed into the shell
+        "bad": through(b"\x1b_Ga=q,i=1\ntouch pwned\n;AAAA\x1b\\") + kitty("a=T,f=100,i=9", b"no picture"),
+    }
+    for name, data in files.items():
+        (home / f"{name}.img").write_bytes(data)
+    show = lambda name: tmux("send-keys", "-t", "main:1", f"cat {home}/{name}.img", "Enter")
+    tmux("send-keys", "-t", "main:1", "C-c")
+    tmux("send-keys", "-t", "main:1", "clear", "Enter")
+    seen("none yet", lambda c: not any(c.values()))
+    show("sixel")
+    # As large as it is, so tmux knows the size of a cell
+    seen("Sixel", lambda c: 2000 < c["red"] <= 2160)
+    show("placed")
+    seen("placeholders", lambda c: c["red"] > 1000 and c["green"] > 1000)
+    time.sleep(0.4)
+    placed = g.evaluate(COLORS)
+    print("pixels", placed)
+    shot("pictures.png")
+    # Where tmux left the cursor, which may be over the others
+    show("cursor")
+    seen("at the cursor", lambda c: c["blue"] > 1000)
+    # tmux draws anew what it knows of
+    tmux("select-window", "-t", "main:0")
+    seen("another window", lambda c: not any(c.values()))
+    tmux("select-window", "-t", "main:1")
+    seen("back again", lambda c: c["red"] > 1000 and c["green"] == placed["green"])
+    g.get_by_role("button", name="Larger text").click()
+    # tmux forgets a Sixel when the window gets narrower
+    seen("larger", lambda c: c["green"] > placed["green"])
+    tmux("send-keys", "-t", "main:1", "clear", "Enter")
+    seen("cleared", lambda c: not any(c.values()))
+    size = g.viewport_size
+    g.set_viewport_size({"width": 1000, "height": 640})
+    time.sleep(0.6)
+    show("sixel")
+    show("placed")
+    seen("after a resize", lambda c: c["red"] > 1000 and c["green"] > 1000)
+    show("iterm")
+    seen("iTerm2's", lambda c: c["blue"] > 1000)
+    show("bad")
+    time.sleep(0.8)
+    assert not (home / "work/docs/pwned").exists()
+    tmux("send-keys", "-t", "main:1", "C-u")
+    tmux("send-keys", "-t", "main:1", "clear", "Enter")
+    seen("cleared again", lambda c: not any(c.values()))
+    g.set_viewport_size(size)
 
 
 def conversation(name):

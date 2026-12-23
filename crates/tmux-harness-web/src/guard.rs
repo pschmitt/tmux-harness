@@ -9,7 +9,8 @@ use axum::response::{IntoResponse, Response};
 
 use crate::{Config, auth};
 
-const PAGE_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; \
+// WebAssembly decodes the terminal's Sixel images; it allows no eval
+const PAGE_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; \
      img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; \
      form-action 'none'; frame-ancestors 'none'";
 /// What the daemon serves can come from a transcript (an SVG, say). Opened on

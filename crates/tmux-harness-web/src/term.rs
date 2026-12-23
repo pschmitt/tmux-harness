@@ -36,7 +36,7 @@ const PING: Duration = Duration::from_secs(30);
 const SILENCE: Duration = Duration::from_secs(90);
 const MAX_INPUT: usize = 1 << 20;
 /// What xterm.js can do and `xterm-256color` does not say.
-const FEATURES: &str = "256,RGB,clipboard,focus,hyperlinks,strikethrough,sync,usstyle";
+const FEATURES: &str = "256,RGB,clipboard,focus,hyperlinks,sixel,strikethrough,sync,usstyle";
 /// How long after new output to look whether another window is shown.
 const FOLLOW: Duration = Duration::from_secs(2);
 /// Not those of the viewers that older versions made.
@@ -222,12 +222,21 @@ pub async fn create(
 pub struct Size {
     cols: u16,
     rows: u16,
+    /// Of all cells, in pixels: without, tmux cannot place Sixel images.
+    #[serde(default)]
+    width: u16,
+    #[serde(default)]
+    height: u16,
 }
 
 #[derive(Deserialize)]
 pub struct Attach {
     cols: u16,
     rows: u16,
+    #[serde(default)]
+    width: u16,
+    #[serde(default)]
+    height: u16,
     /// Whether this terminal's size counts from the start.
     #[serde(default)]
     fit: bool,
@@ -416,6 +425,8 @@ async fn serve(
     let pty = Pty::open(Size {
         cols: asked.cols,
         rows: asked.rows,
+        width: asked.width,
+        height: asked.height,
     })?;
     // Killed when this returns, which detaches it
     let _client = viewer(config, at, window, mark, asked, &pty)?;
@@ -571,8 +582,8 @@ impl Pty {
         let size = libc::winsize {
             ws_row: size.rows.clamp(2, 400),
             ws_col: size.cols.clamp(2, 1000),
-            ws_xpixel: 0,
-            ws_ypixel: 0,
+            ws_xpixel: size.width,
+            ws_ypixel: size.height,
         };
         // SAFETY: the descriptor is open and `size` outlives the call.
         check(unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ as _, &size) })?;
@@ -646,7 +657,12 @@ mod tests {
         let resize = serde_json::from_str(r#"{"resize":{"cols":80,"rows":24}}"#);
         assert!(matches!(
             resize,
-            Ok(Control::Resize(Size { cols: 80, rows: 24 }))
+            Ok(Control::Resize(Size {
+                cols: 80,
+                rows: 24,
+                width: 0,
+                height: 0
+            }))
         ));
         assert!(matches!(
             serde_json::from_str(r#"{"bottom":true}"#),

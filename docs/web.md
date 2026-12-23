@@ -340,6 +340,13 @@ pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
   *Fit window*, and from the start on a touch screen, the client is
   `ignore-size`: the window keeps the size its other clients give it. The page
   remembers the choice.
+- **Images** are shown: Sixel, which tmux handles itself, and with tmux's
+  `allow-passthrough on` kitty's graphics protocol (`kitten icat`, `timg`;
+  `lib/graphics.ts`) and iTerm2's, from programs that send it through tmux
+  (`timg -pi` does not). Of an animation the first frame is shown. tmux forgets
+  a Sixel when the window's width changes. After the page is loaded again,
+  kitty's come back when the program draws them anew, as in any terminal. mosh
+  carries no images.
 - **A new terminal** starts in the home directory, with the `PATH` of the tmux
   server: tmux would take that of the client opening it, a service here.
 - **The font** is the page's own monospace, or the files given with
@@ -378,7 +385,7 @@ On a touch screen:
 | --- | --- |
 | `GET /term/windows` | all windows. tmux tells of no changes without a client, so the page asks when it has a reason to |
 | `POST /term/windows` | `{"session": "$0"}`: a new window with a shell |
-| `GET /term/{window}/ws?cols=&rows=` | binary messages are keys and output; `{"resize": {"cols", "rows"}}`, `{"fit": true}` and `{"bottom": true}` (leave the history) are text. From the gateway: `{"window": "@3"}`, what is shown now; `{"view": {"cols", "shown", "mode"}}`, the columns of window and client and whether the pane is in its history; `{"prefix": "C-b"}`, the session's, once. `fit=true`: the size counts from the start; `again=true`: leave the session at the window it shows |
+| `GET /term/{window}/ws?cols=&rows=&width=&height=` | binary messages are keys and output; `{"resize": {"cols", "rows", "width", "height"}}` (the last two in pixels, for images; may be left out), `{"fit": true}` and `{"bottom": true}` (leave the history) are text. From the gateway: `{"window": "@3"}`, what is shown now; `{"view": {"cols", "shown", "mode"}}`, the columns of window and client and whether the pane is in its history; `{"prefix": "C-b"}`, the session's, once. `fit=true`: the size counts from the start; `again=true`: leave the session at the window it shows |
 
 ## Tests
 

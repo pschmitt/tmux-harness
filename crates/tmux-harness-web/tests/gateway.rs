@@ -166,7 +166,10 @@ async fn serves_the_page_with_a_strict_policy() {
     let g = Gateway::start(false);
     let answer = g.ask(&format!("GET / HTTP/1.1{ALICE}"), "").await;
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
-    assert!(answer.contains("script-src 'self'"), "{answer}");
+    assert!(
+        answer.contains("script-src 'self' 'wasm-unsafe-eval';"),
+        "{answer}"
+    );
     let answer = g.ask("GET / HTTP/1.1", "").await;
     assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
 }
@@ -325,9 +328,16 @@ async fn a_terminal_is_a_client_of_the_users_session() {
         }
     };
     assert!(connect("7/ws?cols=80&rows=24").await.is_err());
-    let (mut ws, _) = connect("1/ws?cols=60&rows=20").await.unwrap();
+    let (mut ws, _) = connect("1/ws?cols=60&rows=20&width=540&height=400")
+        .await
+        .unwrap();
+    let cell = || {
+        let format = "#{client_cell_width}x#{client_cell_height}";
+        tmux.run(&["list-clients", "-F", format])
+    };
     assert_eq!(said(&mut ws, "prefix").await, r#"{"prefix":"C-b"}"#);
     until(&mut ws, "second").await;
+    assert_eq!(cell().trim(), "9x20", "tmux scales images by it");
     let keys = tungstenite::Message::binary(b"echo in-$((40+2))\r".to_vec());
     ws.send(keys).await.unwrap();
     until(&mut ws, "in-42").await;
@@ -356,7 +366,10 @@ async fn a_terminal_is_a_client_of_the_users_session() {
         ])
     };
     assert!(flags().contains("ignore-size"), "{}", flags());
-    for message in [r#"{"fit":true}"#, r#"{"resize":{"cols":50,"rows":15}}"#] {
+    for message in [
+        r#"{"fit":true}"#,
+        r#"{"resize":{"cols":50,"rows":15,"width":500,"height":330}}"#,
+    ] {
         ws.send(tungstenite::Message::text(message)).await.unwrap();
     }
     let wait = async |done: &dyn Fn() -> bool| {
@@ -369,6 +382,7 @@ async fn a_terminal_is_a_client_of_the_users_session() {
         panic!("{} {}", flags(), tmux.run(&["list-sessions"]));
     };
     wait(&|| !flags().contains("ignore-size") && flags().contains("50x15")).await;
+    wait(&|| cell().trim() == "10x22").await;
 
     // In its history the pane says so, and the page can leave it
     let mode = || tmux.run(&["display-message", "-p", "-t", "@0", "#{pane_in_mode}"]);

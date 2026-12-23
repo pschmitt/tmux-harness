@@ -1,4 +1,5 @@
 import { FitAddon } from '@xterm/addon-fit'
+import { ImageAddon } from '@xterm/addon-image'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal, type ITheme } from '@xterm/xterm'
@@ -6,6 +7,7 @@ import '@xterm/xterm/css/xterm.css'
 import { account } from './account.svelte'
 import { split, term } from './hosts'
 import { backoff, pause } from './api'
+import { Graphics, withoutTiles } from './graphics'
 import { keyBytes, prefixBytes, typed, type Held, type Key } from './keys'
 
 export type Link = 'connecting' | 'live' | 'lost' | 'ended'
@@ -64,11 +66,16 @@ const openLink = (uri: string) => {
 /** A terminal in `box` that shows a tmux window, and stays connected to it. */
 export class WindowTerminal {
   #term: Terminal
+  #graphics: Graphics
   #size = new FitAddon()
   #stop = new AbortController()
   #socket?: WebSocket
   #fit = false
   #gpu = false
+  /** It is being reset, and keeps its size. */
+  #starting = false
+  /** The size the gateway knows. */
+  #told?: { cols: number; rows: number; width: number; height: number }
   #resized: ResizeObserver
   /** The Ctrl and Alt keys of the row below the terminal hold for one key. */
   held: Held = { ctrl: false, alt: false }
@@ -107,6 +114,10 @@ export class WindowTerminal {
     } catch {
       // Then it draws with elements
     }
+    // Sixel, which tmux itself draws with, and iTerm2's. It answers how large a cell is, too
+    const images = new ImageAddon({ showPlaceholder: false, storageLimit: 64 })
+    this.#term.loadAddon(images)
+    this.#graphics = new Graphics(this.#term, (text) => this.#send(text), () => images.reset())
     // What is copied in tmux lands in the clipboard here; reading it is not allowed
     this.#term.parser.registerOscHandler(52, (data) => {
       const encoded = data.slice(data.indexOf(';') + 1)
@@ -119,7 +130,7 @@ export class WindowTerminal {
     this.#term.attachCustomKeyEventHandler((event) => {
       if (event.type === 'keydown' && event.ctrlKey && event.shiftKey && event.code === 'KeyC' && this.#term.hasSelection()) {
         event.preventDefault()
-        void navigator.clipboard?.writeText(this.#term.getSelection())
+        void navigator.clipboard?.writeText(this.selection)
         return false
       }
       if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && event.code === 'Space') {
@@ -136,7 +147,6 @@ export class WindowTerminal {
     })
     this.#term.onData((data) => this.#type(data))
     this.#term.onBinary((data) => this.#send(Uint8Array.from(data, (c) => c.charCodeAt(0))))
-    this.#term.onResize(({ cols, rows }) => this.#tell({ resize: { cols, rows } }))
     // With a selection the right button is for the page's menu; tmux would open its own with it
     box.addEventListener('mousedown', (event) => {
       if (event.button === 2 && !event.shiftKey && this.#term.hasSelection()) event.stopPropagation()
@@ -172,6 +182,7 @@ export class WindowTerminal {
 
   /** Takes the size of the box. */
   #fill() {
+    if (this.#starting) return
     this.#covered()
     // On the GPU a cell is as many whole pixels as fit into a letter, so up to one too few: letters touch
     const pen = document.createElement('canvas').getContext('2d')
@@ -181,9 +192,24 @@ export class WindowTerminal {
       this.#term.options.letterSpacing = this.#gpu && width % 1 >= 0.4 ? 1 : 0
     }
     this.#size.fit()
+    // Larger letters may fill the same number of cells
+    const size = this.#cells
+    if (JSON.stringify(size) !== JSON.stringify(this.#told)) this.#resize(size)
   }
 
-  get selection() { return this.#term.getSelection() }
+  /** The size in cells, and in pixels: tmux scales Sixel images by those. */
+  get #cells() {
+    const screen = this.box.querySelector('.xterm-screen')?.getBoundingClientRect()
+    const { cols, rows } = this.#term
+    return { cols, rows, width: Math.round(screen?.width ?? 0), height: Math.round(screen?.height ?? 0) }
+  }
+
+  #resize(size = this.#cells) {
+    this.#told = size
+    this.#tell({ resize: size })
+  }
+
+  get selection() { return withoutTiles(this.#term.getSelection()) }
 
   paste(text: string) {
     this.#term.paste(text)
@@ -200,7 +226,7 @@ export class WindowTerminal {
       if (line.isWrapped && lines.length) lines[lines.length - 1] += text
       else lines.push(text)
     }
-    return lines.join('\n').trimEnd()
+    return withoutTiles(lines.join('\n')).trimEnd()
   }
 
   /** Leaves tmux's history. */
@@ -236,6 +262,7 @@ export class WindowTerminal {
     this.#stop.abort()
     this.#resized.disconnect()
     this.#socket?.close()
+    this.#graphics.dispose()
     this.#term.dispose()
   }
 
@@ -280,21 +307,25 @@ export class WindowTerminal {
 
   #connect(again: boolean): Promise<{ opened: boolean; ended: boolean }> {
     return new Promise((resolve) => {
-      const { cols, rows } = this.#term
+      const { cols, rows, width, height } = this.#cells
       const [host, number] = split(this.window)
-      const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}${term(host, `${number}/ws`)}?cols=${cols}&rows=${rows}&fit=${this.#fit}&again=${again}`)
+      const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}${term(host, `${number}/ws`)}?cols=${cols}&rows=${rows}&width=${width}&height=${height}&fit=${this.#fit}&again=${again}`)
       this.#socket = socket
       socket.binaryType = 'arraybuffer'
       let opened = false
       socket.onopen = () => {
         opened = true
-        this.#term.reset()
+        this.#starting = true
+        this.#graphics.reset(() => {
+          this.#starting = false
+          if (!this.#stop.signal.aborted) this.#fill()
+        })
         this.onLink('live')
         // The box may have changed since the address was made
-        this.#tell({ resize: { cols: this.#term.cols, rows: this.#term.rows } })
+        this.#resize()
       }
       socket.onmessage = ({ data }) => {
-        if (data instanceof ArrayBuffer) this.#term.write(new Uint8Array(data))
+        if (data instanceof ArrayBuffer) this.#graphics.write(new Uint8Array(data))
         else {
           const news = JSON.parse(data as string) as { window?: string; prefix?: string; view?: View }
           if (news.window) this.onTurned(news.window)

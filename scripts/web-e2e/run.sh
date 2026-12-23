@@ -50,6 +50,7 @@ export XDG_STATE_HOME=$dir/state XDG_DATA_HOME=$dir/data XDG_CACHE_HOME=$dir/cac
 python3 "$here/e2e.py" seed "$dir/work/app" >"$dir/seed.jsonl"
 
 env -u TMUX tmux -S "$dir/tmux.sock" -f /dev/null new-session -d -s main -x 120 -y 40 -c "$dir/work/app" claude
+env -u TMUX tmux -S "$dir/tmux.sock" set-option -g allow-passthrough on
 env -u TMUX tmux -S "$dir/tmux.sock" new-window -d -n shell -c "$dir/work/docs" "PS1='$ ' sh"
 TMUX=$dir/tmux.sock,0,0 "$target/debug/tmux-harnessd" --socket "$dir/d.sock" 2>"$out/daemon.log" &
 pids+=($!)
