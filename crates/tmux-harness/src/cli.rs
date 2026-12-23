@@ -20,14 +20,17 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    fn client(&self) -> Result<Client, String> {
+    fn path(&self) -> Option<PathBuf> {
         let runtime = crate::pick::runtime_dir();
-        let path = crate::pick::socket_path(
+        crate::pick::socket_path(
             self.socket.as_deref(),
             Some(runtime.as_str()),
             std::env::var("TMUX").ok().as_deref(),
         )
-        .ok_or("no socket path; pass --socket")?;
+    }
+
+    fn client(&self) -> Result<Client, String> {
+        let path = self.path().ok_or("no socket path; pass --socket")?;
         let client = Client::new(path.clone());
         client
             .health()
@@ -52,6 +55,12 @@ pub struct StatusArgs {
     /// Print the daemon's answer as JSON.
     #[arg(long)]
     json: bool,
+}
+
+#[derive(ClapArgs)]
+pub struct DoctorArgs {
+    #[command(flatten)]
+    daemon: Daemon,
 }
 
 #[derive(ClapArgs)]
@@ -122,6 +131,10 @@ pub fn status(args: StatusArgs) -> i32 {
         Ok(())
     })());
     if well { code } else { 1 }
+}
+
+pub fn doctor(args: DoctorArgs) -> i32 {
+    i32::from(!crate::doctor::run(args.daemon.path()))
 }
 
 pub fn send(args: SendArgs) -> i32 {

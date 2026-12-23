@@ -5,6 +5,7 @@
 //! kitty window with the host whose tmux it shows.
 
 mod cli;
+mod doctor;
 mod hook;
 mod nudge;
 mod osc_tap;
@@ -68,6 +69,9 @@ enum Command {
     /// How the daemon is doing: uptime, whether tmux answers, connections to the agents'
     /// servers, failures, resources. Exits with 1 when something is wrong.
     Status(cli::StatusArgs),
+    /// What is not set up right and how to fix it: socket, daemon, hooks, transcripts,
+    /// connections, agent versions. Changes nothing; exits with 1 when it found a problem.
+    Doctor(cli::DoctorArgs),
     /// Send a line of text to a session, as `pick`'s `s` does.
     Send(cli::SendArgs),
     /// Answer a session's approval or dialog.
@@ -101,6 +105,7 @@ fn main() {
         Command::Pick(args) => std::process::exit(pick::run(args)),
         Command::Sessions(args) => std::process::exit(cli::sessions(args)),
         Command::Status(args) => std::process::exit(cli::status(args)),
+        Command::Doctor(args) => std::process::exit(cli::doctor(args)),
         Command::Send(args) => std::process::exit(cli::send(args)),
         Command::Respond(args) => std::process::exit(cli::respond(args)),
         Command::Panel { action } => std::process::exit(panel::run(action)),

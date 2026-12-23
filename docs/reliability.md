@@ -133,7 +133,7 @@ with those 60.
 
 - [x] `tmux-harness status`: uptime, registry freshness, adapter connectivity,
   failure counts and resource use, without querying tmux.
-- [ ] `tmux-harness doctor`: checks socket, hooks, agent versions, adapters and
+- [x] `tmux-harness doctor`: checks socket, hooks, agent versions, adapters and
   transcript discovery, with a suggested fix for each finding.
 - [ ] Watchdog that detects a blocked registry as well as a crash. Needs milestones
   1 and 2, or it turns one slow tmux into a restart loop.
