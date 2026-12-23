@@ -2,6 +2,8 @@
   import { Brain, Pencil, SquareTerminal, Wrench } from '@lucide/svelte'
   import { call, reason, session } from './lib/api'
   import { adoptItem, hostOf } from './lib/hosts'
+  import { context } from './lib/menu.svelte'
+  import { imageMenu, stepMenu } from './lib/menus'
   import type { ToolItem } from './lib/types'
   import Diff from './Diff.svelte'
   import { getViewer, viewing } from './ImageViewer.svelte'
@@ -18,20 +20,23 @@
   )
   let shown = $derived(cut && full ? full : item)
 
+  const fetched = () =>
+    call<ToolItem>('GET', `${session(conversation)}/items/${encodeURIComponent(item.id)}`).then((i) => adoptItem(hostOf(conversation), i))
+  const menu = context((at) => stepMenu(item, { ...at, node: at.target.closest('details')!, open, toggle: () => (open = !open), full: async () => full ?? fetched() }))
+
   // The stream carries short bodies; the rest comes when it is looked at, and
   // again when the item changes meanwhile
   $effect(() => {
     if (!open || !cut) return
-    const { id } = item
     let current = true
-    call<ToolItem>('GET', `${session(conversation)}/items/${encodeURIComponent(id)}`).then((item) => adoptItem(hostOf(conversation), item))
+    fetched()
       .then((answer) => { if (current) full = answer })
       .catch((error) => { if (current) problem = reason(error) })
     return () => (current = false)
   })
 </script>
 
-<details bind:open>
+<details bind:open {@attach menu}>
   <summary class={item.kind === 'thinking' ? '' : item.status}>
     {#if item.kind === 'tool_call'}{#if item.name === 'Bash'}<SquareTerminal />{:else}<Wrench />{/if}<b>{item.name}</b> <code>{item.summary}</code>
     {:else if item.kind === 'diff'}<Pencil /><b>Edit</b> <code>{item.path}</code>
@@ -45,7 +50,7 @@
         {#if shown.input}<pre>{shown.input}</pre>{/if}
         {#if shown.output}<pre class="output">{shown.output}</pre>{/if}
         {#each shown.images ?? [] as image (image.id)}
-          <a href={image.url} target="_blank" rel="noopener" onclick={viewing(view, image)}><img src={image.url} alt={image.alt ?? 'Image of this step'} /></a>
+          <a href={image.url} target="_blank" rel="noopener" onclick={viewing(view, image)} {@attach context(() => imageMenu(image.url, () => view(image)))}><img src={image.url} alt={image.alt ?? 'Image of this step'} /></a>
         {/each}
       {:else if shown.kind === 'diff'}
         <Diff lines={shown.diff.trimEnd().split('\n')} />

@@ -1,6 +1,6 @@
 """The browser side of run.sh: `seed DIR` prints the transcript the stub starts
-with, `test URL` drives the page, and `hosts`, `controls`, `panels`, `composer` and
-`move` drive their parts of it (`move-seed DIR` writes the transcripts of the last)."""
+with, `test URL` drives the page, and `hosts`, `controls`, `panels`, `composer`, `move`
+and `menus` drive their parts of it. `move-seed DIR` sets up the home for `move`."""
 
 import base64
 import json
@@ -1420,5 +1420,375 @@ def panels(url):
         sys.exit(bool(errs))
 
 
+def menus(url):
+    """The context menus: pointer, keys and a long press."""
+    import subprocess
+
+    from playwright.sync_api import expect, sync_playwright
+
+    expect.set_options(timeout=20000)
+    home, cli = pathlib.Path(sys.argv[3]), sys.argv[4]
+    assert os.environ["TMUX"].startswith(str(home)), "never the user's tmux"
+    errs = []
+    agent = subprocess.run(
+        ["tmux", "list-panes", "-a", "-F", "#{pane_id}"], check=True, capture_output=True, text=True
+    ).stdout.split()[0]
+
+    def step(name):
+        print("ok menus:", name, flush=True)
+
+    def watch(page):
+        page.on("pageerror", lambda e: errs.append(str(e)))
+        page.on("console", lambda m: errs.append(m.text) if m.type == "error" else None)
+
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        c = b.new_context(viewport={"width": 1280, "height": 860}, color_scheme="dark")
+        c.grant_permissions(["clipboard-read", "clipboard-write"])
+        g = c.new_page()
+        watch(g)
+
+        def shot(name, page=g):
+            time.sleep(0.6)
+            page.screenshot(path=name)
+
+        menu = g.get_by_role("menu")
+        item = lambda name: menu.get_by_role("menuitem", name=name, exact=True)
+        copied = lambda: g.evaluate("navigator.clipboard.readText()")
+        # Whether the page took the right click for itself
+        taken = """([node, shift]) => !node.dispatchEvent(new MouseEvent('contextmenu',
+            { bubbles: true, cancelable: true, shiftKey: shift, clientX: 5, clientY: 5 }))"""
+
+        def right(locator, **more):
+            locator.click(button="right", **more)
+            expect(menu).to_be_visible()
+            box = g.locator("dialog.context").bounding_box()
+            size = g.viewport_size
+            assert box["x"] >= 0 and box["y"] >= 0, box
+            assert box["x"] + box["width"] <= size["width"] + 1 and box["y"] + box["height"] <= size["height"] + 1, box
+
+        def gone():
+            expect(menu).to_have_count(0)
+
+        g.goto(url)
+        row = g.locator("nav a.row[href^='#/s/']")
+        right(row)
+        expect(item("Open in a new tab")).to_be_visible()
+        shot("menus-row.png")
+        g.keyboard.press("Escape")
+        gone()
+        right(row)
+        item("Copy working directory").click()
+        gone()
+        expect(g.locator(".toast")).to_contain_text("Copied")
+        assert copied().endswith("/work/app")
+        assert g.evaluate("location.hash") in ("", "#/")
+        step("a row, copy")
+
+        row.focus()
+        g.keyboard.press("Shift+F10")
+        expect(item("Open")).to_be_focused()
+        g.keyboard.press("ArrowDown")
+        expect(item("Open in a new tab")).to_be_focused()
+        g.keyboard.press("End")
+        expect(item("Close conversation")).to_be_focused()
+        g.keyboard.press("Home")
+        g.keyboard.type("copy l")
+        expect(item("Copy link")).to_be_focused()
+        g.keyboard.press("Escape")
+        gone()
+        expect(row).to_be_focused()
+        g.keyboard.press("ContextMenu")
+        expect(item("Open")).to_be_focused()
+        g.keyboard.press("Enter")
+        expect(g.locator(".answer").last).to_contain_text("What changed")
+        step("keys: open, walk, type, leave, choose")
+
+        assert not g.locator(".answer").last.evaluate(f"(n) => ({taken})([n, true])"), "Shift gives the browser's menu"
+        assert not g.get_by_label("Prompt", exact=True).evaluate(f"(n) => ({taken})([n, false])"), "fields keep theirs"
+        step("Shift and fields keep the browser's menu")
+
+        answer = g.locator(".answer").last
+        right(answer.locator("table"))
+        shot("menus-message.png")
+        item("Copy as Markdown").click()
+        assert "## What changed" in copied()
+        right(answer.locator("table"))
+        item("Copy as plain text").click()
+        g.wait_for_timeout(200)
+        assert "What changed" in copied() and "##" not in copied() and "Copy code" not in copied(), copied()
+        right(answer.locator("pre code"))
+        shot("menus-code.png")
+        item("Copy code").click()
+        g.wait_for_timeout(200)
+        assert copied().strip() == "let zone = utc();", copied()
+        right(answer.locator("a[href]"))
+        item("Copy link address").click()
+        g.wait_for_timeout(200)
+        assert copied() == "https://example.org/x"
+        answer.locator("li").first.select_text()
+        right(answer.locator("li").first)
+        item("Copy selection").click()
+        g.wait_for_timeout(200)
+        assert "login.rs" in copied()
+        g.evaluate("getSelection().removeAllRanges()")
+        step("an answer: markdown, text, code, link, selection")
+
+        right(g.locator(".user").last)
+        item("Put into the composer").click()
+        box = g.get_by_label("Prompt", exact=True)
+        expect(box).to_have_value(re.compile("Why does the login test"))
+        expect(box).to_be_focused()
+        box.fill("")
+        step("a prompt goes back into the composer")
+
+        work = g.locator(".block > details").last
+        work.locator("summary").first.click()
+        tool = work.locator("details").first
+        right(tool.locator("summary"))
+        item("Copy output").click()
+        for _ in range(50):
+            if "THE END" in copied():
+                break
+            time.sleep(0.1)
+        assert "THE END" in copied(), "the whole output, not the cut one"
+        right(tool.locator("summary"))
+        item("Expand").click()
+        expect(tool.locator("pre.output")).to_be_visible()
+        right(tool.locator("summary"))
+        item("Collapse").click()
+        expect(tool.locator("pre.output")).to_have_count(0)
+        step("a tool step: copy, expand, collapse")
+
+        picture_link = g.locator(".images a").first
+        picture_link.scroll_into_view_if_needed()
+        right(picture_link)
+        shot("menus-image.png")
+        with g.expect_download():
+            item("Download").click()
+        right(picture_link)
+        item("Copy image").click()
+        expect(g.locator(".toast", has_text="Image copied")).to_be_visible()
+        right(picture_link)
+        item("Open in viewer").click()
+        viewer = g.get_by_role("dialog", name="Images")
+        expect(viewer).to_be_visible()
+        # Over the viewer, and only the menu goes away again
+        right(viewer.locator(".stage img"))
+        g.keyboard.press("Escape")
+        gone()
+        expect(viewer).to_be_visible()
+        g.keyboard.press("Escape")
+        expect(viewer).to_have_count(0)
+        step("an image, in the chat and the viewer")
+
+        g.locator("input[type=file]").set_input_files({"name": "notes.txt", "mimeType": "text/plain", "buffer": b"hi"})
+        chip = g.get_by_role("listitem", name="notes.txt")
+        expect(chip).to_contain_text("2 B")
+        right(chip)
+        item("Remove").click()
+        expect(chip).to_have_count(0)
+        step("an attachment")
+
+        subprocess.run(
+            [cli, "panel", "open", "--title", "ticking", "--", "sh", "-c", "sleep 60"],
+            check=True, capture_output=True, env={**os.environ, "TMUX_PANE": agent},
+        )
+        panel = g.locator("[data-kind=log]")
+        expect(panel).to_contain_text("running")
+        right(panel)
+        shot("menus-panel.png")
+        item("Close panel").click()
+        expect(item("Close it?")).to_be_visible()
+        expect(panel).to_have_count(1)
+        item("Close it?").click()
+        expect(panel).to_have_count(0)
+        step("a panel, closing asked twice")
+
+        right(g.locator("article > header h2"))
+        item("Permission mode").click()
+        expect(g.get_by_role("dialog", name="Permission mode")).to_be_visible()
+        g.get_by_role("button", name="Done").click()
+        g.goto(url)
+        card = g.locator("[data-window]")
+        right(card)
+        time.sleep(0.6)
+        expect(g.locator("html.dragging")).to_have_count(0)
+        shot("menus-card.png")
+        item("Move").click()
+        expect(g.get_by_role("dialog", name="Move")).to_be_visible()
+        g.get_by_role("button", name="Cancel").click()
+        right(card)
+        item("Switch model").click()
+        expect(g.get_by_role("dialog", name="Model")).to_be_visible()
+        g.get_by_role("button", name="Done").click()
+        step("header and card: the sheets of mode and model")
+
+        # An empty part of the board and of the sidebar
+        right(g.locator(".board"), position={"x": 600, "y": 20})
+        shot("menus-page.png")
+        menu.get_by_role("menuitemradio", name="Light").click()
+        assert g.evaluate("document.documentElement.dataset.scheme") == "light"
+        right(card)
+        shot("menus-light.png")
+        # A right click outside closes it and opens the one of what is there
+        g.mouse.click(160, 640, button="right")
+        expect(item("Turn the bell on")).to_be_visible()
+        g.mouse.click(900, 40)
+        gone()
+        right(g.locator(".plug"))
+        item("New conversation").click()
+        expect(g.locator(".entries button").first).to_be_visible()
+        g.get_by_role("button", name="Cancel").click()
+        shell = g.locator("nav a.row[href^='#/t/']")
+        right(shell)
+        item("Copy link").click()
+        g.wait_for_timeout(200)
+        assert "#/t/" in copied()
+        right(shell, position={"x": 40, "y": 10})
+        g.set_viewport_size({"width": 1100, "height": 860})
+        gone()
+        g.set_viewport_size({"width": 1280, "height": 860})
+        step("empty parts, host, terminal row, outside click, resize")
+
+        shell.click()
+        screen = g.locator(".xterm-screen")
+        expect(screen).to_be_visible()
+        time.sleep(1)
+        assert not screen.evaluate(f"(n) => ({taken})([n, false])"), "without a selection the browser's menu"
+        g.keyboard.type("clear; echo selectme\n")
+        time.sleep(0.8)
+        area = screen.bounding_box()
+        # Shift selects in the page where tmux takes the mouse for itself
+        g.keyboard.down("Shift")
+        g.mouse.move(area["x"] + 1, area["y"] + 6)
+        g.mouse.down()
+        g.mouse.move(area["x"] + 200, area["y"] + 6, steps=5)
+        g.mouse.up()
+        g.keyboard.up("Shift")
+        right(screen, position={"x": 40, "y": 6})
+        shot("menus-terminal.png")
+        item("Copy").click()
+        g.wait_for_timeout(200)
+        assert "selectme" in copied(), copied()
+        g.evaluate("navigator.clipboard.writeText('touch pasted\\n')")
+        right(screen, position={"x": 40, "y": 6})
+        item("Paste").click()
+        for _ in range(50):
+            if (home / "work/docs/pasted").exists():
+                break
+            time.sleep(0.1)
+        assert (home / "work/docs/pasted").exists(), "the shell did not get the paste"
+        step("a terminal: copy a selection, paste")
+
+        g.locator("nav a.row[href^='#/s/']").click()
+        box.fill("ask")
+        box.press("Enter")
+        expect(g.get_by_role("region", name="The agent asks")).to_be_visible()
+        g.goto(url)
+        # A menu holds what was there when it opened
+        expect(g.locator("nav .waiting code")).to_have_text("touch hello.txt")
+        right(card)
+        expect(menu.locator("code")).to_have_text("touch hello.txt")
+        shot("menus-allow.png")
+        item("Allow").click()
+        expect(card).to_contain_text("You pressed 1")
+        step("allow from the card")
+
+        right(card)
+        item("Close conversation").click()
+        g.get_by_role("dialog").get_by_role("button", name="Close conversation").click()
+        expect(card).to_have_count(0)
+        g.get_by_role("button", name="Reopen").click()
+        expect(g.locator(".answer").last).to_contain_text("You pressed 1")
+        step("close and reopen from the menu")
+
+        # Away and back before the view transition has drawn: the view is a new one, as after Reopen
+        g.evaluate("""() => new Promise(done => {
+            const there = location.hash
+            document.querySelector('article').dataset.old = ''
+            addEventListener('hashchange', () => { location.hash = there; done() }, { once: true })
+            location.hash = '#/'
+        })""")
+        expect(g.locator("article[data-old]")).to_have_count(0)
+        expect(g.locator(".answer").last).to_contain_text("You pressed 1")
+        step("back before the view changed")
+
+        touch = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
+        phone = touch.new_page()
+        watch(phone)
+        phone.goto(url)
+        finger = touch.new_cdp_session(phone)
+        sheet = phone.get_by_role("menu")
+
+        def press(locator, hold):
+            area = locator.bounding_box()
+            point = {"x": area["x"] + area["width"] / 2, "y": area["y"] + min(area["height"] / 2, 30)}
+            finger.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [point]})
+            time.sleep(hold)
+            finger.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+        entry = phone.locator("nav a.row[href^='#/s/']")
+        expect(entry).to_be_visible()
+        time.sleep(0.8)
+        press(entry, 0.9)
+        expect(sheet).to_be_visible()
+        time.sleep(0.6)
+        expect(sheet).to_be_visible()
+        assert phone.evaluate("location.hash") in ("", "#/"), "a long press must not open the row"
+        area = phone.locator("dialog.context").bounding_box()
+        assert area["width"] >= 389 and abs(area["y"] + area["height"] - 780) < 2, area
+        assert sheet.get_by_role("menuitem").first.bounding_box()["height"] >= 44
+        shot("menus-phone.png", phone)
+        sheet.get_by_role("menuitem", name="Open", exact=True).tap()
+        expect(phone.locator(".answer").last).to_be_visible()
+        step("phone: a long press opens a sheet, not the row")
+        time.sleep(0.8)
+        said = phone.locator(".user").last
+        said.scroll_into_view_if_needed()
+        press(said, 0.9)
+        sheet.get_by_role("menuitem", name="Select text").tap()
+        expect(sheet).to_have_count(0)
+        assert phone.evaluate("getSelection().toString().trim()") == said.inner_text().strip()
+        phone.evaluate("getSelection().removeAllRanges()")
+        press(phone.locator(".answer table").last, 0.1)
+        time.sleep(0.6)
+        expect(sheet).to_have_count(0)
+        step("phone: selecting by hand stays possible, a tap opens nothing")
+
+        # The board has its cards on a tablet. A finger drags them after a long press
+        phone.set_viewport_size({"width": 1024, "height": 768})
+        phone.goto(url)
+        tile = phone.locator("[data-window]")
+        expect(tile).to_be_visible()
+        time.sleep(0.8)
+        area = tile.bounding_box()
+        start = {"x": area["x"] + area["width"] / 2, "y": area["y"] + 60}
+        finger.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [start]})
+        time.sleep(0.9)
+        expect(phone.locator(".ghost")).to_be_visible()
+        expect(sheet).to_have_count(0)
+        finger.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        expect(sheet.get_by_role("menuitem", name="Move")).to_be_visible()
+        expect(phone.locator(".ghost")).to_have_count(0)
+        assert phone.evaluate("location.hash") in ("", "#/"), "a held card must not open"
+        shot("menus-tablet.png", phone)
+        phone.keyboard.press("Escape")
+        expect(sheet).to_have_count(0)
+        # Dragged off and let go, it is a drag and no menu
+        finger.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [start]})
+        time.sleep(0.9)
+        finger.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": start["x"] + 120, "y": start["y"] + 40}]})
+        finger.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        time.sleep(0.4)
+        expect(sheet).to_have_count(0)
+        expect(phone.locator(".ghost")).to_have_count(0)
+        step("a card held by a finger: drag, or the menu when let go")
+        touch.close()
+        print("menus console errors:", errs)
+        b.close()
+        sys.exit(bool(errs))
+
+
 if __name__ == "__main__":
-    {"seed": seed, "test": test, "hosts": hosts, "controls": controls, "panels": panels, "composer": composer, "move-seed": move_seed, "move": move}[sys.argv[1]](sys.argv[2])
+    {"seed": seed, "test": test, "hosts": hosts, "controls": controls, "panels": panels, "composer": composer, "move-seed": move_seed, "move": move, "menus": menus}[sys.argv[1]](sys.argv[2])

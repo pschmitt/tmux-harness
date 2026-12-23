@@ -163,6 +163,29 @@ session of its host, with all other windows of its panes:
 The new order shows at once. When the daemon refuses (see [Moving a
 window](design.md#moving-a-window)), it goes back and a note says why.
 
+## Context menus
+
+Right click, the Menu key or `Shift` `F10`, or a long press on a touch screen
+(a sheet from below on a phone) opens a menu for what is there:
+
+| On | It offers |
+| --- | --- |
+| a conversation: its row, card or header | open (also in a new tab, or its terminal), model, permission mode, copy title, directory or link, close; *Allow* and *Deny* with the command, where the list offers them |
+| a terminal's row | open, copy directory or link, a new terminal |
+| the room around them, a host's connector | new conversation or terminal, history; bell, light or dark, theme |
+| a message, a code block, a tool step, a link | copy it (an answer as Markdown or plain text), put a prompt into the composer again, expand or collapse |
+| an image, a panel, an attachment | viewer, copy, download; open, stop, close (asked twice while it runs); remove, retry |
+| a terminal with a selection (`Shift` drag where tmux takes the mouse) | copy, paste |
+
+The browser's own menu stays in text fields, on a selection ours has nothing
+for, in a terminal without one, and always with `Shift` held. On a touch screen
+*Select text* in a message gives the long press back to the browser there.
+
+A menu holds what was there when it opened; an answer from it names its
+`dialogId` like every other. The places give their items with
+`{@attach context(...)}` (`lib/menu.svelte.ts`), and the lists are in
+`lib/menus.ts`.
+
 ## Model, mode and usage
 
 Under the composer: the model, the reasoning effort, the permission mode, how

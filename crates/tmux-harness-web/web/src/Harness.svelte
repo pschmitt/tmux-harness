@@ -9,6 +9,8 @@
   import { arranged } from './lib/move'
   import { movable, moving } from './lib/move.svelte'
   import { usage } from './lib/usage.svelte'
+  import { context } from './lib/menu.svelte'
+  import { conversationMenu, hostMenu, pageMenu } from './lib/menus'
   import { motion } from './lib/prefs.svelte'
   import { needsYou, sessions } from './lib/sessions.svelte'
   import { shortPath } from './lib/timeline'
@@ -68,7 +70,7 @@
   })
 </script>
 
-<div class="scroll">
+<div class="scroll" {@attach context(pageMenu)}>
   <div class="board" bind:this={board}>
     <svg width={size[0]} height={size[1]} viewBox="0 0 {size[0]} {size[1]}" aria-hidden="true">
       {#each wires as wire (wire.id)}
@@ -85,7 +87,7 @@
         <a
           href="#/s/{encodeURIComponent(s.id)}" data-window={s.id} data-host={s.host} data-state={s.state} animate:flip={{ duration: motion(350) }}
           class={[s.state, { lifted: lifted?.has(s.id), elsewhere: moving.drag && moving.drag.session.host !== s.host }]}
-          {@attach movable(() => s, true)} {@attach takesFiles(() => s.id)}
+          {@attach movable(() => s, true)} {@attach takesFiles(() => s.id)} {@attach context(() => conversationMenu(s))}
         >
           <span class="bar">{#if labelled.has(s.host)}<em title="tmux session">{s.tmuxSessionName}</em>{/if}<b>{s.windowIndex}:{s.windowName}</b><StateIcon state={s.state} /></span>
           <strong>{s.title || s.windowName}</strong>
@@ -96,7 +98,7 @@
     </div>
     <div class="plugs">
       {#each sessions.hosts as h (h.name)}
-        <div class={["plug", { away: h.name && h.link !== 'live' }]} data-plug={h.name} title={h.problem}>
+        <div class={["plug", { away: h.name && h.link !== 'live' }]} data-plug={h.name} title={h.problem} {@attach context(() => hostMenu(h.name))}>
           <span>{h.label || 'tmux'}{#if h.name && h.link !== 'live'}<small>{h.link === 'connecting' ? 'Connecting' : 'No answer'}</small>{/if}</span>
           {#if !sessions.several}<button class="primary" onclick={() => onnew('')}>Start a conversation</button>
           {:else if h.link === 'live'}<button class="primary icon" aria-label="Start a conversation on {h.label}" title="Start a conversation on {h.label}" onclick={() => onnew(h.name)}><Plus /></button>{/if}

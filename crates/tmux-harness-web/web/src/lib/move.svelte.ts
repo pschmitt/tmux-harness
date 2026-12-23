@@ -1,6 +1,7 @@
 // Moving conversations: by dragging a card or row (`movable`), or with the sheet (`moving.start`).
 
 import { call, reason, session as path } from './api'
+import { itemsFor, menu } from './menu.svelte'
 import { arranged, dropOn, planned, request, tmuxSessions, type Drop, type Move } from './move'
 import { sessions } from './sessions.svelte'
 import { toast } from './toasts.svelte'
@@ -81,13 +82,19 @@ function aim(x: number, y: number, dragged: Session, last?: Drop): { drop?: Drop
   return drop === undefined ? { elsewhere: true } : { drop: drop === null ? last : drop, elsewhere: false }
 }
 
+/** A finger that was held and let go without going anywhere asked for the menu. */
+function held(node: HTMLElement, at: { x: number; y: number }) {
+  const items = itemsFor(node, true)
+  if (items) menu.open(at, items)
+}
+
 /**
  * The attachment that makes a card or row draggable; `m` opens the sheet for the focused one.
  * `touch`: also by long press (left out where a long press has another use). Takes a getter,
  * so that it is set up once and lasts through a drag.
  */
 export const movable = (session: () => Session, touch: boolean) => (node: HTMLElement) => {
-  let press: { x: number; y: number; id: number; timer?: number } | undefined
+  let press: { x: number; y: number; id: number; timer?: number; strayed?: boolean } | undefined
   let last = { x: 0, y: 0 }
   let frame = 0
   node.draggable = false
@@ -138,17 +145,20 @@ export const movable = (session: () => Session, touch: boolean) => (node: HTMLEl
   function move(event: PointerEvent) {
     if (!press || event.pointerId !== press.id) return
     last = { x: event.clientX, y: event.clientY }
-    if (moving.drag) return update()
     const far = Math.hypot(last.x - press.x, last.y - press.y) > SLOP
+    press.strayed ||= far
+    if (moving.drag) return update()
     // A finger that moves this early scrolls
     if (far) press.timer === undefined ? begin() : stop()
   }
   function up(event: PointerEvent) {
     if (!press || event.pointerId !== press.id) return
-    const held = moving.drag
+    const drag = moving.drag
+    const asked = drag && press.timer !== undefined && !press.strayed
     // Shown as pending before the drag ends, so that nothing jumps back and forth
-    if (held?.drop) void moving.to(held.session, held.drop)
+    if (!asked && drag?.drop) void moving.to(drag.session, drag.drop)
     stop(true)
+    if (asked) held(node, last)
   }
   const cancel = () => stop(true)
   function key(event: KeyboardEvent) {
@@ -195,6 +205,8 @@ export const movable = (session: () => Session, touch: boolean) => (node: HTMLEl
     moving.start(session())
   }
 
+  // The long press there is this one's, not the menu's own
+  if (touch) node.setAttribute('data-drags', '')
   node.addEventListener('pointerdown', down)
   node.addEventListener('touchmove', still, { passive: false })
   node.addEventListener('contextmenu', menu)

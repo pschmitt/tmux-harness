@@ -6,6 +6,8 @@
   import { call, reason } from './lib/api'
   import { daemon, hostOf } from './lib/hosts'
   import { highlight } from './lib/markdown'
+  import { context } from './lib/menu.svelte'
+  import { imageMenu } from './lib/menus'
   import { diffFiles, fileLine } from './lib/panels'
   import { panelPath } from './lib/panels.svelte'
   import type { Panel, PanelSource } from './lib/types'
@@ -68,7 +70,7 @@
 {:else if !content}
   <div class="say"><p class="quiet">Loading</p></div>
 {:else if image}
-  <button class="plain picture" aria-label="Open {image.alt}" onclick={() => (viewing = true)}><img src={image.url} alt={image.alt} /></button>
+  <button class="plain picture" aria-label="Open {image.alt}" onclick={() => (viewing = true)} {@attach context(() => imageMenu(image!.url, () => (viewing = true)))}><img src={image.url} alt={image.alt} /></button>
 {:else if !content.isText}
   <div class="say"><p class="quiet">{content.name} is not a text file.</p></div>
 {:else if panel.kind === 'diff'}

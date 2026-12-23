@@ -6,6 +6,7 @@
   import { complete, edit as insertion, type Choice } from './lib/completion'
   import { Completer } from './lib/completions.svelte'
   import type { Conversation } from './lib/conversation.svelte'
+  import { composer } from './lib/menus'
   import type { QuickOption, Session } from './lib/types'
   import { tray as trayOf } from './lib/uploads.svelte'
 
@@ -57,6 +58,14 @@
     else text ||= prompt
     taken = replaces
   }
+  // For the menu of an earlier prompt. Not over what is being written
+  $effect(() => {
+    composer.put = (prompt) => {
+      text = text ? `${text}\n${prompt}` : prompt
+      void tick().then(() => field.focus())
+    }
+    return () => (composer.put = undefined)
+  })
   function look() {
     if (document.activeElement !== field) return
     if (field.selectionStart !== field.selectionEnd) completer.close()

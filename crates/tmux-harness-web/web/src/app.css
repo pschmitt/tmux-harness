@@ -129,3 +129,9 @@ dialog h2 { margin-bottom: 1rem; font-size: 1.4rem; }
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after, ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; transition: none !important; }
 }
+
+/* There a long press opens our menu, not the browser's selection or preview */
+@media (pointer: coarse) {
+  [data-menu]:not([data-selectable]) { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+  [data-menu] :is(input, textarea) { -webkit-user-select: text; user-select: text; }
+}

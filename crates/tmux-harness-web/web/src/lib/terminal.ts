@@ -94,6 +94,10 @@ export class WindowTerminal {
     this.#term.onData((data) => this.#type(data))
     this.#term.onBinary((data) => this.#send(Uint8Array.from(data, (c) => c.charCodeAt(0))))
     this.#term.onResize(({ cols, rows }) => this.#tell({ resize: { cols, rows } }))
+    // With a selection the right button is for the page's menu; tmux would open its own with it
+    box.addEventListener('mousedown', (event) => {
+      if (event.button === 2 && !event.shiftKey && this.#term.hasSelection()) event.stopPropagation()
+    }, { capture: true, signal: this.#stop.signal })
     this.#resized = new ResizeObserver(() => this.#size.fit())
     this.#resized.observe(box)
     this.#touch()
@@ -102,6 +106,13 @@ export class WindowTerminal {
   }
 
   focus() { this.#term.focus() }
+
+  get selection() { return this.#term.getSelection() }
+
+  paste(text: string) {
+    this.#term.paste(text)
+    this.focus()
+  }
 
   set fontSize(size: number) {
     this.#term.options.fontSize = size

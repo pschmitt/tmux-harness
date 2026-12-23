@@ -12,6 +12,8 @@
   import { motion, prefs } from './lib/prefs.svelte'
   import { call, reason } from './lib/api'
   import { daemon, split } from './lib/hosts'
+  import { context } from './lib/menu.svelte'
+  import { conversationMenu, pageMenu, terminalMenu } from './lib/menus'
   import { grouped, sessions, stateLabel, verdicts } from './lib/sessions.svelte'
   import { ago, shortPath } from './lib/timeline'
   import { toast } from './lib/toasts.svelte'
@@ -68,7 +70,7 @@
   const command = /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘ K' : 'Ctrl K'
 </script>
 
-<nav aria-label="Conversations">
+<nav aria-label="Conversations" {@attach context(pageMenu)}>
   <header>
     <a class="home" href="#/"><img src="/logo.svg" alt="" width="36" height="36" /><h1>{sessions.host || 'tmux-harness'}</h1></a>
     <button class="plain icon" aria-label="Bell" aria-pressed={prefs.bell} title={prefs.bell ? 'The bell is on' : 'The bell is off'} onclick={onbell}>
@@ -84,7 +86,7 @@
   <div class="scroll">
     <!-- One list, so that a row glides to its new group -->
     {#each entries as { key, state, count, s } (key)}
-      <div class={["slot", state]} animate:flip={{ duration: motion(450) }} in:fade={{ duration: motion(250) }}>
+      <div class={["slot", state]} animate:flip={{ duration: motion(450) }} in:fade={{ duration: motion(250) }} {@attach context(() => s && conversationMenu(s))}>
         {#if s}
           {#if s.id === current}<span class="picked"></span>{/if}
           <a href="#/s/{encodeURIComponent(s.id)}" class="row" {@attach movable(() => s!, false)} {@attach takesFiles(() => s!.id)} aria-current={s.id === current ? 'page' : undefined} title="{s.label ?? s.agent} in {shortPath(s.cwd)}, {s.tmuxSessionName || s.tmuxSession}:{s.windowIndex}">
@@ -115,7 +117,7 @@
       <section>
         <div class="heading"><h2>Terminals</h2><button class="plain icon" aria-label="New terminal" title="New terminal" onclick={onterminal}><Plus /></button></div>
         {#each shells as w (w.id)}
-          <a class="row" href="#/t/{windowKey(w.id)}" aria-current={windowKey(w.id) === terminal ? 'page' : undefined}>
+          <a class="row" {@attach context(() => terminalMenu(w))} href="#/t/{windowKey(w.id)}" aria-current={windowKey(w.id) === terminal ? 'page' : undefined}>
             {#if windowKey(w.id) === terminal}<span class="picked"></span>{/if}
             <span class="glyph"><ProgramIcon of={w.command} /></span>
             <span class="title">{w.name}</span>

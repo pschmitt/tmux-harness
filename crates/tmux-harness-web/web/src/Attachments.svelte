@@ -1,6 +1,8 @@
 <script lang="ts">
   import { File as FileIcon, Paperclip, RotateCw, X } from '@lucide/svelte'
   import { size } from './lib/attachment'
+  import { context } from './lib/menu.svelte'
+  import { attachmentMenu } from './lib/menus'
   import type { Tray } from './lib/uploads.svelte'
 
   // Its parts are children of the composer's form: the chips on a line of their own, then the button
@@ -16,7 +18,7 @@
 {#if tray.items.length}
   <ul aria-label="Attachments">
     {#each tray.items as a (a.key)}
-      <li class={a.state} aria-label={a.name}>
+      <li class={a.state} aria-label={a.name} {@attach context(() => attachmentMenu(a, { retry: () => tray.retry(a), remove: () => tray.remove(a) }))}>
         {#if a.thumb}<img src={a.thumb} alt="" />{:else}<span class="kind"><FileIcon /></span>{/if}
         <span class="about">
           <span class="name" title={a.name}>{a.name}</span>

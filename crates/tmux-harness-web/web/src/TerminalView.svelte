@@ -3,6 +3,8 @@
   import { onMount, untrack } from 'svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import { hostOf, windowId } from './lib/hosts'
+  import { context } from './lib/menu.svelte'
+  import { selectionMenu } from './lib/menus'
   import type { Link, WindowTerminal } from './lib/terminal'
   import { sessions } from './lib/sessions.svelte'
   import { shortPath } from './lib/timeline'
@@ -79,7 +81,7 @@
   </header>
 
   <div class="stage">
-    <div class="box" bind:this={box}></div>
+    <div class="box" bind:this={box} {@attach context(() => terminal && selectionMenu(terminal.selection, (text) => terminal?.paste(text)))}></div>
     {#if problem || link === 'lost' || link === 'ended'}
       <div class="over" role="status">
         <p>{problem || (link === 'lost' ? 'Connection lost. Trying again. If it stays away, reload to sign in.' : 'This terminal has ended or was detached.')}</p>

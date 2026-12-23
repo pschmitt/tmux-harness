@@ -1,0 +1,234 @@
+// What the context menu holds for each kind of thing.
+import {
+  ArrowLeftRight, Ban, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, History,
+  Link, Maximize, MessageSquare, OctagonX, Palette, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
+  SunMoon, TextSelect, Trash2, X,
+} from '@lucide/svelte'
+import { call, reason, session as path } from './api'
+import { closing } from './closing.svelte'
+import { choices } from './controls'
+import { controls } from './controls.svelte'
+import { copyImage, copyText } from './copy'
+import { windowKey } from './hosts'
+import { join, type MenuItem } from './menu'
+import type { At } from './menu.svelte'
+import { moving } from './move.svelte'
+import { prefs, schemes, setScheme, setTheme, themes } from './prefs.svelte'
+import { sessions, verdicts } from './sessions.svelte'
+import { toast } from './toasts.svelte'
+import type { Item, Panel, Session, TmuxWindow, ToolItem } from './types'
+
+/** What only App and the composer can do; they fill these in. */
+export const app: {
+  start: (what: 'new' | 'history', host?: string) => void
+  newTerminal: (host?: string) => void
+  bell: () => void
+} = { start: () => {}, newTerminal: () => {}, bell: () => {} }
+export const composer: { put?: (text: string) => void } = {}
+
+const go = (hash: string) => (location.hash = hash)
+const tab = (hash: string) => void window.open(`${location.pathname}${hash}`, '_blank', 'noopener')
+const linkTo = (hash: string) => `${location.origin}${location.pathname}${hash}`
+const chat = (id: string) => `#/s/${encodeURIComponent(id)}`
+const shell = (windowId: string) => `#/t/${windowKey(windowId)}`
+const copying = (label: string, text: () => string | Promise<string>, icon = Copy, more: { selection?: boolean } = {}): MenuItem =>
+  ({ label, icon, run: () => void copyText(text()), ...more })
+
+async function answer(s: Session, action: string) {
+  try {
+    // The id of the question keeps this from answering a later one
+    await call('POST', `${path(s.id)}/respond`, { action, dialogId: s.dialog?.id })
+  } catch (error) {
+    toast(reason(error))
+  }
+}
+
+export function conversationMenu(s: Session, { phase = s.state as string | undefined } = {}): MenuItem[] {
+  const can = choices(s.agent)
+  const dialog = s.state === 'waiting' ? s.dialog : undefined
+  const verdict = verdicts(dialog)
+  const pick = (what: 'model' | 'mode') => () => (controls.picking = { id: s.id, what })
+  const title = s.title || s.windowName
+  return join(
+    [{ heading: title }],
+    verdict.length > 0 && [
+      { heading: dialog!.title ?? dialog!.question, detail: dialog!.detail?.join('\n') },
+      ...verdict.map((v) => ({ label: v.label, icon: v.label === 'Deny' ? Ban : Check, run: () => void answer(s, v.action), danger: v.label === 'Deny' })),
+    ],
+    [
+      location.hash !== chat(s.id) && { label: 'Open', icon: MessageSquare, run: () => go(chat(s.id)) },
+      { label: 'Open in a new tab', icon: ExternalLink, run: () => tab(chat(s.id)) },
+      !!s.windowId && { label: 'Open terminal', icon: SquareTerminal, run: () => go(shell(s.windowId!)) },
+    ],
+    // Only what has a tmux window can be moved
+    [!!s.windowId && { label: 'Move', icon: ArrowLeftRight, keys: 'M', run: () => moving.start(s) }],
+    [
+      can.model && { label: 'Switch model', icon: Cpu, run: pick('model') },
+      can.modes.length > 0 && { label: 'Permission mode', icon: Shield, run: pick('mode') },
+    ],
+    [
+      copying('Copy title', () => title),
+      copying('Copy working directory', () => s.cwd, Folder),
+      copying('Copy link', () => linkTo(chat(s.id)), Link),
+    ],
+    [{ label: 'Close conversation', icon: X, danger: true, run: () => (closing.asked = { id: s.id, phase }) }],
+  )
+}
+
+export function terminalMenu(w: TmuxWindow): MenuItem[] {
+  const hash = shell(w.id)
+  return join(
+    [{ heading: `${w.sessionName}:${w.index} ${w.name}` }],
+    [
+      location.hash !== hash && { label: 'Open', icon: SquareTerminal, run: () => go(hash) },
+      { label: 'Open in a new tab', icon: ExternalLink, run: () => tab(hash) },
+    ],
+    [copying('Copy working directory', () => w.cwd, Folder), copying('Copy link', () => linkTo(hash), Link)],
+    [{ label: 'New terminal', icon: Plus, run: () => app.newTerminal(w.host) }],
+  )
+}
+
+/** For the room around the things: what is about the page as a whole. */
+export function pageMenu(): MenuItem[] {
+  const names = { system: 'System colours', dark: 'Dark', light: 'Light' }
+  const theme = themes[(themes.indexOf(prefs.theme) + 1) % themes.length]!
+  return join(
+    [
+      { label: 'New conversation', icon: Plus, keys: 'Alt N', run: () => app.start('new') },
+      { label: 'New terminal', icon: SquareTerminal, run: () => app.newTerminal() },
+      { label: 'History', icon: History, keys: 'Alt H', run: () => app.start('history') },
+    ],
+    [{ label: prefs.bell ? 'Turn the bell off' : 'Turn the bell on', icon: prefs.bell ? BellOff : Bell, run: () => app.bell() }],
+    schemes.map((s) => ({ label: names[s], icon: SunMoon, checked: prefs.scheme === s, run: () => setScheme(s) })),
+    [{ label: `Theme: ${theme}`, hint: `Now ${prefs.theme}`, icon: Palette, run: () => setTheme(theme) }],
+  )
+}
+
+export function hostMenu(host: string): MenuItem[] {
+  const on = sessions.on(host)
+  const where = sessions.several ? ` on ${on?.label}` : ''
+  const disabled = !!host && on?.link !== 'live'
+  return join([
+    { label: `New conversation${where}`, icon: Plus, disabled, run: () => app.start('new', host) },
+    { label: `New terminal${where}`, icon: SquareTerminal, disabled, run: () => app.newTerminal(host) },
+  ], [{ label: 'History', icon: History, run: () => app.start('history', host) }])
+}
+
+function linkItems(target: Element): MenuItem[] {
+  const href = target.closest('a[href]')?.getAttribute('href')
+  if (!href) return []
+  return [
+    { label: 'Open link', icon: ExternalLink, run: () => void window.open(href, '_blank', 'noopener,noreferrer') },
+    copying('Copy link address', () => href, Link),
+  ]
+}
+
+/** On a touch screen the long press is the menu's, so selecting by hand is asked for here. */
+const selecting = (node: Element): MenuItem => ({
+  label: 'Select text', icon: TextSelect,
+  run: () => {
+    node.setAttribute('data-selectable', '')
+    getSelection()?.selectAllChildren(node)
+  },
+})
+
+export function messageMenu(item: Exclude<Item, ToolItem>, { target, selection, touch }: At): MenuItem[] {
+  const node = target.closest('.answer, .user, .system') ?? target
+  const selected = !!selection && copying('Copy selection', () => selection, Clipboard, { selection: true })
+  const select = touch && [selecting(node)]
+  if (item.kind === 'user') {
+    return join(
+      [selected],
+      [copying('Copy prompt', () => item.text), !!composer.put && { label: 'Put into the composer', icon: Pencil, run: () => composer.put?.(item.text) }],
+      select,
+    )
+  }
+  if (item.kind === 'system') return join([selected], [copying('Copy message', () => item.text)], select)
+  const code = target.closest('.code')?.querySelector('code')
+  return join(
+    linkItems(target),
+    [selected, !!code && copying('Copy code', () => code!.textContent!, Code)],
+    [
+      copying('Copy as Markdown', () => item.markdown),
+      copying('Copy as plain text', () => {
+        const text = node.cloneNode(true) as Element
+        for (const button of text.querySelectorAll('button')) button.remove()
+        return text.textContent!.trim()
+      }, FileText),
+    ],
+    select,
+  )
+}
+
+export function imageMenu(url: string, view?: () => void): MenuItem[] {
+  return join(
+    [!!view && { label: 'Open in viewer', icon: Maximize, run: view! }, { label: 'Open in a new tab', icon: ExternalLink, run: () => void window.open(url, '_blank', 'noopener') }],
+    [
+      { label: 'Copy image', icon: Copy, run: () => void copyImage(url) },
+      {
+        label: 'Download', icon: Download,
+        run: () => Object.assign(document.createElement('a'), { href: url, download: '' }).click(),
+      },
+    ],
+  )
+}
+
+/** `full` fetches what the stream cut short. */
+export function stepMenu(
+  item: ToolItem,
+  { open, toggle, full, selection, touch, node }: { open: boolean; toggle: () => void; full: () => Promise<ToolItem>; selection: string; touch: boolean; node: Element },
+): MenuItem[] {
+  const got = async (read: (it: any) => string | undefined, cut?: boolean) => read(cut ? await full() : item) ?? ''
+  const copies: (MenuItem | false)[] =
+    item.kind === 'tool_call' ? [
+      !!item.input && copying(item.name === 'Bash' ? 'Copy command' : 'Copy input', () => got((i) => (item.name === 'Bash' && item.summary && !i.input?.includes('\n') ? item.summary : i.input), item.inputTruncated), Code),
+      !!item.output && copying('Copy output', () => got((i) => i.output, item.outputTruncated)),
+    ]
+    : item.kind === 'diff' ? [copying('Copy path', () => item.path, Folder), copying('Copy diff', () => got((i) => i.diff, item.diffTruncated))]
+    : item.kind === 'shell' ? [copying('Copy command', () => item.command, Code), !!item.output && copying('Copy output', () => got((i) => i.output, item.outputTruncated))]
+    : [copying('Copy text', () => item.text)]
+  return join(
+    [!!selection && copying('Copy selection', () => selection, Clipboard, { selection: true })],
+    copies,
+    [{ label: open ? 'Collapse' : 'Expand', icon: open ? ChevronsDownUp : ChevronsUpDown, run: toggle }],
+    touch && open && [selecting(node)],
+  )
+}
+
+export function panelMenu(
+  panel: Panel,
+  { shown, running, toggle, act }: { shown: boolean; running: boolean; toggle: () => void; act: (what: 'stop' | 'close') => void },
+): MenuItem[] {
+  return join(
+    [{ heading: panel.title }],
+    [{ label: shown ? 'Hide' : 'Open', icon: shown ? PanelBottomClose : PanelBottomOpen, run: toggle }],
+    [panel.src !== undefined && copying('Copy path', () => panel.src!, Folder)],
+    [
+      running && { label: 'Stop', icon: OctagonX, danger: true, confirm: 'Stop it?', run: () => act('stop') },
+      // Ending what still runs is asked twice, as in the drawer
+      { label: 'Close panel', icon: Trash2, confirm: running ? 'Close it?' : undefined, run: () => act('close') },
+    ],
+  )
+}
+
+export function attachmentMenu(a: { name: string; path?: string; state: string }, { retry, remove }: { retry: () => void; remove: () => void }): MenuItem[] {
+  return join(
+    [{ heading: a.name }],
+    [a.state === 'failed' && { label: 'Retry', icon: RotateCw, run: retry }, !!a.path && copying('Copy path', () => a.path!, Folder)],
+    [{ label: 'Remove', icon: X, danger: true, run: remove }],
+  )
+}
+
+/** Only with a selection: else the browser's menu, which can paste, is the better one. */
+export function selectionMenu(selected: string, paste: (text: string) => void): MenuItem[] | undefined {
+  if (!selected) return
+  return [
+    { label: 'Copy', icon: Copy, keys: 'Ctrl Shift C', selection: true, run: () => void copyText(selected) },
+    ...(navigator.clipboard?.readText
+      ? [{
+        label: 'Paste', icon: Clipboard, selection: true,
+        run: () => void navigator.clipboard.readText().then(paste, () => toast('This browser did not let the clipboard be read')),
+      }]
+      : []),
+  ]
+}

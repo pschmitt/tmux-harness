@@ -1,6 +1,8 @@
 <script lang="ts">
   import { Check, X } from '@lucide/svelte'
   import PanelIcon from './PanelIcon.svelte'
+  import { context } from './lib/menu.svelte'
+  import { panelMenu } from './lib/menus'
   import { finished, status } from './lib/panels'
   import type { PanelDock } from './lib/panels.svelte'
   import type { Session } from './lib/types'
@@ -24,6 +26,10 @@
       <button
         class={['chip', state]} data-panel={panel.paneId} data-kind={panel.kind} aria-expanded={dock.open === panel.paneId}
         title={panel.title} onclick={() => dock.toggle(panel.paneId)}
+        {@attach context(() => panelMenu(panel, {
+          shown: dock.open === panel.paneId, running: state === 'running',
+          toggle: () => dock.toggle(panel.paneId), act: (what) => void dock.act(session.id, panel.paneId, what),
+        }))}
         onkeydown={(e) => { if (e.key === 'Escape' && dock.open) dock.dismiss() }}
       >
         <PanelIcon kind={panel.kind} />

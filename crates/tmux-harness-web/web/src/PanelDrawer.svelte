@@ -4,6 +4,8 @@
   import PanelIcon from './PanelIcon.svelte'
   import PanelLog from './PanelLog.svelte'
   import PanelProgress from './PanelProgress.svelte'
+  import { context } from './lib/menu.svelte'
+  import { panelMenu } from './lib/menus'
   import type { PanelDock } from './lib/panels.svelte'
   import type { Panel, Session } from './lib/types'
 
@@ -114,7 +116,9 @@
       class="handle" role="separator" tabindex="0" aria-label="Size of the panel" aria-orientation={beside ? 'vertical' : 'horizontal'}
       aria-valuemin={20} aria-valuemax={75} aria-valuenow={dock[side]} onpointerdown={drag} onkeydown={nudge}
     ></div>
-    <header>
+    <header {@attach context(() => panelMenu(panel!, {
+      shown: true, running, toggle: () => dock.dismiss(), act: (what) => void dock.act(session!.id, panel!.paneId, what),
+    }))}>
       <PanelIcon kind={panel.kind} />
       <h3 title={panel.src ?? panel.title}>{panel.title}</h3>
       {#if note}<span class="note">{note}</span>{/if}

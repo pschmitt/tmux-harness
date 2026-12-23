@@ -2,6 +2,8 @@
   import { ArrowDown, ArrowLeftRight, ArrowUp, Bell, BellOff, Cpu, Download, History as Clock, LogOut, Network, Palette as Paint, Plus, Shield, SquareTerminal, SunMoon } from '@lucide/svelte'
   import { onMount, tick } from 'svelte'
   import { fly } from 'svelte/transition'
+  import CloseDialog from './CloseDialog.svelte'
+  import ContextMenu from './ContextMenu.svelte'
   import ConversationView from './ConversationView.svelte'
   import Harness from './Harness.svelte'
   import History from './History.svelte'
@@ -22,6 +24,7 @@
   import { grouped, needsYou, sessions } from './lib/sessions.svelte'
   import { shortPath } from './lib/timeline'
   import { installing, watchClicks } from './lib/pwa.svelte'
+  import { app } from './lib/menus'
   import { dismiss, toast, toasts } from './lib/toasts.svelte'
   import { windows } from './lib/windows.svelte'
 
@@ -39,8 +42,8 @@
   let place = $state('')
   let sheet = $state<'new' | 'history' | 'palette'>()
 
-  function start(what: 'new' | 'history') {
-    place = here
+  function start(what: 'new' | 'history', on = here) {
+    place = on
     sheet = what
   }
   function open(id: string) {
@@ -67,7 +70,7 @@
   function replaced(old: string, now: string) {
     if (current !== old) return
     history.replaceState(null, '', link(now))
-    current = now
+    current = headed.current = now
   }
   /** The shortcuts of the installed app's icon. */
   function shortcut() {
@@ -76,14 +79,19 @@
     history.replaceState(null, '', link(''))
     start(what)
   }
+  /** Where the view is going; a view transition shows it a frame later. */
+  let headed = { current: fromHash(), terminal: terminalFromHash() }
   function moved() {
     shortcut()
     const next = fromHash()
     const nextTerminal = terminalFromHash()
-    if (next === current && nextTerminal === terminal) return
+    // Not against what is shown: back again before that frame (Close, then Reopen) would keep the closed view
+    if (next === headed.current && nextTerminal === headed.terminal) return
+    headed = { current: next, terminal: nextTerminal }
     const show = () => { current = next; terminal = nextTerminal; return tick() }
     if (!document.startViewTransition || !motion(1)) void show()
-    else document.startViewTransition(show)
+    // One that is skipped or times out still shows the new view; only its animation is lost
+    else document.startViewTransition(show).ready.catch(() => {})
   }
   /** The conversation above or below in the list. */
   function step(by: number) {
@@ -92,6 +100,7 @@
   }
   const after = <T,>(all: readonly T[], one: T) => all[(all.indexOf(one) + 1) % all.length]!
   const bell = async () => toast(await toggleBell())
+  Object.assign(app, { start, newTerminal: (on?: string) => void newTerminal(on), bell })
 
   function move(): Command[] {
     const s = sessions.find(current)
@@ -179,7 +188,7 @@
   <main>
     {#if current}
       {#key current}
-        <ConversationView id={current} onreplaced={(now) => replaced(current, now)} onclosed={() => open('')} onopen={open} />
+        <ConversationView id={current} onreplaced={(now) => replaced(current, now)} />
       {/key}
     {:else if terminal}
       {#key terminal}<TerminalView window={terminal} onopen={open} />{/key}
@@ -199,6 +208,8 @@
 
 {#if moving.sheet}<Move />{/if}
 <Moving />
+<CloseDialog onclosed={(id) => { if (id === current) open('') }} onopen={open} />
+<ContextMenu {current} />
 
 <div class="toasts" role="status">
   {#if account.out}

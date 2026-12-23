@@ -30,6 +30,7 @@ cleanup() {
   tmux -S "$dir/panels/tmux.sock" kill-server 2>/dev/null
   tmux -S "$dir/comp/tmux.sock" kill-server 2>/dev/null
   tmux -S "$dir/move/tmux.sock" kill-server 2>/dev/null
+  tmux -S "$dir/menus/tmux.sock" kill-server 2>/dev/null
   rm -rf "$dir"
 }
 trap cleanup EXIT
@@ -168,10 +169,26 @@ pids+=($!)
 socat "TCP-LISTEN:$((port + 7)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$mv/w.sock" &
 pids+=($!)
 
+# The context menus close, answer and open things, so they have their own too
+menus=$dir/menus
+mkdir -p "$menus"/{run,work/app,work/docs}
+python3 "$here/e2e.py" seed "$menus/work/app" >"$menus/seed.jsonl"
+menusenv=(env -u TMUX HOME="$menus" XDG_RUNTIME_DIR="$menus/run" XDG_STATE_HOME="$menus/state" XDG_DATA_HOME="$menus/data" XDG_CACHE_HOME="$menus/cache")
+"${menusenv[@]}" tmux -S "$menus/tmux.sock" -f /dev/null new-session -d -s main -x 120 -y 40 -c "$menus/work/app" claude
+"${menusenv[@]}" tmux -S "$menus/tmux.sock" new-window -d -n shell -c "$menus/work/docs" "PS1='$ ' sh"
+"${menusenv[@]}" TMUX="$menus/tmux.sock,0,0" "$target/debug/tmux-harnessd" --socket "$menus/d.sock" 2>"$out/menus-daemon.log" &
+pids+=($!)
+"$target/debug/tmux-harness-web" --daemon "$menus/d.sock" --tmux "$menus/tmux.sock" --socket "$menus/w.sock" 2>"$out/menus-web.log" &
+pids+=($!)
+socat "TCP-LISTEN:$((port + 6)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$menus/w.sock" &
+pids+=($!)
+
 cd "$out"
 status=0
 timeout 100 python3 "$here/e2e.py" move "http://127.0.0.1:$((port + 7))/" "$mv/tmux.sock" &
 moves=$!
+"${menusenv[@]}" TMUX="$menus/tmux.sock,0,0" timeout 120 python3 "$here/e2e.py" menus "http://127.0.0.1:$((port + 6))/" "$menus" "$target/debug/tmux-harness" &
+menued=$!
 timeout 100 python3 "$here/e2e.py" composer "http://127.0.0.1:$((port + 5))/" &
 composer=$!
 timeout 100 python3 "$here/e2e.py" controls "http://127.0.0.1:$((port + 3))/" "$ctl/d.sock" &
@@ -186,4 +203,5 @@ wait "$shown" || status=1
 wait "$controls" || status=1
 wait "$composer" || status=1
 wait "$moves" || status=1
+wait "$menued" || status=1
 exit $status

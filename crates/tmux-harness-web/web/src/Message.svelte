@@ -4,6 +4,8 @@
   import { render } from './lib/markdown'
   import type { Item, ToolItem } from './lib/types'
   import { getViewer, viewing } from './ImageViewer.svelte'
+  import { context, type At } from './lib/menu.svelte'
+  import { imageMenu, messageMenu } from './lib/menus'
   import { toast } from './lib/toasts.svelte'
 
   let { item }: { item: Exclude<Item, ToolItem> } = $props()
@@ -19,26 +21,27 @@
     setTimeout(() => (copied = false), 1600)
   }
   let html = $derived(item.kind === 'assistant' ? render(item.markdown) : '')
+  const menu = context((at: At) => messageMenu(item, at))
   let failed = $derived(item.kind === 'system' && ['error', 'failed', 'retrying'].includes(item.status ?? ''))
 </script>
 
 {#if item.kind === 'user'}
   <!-- A prompt of images only has no words to show -->
-  {#if item.text}<div class="user">{item.text}</div>{/if}
+  {#if item.text}<div class="user" {@attach menu}>{item.text}</div>{/if}
 {:else if item.kind === 'assistant'}
   <!-- Sanitized in lib/markdown.ts -->
-  <div class="answer" {@attach (node) => {
+  <div class="answer" {@attach menu} {@attach (node) => {
     void html
     for (const block of node.querySelectorAll('.code')) block.append(copyButton('Copy code', () => block.querySelector('code')!.textContent))
   }}>{@html html}</div>
   <button class={["copy", { copied }]} aria-label={copied ? 'Copied' : 'Copy answer'} title="Copy answer" onclick={copy}>{#if copied}<Check />{:else}<Copy />{/if}</button>
 {:else}
-  <p class={["system", { problem: failed }]}>{item.text}{item.status === 'retrying' ? ' (trying again)' : ''}</p>
+  <p class={["system", { problem: failed }]} {@attach menu}>{item.text}{item.status === 'retrying' ? ' (trying again)' : ''}</p>
 {/if}
 {#if item.kind !== 'system' && item.images?.length}
   <div class={['images', { mine: item.kind === 'user' }]}>
     {#each item.images as image (image.id)}
-      <a href={image.url} target="_blank" rel="noopener" onclick={viewing(view, image)}><img src={image.url} alt={image.alt ?? 'Attached image'} /></a>
+      <a href={image.url} target="_blank" rel="noopener" onclick={viewing(view, image)} {@attach context(() => imageMenu(image.url, () => view(image)))}><img src={image.url} alt={image.alt ?? 'Attached image'} /></a>
     {/each}
   </div>
 {/if}

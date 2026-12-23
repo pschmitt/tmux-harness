@@ -19,7 +19,9 @@
   import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Maximize, X, ZoomIn, ZoomOut } from '@lucide/svelte'
   import { onMount } from 'svelte'
   import { fit, held, zoomed, type View } from './lib/zoom'
-  import { toast } from './lib/toasts.svelte'
+  import { copyImage } from './lib/copy'
+  import { context } from './lib/menu.svelte'
+  import { imageMenu } from './lib/menus'
 
   let { images, first, onclose }: { images: ImageRef[]; first: string; onclose: () => void } = $props()
 
@@ -140,21 +142,6 @@
     event.preventDefault()
     run()
   }
-
-  async function copy() {
-    try {
-      // The clipboard takes PNG only
-      const png = createImageBitmap(await (await fetch(image!.url)).blob()).then((bitmap) => {
-        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
-        canvas.getContext('2d')!.drawImage(bitmap, 0, 0)
-        return canvas.convertToBlob()
-      })
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
-      toast('Image copied')
-    } catch {
-      toast('This browser did not let the image be copied')
-    }
-  }
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -165,7 +152,7 @@
     <span class="percent">{percent} %</span>
     <button class="plain icon wide" aria-label="Zoom in" title="Zoom in" onclick={() => zoom(1.4)}><ZoomIn /></button>
     <button class="plain icon wide" aria-label="Show all of it" title="Show all of it" disabled={view.scale <= 1} onclick={whole}><Maximize /></button>
-    <button class="plain icon" aria-label="Copy image" title="Copy image" onclick={copy}><Copy /></button>
+    <button class="plain icon" aria-label="Copy image" title="Copy image" onclick={() => copyImage(image!.url)}><Copy /></button>
     {#if image}
       <a class="icon" href={image.url} download aria-label="Download" title="Download"><Download /></a>
       <a class="icon wide" href={image.url} target="_blank" rel="noopener" aria-label="Open in a new tab" title="Open in a new tab"><ExternalLink /></a>
@@ -173,7 +160,7 @@
     <button class="plain icon" aria-label="Close images" title="Close" onclick={() => box.close()}><X /></button>
   </header>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class={["stage", { moving, zoomed: view.scale > 1 }]} bind:this={stage} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onwheel={wheel}>
+  <div class={["stage", { moving, zoomed: view.scale > 1 }]} bind:this={stage} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onwheel={wheel} {@attach context(() => image && imageMenu(image.url))}>
     {#if failed}<p class="problem">This image did not load.</p>
     {:else if image}
       {#key image.url}
@@ -190,7 +177,7 @@
     <button class="turn after icon" aria-label="Next image" disabled={at === images.length - 1} onclick={() => go(1)}><ChevronRight /></button>
     <div class="strip" bind:this={strip}>
       {#each images as i, n (i.url)}
-        <button class="plain" aria-label="Image {n + 1}" aria-current={n === at ? 'true' : undefined} onclick={() => pick(i)}><img src={i.url} alt="" loading="lazy" draggable="false" /></button>
+        <button class="plain" aria-label="Image {n + 1}" aria-current={n === at ? 'true' : undefined} onclick={() => pick(i)} {@attach context(() => imageMenu(i.url, () => pick(i)))}><img src={i.url} alt="" loading="lazy" draggable="false" /></button>
       {/each}
     </div>
   {/if}

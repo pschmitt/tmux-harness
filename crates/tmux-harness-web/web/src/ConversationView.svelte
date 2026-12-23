@@ -13,8 +13,11 @@
   import PanelChips from './PanelChips.svelte'
   import PanelDrawer from './PanelDrawer.svelte'
   import Work from './Work.svelte'
-  import { call, reason, session as path } from './lib/api'
-  import { daemon, hostOf, windowKey } from './lib/hosts'
+  import { reason } from './lib/api'
+  import { closing } from './lib/closing.svelte'
+  import { hostOf, windowKey } from './lib/hosts'
+  import { context } from './lib/menu.svelte'
+  import { conversationMenu } from './lib/menus'
   import { Conversation } from './lib/conversation.svelte'
   import { moving } from './lib/move.svelte'
   import { PanelDock } from './lib/panels.svelte'
@@ -23,14 +26,8 @@
   import { blocks, lasting, shortPath } from './lib/timeline'
   import { toast } from './lib/toasts.svelte'
   import { tray } from './lib/uploads.svelte'
-  import type { Session } from './lib/types'
 
-  let { id, onreplaced, onclosed, onopen }: {
-    id: string
-    onreplaced: (now: string) => void
-    onclosed: () => void
-    onopen: (id: string) => void
-  } = $props()
+  let { id, onreplaced }: { id: string; onreplaced: (now: string) => void } = $props()
 
   // The parent makes a new view for each id
   const talk = untrack(() => new Conversation(id, (now) => onreplaced(now)))
@@ -59,8 +56,6 @@
 
   let scroller: HTMLElement
   let atEnd = $state.raw(true)
-  let asking: HTMLDialogElement
-  let closing = $state.raw(false)
 
   /** An answer is on its way; the session still says it waits for one. */
   let answered = $state.raw(false)
@@ -130,38 +125,13 @@
       toast(reason(error))
     }
   }
-
-  async function close() {
-    closing = true
-    try {
-      const closed = await call<{ resume?: string; label: string }>('POST', `${path(id)}/close`)
-      sessions.remove(id)
-      const { resume } = closed
-      toast(`Closed ${closed.label}`, resume ? { label: 'Reopen', run: () => void reopen(resume) } : undefined)
-      onclosed()
-    } catch (error) {
-      toast(`Not closed: ${reason(error)}`)
-    } finally {
-      closing = false
-      asking?.close()
-    }
-  }
-
-  async function reopen(token: string) {
-    try {
-      const back = sessions.put(hostOf(id), await call<Session>('POST', daemon(hostOf(id), 'sessions/resume'), { token }))
-      onopen(back.id)
-    } catch (error) {
-      toast(`Not reopened: ${reason(error)}`)
-    }
-  }
 </script>
 
 {#if viewed}<ImageViewer {images} first={viewed} onclose={() => (viewed = '')} />{/if}
 
 <article>
   {#if session}<DropTarget tray={tray(id)} />{/if}
-  <header class={phase}>
+  <header class={phase} {@attach context(() => session && conversationMenu(session, { phase }))}>
     <a class="back" href="#/" aria-label="All conversations"><ChevronLeft /></a>
     {#if session}<AgentMark agent={session.agent} color={session.color} />{/if}
     <div class="about">
@@ -176,7 +146,7 @@
     </div>
     {#if phase}<span class="state"><StateIcon state={phase} />{talk.pane?.compacting ? 'Compacting' : ''}</span>{/if}
     {#if session?.windowId}<a class="to-terminal" href="#/t/{windowKey(session.windowId)}" title="Open the terminal of this window"><SquareTerminal /><span>Terminal</span></a>{/if}
-    {#if session}<button class="plain close" title="Close this conversation" onclick={() => asking.showModal()}><X /><span>Close</span></button>{/if}
+    {#if session}<button class="plain close" title="Close this conversation" onclick={() => (closing.asked = { id, phase })}><X /><span>Close</span></button>{/if}
   </header>
 
   <div class="scroll" bind:this={scroller} onscroll={scrolled} ontogglecapture={measure} onloadcapture={() => { if (atEnd) toEnd() }}>
@@ -252,15 +222,6 @@
     </footer>
   {/if}
 </article>
-
-<dialog bind:this={asking}>
-  <h2>Close this conversation?</h2>
-  <p>The agent ends and its tmux pane closes{phase === 'working' ? ', although it is still working' : ''}. You can reopen it later from History.</p>
-  <div class="actions">
-    <button onclick={() => asking.close()}>Keep open</button>
-    <button class="danger" disabled={closing} onclick={close}>Close conversation</button>
-  </div>
-</dialog>
 
 <style>
   article { position: relative; display: flex; flex-direction: column; height: 100%; }
