@@ -1,9 +1,13 @@
 <script lang="ts">
+  import UsageBars from './UsageBars.svelte'
+  import { usageNames, usageStyles } from './lib/usage'
   import { Monitor, Moon, Sun } from '@lucide/svelte'
-  import { prefs, schemes, setScheme, setTheme, themeNames, themes } from './lib/prefs.svelte'
+  import { prefs, schemes, setScheme, setTheme, setUsage, themeNames, themes } from './lib/prefs.svelte'
 
   let { onclose }: { onclose: () => void } = $props()
 
+  /** An account a bit ahead of an even week. */
+  const sample = { agentId: 'claude', primaryPercent: 40, weeklyPercent: 68, pace: 8 }
   const light = { system: { icon: Monitor, name: 'System' }, dark: { icon: Moon, name: 'Dark' }, light: { icon: Sun, name: 'Light' } }
 </script>
 
@@ -32,6 +36,19 @@
         </label>
       {/each}
     </fieldset>
+    <fieldset class="usage">
+      <legend>Usage limits in the list</legend>
+      <div class="styles">
+        {#each usageStyles as s (s)}
+          <label>
+            <input type="radio" name="usage" checked={prefs.usage === s} onchange={() => setUsage(s, prefs.usageNumbers)} />
+            <span class="shown" aria-hidden="true">{#if s === 'text'}5h 40% · wk 68%{:else}<UsageBars usage={sample} style={s} numbers={prefs.usageNumbers} />{/if}</span>
+            {usageNames[s]}
+          </label>
+        {/each}
+      </div>
+      <label class="check"><input type="checkbox" checked={prefs.usageNumbers} disabled={prefs.usage === 'text'} onchange={(e) => setUsage(prefs.usage, e.currentTarget.checked)} />Numbers beside the bars</label>
+    </fieldset>
     <div class="actions"><button onclick={(e) => e.currentTarget.closest('dialog')!.close()}>Done</button></div>
   </div>
 </dialog>
@@ -40,11 +57,20 @@
   .look { width: min(34rem, calc(100vw - 2rem)); padding: 0; }
   .all { padding: 1.25rem; }
   fieldset { margin: 0; padding: 0; border: 0; }
-  .sr, input { position: absolute; width: 1px; height: 1px; min-height: 0; margin: 0; overflow: hidden; opacity: 0; clip-path: inset(50%); }
+  .sr, input[type='radio'] { position: absolute; width: 1px; height: 1px; min-height: 0; margin: 0; overflow: hidden; opacity: 0; clip-path: inset(50%); }
   label { position: relative; cursor: pointer; }
   .schemes { display: flex; gap: 0.25rem; padding: 0.25rem; border-radius: 14px; background: var(--well); }
   .schemes label { display: flex; flex: 1; align-items: center; justify-content: center; gap: 0.5rem; min-height: 2.75rem; border-radius: 11px; color: var(--quiet); transition: background 0.15s; }
   .schemes label:has(:checked) { background: var(--raised); color: var(--text); font-weight: 650; }
+  .usage { margin-top: 1rem; }
+  .usage legend { margin-bottom: 0.4rem; padding: 0; color: var(--quiet); font-weight: 600; }
+  .styles { display: grid; grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr)); gap: 0.5rem; }
+  .styles label { display: grid; gap: 0.2rem; padding: 0.5rem 0.75rem; border: 2px solid var(--edge); border-radius: 14px; }
+  .styles label:has(:checked) { border-color: var(--link); font-weight: 650; }
+  .shown { display: flex; align-items: center; min-height: 1.7rem; color: var(--quiet); font-size: 0.88rem; font-weight: 400; }
+  .check { display: flex; align-items: center; gap: 0.6rem; min-height: 2.75rem; }
+  .check:has(:disabled) { opacity: 0.5; }
+  .check input { width: 1.15rem; height: 1.15rem; margin: 0; }
   .themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: 0.75rem; margin-top: 1rem; }
   .themes label { display: grid; gap: 0.35rem; padding: 0.35rem 0.35rem 0.5rem; border: 2px solid transparent; border-radius: 16px; text-align: center; }
   .themes label:hover { background: color-mix(in oklab, var(--quiet) 11%, transparent); }

@@ -1,8 +1,12 @@
 <script lang="ts">
+  import UsageBars from './UsageBars.svelte'
   import Meters from './Meters.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import { account } from './lib/controls'
   import { sessions } from './lib/sessions.svelte'
+  import { context } from './lib/menu.svelte'
+  import { agentMenu } from './lib/menus'
+  import { prefs } from './lib/prefs.svelte'
   import { meters } from './lib/usage'
   import { usage } from './lib/usage.svelte'
 
@@ -18,7 +22,7 @@
         .filter((u) => meters(u).length && (!host.name || host.link === 'live'))
         .map((u) => {
           const one = sessions.all.find((s) => s.host === host.name && account(s) === u.agentId)
-          return { key: `${host.name}/${u.agentId}`, usage: u, label: one?.label ?? names[u.agentId] ?? u.agentId, color: one?.color, on: sessions.several ? host.label : '' }
+          return { key: `${host.name}/${u.agentId}`, host: host.name, usage: u, label: one?.label ?? names[u.agentId] ?? u.agentId, color: one?.color, on: sessions.several ? host.label : '' }
         }),
     ),
   )
@@ -31,12 +35,12 @@
         <ProgramIcon of={kind(card.usage.agentId)} />{card.label}{#if card.on}<small>{card.on}</small>{/if}
       {/snippet}
       {#if compact}
-        <details style:--agent={card.color}>
-          <summary>{@render name()}<span>{meters(card.usage).map((m) => `${m.short} ${m.percent}%`).join(' · ')}</span></summary>
+        <details style:--agent={card.color} {@attach context(() => agentMenu(card.host, card.usage.agentId, card.label))}>
+          <summary>{@render name()}<span class="now">{#if prefs.usage === 'text'}{meters(card.usage).map((m) => `${m.short} ${m.percent}%`).join(' · ')}{:else}<UsageBars usage={card.usage} style={prefs.usage} numbers={prefs.usageNumbers} />{/if}</span></summary>
           <div class="full"><Meters usage={card.usage} /></div>
         </details>
       {:else}
-        <article style:--agent={card.color}>
+        <article style:--agent={card.color} {@attach context(() => agentMenu(card.host, card.usage.agentId, card.label))}>
           <h3>{@render name()}</h3>
           <Meters usage={card.usage} />
         </article>
@@ -65,6 +69,6 @@
   summary { min-height: 40px; padding: 0 0.8rem; font-weight: 650; cursor: pointer; list-style: none; }
   summary::-webkit-details-marker { display: none; }
   summary small { margin-left: 0; }
-  summary span { margin-left: auto; color: var(--quiet); font-weight: 400; font-variant-numeric: tabular-nums; }
+  .now { margin-left: auto; color: var(--quiet); font-weight: 400; font-variant-numeric: tabular-nums; }
   .full { padding-top: 0; }
 </style>

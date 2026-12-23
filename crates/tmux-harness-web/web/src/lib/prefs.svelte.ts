@@ -1,5 +1,6 @@
 import { tick } from 'svelte'
 import { phone, tablet } from './layout'
+import { usageStyles, type UsageStyle } from './usage'
 
 /** How this browser shows the page. */
 export const themes = ['slate', 'violet', 'moss', 'ember', 'termuxpp'] as const
@@ -8,7 +9,7 @@ export const schemes = ['system', 'dark', 'light'] as const
 export type Theme = (typeof themes)[number]
 export type Scheme = (typeof schemes)[number]
 
-const stored = <T extends string>(key: string, all: readonly T[]) => all.find((v) => v === localStorage.getItem(key)) ?? all[0]!
+const stored = <T extends string>(key: string, all: readonly T[], usual = all[0]!) => all.find((v) => v === localStorage.getItem(key)) ?? usual
 
 class Prefs {
   theme = $state<Theme>(stored('theme', themes))
@@ -17,6 +18,9 @@ class Prefs {
   sidebar = $state(localStorage.getItem('sidebar'))
   /** The sidebar folded to its icons; a narrow screen shows it whole. */
   get slim() { return this.sidebar ? this.sidebar === 'slim' : tablet.current }
+  usage = $state<UsageStyle>(stored('usage', usageStyles, 'pace'))
+  /** Numbers beside the bars. */
+  usageNumbers = $state(localStorage.getItem('usage-numbers') !== 'off')
   bell = $state(localStorage.getItem('bell') === 'on')
 }
 export const prefs = new Prefs()
@@ -40,6 +44,12 @@ export function setTheme(theme: Theme) {
   prefs.theme = theme
   localStorage.setItem('theme', theme)
   applyLook()
+}
+export function setUsage(style: UsageStyle, numbers: boolean) {
+  prefs.usage = style
+  prefs.usageNumbers = numbers
+  localStorage.setItem('usage', style)
+  localStorage.setItem('usage-numbers', numbers ? 'on' : 'off')
 }
 export function setScheme(scheme: Scheme) {
   prefs.scheme = scheme

@@ -43,10 +43,12 @@
   let here = $derived(hostOf(current || terminal))
   /** The host the open sheet starts with. */
   let place = $state('')
+  let withAgent = $state('')
   let sheet = $state<'new' | 'history' | 'palette' | 'keys' | 'look'>()
 
-  function start(what: 'new' | 'history' | 'look', on = here) {
+  function start(what: 'new' | 'history' | 'look', on = here, agent = '') {
     place = on
+    withAgent = agent
     sheet = what
   }
   function open(id: string) {
@@ -279,13 +281,13 @@
     {:else if terminal}
       <TerminalView window={terminal} onturned={turned} onswitch={flip} onpalette={() => (sheet = 'palette')} />
     {:else}
-      <Harness onnew={(host) => { place = host; sheet = 'new' }} />
+      <Harness onnew={(host) => start('new', host)} />
     {/if}
   </main>
 </div>
 
 {#if sheet === 'new'}
-  <NewSession host={place} onclose={() => (sheet = undefined)} onopen={open} onresume={(host) => start('history', host)} />
+  <NewSession host={place} agent={withAgent} onclose={() => (sheet = undefined)} onopen={open} onresume={(host) => start('history', host)} />
 {:else if sheet === 'history'}
   <Resume host={place} onclose={() => (sheet = undefined)} onopen={open} />
 {:else if sheet === 'look'}

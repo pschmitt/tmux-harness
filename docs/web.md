@@ -185,6 +185,12 @@ turn the hue; *TermuxPP* has the app's own palette (its `colors_ui.xml`), its
 accent for what the user wrote, and Tokyo Night in terminals and logs, in light
 and dark. To add one, write its block, and its name in `lib/prefs.svelte.ts`.
 
+It also says how the list on a phone shows each account's usage limits: as
+text, or bars for the 5 hours, the week, both, or the pace (as it is until you
+choose): the week with a
+mark where an even one would be, and the points ahead (`+`) or to spare (`−`),
+coloured by that. What an account does not have gives way to what it has.
+
 ## The open conversation
 
 - With a mouse the prompt has the focus when a conversation opens, and again
@@ -255,6 +261,7 @@ Right click, the Menu key or `Shift` `F10`, or a long press on a touch screen
 | a terminal's row | open, copy directory or link, a new terminal |
 | the room around them, a host's connector | new conversation or terminal, resume one; bell, appearance |
 | a message, a code block, a tool step, a link | copy it (an answer as Markdown or plain text), put a prompt into the composer again, expand or collapse |
+| an account's usage limits | new conversation with that agent, resume one, how usage is shown |
 | an image, a panel, an attachment | viewer, copy, download; open, stop, close (asked twice while it runs); remove, retry |
 | a terminal with a selection (`Shift` drag where tmux takes the mouse) | copy, paste |
 

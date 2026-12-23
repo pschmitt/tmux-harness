@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { busy, choices, contextPercent, isCurrent, modelName } from './controls'
-import { level, meters, paceText, resetText } from './usage'
+import { bars, level, meters, paceText, resetText } from './usage'
 
 describe('controls', () => {
   it('offers what the daemon switches for each agent', () => {
@@ -36,11 +36,24 @@ describe('usage', () => {
   it('keeps a second window that is no week', () => {
     expect(meters({ agentId: 'x', secondaryPercent: 3 }).map((m) => m.short)).toEqual(['2nd'])
   })
+  it('draws the bars of a style, and those there are when one is missing', () => {
+    const u = { agentId: 'claude', primaryPercent: 40, weeklyPercent: 95, pace: -4.4 }
+    expect(bars(u, 'session').map((b) => b.text)).toEqual(['40%'])
+    expect(bars(u, 'both').map((b) => [b.percent, b.state])).toEqual([[40, 'done'], [95, 'error']])
+    expect(bars(u, 'pace')).toMatchObject([{ percent: 95, state: 'done', text: '−4', says: '95%, 4 points to spare this week' }])
+    expect(bars({ ...u, pace: 12 }, 'pace')).toMatchObject([{ state: 'error', text: '+12' }])
+    expect(bars({ ...u, pace: null }, 'pace')).toMatchObject([{ percent: 95, text: '95%' }])
+    const week = { agentId: 'x', weeklyPercent: 20 }
+    expect(bars(week, 'both').length).toBe(1)
+    expect(bars(week, 'session')).toMatchObject([{ percent: 20 }])
+    expect(bars({ agentId: 'x', primaryPercent: 7 }, 'pace')).toMatchObject([{ percent: 7 }])
+  })
+
   it('reads resets and pace', () => {
     expect(resetText('7:53 PM')).toBe('7:53 PM')
     expect(resetText('2026-01-01T10:00:00Z', Date.parse('2026-01-01T09:00:00Z'))).toMatch(/\d\d/)
     expect(paceText(-10.2)).toBe('10 points to spare this week')
     expect(paceText(null)).toBeUndefined()
-    expect([level(10), level(75), level(95)]).toEqual(['done', 'waiting', 'error'])
+    expect([level(10), level(75), level(95)]).toEqual(['done', 'working', 'error'])
   })
 })

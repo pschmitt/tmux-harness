@@ -21,7 +21,7 @@ import type { Item, Panel, Session, TmuxWindow, ToolItem } from './types'
 
 /** What only App and the composer can do; they fill these in. */
 export const app: {
-  start: (what: 'new' | 'history' | 'look', host?: string) => void
+  start: (what: 'new' | 'history' | 'look', host?: string, agent?: string) => void
   newTerminal: (host?: string) => void
   bell: () => void
 } = { start: () => {}, newTerminal: () => {}, bell: () => {} }
@@ -118,6 +118,20 @@ export function pageMenu(): MenuItem[] {
     [{ label: prefs.bell ? 'Turn the bell off' : 'Turn the bell on', icon: prefs.bell ? BellOff : Bell, run: () => app.bell() }],
     !phone.current && [{ label: folded() ? 'Expand the sidebar' : 'Collapse the sidebar', icon: PanelLeft, keys: 'Alt B', run: () => void setSlim(!prefs.slim) }],
     [{ label: 'Appearance', icon: Palette, run: () => app.start('look') }],
+  )
+}
+
+/** For an account's usage limits. */
+export function agentMenu(host: string, agent: string, label: string): MenuItem[] {
+  const disabled = !!host && sessions.on(host)?.link !== 'live'
+  const where = sessions.several ? ` on ${sessions.on(host)?.label}` : ''
+  return join(
+    [{ heading: `${label}${where}` }],
+    [
+      { label: `New conversation with ${label}`, icon: Plus, disabled, run: () => app.start('new', host, agent) },
+      { label: 'Resume a conversation', icon: History, disabled, run: () => app.start('history', host) },
+    ],
+    [{ label: 'How usage is shown', icon: Palette, run: () => app.start('look') }],
   )
 }
 

@@ -34,11 +34,42 @@ export function meters(u: AgentUsage, now = Date.now()): Meter[] {
   return all
 }
 
-export const level = (percent: number) => (percent >= 90 ? 'error' : percent >= 70 ? 'waiting' : 'done')
+export const level = (percent: number) => (percent >= 90 ? 'error' : percent >= 70 ? 'working' : 'done')
 
 export function paceText(pace: number | null | undefined): string | undefined {
   if (pace == null) return
   const points = Math.round(Math.abs(pace))
   if (!points) return 'On pace for the week'
   return pace > 0 ? `${points} points ahead of an even week` : `${points} points to spare this week`
+}
+
+/** How an account's line shows its limits. */
+export const usageStyles = ['text', 'session', 'week', 'both', 'pace'] as const
+export type UsageStyle = (typeof usageStyles)[number]
+export const usageNames: Record<UsageStyle, string> = { text: 'Text', session: '5 hours', week: 'Week', both: 'Both', pace: 'Pace' }
+
+export interface Bar {
+  label: string
+  percent: number
+  expected?: number
+  state: string
+  /** Beside the bar, and in words. */
+  text: string
+  says: string
+}
+
+/** The bars of a style. A window that the account does not have gives way to one it has. */
+export function bars(u: AgentUsage, style: UsageStyle): Bar[] {
+  const all = meters(u)
+  const session = all.find((m) => m.short === '5h')
+  const week = all.find((m) => m.short !== '5h')
+  const plain = (m: Meter): Bar => ({ label: `${m.label} used`, percent: m.percent, state: level(m.percent), text: `${m.percent}%`, says: `${m.percent}%` })
+  const some = (...ms: (Meter | undefined)[]) => ms.filter((m) => m !== undefined)
+  if (style === 'both') return some(session, week).map(plain)
+  if (style === 'session') return some(session ?? week).map(plain)
+  if (style !== 'pace' || !week || week.expected === undefined || u.pace == null) return some(week ?? session).map(plain)
+  const ahead = Math.round(u.pace)
+  // By the pace, not by the level: a full bar at the end of the week is as it should be
+  const state = ahead > 10 ? 'error' : ahead > 0 ? 'working' : 'done'
+  return [{ label: 'Week used', percent: week.percent, expected: week.expected, state, text: ahead > 0 ? `+${ahead}` : ahead < 0 ? `−${-ahead}` : '±0', says: `${week.percent}%, ${paceText(u.pace)}` }]
 }

@@ -214,7 +214,7 @@ moves=$!
 menued=$!
 run 100 composer "http://127.0.0.1:$((port + 5))/" &
 composer=$!
-run 100 controls "http://127.0.0.1:$((port + 3))/" "$ctl/d.sock" &
+run 140 controls "http://127.0.0.1:$((port + 3))/" "$ctl/d.sock" &
 controls=$!
 ! chosen panels || "${penv[@]}" TMUX="$panels/tmux.sock,0,0" FAR="$far" timeout 150 python3 "$here/e2e.py" panels "http://127.0.0.1:$((port + 4))/" "$panels" "$target/debug/tmux-harness" "${gateway[@]}" &
 shown=$!

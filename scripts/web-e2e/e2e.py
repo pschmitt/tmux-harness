@@ -2044,6 +2044,72 @@ def daemon(socket_path, method, path, body=None):
     return json.loads(answer) if answer else None
 
 
+def phone_list(b, url, errs):
+    """The accounts in the list: how their limits are drawn, and what a long press offers."""
+    from playwright.sync_api import expect
+
+    ctx = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
+    m = ctx.new_page()
+    m.on("pageerror", lambda e: errs.append(str(e)))
+    usage = [
+        {"agentId": "claude", "primaryPercent": 40, "weeklyPercent": 68.0, "pace": 8.2, "reset": "2:10 AM"},
+        {"agentId": "codex", "primaryPercent": 12, "weeklyPercent": 91.0, "pace": -3.6},
+        {"agentId": "agy", "weeklyPercent": 16.4, "pace": 14.0},
+        {"agentId": "opencode", "primaryPercent": 74},
+    ]
+    m.route("**/v1/usage", lambda r: r.fulfill(json={"usage": usage}))
+    m.goto(url)
+    lines = m.locator("nav details")
+    expect(lines).to_have_count(4)
+    # The pace until something else is chosen
+    expect(lines.first).to_contain_text("+14")
+    expect(m.locator("nav summary").get_by_role("meter")).to_have_count(4)
+    look = m.get_by_role("dialog", name="Appearance")
+    meters = lines.get_by_role("meter")
+
+    def choose(name, count):
+        m.get_by_role("button", name="Appearance").tap()
+        look.locator(".styles label", has_text=name).last.tap()
+        if name == "Both":
+            look.locator(".usage").scroll_into_view_if_needed()
+            time.sleep(0.4)
+            m.screenshot(path="usage-settings.png")
+        look.get_by_role("button", name="Done").tap()
+        expect(m.locator("nav summary").get_by_role("meter")).to_have_count(count)
+        time.sleep(0.5)
+        lines.last.scroll_into_view_if_needed()
+        m.screenshot(path=f"usage-{name.split()[-1].lower()}.png")
+
+    choose("Text", 0)
+    expect(lines.first).to_contain_text("wk 16%")
+    choose("Week", 4)
+    choose("5 hours", 4)
+    choose("Both", 6)
+    choose("Pace", 4)
+    assert m.locator("nav summary").first.bounding_box()["height"] <= 44
+    m.reload()
+    expect(m.locator("nav summary").get_by_role("meter")).to_have_count(4)
+
+    # Held: its menu, and the line stays closed
+    codex = m.locator("nav summary", has_text="Codex")
+    area = codex.bounding_box()
+    cdp = ctx.new_cdp_session(m)
+    time.sleep(0.5)
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": area["x"] + 60, "y": area["y"] + 20}]})
+    time.sleep(0.8)
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    menu = m.get_by_role("menu")
+    expect(menu).to_be_visible()
+    time.sleep(0.4)
+    m.screenshot(path="usage-menu.png")
+    assert m.locator("nav details[open]").count() == 0
+    menu.get_by_role("menuitem", name="New conversation with Codex").tap()
+    expect(m.get_by_role("dialog", name="New conversation").get_by_role("radio", name="Codex")).to_be_checked()
+    time.sleep(0.4)
+    m.screenshot(path="usage-new.png")
+    ctx.close()
+
+
 def controls(url):
     """Model, mode, context, usage limits and installing, against a daemon of its own."""
     from playwright.sync_api import expect, sync_playwright
@@ -2187,8 +2253,10 @@ def controls(url):
         first = limits.locator("details").first
         assert first.bounding_box()["height"] <= 44, first.bounding_box()
         first.locator("summary").click()
-        expect(first.get_by_role("meter").first).to_be_visible()
+        expect(first.get_by_role("meter").last).to_be_visible()
         shot("controls-phone-list.png")
+        phone_list(b, url, errs)
+        step("phone: usage as bars, and a new conversation from an account")
         assert g.evaluate("document.documentElement.scrollWidth<=innerWidth")
         g.set_viewport_size({"width": 1280, "height": 860})
         g.emulate_media(color_scheme="light")

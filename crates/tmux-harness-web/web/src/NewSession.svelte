@@ -10,7 +10,7 @@
   import { shortPath } from './lib/timeline'
   import type { Agent, Dirs, Session } from './lib/types'
 
-  let { host: first, onclose, onopen, onresume }: { host: string; onclose: () => void; onopen: (id: string) => void; onresume: (host: string) => void } = $props()
+  let { host: first, agent: wanted, onclose, onopen, onresume }: { host: string; agent: string; onclose: () => void; onopen: (id: string) => void; onresume: (host: string) => void } = $props()
 
   let box: HTMLDialogElement
   let form: HTMLFormElement
@@ -55,7 +55,7 @@
       if (from !== host) return
       agents = Array.isArray(answer) ? answer : answer.agents
       const last = localStorage.getItem('agent')
-      agentId = agents.find((a) => a.id === last)?.id ?? agents[0]?.id ?? ''
+      agentId = agents.find((a) => a.id === wanted)?.id ?? agents.find((a) => a.id === last)?.id ?? agents[0]?.id ?? ''
     } catch (error) {
       if (from === host) problem = reason(error)
     }
