@@ -290,6 +290,15 @@ stale socket when no listener answers. The default socket directory is mode
 
 **Supervision** (`supervise`). A panic ends no more than what it happened in:
 
+**Watchdog** (`watchdog`). A lock that is never released or a call that never
+returns is not a crash. A thread of its own looks every 5 s whether the registry's
+loop and the async runtime went on; after 3 minutes without a sign of one of them
+the daemon finishes its requests, if it still can, and exits with status 1 for the
+service manager. The looks are counted, so a suspended laptop is not a stuck
+daemon, and tmux that does not answer is none either: its commands end at their time
+limit and the loop goes on. Not systemd's `WatchdogSec`: the daemon also runs
+without systemd.
+
 - One pass of the registry or of a backend, or one connection to an agent's server:
   it is logged and counted (`passFailures`), and the next pass runs or the
   connection is opened again.

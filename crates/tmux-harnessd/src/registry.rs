@@ -1147,6 +1147,7 @@ async fn run(hub: Arc<Hub>, mut rescans: watch::Receiver<RescanRequest>) {
             .await;
             let successful = matches!(result, Ok(true));
             hub.note_pass_result("registry", result.map(|_| ()));
+            crate::watchdog::registry_beat();
             successful
         }
     };
@@ -1180,6 +1181,7 @@ async fn run(hub: Arc<Hub>, mut rescans: watch::Receiver<RescanRequest>) {
     let mut completed = 0;
     let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
     loop {
+        crate::watchdog::registry_beat();
         if hub.failures_in_a_row("registry") >= GIVE_UP {
             return;
         }

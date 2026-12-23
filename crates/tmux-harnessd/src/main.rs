@@ -31,6 +31,7 @@ mod status;
 mod summaries;
 mod supervise;
 mod usage_pace;
+mod watchdog;
 #[cfg(test)]
 mod ws_tests;
 
@@ -118,6 +119,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let _ = state.hub.socket.set(socket_path.clone());
     let registry = registry::spawn(state.hub.clone());
+    watchdog::spawn()?;
     let (hub, followers) = (state.hub.clone(), state.followers.clone());
     supervise::keep(&state.hub, "summaries", move || {
         summaries::spawn(hub.clone(), followers.clone())
@@ -145,6 +147,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         result = registry => {
             // Without it every answer is old: better a new daemon than that
             tracing::error!(?result, "the registry ended, and the daemon with it");
+            shutdown::drained().await;
+            std::process::exit(1)
+        }
+        () = watchdog::stuck() => {
             shutdown::drained().await;
             std::process::exit(1)
         }

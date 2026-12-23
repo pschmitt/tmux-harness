@@ -135,7 +135,7 @@ with those 60.
   failure counts and resource use, without querying tmux.
 - [x] `tmux-harness doctor`: checks socket, hooks, agent versions, adapters and
   transcript discovery, with a suggested fix for each finding.
-- [ ] Watchdog that detects a blocked registry as well as a crash. Needs milestones
+- [x] Watchdog that detects a blocked registry as well as a crash. Needs milestones
   1 and 2, or it turns one slow tmux into a restart loop.
 - [ ] Protocol version and capabilities for clients and daemons upgraded separately.
 - [ ] Rate-limited, structured failure logs. Diagnostic bundles without prompts,
