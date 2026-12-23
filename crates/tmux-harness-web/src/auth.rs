@@ -247,7 +247,15 @@ fn allowed(config: &Config, user: &str) -> bool {
 
 /// What is served to those who are not signed in.
 pub fn public(path: &str) -> bool {
-    path.starts_with("/auth/") || path == "/app.webmanifest" || path == "/logo.svg"
+    const ICONS: [&str; 5] = [
+        "/logo.svg",
+        "/icon-192.png",
+        "/icon-512.png",
+        "/icon-maskable.png",
+        "/apple-touch-icon.png",
+    ];
+    // A browser fetches what installs the page without the session
+    path.starts_with("/auth/") || path == "/app.webmanifest" || ICONS.contains(&path)
 }
 
 /// The answer to a request without a session: a page goes to the sign-in.

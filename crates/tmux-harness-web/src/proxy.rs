@@ -24,6 +24,8 @@ const ROUTES: &[(Method, &str)] = &[
     (Method::GET, "events"),
     (Method::GET, "agents"),
     (Method::GET, "dirs"),
+    // Reading only: agents report usage with a POST
+    (Method::GET, "usage"),
     (Method::GET, "images/*"),
     (Method::GET, "operations/*"),
     (Method::GET, "history"),
@@ -36,6 +38,8 @@ const ROUTES: &[(Method, &str)] = &[
     (Method::POST, "sessions/*/send"),
     (Method::POST, "sessions/*/respond"),
     (Method::POST, "sessions/*/close"),
+    (Method::POST, "sessions/*/model"),
+    (Method::POST, "sessions/*/mode"),
 ];
 
 /// The request headers the daemon has a use for. Cookies of the login proxy
@@ -165,6 +169,13 @@ mod tests {
         assert!(get("/v1/sessions/%2512/items/tool-1"));
         assert!(post("/v1/sessions/claude%3A1/send"));
         assert!(!get("/v1/sessions/claude%3A1/send"));
+        assert!(get("/v1/usage"));
+        assert!(!post("/v1/usage"));
+        assert!(post("/v1/sessions/claude%3A1/model"));
+        assert!(post("/v1/sessions/%2512/mode"));
+        assert!(!get("/v1/sessions/claude%3A1/model"));
+        assert!(!get("/v1/sessions/claude%3A1/mode"));
+        assert!(!post("/v1/sessions/../model"));
         assert!(!post("/v1/hook"));
         assert!(!post("/v1/statusline"));
         assert!(!post("/v1/clients/suspend"));

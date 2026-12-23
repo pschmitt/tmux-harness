@@ -1,6 +1,7 @@
 import { ApiError, backoff, call, listen, pause } from './api'
 import { adoptSession, at, daemon } from './hosts'
 import type { Session, State } from './types'
+import { usage } from './usage.svelte'
 
 export interface Host {
   /** Empty for the one that serves this page. */
@@ -93,6 +94,10 @@ class Sessions {
         this.all = [...this.all.filter((s) => s.host !== name), ...frame.sessions.map((s: Session) => adoptSession(name, s))]
         host.link = 'live'
         host.problem = undefined
+        void usage.load(name)
+        break
+      case 'usage.updated':
+        usage.set(name, frame.usage)
         break
       case 'session.added':
       case 'session.updated':

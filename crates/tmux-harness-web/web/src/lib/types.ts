@@ -42,6 +42,24 @@ export interface Session {
   model?: string
   label?: string
   color?: string
+  agentId?: string
+  permissionMode?: string
+  effort?: string
+  agentName?: string
+  tokens?: Tokens
+  limitHit?: { since: number; detail?: string; resetsAt?: number }
+}
+
+export interface Tokens { total?: number; context?: number; window?: number; contextPercent?: number; cost?: number }
+
+export interface AgentUsage {
+  agentId: string
+  primaryPercent?: number
+  secondaryPercent?: number
+  reset?: string
+  weeklyPercent?: number
+  weeklyResetAt?: string
+  pace?: number | null
 }
 
 /** A tmux window as the gateway lists it, with an agent or without. */

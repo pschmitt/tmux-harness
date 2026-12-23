@@ -465,5 +465,183 @@ def hosts(url):
         sys.exit(bool(errs))
 
 
+def daemon(socket_path, method, path, body=None):
+    import http.client
+    import socket
+
+    connection = http.client.HTTPConnection("localhost")
+    connection.sock = socket.socket(socket.AF_UNIX)
+    connection.sock.connect(socket_path)
+    connection.request(method, path, body and json.dumps(body), {"Content-Type": "application/json"})
+    answer = connection.getresponse().read()
+    connection.close()
+    return json.loads(answer) if answer else None
+
+
+def controls(url):
+    """Model, mode, context, usage limits and installing, against a daemon of its own."""
+    from playwright.sync_api import expect, sync_playwright
+
+    expect.set_options(timeout=20000)
+    socket_path = sys.argv[3]
+    errs = []
+
+    def step(name):
+        print("ok controls:", name, flush=True)
+
+    found = []
+    for _ in range(100):
+        try:
+            found = daemon(socket_path, "GET", "/v1/sessions")["sessions"]
+        except OSError:
+            pass
+        if found:
+            break
+        time.sleep(0.2)
+
+    def idle():
+        for _ in range(300):
+            if daemon(socket_path, "GET", "/v1/sessions")["sessions"][0].get("state") != "working":
+                return
+            time.sleep(0.2)
+        raise AssertionError("still working")
+
+    now = int(time.time())
+    status = {
+        "context_window": {"used_percentage": 42, "context_window_size": 200000},
+        "rate_limits": {
+            "five_hour": {"used_percentage": 12, "resets_at": now + 3600},
+            "seven_day": {"used_percentage": 81, "resets_at": now + 2 * 86400},
+        },
+        "effort": {"level": "high"},
+        "cost": {"total_cost_usd": 0.42},
+    }
+    daemon(socket_path, "POST", "/v1/statusline", {"pane_id": found[0]["paneId"], "status": status})
+    # The other account's numbers are fetched once somebody asked
+    for _ in range(100):
+        if len(daemon(socket_path, "GET", "/v1/usage")["usage"]) == 2:
+            break
+        time.sleep(0.2)
+
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        c = b.new_context(viewport={"width": 1280, "height": 860}, color_scheme="dark")
+        g = c.new_page()
+        # The browser logs a refused switch and the refused POST on its own
+        g.on("console", lambda m: errs.append(m.text) if m.type == "error" and not re.search("40[459]", m.text) else None)
+        g.on("pageerror", lambda e: errs.append(str(e)))
+
+        def shot(name):
+            time.sleep(0.6)
+            g.screenshot(path=name)
+
+        g.goto(url)
+        cards = g.locator("main").get_by_role("region", name="Usage limits")
+        expect(cards).to_contain_text("81%")
+        expect(cards).to_contain_text("93%")
+        expect(cards.locator("article")).to_have_count(2)
+        shot("controls-board.png")
+        step("usage on the start page")
+
+        g.locator("nav .row").first.click()
+        bar = g.get_by_role("group", name="Agent settings")
+        model = bar.locator(".model")
+        mode = bar.locator(".mode")
+        expect(model).to_contain_text("test-1")
+        expect(mode).to_contain_text("Default")
+        expect(bar).to_contain_text("high")
+        expect(bar).to_contain_text("42%")
+        expect(bar).to_contain_text("81%")
+        shot("controls-chat.png")
+        step("shown in the conversation")
+
+        bar.get_by_role("button", name="Context and usage limits").click()
+        sheet = g.get_by_role("dialog", name="Context and limits")
+        expect(sheet).to_contain_text("$0.42")
+        expect(sheet).to_contain_text("Week")
+        shot("controls-usage.png")
+        g.keyboard.press("Escape")
+        expect(sheet).to_have_count(0)
+
+        mode.click()
+        sheet = g.get_by_role("dialog", name="Permission mode")
+        shot("controls-mode.png")
+        sheet.get_by_role("button", name="Plan").click()
+        expect(sheet).to_have_count(0)
+        expect(mode).to_contain_text("Plan")
+        step("mode switched")
+        mode.click()
+        sheet.get_by_role("button", name="Bypass").click()
+        expect(sheet.get_by_role("alert")).to_contain_text("not in this session's Shift-Tab cycle")
+        shot("controls-refused.png")
+        sheet.get_by_role("button", name="Done").click()
+        expect(sheet).to_have_count(0)
+        step("a refused mode says why")
+
+        # What the mode switch wrote counts as work for a moment
+        idle()
+        g.keyboard.press("Control+k")
+        g.get_by_role("combobox").fill("mode accept")
+        g.keyboard.press("Enter")
+        expect(mode).to_contain_text("Accept edits")
+        step("mode from the palette")
+
+        idle()
+        g.keyboard.press("Control+k")
+        g.get_by_role("combobox").fill("switch model")
+        g.keyboard.press("Enter")
+        sheet = g.get_by_role("dialog", name="Model")
+        expect(sheet.locator(".rows button").first).to_be_visible()
+        shot("controls-model.png")
+        sheet.get_by_label("Other model").fill("opus")
+        sheet.get_by_role("button", name="Switch", exact=True).click()
+        expect(sheet).to_have_count(0)
+        expect(model).to_contain_text("next: opus")
+        box = g.get_by_label("Prompt", exact=True)
+        box.fill("after the switch")
+        box.press("Enter")
+        expect(g.locator(".answer").last).to_contain_text("Echo: after the switch")
+        expect(model).to_contain_text("opus")
+        expect(model).not_to_contain_text("next")
+        step("model switched, and named once the agent answers with it")
+
+        assert g.evaluate("fetch('/v1/usage', {method: 'POST'}).then(r => r.status)") in (404, 405)
+
+        g.set_viewport_size({"width": 390, "height": 780})
+        shot("controls-phone.png")
+        assert g.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        model.click()
+        shot("controls-phone-model.png")
+        g.keyboard.press("Escape")
+        g.get_by_label("All conversations").click()
+        limits = g.locator("nav").get_by_role("region", name="Usage limits")
+        limits.scroll_into_view_if_needed()
+        expect(limits).to_be_visible()
+        shot("controls-phone-list.png")
+        assert g.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        g.set_viewport_size({"width": 1280, "height": 860})
+        g.emulate_media(color_scheme="light")
+        g.locator("nav .row").first.click()
+        shot("controls-light.png")
+        g.goto(url)
+        expect(cards).to_contain_text("81%")
+        shot("controls-board-light.png")
+
+        manifest = g.evaluate("fetch('/app.webmanifest').then(async r => ({type: r.headers.get('content-type'), body: await r.json()}))")
+        assert manifest["type"] == "application/manifest+json", manifest["type"]
+        for icon in manifest["body"]["icons"]:
+            got = g.evaluate("async src => { const r = await fetch(src); return [r.status, r.headers.get('content-type')] }", icon["src"])
+            assert got == [200, icon["type"]], (icon, got)
+        cdp = c.new_cdp_session(g)
+        found = cdp.send("Page.getInstallabilityErrors")["installabilityErrors"]
+        print("installability:", found)
+        # Playwright's contexts are private ones, which install nothing
+        assert not [e for e in found if e["errorId"] != "in-incognito"], found
+        step("installable")
+        print("console errors:", errs)
+        b.close()
+        sys.exit(bool(errs))
+
+
 if __name__ == "__main__":
-    {"seed": seed, "test": test, "hosts": hosts}[sys.argv[1]](sys.argv[2])
+    {"seed": seed, "test": test, "hosts": hosts, "controls": controls}[sys.argv[1]](sys.argv[2])

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowUp, Bell, BellOff, History as Clock, LogOut, Network, Palette as Paint, Plus, SquareTerminal, SunMoon } from '@lucide/svelte'
+  import { ArrowDown, ArrowUp, Bell, BellOff, Cpu, History as Clock, LogOut, Network, Palette as Paint, Plus, Shield, SquareTerminal, SunMoon } from '@lucide/svelte'
   import { onMount, tick } from 'svelte'
   import { fly } from 'svelte/transition'
   import ConversationView from './ConversationView.svelte'
@@ -12,6 +12,8 @@
   import { account } from './lib/account.svelte'
   import { call, reason } from './lib/api'
   import { ring, toggleBell } from './lib/bell'
+  import { choices, modelName } from './lib/controls'
+  import { controls } from './lib/controls.svelte'
   import { at, hostOf, split, term, windowKey } from './lib/hosts'
   import { motion, prefs, schemes, setScheme, setTheme, themes } from './lib/prefs.svelte'
   import { grouped, needsYou, sessions } from './lib/sessions.svelte'
@@ -79,7 +81,19 @@
   const after = <T,>(all: readonly T[], one: T) => all[(all.indexOf(one) + 1) % all.length]!
   const bell = async () => toast(await toggleBell())
 
+  /** Model and mode of the conversation that is open. */
+  function settings(): Command[] {
+    const s = sessions.find(current)
+    if (!s) return []
+    const can = choices(s.agent)
+    return [
+      ...(can.model ? [{ name: 'Switch model', hint: s.model ? `Now ${modelName(s.model)}` : 'Of this conversation', icon: Cpu, run: () => (controls.picking = { id: s.id, what: 'model' }) }] : []),
+      ...can.modes.filter((m) => m.id !== s.permissionMode).map((m) => ({ name: `Permission mode: ${m.label}`, hint: m.hint, icon: Shield, run: () => void controls.to(s, 'mode', m.id) })),
+    ]
+  }
+
   let commands = $derived<Command[]>([
+    ...settings(),
     { name: 'New conversation', keys: 'Alt N', icon: Plus, run: () => start('new') },
     { name: 'New terminal', hint: 'A shell in a new tmux window', icon: SquareTerminal, run: () => void newTerminal() },
     ...sessions.hosts.filter((h) => h.name !== here && h.link === 'live').map((h) => ({ name: `New terminal on ${h.label}`, icon: SquareTerminal, run: () => void newTerminal(h.name) })),
@@ -178,7 +192,9 @@
   /* The light in the room is the state of the conversation one reads */
   .app {
     --glow: color-mix(in oklab, var(--state, var(--link)) 30%, transparent);
-    display: grid; grid-template-columns: 22rem minmax(0, 1fr); gap: 0.75rem; height: 100dvh; padding: 0.75rem;
+    display: grid; grid-template-columns: 22rem minmax(0, 1fr); gap: 0.75rem; height: 100dvh;
+    /* An installed page reaches under the system's bars */
+    padding: max(0.75rem, env(safe-area-inset-top)) max(0.75rem, env(safe-area-inset-right)) max(0.75rem, env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left));
     background:
       radial-gradient(60rem 40rem at 100% -10%, var(--glow), transparent 70%),
       radial-gradient(45rem 35rem at -10% 110%, color-mix(in oklab, var(--link) 20%, transparent), transparent 70%);
@@ -190,9 +206,9 @@
   .toast span { padding-right: 0.75rem; }
   .toast button { border-radius: 999px; color: var(--link); font-weight: 650; white-space: nowrap; }
   @media (max-width: 50rem) {
-    .app { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0; }
+    .app { grid-template-columns: minmax(0, 1fr); gap: 0; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
     main { border: 0; border-radius: 0; }
     .app:not(.reading) main, .app.reading > :global(nav) { display: none; }
-    .toasts { bottom: 6rem; }
+    .toasts { bottom: calc(6rem + env(safe-area-inset-bottom)); }
   }
 </style>

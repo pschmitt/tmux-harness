@@ -138,6 +138,33 @@ browser. Nothing moves for those who ask their system for less motion.
 Agents and the programs in terminals have the icons TermuxPP gives them
 (`lib/programs.ts`), an agent's in its colour from the daemon's configuration.
 
+## Model, mode and usage
+
+Under the composer: the model, the reasoning effort, the permission mode, how
+full the context is and the account's usage limits. Model and mode are
+switched there or from the palette, as far as the daemon can:
+
+| Agent | Model | Mode |
+| --- | --- | --- |
+| Claude Code | while idle | while idle, those in its Shift-Tab cycle |
+| Codex | with the app-server | with the app-server, all but Auto |
+| OpenCode | with its server (effort: `provider/model#variant`) | shown only |
+| Antigravity | no | no |
+
+A new model is marked `next:` until an answer names it. A refused switch says
+why. The effort is read-only, and a mode is chosen once a conversation runs
+(`sessions/new` takes a model only).
+
+The start page (on a phone, the list) shows the limits of each host's
+accounts. They are asked once when a host's events connect and then follow
+`usage.updated`; the page polls nothing.
+
+## Installing
+
+The page has a web manifest and can be installed from the browser's menu on
+Android and on a computer. It needs HTTPS (or `localhost`). There is no service
+worker: nothing is kept for offline use.
+
 ## Terminals
 
 A terminal is a tmux client of its own: the gateway runs `tmux` in a
@@ -168,4 +195,5 @@ pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
 `npm run check` and `npm test` check the page, and `scripts/web-e2e/run.sh`
 drives all of it in a browser against a stub agent.
 
-Not built yet: panels, uploads, completion, and switching model and mode.
+Not built yet: panels, uploads,
+and completion.

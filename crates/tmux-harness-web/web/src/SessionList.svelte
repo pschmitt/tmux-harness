@@ -3,6 +3,7 @@
   import { flip } from 'svelte/animate'
   import AgentMark from './AgentMark.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
+  import Usage from './Usage.svelte'
   import { windowKey } from './lib/hosts'
   import { motion, prefs } from './lib/prefs.svelte'
   import { grouped, sessions, stateLabel } from './lib/sessions.svelte'
@@ -81,6 +82,8 @@
     {#each away as h (h.name)}
       <p class="away" title={h.problem}><Unplug />{h.link === 'connecting' ? `Connecting to ${h.label}` : (h.problem ?? `Lost ${h.label}. Trying again.`)}</p>
     {/each}
+    <!-- A phone has no board: the list is its start page -->
+    <div class="limits"><Usage /></div>
   </div>
 </nav>
 
@@ -118,4 +121,6 @@
   .meta { display: flex; justify-content: space-between; gap: 0.75rem; white-space: nowrap; overflow: hidden; }
   .state { color: color-mix(in oklab, var(--state, var(--quiet)) 80%, var(--text)); font-weight: 600; }
   @media (max-width: 50rem) { nav { border: 0; border-radius: 0; } .find kbd { display: none; } }
+  .limits { display: none; }
+  @media (max-width: 50rem) { .limits { display: block; padding-block: 0.75rem; } }
 </style>

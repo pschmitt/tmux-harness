@@ -26,6 +26,7 @@ cleanup() {
   ((${#pids[@]})) && kill "${pids[@]}" 2>/dev/null
   tmux -S "$dir/tmux.sock" kill-server 2>/dev/null
   tmux -S "$far/tmux-$UID/default" kill-server 2>/dev/null
+  tmux -S "$dir/ctl/tmux.sock" kill-server 2>/dev/null
   rm -rf "$dir"
 }
 trap cleanup EXIT
@@ -90,8 +91,31 @@ pids+=($!)
 socat "TCP-LISTEN:$((port + 1)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$dir/w2.sock" &
 pids+=($!)
 
+# A third setup for model, mode and usage: its stub has a status line, and a
+# stand-in for codexbar gives a second account
+ctl=$dir/ctl
+mkdir -p "$ctl"/{bin,work/app}
+cp "$dir/seed.jsonl" "$ctl/"
+touch "$ctl/modes"
+cat >"$ctl/bin/codexbar" <<EOF
+#!/bin/sh
+echo '[{"provider":"codex","usage":{"primary":{"usedPercent":34,"resetDescription":"7:53 PM"},"secondary":{"usedPercent":93,"windowMinutes":10080,"resetsAt":$(($(date +%s) + 90000))}}}]'
+EOF
+chmod +x "$ctl/bin/codexbar"
+ctlenv=(env -u TMUX HOME="$ctl" PATH="$ctl/bin:$PATH" XDG_STATE_HOME="$ctl/state" XDG_DATA_HOME="$ctl/data" XDG_CACHE_HOME="$ctl/cache")
+"${ctlenv[@]}" tmux -S "$ctl/tmux.sock" -f /dev/null new-session -d -s main -x 120 -y 40 -c "$ctl/work/app" claude
+"${ctlenv[@]}" TMUX="$ctl/tmux.sock,0,0" "$target/debug/tmux-harnessd" --socket "$ctl/d.sock" 2>"$out/ctl-daemon.log" &
+pids+=($!)
+"$target/debug/tmux-harness-web" --daemon "$ctl/d.sock" --tmux "$ctl/tmux.sock" --socket "$ctl/w.sock" 2>"$out/ctl-web.log" &
+pids+=($!)
+socat "TCP-LISTEN:$((port + 3)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$ctl/w.sock" &
+pids+=($!)
+
 cd "$out"
+timeout 100 python3 "$here/e2e.py" controls "http://127.0.0.1:$((port + 3))/" "$ctl/d.sock" &
+controls=$!
 timeout 100 python3 "$here/e2e.py" hosts "http://127.0.0.1:$((port + 1))/" "$far" &
 hosts=$!
 timeout 120 python3 "$here/e2e.py" test "http://127.0.0.1:$port/" "$dir"
 wait "$hosts"
+wait "$controls"

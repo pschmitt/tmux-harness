@@ -1,0 +1,111 @@
+<script lang="ts">
+  import { Check, LoaderCircle, X } from '@lucide/svelte'
+  import { onMount } from 'svelte'
+  import Meters from './Meters.svelte'
+  import { reason } from './lib/api'
+  import { busy, choices, contextPercent, isCurrent, tokenLines } from './lib/controls'
+  import { controls, models, type What } from './lib/controls.svelte'
+  import type { Session } from './lib/types'
+  import { usage } from './lib/usage.svelte'
+
+  let { session, phase, what }: { session: Session; phase?: string; what: What | 'usage' } = $props()
+
+  let box: HTMLDialogElement
+  let list = $state.raw<{ id: string; label: string }[]>()
+  let problem = $state('')
+  let other = $state('')
+  onMount(() => {
+    box.showModal()
+    // Not on the close button, which would be ringed
+    box.focus()
+    if (what === 'model') models(session).then((all) => (list = all), (error) => ((list = []), (problem = reason(error))))
+  })
+
+  let change = $derived(what === 'usage' ? undefined : controls.get(session.id, what))
+  let can = $derived(choices(session.agent))
+  let held = $derived(busy(session.agent, phase))
+  let limits = $derived(usage.of(session.host, session.agentId ?? session.agent))
+  let percent = $derived(contextPercent(session.tokens))
+  let rows = $derived(
+    what === 'mode'
+      ? can.modes.map((m) => ({ ...m, current: session.permissionMode === m.id, risky: 'risky' in m }))
+      : (list ?? []).map((m) => ({ id: m.id, label: m.label, hint: m.label.toLowerCase() === m.id.toLowerCase() ? '' : m.id, current: isCurrent(session.model, m.id), risky: false })),
+  )
+
+  async function pick(target: string, current = false) {
+    if (what === 'usage') return
+    if (current) return box.close()
+    await controls.to(session, what, target)
+    // A failure stays on the sheet
+    if (controls.get(session.id, what)?.state !== 'failed') box.close()
+  }
+  function closed() {
+    if (what !== 'usage' && change?.state === 'failed') controls.set(session.id, what, undefined)
+    controls.picking = undefined
+  }
+  const title = { model: 'Model', mode: 'Permission mode', usage: 'Context and limits' }
+</script>
+
+<dialog bind:this={box} onclose={closed} aria-label={title[what]} onclick={(e) => { if (e.target === box) box.close() }}>
+  <div class="sheet">
+    <header>
+      <h2>{title[what]}</h2>
+      <button class="plain icon" aria-label="Done" onclick={() => box.close()}><X /></button>
+    </header>
+    {#if what === 'usage'}
+      {#if percent !== undefined}
+        <p><b>{percent}%</b> of the context window is in use.</p>
+      {/if}
+      <dl>{#each tokenLines(session.tokens) as [name, value] (name)}<dt>{name}</dt><dd>{value}</dd>{/each}</dl>
+      {#if limits}<div class="limits"><Meters usage={limits} /></div>{/if}
+    {:else}
+      {#if held}<p class="quiet">{held}</p>{/if}
+      {#if change?.state === 'failed'}<p class="problem" role="alert">{change.problem}</p>{:else if problem}<p class="problem" role="alert">{problem}</p>{/if}
+      <div class="rows">
+        {#each rows as row (row.id)}
+          <button class={["plain", { current: row.current, risky: row.risky }]} aria-pressed={row.current} disabled={!!held || change?.state === 'sending'} onclick={() => pick(row.id, row.current)}>
+            <span>{row.label}{#if row.hint}<small>{row.hint}</small>{/if}</span>
+            {#if change?.state === 'sending' && change.target === row.id}<LoaderCircle class="spin" />{:else if row.current}<Check />{/if}
+          </button>
+        {:else}
+          <p class="quiet">{list ? 'The host lists no models for this agent.' : 'Loading the models.'}</p>
+        {/each}
+      </div>
+      {#if what === 'model'}
+        <form onsubmit={(e) => { e.preventDefault(); if (other.trim() && !held) void pick(other.trim()) }}>
+          <input bind:value={other} aria-label="Other model" placeholder={session.agent === 'opencode' ? 'provider/model#variant' : 'Another model by name'} autocapitalize="off" autocomplete="off" spellcheck="false" />
+          <button class="primary" disabled={!other.trim() || !!held || change?.state === 'sending'}>Switch</button>
+        </form>
+        <p class="quiet note">
+          {session.agent === 'opencode' ? 'The reasoning effort is the variant after the #.' : 'The daemon cannot change the reasoning effort of this agent.'}
+          The new name shows with the agent's next answer.
+        </p>
+      {/if}
+    {/if}
+  </div>
+</dialog>
+
+<style>
+  dialog { width: min(28rem, calc(100vw - 2rem)); padding: 0; outline: none; }
+  .sheet { display: grid; gap: 0.75rem; padding: 1rem 1.25rem 1.25rem; }
+  header { display: flex; align-items: center; justify-content: space-between; }
+  header h2 { margin: 0; font-size: 1.25rem; }
+  .rows { display: grid; gap: 0.25rem; max-height: min(22rem, 45dvh); overflow-y: auto; }
+  .rows button { justify-content: space-between; gap: 0.75rem; min-height: 3rem; padding: 0.35rem 0.8rem; text-align: left; }
+  .rows button.current { background: color-mix(in oklab, var(--link) 18%, transparent); }
+  .rows button.risky span { color: color-mix(in oklab, var(--waiting) 80%, var(--text)); }
+  .rows span { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+  small { display: block; color: var(--quiet); font-size: 0.83rem; font-weight: 400; }
+  form { display: flex; gap: 0.4rem; }
+  .note { font-size: 0.83rem; }
+  dl { display: grid; grid-template-columns: 1fr auto; gap: 0.15rem 1rem; margin: 0; }
+  dt { color: var(--quiet); }
+  dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  .limits { display: grid; gap: 0.6rem; }
+  .sheet :global(.spin) { animation: spin 0.9s linear infinite; }
+  @keyframes spin { to { rotate: 1turn; } }
+  @media (max-width: 50rem) {
+    dialog { width: 100%; max-width: 100%; max-height: 85dvh; margin: auto 0 0; border-width: 1px 0 0; border-radius: 22px 22px 0 0; }
+    .sheet { padding-bottom: max(1.25rem, env(safe-area-inset-bottom)); }
+  }
+</style>

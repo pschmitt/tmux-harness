@@ -3,6 +3,8 @@
   import { flip } from 'svelte/animate'
   import { tick } from 'svelte'
   import ProgramIcon from './ProgramIcon.svelte'
+  import Usage from './Usage.svelte'
+  import { usage } from './lib/usage.svelte'
   import { motion } from './lib/prefs.svelte'
   import { needsYou, sessions, stateLabel } from './lib/sessions.svelte'
   import { shortPath } from './lib/timeline'
@@ -42,7 +44,7 @@
     })
   }
   $effect(() => {
-    void [all, sessions.hosts.map((h) => h.link)]
+    void [all, sessions.hosts.map((h) => h.link), usage.byHost]
     void tick().then(draw)
   })
   $effect(() => {
@@ -72,6 +74,7 @@
       {/each}
     </svg>
     <h2>{summary}</h2>
+    <div class="usage"><Usage /></div>
     <div class={["windows", { many: all.length > 6 }]}>
       {#each all as s (s.id)}
         <a href="#/s/{encodeURIComponent(s.id)}" data-window={s.id} data-host={s.host} data-state={s.state} class={s.state} animate:flip={{ duration: motion(350) }}>
@@ -98,6 +101,8 @@
   .scroll { height: 100%; overflow-y: auto; }
   .board { position: relative; display: flex; flex-direction: column; min-height: 100%; padding: clamp(1.5rem, 5vh, 3.5rem) clamp(1rem, 4vw, 3rem) 2rem; }
   h2 { position: relative; max-width: 20ch; margin-bottom: clamp(1.5rem, 5vh, 3rem); font-size: clamp(1.9rem, 4vw, 3.2rem); font-weight: 700; line-height: 1.08; letter-spacing: -0.03em; }
+  .usage { position: relative; }
+  .usage:has(> :global(section)) { margin-bottom: 1.5rem; }
   .windows { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(17rem, 100%), 1fr)); gap: 1.5rem; }
   a {
     position: relative; display: grid; grid-template-rows: auto auto 1fr auto; gap: 0.3rem; min-height: 10.5rem; padding: 0 1rem 0.8rem; overflow: hidden;

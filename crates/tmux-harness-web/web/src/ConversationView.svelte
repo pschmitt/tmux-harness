@@ -4,6 +4,7 @@
   import { cubicOut } from 'svelte/easing'
   import AgentMark from './AgentMark.svelte'
   import Composer from './Composer.svelte'
+  import Controls from './Controls.svelte'
   import DialogCard from './DialogCard.svelte'
   import ImageViewer, { setViewer } from './ImageViewer.svelte'
   import Message from './Message.svelte'
@@ -161,7 +162,6 @@
         {#if session}
           <span class="window"><SquareTerminal />{session.tmuxSessionName || session.tmuxSession}:{session.windowIndex} {session.windowName}</span>
           <span><Folder />{shortPath(session.cwd)}</span>
-          {#if session.model}<span>{session.model}</span>{/if}
         {:else if ended}<span>No longer in tmux</span>{:else if host?.problem}<span>{host.problem}</span>{/if}
       </p>
     </div>
@@ -229,6 +229,7 @@
         </div>
       {/if}
       <Composer {talk} {session} working={phase === 'working'} blocked={!!dialog || !!talk.pane?.modal} {answered} onrespond={respond} onsend={toEnd} />
+      <Controls {session} {phase} />
     </footer>
   {/if}
 </article>
@@ -283,7 +284,7 @@
   .rail button:is(:hover, :focus-visible) span { opacity: 1; visibility: visible; }
   @media (min-width: 75rem) { .rail { display: grid; align-content: center; } }
 
-  footer { position: relative; display: grid; gap: 0.6rem; width: 100%; max-width: 54rem; max-height: 75%; margin-inline: auto; padding: 0.25rem 1.5rem max(1.1rem, env(safe-area-inset-bottom)); }
+  footer { position: relative; display: grid; gap: 0.6rem; width: 100%; max-width: 54rem; max-height: 75%; margin-inline: auto; padding: 0.25rem 1.5rem 0.6rem; }
   .latest { position: absolute; top: -3.2rem; left: 50%; border-radius: 999px; box-shadow: var(--shadow); translate: -50% 0; }
   .modal { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; color: var(--waiting); }
   @media (max-width: 50rem) {

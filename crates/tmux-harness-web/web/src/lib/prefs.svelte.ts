@@ -13,9 +13,16 @@ class Prefs {
 }
 export const prefs = new Prefs()
 
+const barColors = { dark: '#1b2029', light: '#e6ebf3' }
+
 export function applyLook() {
   document.documentElement.dataset.theme = prefs.theme
   document.documentElement.dataset.scheme = prefs.scheme
+  // The system bars of an installed page follow the choice too
+  for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name=theme-color]')) {
+    const own = meta.media.includes('light') ? 'light' : 'dark'
+    meta.content = barColors[prefs.scheme === 'system' ? own : prefs.scheme]
+  }
 }
 export function setTheme(theme: Theme) {
   prefs.theme = theme

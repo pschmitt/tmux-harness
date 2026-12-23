@@ -1,9 +1,17 @@
 {
+  "id": "/",
   "name": "tmux-harness",
-  "short_name": "tmux",
+  "short_name": "tmux-harness",
+  "description": "The coding agents in your tmux",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#1b2029",
   "theme_color": "#1b2029",
-  "icons": [{ "src": "/logo.svg", "sizes": "any", "type": "image/svg+xml" }]
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/logo.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
 }

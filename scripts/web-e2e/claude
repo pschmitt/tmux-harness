@@ -10,8 +10,35 @@ printf '{"sessionId":"%s"}' "$id" > "$c/sessions/$$.json"
 f=$c/projects/p/$id.jsonl
 [ -s "$f" ] || cp "$HOME/seed.jsonl" "$f"
 n=0
-rec() { n=$((n+1)); jq -nc --arg t "$1" --arg x "$2" --arg u "r-$$-$n" --arg d "$(date -u +%FT%T.000Z)" \
- 'if $t=="user" then {type:$t,uuid:$u,timestamp:$d,message:{role:$t,content:$x}} else {type:$t,uuid:$u,timestamp:$d,message:{role:$t,model:"claude-test-1",content:[{type:"text",text:$x}]}} end' >> "$f"; }
+model=claude-test-1
+rec() { n=$((n+1)); jq -nc --arg t "$1" --arg x "$2" --arg m "$model" --arg u "r-$$-$n" --arg d "$(date -u +%FT%T.000Z)" \
+ 'if $t=="user" then {type:$t,uuid:$u,timestamp:$d,message:{role:$t,content:$x}} else {type:$t,uuid:$u,timestamp:$d,message:{role:$t,model:$m,content:[{type:"text",text:$x}]}} end' >> "$f"; }
+
+# With $HOME/modes it has a status line and takes Shift-Tab and /model, as the switches need
+if [ -e "$HOME/modes" ]; then
+  modes=(default acceptEdits plan)
+  marks=('? for shortcuts' '⏵⏵ accept edits on (shift+tab to cycle)' '⏸ plan mode on (shift+tab to cycle)')
+  m=0 line=
+  footer() { clear; printf '────\n❯ \n────\n  %s\e[2A\r\e[2C' "${marks[m]}"; }
+  mode() { printf '{"type":"permission-mode","permissionMode":"%s","sessionId":"%s"}\n' "${modes[m]}" "$id" >> "$f"; }
+  stty -echo -icanon
+  mode; footer
+  while IFS= read -rsn1 -d '' c; do
+    case $c in
+      $'\e') IFS= read -rsn2 -t 0.2 -d '' rest && [ "$rest" = '[Z' ] && { m=$(((m + 1) % 3)); mode; footer; printf %s "$line"; } ;;
+      $'\n' | $'\r')
+        case $line in
+          '') ;;
+          '/model '*) model=${line#/model } ;;
+          *) rec user "$line"; sleep 1; rec assistant "Echo: **$line**" ;;
+        esac
+        line=; footer ;;
+      [[:cntrl:]]) line=; footer ;;
+      *) line+=$c; printf %s "$c" ;;
+    esac
+  done
+  exit
+fi
 while IFS= read -r line; do
   [ -n "$line" ] || continue
   rec user "$line"
