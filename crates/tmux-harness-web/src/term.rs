@@ -40,7 +40,8 @@ const NOT_VIEWERS: &str = "#{?@harness_viewer,0,1}";
 
 fn tmux(config: &Config) -> Command {
     let mut command = Command::new("tmux");
-    command.env_remove("TMUX").env_remove("TMUX_PANE");
+    // -u: without a UTF-8 locale tmux turns the tabs of our formats into "_"
+    command.env_remove("TMUX").env_remove("TMUX_PANE").arg("-u");
     // Never starts a server: it would live in this service's sandbox
     command.arg("-N");
     if let Some(socket) = &config.tmux {
@@ -201,7 +202,7 @@ fn viewer(config: &Config, window: &Window, pty: &Pty) -> io::Result<Child> {
     let name = format!("web-{}-{count}", std::process::id());
     let mut command = tmux(config);
     command
-        .args(["-u", "-T", FEATURES])
+        .args(["-T", FEATURES])
         // -E: our environment is none for the windows it may open
         .args(["new-session", "-E", "-f", "ignore-size"])
         .args(["-t", &window.session, "-s", &name])
