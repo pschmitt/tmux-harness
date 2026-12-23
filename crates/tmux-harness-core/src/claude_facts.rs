@@ -10,13 +10,13 @@
 //! All of it is pure (files aside) and tested with small made-up fixtures.
 
 use std::collections::HashSet;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 
 use serde_json::Value;
 
 use crate::mode::PermissionMode;
 
-/// The most a first look at a transcript reads (its tail), and the most one poll reads.
+/// The most a first look at a transcript reads (its tail); later polls read all that was appended.
 const MAX_READ: u64 = 256 * 1024;
 
 // ---------------------------------------------------------------------------
@@ -132,43 +132,43 @@ impl TranscriptTail {
             self.offset = None;
             return;
         };
-        let (start, first) = match self.offset {
-            Some(o) if len < o => {
-                // Rewritten: start over
-                self.facts = TranscriptFacts::default();
-                (len.saturating_sub(MAX_READ), true)
-            }
+        let mut start = match self.offset {
             Some(o) if len == o => return,
-            Some(o) => (o, false),
-            None => (len.saturating_sub(MAX_READ), true),
+            Some(o) if len > o => o,
+            old => {
+                if old.is_some() {
+                    // Rewritten: start over
+                    self.facts = TranscriptFacts::default();
+                }
+                len.saturating_sub(MAX_READ)
+            }
         };
-        let skipped = len - start > MAX_READ;
-        let start = if skipped { len - MAX_READ } else { start };
+        // Only the first look may begin in the middle of a line, which is dropped
+        let mut cut = start > 0 && self.offset.is_none_or(|o| len < o);
         let Ok(mut file) = std::fs::File::open(path) else {
             self.offset = None;
             return;
         };
-        let mut buf = Vec::new();
-        if file.seek(SeekFrom::Start(start)).is_err()
-            || file.take(len - start).read_to_end(&mut buf).is_err()
-        {
+        if file.seek(SeekFrom::Start(start)).is_err() {
             return;
         }
-        // Only whole lines: the writer may be in the middle of one
-        let Some(end) = buf.iter().rposition(|b| *b == b'\n') else {
-            if skipped {
-                self.offset = Some(len);
+        // Everything appended is read, line by line, however much it is: one image is a line of
+        // megabytes, and a skipped `queue-operation` record would leave the count wrong for good.
+        let mut reader = BufReader::new(file.take(len - start));
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match reader.read_until(b'\n', &mut line) {
+                // Only whole lines: the writer may be in the middle of one
+                Ok(n) if n > 0 && line.ends_with(b"\n") => {
+                    start += n as u64;
+                    if !std::mem::take(&mut cut) {
+                        self.facts.fold_line(&line);
+                    }
+                    self.offset = Some(start);
+                }
+                _ => return,
             }
-            return;
-        };
-        self.offset = Some(start + end as u64 + 1);
-        let mut lines = buf[..end].split(|b| *b == b'\n');
-        if (first && start > 0) || skipped {
-            // The first line is cut in the middle
-            lines.next();
-        }
-        for line in lines {
-            self.facts.fold_line(line);
         }
     }
 }
@@ -484,6 +484,13 @@ mod tests {
         append(&op("dequeue"));
         assert!(tail.poll(p));
         assert_eq!(tail.facts().queued, 1);
+        // Records before and after a line longer than the first look's limit (an image) count
+        let image = "x".repeat(2 * MAX_READ as usize);
+        append(&format!("{}{image}\n{}", op("dequeue"), op("enqueue")));
+        assert!(!tail.poll(p));
+        append(&format!("{}{image}\n", op("dequeue")));
+        assert!(tail.poll(p));
+        assert_eq!(tail.facts().queued, 0);
         // A half-written line waits for its end
         let line = mode("plan");
         append(&line[..12]);
