@@ -165,6 +165,8 @@ struct Tmux(PathBuf);
 impl Tmux {
     fn run(&self, args: &[&str]) -> String {
         let output = std::process::Command::new("tmux")
+            // The build sandbox names a shell that does not exist
+            .env("SHELL", "/bin/sh")
             .env_remove("TMUX")
             .arg("-S")
             .arg(&self.0)
