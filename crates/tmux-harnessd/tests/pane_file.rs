@@ -130,13 +130,21 @@ async fn pane_file_resolves_against_the_pane_directory() {
     std::fs::write(work.join("A.java"), "class A {\n    int x;\n}\n").unwrap();
     let (_, body) = get(&sock, &format!("/v1/panes/{enc}/file?path=A.java")).await;
     assert!(serde_json::from_str::<Value>(&body).unwrap()["highlight"].is_null());
-    let (status, body) = get(
-        &sock,
-        &format!("/v1/panes/{enc}/file?path=A.java:2&highlight=dark"),
-    )
-    .await;
-    assert_eq!(status, 200, "{body}");
-    let v: Value = serde_json::from_str(&body).unwrap();
+    // On a busy machine the first use of a language can take longer than its time
+    // budget; the text then comes without colours, and the next time is faster
+    let mut v = Value::Null;
+    for _ in 0..50 {
+        let (status, body) = get(
+            &sock,
+            &format!("/v1/panes/{enc}/file?path=A.java:2&highlight=dark"),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        v = serde_json::from_str(&body).unwrap();
+        if !v["highlight"].is_null() {
+            break;
+        }
+    }
     assert_eq!(v["content"], "class A {\n    int x;\n}\n");
     assert_eq!(v["highlight"]["language"], "Java");
     assert_eq!(v["highlight"]["lines"].as_array().unwrap().len(), 4);
