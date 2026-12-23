@@ -27,3 +27,13 @@ jobs:
       - run: nix develop --accept-flake-config -c cargo fmt --all --check
       - run: nix develop --accept-flake-config -c cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: nix develop --accept-flake-config -c cargo test --locked --workspace --all-targets
+
+  # What the hosts build: its source is a selection of files, and its tests run
+  # in the sandbox
+  package:
+    name: Nix package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pschmitt/ci-workflows/.github/actions/nix-setup@main
+      - run: nix build --accept-flake-config -L --no-link .

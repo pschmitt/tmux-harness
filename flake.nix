@@ -29,6 +29,8 @@
                 ./Cargo.toml
                 ./Cargo.lock
                 ./crates
+                # A test compares it with what `doctor` checks
+                ./docs/claude-hooks.md
               ];
             };
             cargoLock.lockFile = ./Cargo.lock;
