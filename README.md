@@ -29,8 +29,9 @@ the [design](docs/design.md).
   transcript files.
 - **Input.** Prompts, approvals, answers to questions and interrupts, through
   the agent's API or hook where it has one, and the pane otherwise.
-- **Web UI.** `tmux-harness-web` shows the conversations in a browser and answers
-  prompts and questions there; it belongs behind a login (see [Web UI](docs/web.md)).
+- **Web UI.** `tmux-harness-web` shows the conversations in a browser, answers
+  prompts and questions there and opens any tmux window as a terminal; it
+  belongs behind a login (see [Web UI](docs/web.md)).
 - **Session picker.** `tmux-harness pick` lists the agent sessions in a
   full-screen terminal UI, for `tmux display-popup`: sorted by who needs you,
   with a preview of the last reply, a filter and a way to send a line. It

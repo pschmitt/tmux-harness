@@ -26,6 +26,7 @@ export interface Session {
   agent: string
   tmuxSession: string
   tmuxSessionName: string
+  windowId?: string
   windowIndex: number
   windowName: string
   paneId: string
@@ -39,6 +40,17 @@ export interface Session {
   model?: string
   label?: string
   color?: string
+}
+
+/** A tmux window as the gateway lists it, with an agent or without. */
+export interface TmuxWindow {
+  id: string
+  index: number
+  session: string
+  sessionName: string
+  command: string
+  cwd: string
+  name: string
 }
 
 export interface ImageRef { id: string; url: string; alt?: string }

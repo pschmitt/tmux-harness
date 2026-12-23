@@ -22,7 +22,8 @@ export async function call<T>(method: 'GET' | 'POST', path: string, body?: unkno
   let response: Response
   let text: string
   try {
-    response = await fetch(`/v1/${path}`, {
+    // The daemon's API; the gateway's own has its full path
+    response = await fetch(path.startsWith('/') ? path : `/v1/${path}`, {
       method,
       redirect: 'error',
       headers: body === undefined ? {} : { 'Content-Type': 'application/json' },

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowUp, Bell, BellOff, History as Clock, Network, Palette as Paint, Plus, SunMoon } from '@lucide/svelte'
+  import { ArrowDown, ArrowUp, Bell, BellOff, History as Clock, Network, Palette as Paint, Plus, SquareTerminal, SunMoon } from '@lucide/svelte'
   import { onMount, tick } from 'svelte'
   import { fly } from 'svelte/transition'
   import ConversationView from './ConversationView.svelte'
@@ -8,20 +8,43 @@
   import NewSession from './NewSession.svelte'
   import Palette, { type Command } from './Palette.svelte'
   import SessionList from './SessionList.svelte'
+  import TerminalView from './TerminalView.svelte'
+  import { call, reason } from './lib/api'
   import { ring, toggleBell } from './lib/bell'
   import { motion, prefs, schemes, setScheme, setTheme, themes } from './lib/prefs.svelte'
   import { grouped, needsYou, sessions } from './lib/sessions.svelte'
+  import { shortPath } from './lib/timeline'
   import { dismiss, toast, toasts } from './lib/toasts.svelte'
+  import { windowNumber, windows } from './lib/windows.svelte'
 
   const fromHash = () => (location.hash.startsWith('#/s/') ? decodeURIComponent(location.hash.slice(4)) : '')
   const link = (id: string) => (id ? `#/s/${encodeURIComponent(id)}` : '#/')
 
+  const terminalFromHash = () => Number(/^#\/t\/(\d+)$/.exec(location.hash)?.[1] ?? NaN)
+
   let current = $state(fromHash())
+  /** The number of the tmux window whose terminal is open, else NaN. */
+  let terminal = $state(terminalFromHash())
   let sheet = $state<'new' | 'history' | 'palette'>()
 
   function open(id: string) {
     sheet = undefined
     location.hash = link(id)
+  }
+  function openTerminal(id: string) {
+    sheet = undefined
+    location.hash = `#/t/${windowNumber(id)}`
+  }
+  async function newTerminal() {
+    const session = windows.find(terminal)?.session ?? sessions.find(current)?.tmuxSession ?? windows.all[0]?.session ?? sessions.all[0]?.tmuxSession
+    if (!session) return toast('tmux is not running')
+    try {
+      const { id } = await call<{ id: string }>('POST', '/term/windows', { session })
+      await windows.refresh()
+      openTerminal(id)
+    } catch (error) {
+      toast(`No new terminal: ${reason(error)}`)
+    }
   }
   function replaced(old: string, now: string) {
     if (current !== old) return
@@ -30,9 +53,11 @@
   }
   function moved() {
     const next = fromHash()
-    if (next === current) return
-    if (!document.startViewTransition || !motion(1)) current = next
-    else document.startViewTransition(() => { current = next; return tick() })
+    const nextTerminal = terminalFromHash()
+    if (next === current && Object.is(nextTerminal, terminal)) return
+    const show = () => { current = next; terminal = nextTerminal; return tick() }
+    if (!document.startViewTransition || !motion(1)) void show()
+    else document.startViewTransition(show)
   }
   /** The conversation above or below in the list. */
   function step(by: number) {
@@ -44,8 +69,10 @@
 
   let commands = $derived<Command[]>([
     { name: 'New conversation', keys: 'Alt N', icon: Plus, run: () => (sheet = 'new') },
+    { name: 'New terminal', hint: 'A shell in a new tmux window', icon: SquareTerminal, run: () => void newTerminal() },
     { name: 'History', hint: 'Reopen a recorded conversation', keys: 'Alt H', icon: Clock, run: () => (sheet = 'history') },
     { name: 'Overview', hint: 'All windows on one board', icon: Network, run: () => open('') },
+    ...windows.all.map((w) => ({ name: `Terminal: ${w.name}`, hint: `${w.sessionName}:${w.index} in ${shortPath(w.cwd)}`, key: w.id, program: w.command, icon: SquareTerminal, run: () => openTerminal(w.id) })),
     { name: 'Next conversation', keys: 'Alt ↓', icon: ArrowDown, run: () => step(1) },
     { name: 'Previous conversation', keys: 'Alt ↑', icon: ArrowUp, run: () => step(-1) },
     { name: prefs.bell ? 'Turn the bell off' : 'Turn the bell on', hint: 'Rings when an agent needs you or is done', icon: prefs.bell ? BellOff : Bell, run: () => void bell() },
@@ -54,6 +81,8 @@
   ])
 
   function onkeydown(event: KeyboardEvent) {
+    // Keys in a terminal are the terminal's
+    if ((event.target as Element).closest?.('.xterm')) return
     if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'k') {
       event.preventDefault()
       if (!document.querySelector('dialog[open]')) sheet = 'palette'
@@ -78,22 +107,29 @@
     void sessions.follow(stop.signal)
     return () => stop.abort()
   })
+  // Windows come and go with conversations, and while one looks elsewhere
+  let held = $derived(sessions.all.map((s) => s.windowId).join())
+  $effect(() => { void [held, terminal, sheet === 'palette']; void windows.refresh() })
+
   $effect(() => ring(sessions.all, current, open))
 
   let waiting = $derived(sessions.all.filter(needsYou).length)
   let shown = $derived(sessions.find(current))
+  let title = $derived(shown?.title ?? windows.find(terminal)?.name ?? (sessions.host || 'tmux-harness'))
 </script>
 
-<svelte:window onhashchange={moved} {onkeydown} />
-<svelte:head><title>{waiting ? `(${waiting}) ` : ''}{shown?.title ?? (sessions.host || 'tmux-harness')}</title></svelte:head>
+<svelte:window onhashchange={moved} {onkeydown} onfocus={() => void windows.refresh()} />
+<svelte:head><title>{waiting ? `(${waiting}) ` : ''}{title}</title></svelte:head>
 
-<div class={["app", shown?.state, { reading: current }]}>
-  <SessionList {current} onnew={() => (sheet = 'new')} onhistory={() => (sheet = 'history')} onpalette={() => (sheet = 'palette')} onbell={bell} />
+<div class={["app", shown?.state, { reading: current || terminal >= 0 }]}>
+  <SessionList {current} {terminal} onterminal={() => void newTerminal()} onnew={() => (sheet = 'new')} onhistory={() => (sheet = 'history')} onpalette={() => (sheet = 'palette')} onbell={bell} />
   <main>
     {#if current}
       {#key current}
         <ConversationView id={current} onreplaced={(now) => replaced(current, now)} onclosed={() => open('')} onopen={open} />
       {/key}
+    {:else if terminal >= 0}
+      {#key terminal}<TerminalView window={terminal} onopen={open} />{/key}
     {:else}
       <Harness onnew={() => (sheet = 'new')} />
     {/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ProgramIcon from './ProgramIcon.svelte'
   import { onMount } from 'svelte'
   import { call, reason } from './lib/api'
   import { sessions } from './lib/sessions.svelte'
@@ -76,11 +77,15 @@
 <dialog bind:this={box} {onclose}>
   <h2>New conversation</h2>
   <form onsubmit={start}>
-    <label>Agent
-      <select bind:value={agentId} onchange={() => (model = '')}>
-        {#each agents as a (a.id)}<option value={a.id}>{a.label}</option>{/each}
-      </select>
-    </label>
+    <fieldset>
+      <legend>Agent</legend>
+      {#each agents as a (a.id)}
+        <label class="agent" style:--agent={a.color}>
+          <input type="radio" name="agent" value={a.id} bind:group={agentId} onchange={() => (model = '')} />
+          <ProgramIcon of={a.kind} />{a.label}
+        </label>
+      {/each}
+    </fieldset>
     {#if agent?.models?.length}
       <label>Model
         <select bind:value={model}>
@@ -129,6 +134,12 @@
 <style>
   form { display: grid; gap: 0.9rem; }
   label { display: grid; gap: 0.25rem; }
+  fieldset { display: flex; flex-wrap: wrap; gap: 0.45rem; margin: 0; padding: 0; border: 0; }
+  legend { margin-bottom: 0.25rem; padding: 0; }
+  .agent { --agent-ink: color-mix(in oklab, var(--agent, var(--link)) 70%, var(--text)); display: flex; align-items: center; gap: 0.5rem; min-height: 2.6rem; padding: 0 0.9rem 0 0.7rem; border: 1px solid var(--edge); border-radius: 12px; background: var(--well); cursor: pointer; }
+  .agent:has(:checked) { border-color: var(--agent-ink); background: color-mix(in oklab, var(--agent, var(--link)) 20%, var(--solid)); }
+  .agent:focus-within { outline: 2px solid var(--link); outline-offset: 2px; }
+  .agent input { position: absolute; width: 1px; height: 1px; min-height: 0; margin: 0; opacity: 0; }
   .folder { display: grid; gap: 0.4rem; overflow-wrap: anywhere; }
   .entries { height: 12rem; overflow-y: auto; border: 1px solid var(--edge); border-radius: 14px; padding: 0.3rem; background: var(--well); }
   .entries button, details button { display: block; width: 100%; text-align: left; overflow-wrap: anywhere; }

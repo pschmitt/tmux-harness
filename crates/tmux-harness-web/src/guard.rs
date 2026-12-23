@@ -17,7 +17,7 @@ const PAGE_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self';
 const API_CSP: &str = "default-src 'none'; sandbox; frame-ancestors 'none'";
 
 pub async fn check(State(config): State<Arc<Config>>, req: Request, next: Next) -> Response {
-    let api = req.uri().path().starts_with("/v1/");
+    let api = req.uri().path().starts_with("/v1/") || req.uri().path().starts_with("/term/");
     let mut response = match refusal(&config, req.method(), req.headers()) {
         Some(reason) => {
             tracing::warn!(method = %req.method(), path = req.uri().path(), reason, "refused");
@@ -91,6 +91,7 @@ mod tests {
     fn config(users: &[&str]) -> Config {
         Config {
             daemon: "/nonexistent".into(),
+            tmux: None,
             hosts: vec!["agents.example.org".into()],
             users: users.iter().map(|u| u.to_string()).collect(),
         }

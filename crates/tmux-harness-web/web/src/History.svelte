@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import ProgramIcon from './ProgramIcon.svelte'
   import { ApiError, call, reason } from './lib/api'
   import { sessions } from './lib/sessions.svelte'
   import { ago, shortPath } from './lib/timeline'
@@ -74,7 +75,7 @@
       <button class="plain" disabled={!!opening || item.missing} onclick={() => open(item)}>
         <span class="title">{item.title || 'Untitled'}</span>
         <span class="quiet">{opening === item.id ? 'Opening' : item.session ? 'Open' : ago(item.updatedAt)}</span>
-        <span class="quiet where">{item.agent} in {shortPath(item.cwd ?? '')}{item.missing ? ' (folder is gone)' : ''}</span>
+        <span class="quiet where"><ProgramIcon of={item.agent} />{item.agent} in {shortPath(item.cwd ?? '')}{item.missing ? ' (folder is gone)' : ''}</span>
       </button>
     {:else}
       {#if !problem}<p class="quiet">{loading ? 'Looking.' : 'No recorded conversation matches.'}</p>{/if}
@@ -90,6 +91,7 @@
   .title, .where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .title { font-weight: 650; }
   .where { grid-column: 1 / -1; font-size: 0.875rem; }
+  .where :global(svg) { width: 0.95rem; height: 0.95rem; margin-right: 0.4rem; vertical-align: -0.12rem; }
   .elsewhere { display: grid; gap: 0.5rem; justify-items: start; margin-top: 0.75rem; padding: 0.75rem; border: 1px solid var(--waiting); border-radius: 14px; }
   .problem { margin-top: 0.75rem; }
 </style>

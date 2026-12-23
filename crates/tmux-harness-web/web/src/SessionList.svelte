@@ -2,12 +2,16 @@
   import { Bell, BellOff, History, Plus, Search } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import AgentMark from './AgentMark.svelte'
+  import ProgramIcon from './ProgramIcon.svelte'
   import { motion, prefs } from './lib/prefs.svelte'
   import { grouped, sessions, stateLabel } from './lib/sessions.svelte'
   import { ago, shortPath } from './lib/timeline'
+  import { windowNumber, windows } from './lib/windows.svelte'
 
-  let { current, onnew, onhistory, onpalette, onbell }: {
+  let { current, terminal, onterminal, onnew, onhistory, onpalette, onbell }: {
     current: string
+    terminal: number
+    onterminal: () => void
     onnew: () => void
     onhistory: () => void
     onpalette: () => void
@@ -19,6 +23,7 @@
     const timer = setInterval(() => (now = Date.now() / 1000), 30_000)
     return () => clearInterval(timer)
   })
+  let shells = $derived(windows.plain(sessions.all))
   let groups = $derived(grouped(sessions.all))
   const command = /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘ K' : 'Ctrl K'
 </script>
@@ -43,7 +48,7 @@
         {#each group.sessions as s (s.id)}
           <a href="#/s/{encodeURIComponent(s.id)}" class={["row", s.state]} aria-current={s.id === current ? 'page' : undefined} animate:flip={{ duration: motion(350) }}>
             {#if s.id === current}<span class="picked"></span>{/if}
-            <AgentMark name={s.label ?? s.agent} color={s.color} phase={s.state} />
+            <AgentMark agent={s.agent} color={s.color} phase={s.state} />
             <span class="title">{s.title || s.windowName}</span>
             <span class="when">{s.since ? ago(s.since, now) : ''}</span>
             <span class="snippet">{s.dialog?.question || s.lastSnippet || shortPath(s.cwd)}</span>
@@ -57,6 +62,20 @@
     {:else}
       <p class="none">{sessions.link === 'live' ? 'No agent is running in tmux.' : 'Connecting.'}</p>
     {/each}
+    {#if windows.all.length}
+      <section>
+        <div class="heading"><h2>Terminals</h2><button class="plain icon" aria-label="New terminal" title="New terminal" onclick={onterminal}><Plus /></button></div>
+        {#each shells as w (w.id)}
+          <a class="row" href="#/t/{windowNumber(w.id)}" aria-current={windowNumber(w.id) === terminal ? 'page' : undefined}>
+            {#if windowNumber(w.id) === terminal}<span class="picked"></span>{/if}
+            <span class="glyph"><ProgramIcon of={w.command} /></span>
+            <span class="title">{w.name}</span>
+            <span class="when">{w.sessionName}:{w.index}</span>
+            <span class="snippet">{w.command} in {shortPath(w.cwd)}</span>
+          </a>
+        {/each}
+      </section>
+    {/if}
   </div>
 </nav>
 
@@ -74,6 +93,8 @@
   .scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 0.6rem 1rem; }
   .none { padding: 0.75rem; color: var(--quiet); }
   h2 { padding: 0.8rem 0.6rem 0.35rem; color: var(--quiet); font-size: 0.88rem; font-weight: 600; letter-spacing: 0; }
+  .heading { display: flex; align-items: center; justify-content: space-between; margin-top: 0.3rem; }
+  .glyph { display: grid; grid-row: 1 / 3; place-items: center; width: 2.4rem; height: 2.4rem; border-radius: 13px; background: var(--well); color: var(--link); }
   h2.urgent { color: var(--waiting); }
   .row {
     position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 0.75rem; align-items: center; isolation: isolate;

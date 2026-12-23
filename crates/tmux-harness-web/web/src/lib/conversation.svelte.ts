@@ -34,6 +34,7 @@ export class Conversation {
   outgoing = $state<Outgoing[]>([])
 
   #stop = new AbortController()
+  #gone = false
   #incoming: Item[] = []
   #flush = 0
   #offset = 0
@@ -44,6 +45,13 @@ export class Conversation {
     readonly id: string,
     readonly onReplaced: (now: string) => void,
   ) {
+    void this.#follow()
+  }
+
+  /** The daemon lists it again: one that was just reopened is unknown for a moment. */
+  listed() {
+    if (!this.#gone) return
+    this.#gone = false
     void this.#follow()
   }
 
@@ -75,7 +83,10 @@ export class Conversation {
         if (error instanceof ApiError && error.replacedBy) return this.onReplaced(error.replacedBy)
         this.problem = reason(error)
         this.loading = false
-        if (error instanceof ApiError && error.status === 404) return
+        if (error instanceof ApiError && error.status === 404) {
+          this.#gone = true
+          return
+        }
       }
       await pause(backoff(failures++), signal)
     }

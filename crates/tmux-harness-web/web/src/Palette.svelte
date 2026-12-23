@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onMount, type Component } from 'svelte'
   import AgentMark from './AgentMark.svelte'
+  import ProgramIcon from './ProgramIcon.svelte'
   import { sessions, stateLabel } from './lib/sessions.svelte'
   import { matches, shortPath } from './lib/timeline'
 
-  export interface Command { name: string; hint?: string; keys?: string; icon: Component; run: () => void }
+  export interface Command { name: string; key?: string; program?: string; hint?: string; keys?: string; icon: Component; run: () => void }
   let { commands, onclose, onopen }: { commands: Command[]; onclose: () => void; onopen: (id: string) => void } = $props()
 
   let box: HTMLDialogElement
@@ -17,7 +18,7 @@
       key: s.id, session: s, command: undefined, name: s.title || s.windowName,
       hint: `${s.label ?? s.agent} in ${shortPath(s.cwd)}`, keys: s.state ? stateLabel[s.state] : '', run: () => onopen(s.id),
     }))
-    const rest = commands.map((c) => ({ key: c.name, session: undefined, command: c, name: c.name, hint: c.hint ?? '', keys: c.keys ?? '', run: c.run }))
+    const rest = commands.map((c) => ({ key: c.key ?? c.name, session: undefined, command: c, name: c.name, hint: c.hint ?? '', keys: c.keys ?? '', run: c.run }))
     return [...talks, ...rest]
       .flatMap((entry) => {
         const score = matches(`${entry.name} ${entry.hint}`, typed)
@@ -55,9 +56,9 @@
     {#each found as entry, i (entry.key)}
       <button id="entry-{i}" type="button" tabindex="-1" role="option" aria-selected={i === at} class={["plain", entry.session?.state]} onpointermove={() => (at = i)} onclick={() => run(i)}>
         {#if entry.session}
-          <AgentMark name={entry.session.label ?? entry.session.agent} color={entry.session.color} phase={entry.session.state} />
+          <AgentMark agent={entry.session.agent} color={entry.session.color} phase={entry.session.state} />
         {:else if entry.command}
-          <span class="glyph"><entry.command.icon /></span>
+          <span class="glyph">{#if entry.command.program}<ProgramIcon of={entry.command.program} />{:else}<entry.command.icon />{/if}</span>
         {/if}
         <span class="name">{entry.name}<small>{entry.hint}</small></span>
         {#if entry.session}<span class="state">{entry.keys}</span>{:else if entry.keys}<kbd>{entry.keys}</kbd>{/if}

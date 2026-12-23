@@ -35,6 +35,7 @@
   })
 
   let session = $derived(sessions.find(id))
+  $effect(() => { if (session) talk.listed() })
   let phase = $derived(talk.pane?.state ?? session?.state)
   let dialog = $derived(talk.pane ? talk.pane.dialog : session?.dialog)
   let list = $derived(blocks(talk.items))
@@ -137,7 +138,7 @@
 <article>
   <header class={phase}>
     <a class="back" href="#/" aria-label="All conversations"><ChevronLeft /></a>
-    {#if session}<AgentMark name={session.label ?? session.agent} color={session.color} {phase} />{/if}
+    {#if session}<AgentMark agent={session.agent} color={session.color} {phase} />{/if}
     <div class="about">
       <h2>{session?.title || session?.windowName || 'Conversation'}</h2>
       <p>
@@ -149,6 +150,7 @@
       </p>
     </div>
     <span class="state">{talk.pane?.compacting ? 'Compacting' : phase ? stateLabel[phase] : ''}</span>
+    {#if session?.windowId}<a class="to-terminal" href="#/t/{session.windowId.slice(1)}" title="Open the terminal of this window"><SquareTerminal /><span>Terminal</span></a>{/if}
     {#if session}<button class="plain close" title="Close this conversation" onclick={() => asking.showModal()}><X /><span>Close</span></button>{/if}
   </header>
 
@@ -233,6 +235,8 @@
   .about p { display: flex; gap: 1.1rem; overflow: hidden; color: var(--quiet); font-size: 0.875rem; white-space: nowrap; }
   .about p span { display: inline-flex; align-items: center; gap: 0.35rem; }
   .window { font-family: var(--mono); }
+  .to-terminal { display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; min-height: 2.5rem; padding: 0 0.95rem; border: 1px solid var(--edge); border-radius: 12px; background: var(--raised); color: inherit; text-decoration: none; }
+  .to-terminal:hover { border-color: color-mix(in oklab, var(--link) 60%, transparent); }
   .state { padding: 0.2rem 0.8rem; border-radius: 999px; background: color-mix(in oklab, var(--state, transparent) 18%, transparent); color: color-mix(in oklab, var(--state, var(--quiet)) 85%, var(--text)); font-size: 0.92rem; font-weight: 650; white-space: nowrap; }
   .state:empty { display: none; }
   .scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; mask: linear-gradient(transparent, #000 1.25rem calc(100% - 1.5rem), transparent); }
@@ -270,8 +274,8 @@
     .back { display: grid; place-content: center; width: 2.5rem; height: 2.5rem; margin: 0 -0.5rem 0 -0.25rem; }
     header { gap: 0.6rem; padding: 0.6rem 0.5rem 0.6rem 0.75rem; }
     .about p span:nth-child(n + 2) { display: none; }
-    .close span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-    .close { width: 2.5rem; padding: 0; }
+    .close span, .to-terminal span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .close, .to-terminal { width: 2.5rem; padding: 0; }
     .column { padding-inline: 1rem; }
     footer { padding-inline: 0.75rem; }
   }

@@ -2,6 +2,7 @@
 with, `test URL` drives the page."""
 
 import json
+import pathlib
 import re
 import sys
 import time
@@ -218,6 +219,47 @@ def test(url):
         g.get_by_role("combobox").fill("theme slate")
         g.keyboard.press("Enter")
         step("palette, themes, board, keys")
+        g.locator("nav a.row", has_text="shell").click()
+        screen = g.locator(".xterm-screen")
+        expect(screen).to_be_visible()
+        expect(g.locator(".over")).to_have_count(0)
+        time.sleep(1)
+        # Drawn on a canvas, so what it did tells whether it works
+        g.keyboard.type("touch typed-$((40+2)); printf '\\e[1;32mgreen\\e[0m \\e[44m blue \\e[0m\\n'; seq 5\n")
+        time.sleep(0.5)
+        g.keyboard.press("Control+k")
+        expect(g.locator("dialog[open]")).to_have_count(0)
+        listing = pathlib.Path(sys.argv[3]) / "work/docs/typed-42"
+        assert listing.exists(), "the shell did not get the keys"
+        shot("terminal.png")
+        g.get_by_role("button", name="Fit window").click()
+        g.get_by_role("button", name="Larger text").click()
+        step("terminal")
+        expect(g.locator("nav .row")).to_have_count(2)
+        time.sleep(6)
+        expect(g.locator("nav .row")).to_have_count(2)
+        step("a terminal is no second conversation")
+        g.get_by_role("button", name="New terminal").click()
+        expect(g.locator("nav a.row")).to_have_count(3)
+        expect(g.locator(".picked")).to_have_count(1)
+        g.locator("nav .row").first.click()
+        g.get_by_role("link", name="Terminal", exact=True).click()
+        expect(g.get_by_role("button", name="Chat")).to_be_visible()
+        time.sleep(1)
+        shot("agent-terminal.png")
+        g.get_by_role("button", name="Chat").click()
+        expect(g.locator(".answer").last).to_be_visible()
+        touch = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
+        phone = touch.new_page()
+        phone.on("pageerror", lambda e: errs.append(str(e)))
+        phone.goto(url + "#/t/1")
+        expect(phone.locator(".xterm-screen")).to_be_visible()
+        expect(phone.get_by_role("button", name="Esc")).to_be_visible()
+        time.sleep(1)
+        phone.screenshot(path="phone-terminal.png")
+        assert phone.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        touch.close()
+        step("new terminal, to the chat and back, on a phone")
         crowd = b.new_page(viewport={"width": 1440, "height": 900})
         crowd.on("pageerror", lambda e: errs.append(str(e)))
         crowd.route_web_socket(re.compile("/v1/events"), lambda ws: ws.send(json.dumps(many())))

@@ -14,6 +14,9 @@ struct Args {
     /// The daemon's socket [default: $XDG_RUNTIME_DIR/tmux-harness/default.sock]
     #[arg(long, env = "TMUX_HARNESS_SOCKET")]
     daemon: Option<PathBuf>,
+    /// The tmux server's socket, for terminals [default: tmux's own]
+    #[arg(long, value_name = "PATH")]
+    tmux: Option<PathBuf>,
     /// Where to listen, for this user alone [default: $XDG_RUNTIME_DIR/tmux-harness-web.sock]
     #[arg(long)]
     socket: Option<PathBuf>,
@@ -49,6 +52,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
             Some(path) => path,
             None => runtime("tmux-harness/default.sock", "--daemon")?,
         },
+        tmux: args.tmux,
         hosts: args.hosts,
         users: args.users,
     };

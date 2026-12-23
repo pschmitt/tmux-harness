@@ -57,6 +57,7 @@ impl Gateway {
         }
         let config = Config {
             daemon: socket,
+            tmux: Some(dir.path().join("tmux.sock")),
             hosts: vec!["agents.example.org".into()],
             users: vec!["alice".into()],
         };
@@ -150,4 +151,145 @@ async fn websockets_go_through_for_our_page_only() {
     ws.send(tungstenite::Message::text("one")).await.unwrap();
     let answer = ws.next().await.unwrap().unwrap();
     assert_eq!(answer.into_text().unwrap().as_str(), "got one");
+}
+
+struct Tmux(PathBuf);
+
+impl Tmux {
+    fn run(&self, args: &[&str]) -> String {
+        let output = std::process::Command::new("tmux")
+            .env_remove("TMUX")
+            .arg("-S")
+            .arg(&self.0)
+            .args(["-f", "/dev/null"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+}
+
+impl Drop for Tmux {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("tmux")
+            .arg("-S")
+            .arg(&self.0)
+            .arg("kill-server")
+            .output();
+    }
+}
+
+/// Reads terminal output until `text` shows up in it.
+async fn until<S>(ws: &mut S, text: &str) -> String
+where
+    S: StreamExt<Item = Result<tungstenite::Message, tungstenite::Error>> + Unpin,
+{
+    let mut seen = String::new();
+    let read = async {
+        while !seen.contains(text) {
+            if let tungstenite::Message::Binary(bytes) = ws.next().await.unwrap().unwrap() {
+                seen.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+    };
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(10), read).await;
+    assert!(ended.is_ok(), "no {text:?} in {seen:?}");
+    seen
+}
+
+#[tokio::test]
+async fn a_terminal_leaves_the_other_clients_alone() {
+    let g = Gateway::start(false);
+    let list = format!("GET /term/windows HTTP/1.1{ALICE}");
+    let answer = g.ask(&list, "").await;
+    assert!(answer.ends_with("[]"), "without a server: {answer}");
+
+    let tmux = Tmux(g.dir.path().join("tmux.sock"));
+    tmux.run(&[
+        "new-session",
+        "-d",
+        "-s",
+        "main",
+        "-x",
+        "100",
+        "-y",
+        "30",
+        "sh",
+    ]);
+    tmux.run(&["new-window", "-d", "-n", "second", "PS1='$ ' sh"]);
+    let answer = g.ask(&list, "").await;
+    assert!(answer.contains(r#""id":"@1","index":1"#), "{answer}");
+
+    let connect = |path: &str| {
+        let url = format!("ws://agents.example.org/term/{path}");
+        let request = tungstenite::ClientRequestBuilder::new(url.parse().unwrap())
+            .with_header("Origin", "https://agents.example.org")
+            .with_header("Remote-User", "alice");
+        let socket = g.socket();
+        async move {
+            let stream = UnixStream::connect(socket).await.unwrap();
+            tokio_tungstenite::client_async(request, stream).await
+        }
+    };
+    assert!(connect("7/ws?cols=80&rows=24").await.is_err());
+    let (mut ws, _) = connect("1/ws?cols=60&rows=20").await.unwrap();
+    until(&mut ws, "second").await;
+    let keys = tungstenite::Message::binary(b"echo in-$((40+2))\r".to_vec());
+    ws.send(keys).await.unwrap();
+    until(&mut ws, "in-42").await;
+
+    let sessions = "#{session_name} #{window_id} #{session_attached} #{@harness_viewer}";
+    let seen = tmux.run(&["list-sessions", "-F", sessions]);
+    assert!(seen.contains("main @0 0 \n"), "{seen}");
+    assert!(seen.contains(" @1 1 1\n"), "{seen}");
+    // The viewer's session is no session of the user's
+    let answer = g.ask(&list, "").await;
+    assert_eq!(
+        answer.matches(r#""sessionName":"main""#).count(),
+        2,
+        "{answer}"
+    );
+    assert!(!answer.contains("web-"), "{answer}");
+
+    let flags = || {
+        tmux.run(&[
+            "list-clients",
+            "-F",
+            "#{client_flags} #{client_width}x#{client_height}",
+        ])
+    };
+    assert!(flags().contains("ignore-size"), "{}", flags());
+    for message in [r#"{"fit":true}"#, r#"{"resize":{"cols":50,"rows":15}}"#] {
+        ws.send(tungstenite::Message::text(message)).await.unwrap();
+    }
+    let wait = async |done: &dyn Fn() -> bool| {
+        for _ in 0..100 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("{} {}", flags(), tmux.run(&["list-sessions"]));
+    };
+    wait(&|| !flags().contains("ignore-size") && flags().contains("50x15")).await;
+
+    drop(ws);
+    wait(&|| !tmux.run(&["list-sessions"]).contains("web-")).await;
+    assert!(tmux.run(&["list-windows", "-t", "main"]).contains("second"));
+
+    let answer = g
+        .ask(
+            &format!("POST /term/windows HTTP/1.1{ALICE}{OURS}\r\nContent-Type: application/json"),
+            r#"{"session":"$0"}"#,
+        )
+        .await;
+    assert!(answer.contains(r#"{"id":"@"#), "{answer}");
+    assert_eq!(tmux.run(&["list-windows", "-t", "main"]).lines().count(), 3);
+    for (origin, session) in [("", "$0"), (OURS, "main; kill-server")] {
+        let head =
+            format!("POST /term/windows HTTP/1.1{ALICE}{origin}\r\nContent-Type: application/json");
+        let answer = g.ask(&head, &format!(r#"{{"session":"{session}"}}"#)).await;
+        assert!(answer.starts_with("HTTP/1.1 4"), "{answer}");
+    }
 }

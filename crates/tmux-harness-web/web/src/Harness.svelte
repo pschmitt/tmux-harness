@@ -1,6 +1,7 @@
 <script lang="ts">
   import { flip } from 'svelte/animate'
   import { tick } from 'svelte'
+  import ProgramIcon from './ProgramIcon.svelte'
   import { motion } from './lib/prefs.svelte'
   import { needsYou, sessions, stateLabel } from './lib/sessions.svelte'
   import { shortPath } from './lib/timeline'
@@ -74,7 +75,7 @@
           <span class="bar"><i></i>{s.windowIndex}:{s.windowName}<span>{s.state ? stateLabel[s.state] : ''}</span></span>
           <strong>{s.title || s.windowName}</strong>
           <span class="says">{s.dialog?.question || s.lastSnippet || 'Nothing said yet'}</span>
-          <span class="foot">{s.label ?? s.agent} in {shortPath(s.cwd).split('/').at(-1)}</span>
+          <span class="foot" style:--agent={s.color}><ProgramIcon of={s.agent} />{s.label ?? s.agent} in {shortPath(s.cwd).split('/').at(-1)}</span>
         </a>
       {/each}
     </div>
@@ -102,7 +103,8 @@
   .bar span { margin-left: auto; color: color-mix(in oklab, var(--state, var(--quiet)) 75%, var(--text)); font-family: var(--sans); font-weight: 600; }
   strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.08rem; }
   .says { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; align-self: start; color: var(--quiet); font-size: 0.93rem; overflow-wrap: anywhere; }
-  .foot { color: var(--quiet); font-size: 0.86rem; }
+  .foot { --agent-ink: color-mix(in oklab, var(--agent, var(--link)) 70%, var(--text)); display: flex; align-items: center; gap: 0.45rem; color: var(--quiet); font-size: 0.86rem; }
+  .foot :global(svg) { flex: none; width: 1rem; height: 1rem; }
   svg { position: absolute; inset: 0; pointer-events: none; }
   path { fill: none; stroke: color-mix(in oklab, var(--state, var(--quiet)) 45%, var(--ground)); stroke-width: 4; stroke-linecap: round; }
   .signal { stroke: var(--state); stroke-width: 5; stroke-dasharray: 7 93; animation: run 1.9s linear infinite; filter: drop-shadow(0 0 6px var(--state)); }

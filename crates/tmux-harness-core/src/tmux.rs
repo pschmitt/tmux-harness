@@ -198,12 +198,13 @@ fn agent_look(kind: AgentKind, process: &AgentProcess, agent_option: Option<&str
 /// for it). Only [`TmuxError::NoServer`] means that there are none; after any
 /// other error they are unknown. Never starts a server.
 pub fn list_pane_rows(only: Option<&str>) -> Result<Vec<PaneRow>, TmuxError> {
-    let filter = only.map(|pane| format!("#{{==:#{{pane_id}},{pane}}}"));
-    let mut query = Tmux::query(
-        ["list-panes", "-a", "-F", LIST_FORMAT]
-            .into_iter()
-            .chain(filter.iter().flat_map(|f| ["-f", f.as_str()])),
-    );
+    // A terminal of the web UI is a session grouped with the one it shows
+    // (`@harness_viewer`, see docs/web.md): it lists the same panes again
+    let filter = match only {
+        Some(pane) => format!("#{{?@harness_viewer,0,#{{==:#{{pane_id}},{pane}}}}}"),
+        None => "#{?@harness_viewer,0,1}".into(),
+    };
+    let mut query = Tmux::query(["list-panes", "-a", "-F", LIST_FORMAT, "-f", &filter]);
     if only.is_some() {
         query = query.interactive();
     }
@@ -220,7 +221,7 @@ pub fn runs_in(pane_id: &str, process: Process) -> Result<bool, TmuxError> {
     if started(process.pid) != Some(process.started) {
         return Ok(false);
     }
-    let filter = format!("#{{==:#{{pane_id}},{pane_id}}}");
+    let filter = format!("#{{?@harness_viewer,0,#{{==:#{{pane_id}},{pane_id}}}}}");
     let panes = Tmux::query(["list-panes", "-a", "-F", "#{pane_pid}", "-f", &filter]);
     match panes.interactive().run() {
         Ok(out) => Ok(out.stdout.trim() == process.pane_pid.to_string()),
