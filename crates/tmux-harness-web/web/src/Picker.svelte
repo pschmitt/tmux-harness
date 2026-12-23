@@ -32,6 +32,17 @@
       : (list ?? []).map((m) => ({ id: m.id, label: m.label, hint: m.label.toLowerCase() === m.id.toLowerCase() ? '' : m.id, current: isCurrent(session.model, m.id), risky: false })),
   )
 
+  /** Up and down go through the choices. */
+  function keys(event: KeyboardEvent) {
+    const by = { ArrowDown: 1, ArrowUp: -1 }[event.key]
+    const all = [...box.querySelectorAll<HTMLButtonElement>('.rows button:not(:disabled)')]
+    if (!by || !all.length) return
+    event.preventDefault()
+    const at = all.indexOf(document.activeElement as HTMLButtonElement)
+    const next = at >= 0 ? (at + by + all.length) % all.length : Math.max(0, all.findIndex((b) => b.classList.contains('current')))
+    all[next]!.focus()
+  }
+
   async function pick(target: string, current = false) {
     if (what === 'usage') return
     if (current) return box.close()
@@ -46,7 +57,8 @@
   const title = { model: 'Model', mode: 'Permission mode', usage: 'Context and limits' }
 </script>
 
-<dialog bind:this={box} onclose={closed} aria-label={title[what]} onclick={(e) => { if (e.target === box) box.close() }}>
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<dialog bind:this={box} onclose={closed} onkeydown={keys} aria-label={title[what]} onclick={(e) => { if (e.target === box) box.close() }}>
   <div class="sheet">
     <header>
       <h2>{title[what]}</h2>

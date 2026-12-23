@@ -56,7 +56,10 @@
   })
   $effect(() => {
     const resized = new ResizeObserver(draw)
-    resized.observe(board)
+    // What is above the cards moves them without changing the board's size
+    for (const node of [board, ...board.querySelectorAll('.usage, .windows')]) resized.observe(node)
+    // Text in the page's font may wrap elsewhere
+    void document.fonts.ready.then(() => board.isConnected && draw())
     return () => resized.disconnect()
   })
 
@@ -64,6 +67,10 @@
     const working = all.filter((s) => s.state === 'working').length
     const waiting = all.filter(needsYou).length
     if (!all.length) return sessions.link === 'live' ? 'No agent is running in tmux.' : 'Connecting to tmux.'
+    const failed = all.filter((s) => s.state === 'error').length
+    const asking = waiting - failed
+    if (asking && failed) return `${asking} ${asking === 1 ? 'needs' : 'need'} you, ${failed} failed.`
+    if (failed) return `${failed} of ${all.length} failed.`
     if (waiting) return `${waiting} of ${all.length} ${waiting === 1 ? 'needs' : 'need'} you.`
     if (working) return `${working} of ${all.length} working. Nothing needs you.`
     return 'All quiet. Nothing needs you.'
@@ -110,10 +117,10 @@
 
 <style>
   .scroll { height: 100%; overflow-y: auto; }
-  .board { position: relative; display: flex; flex-direction: column; min-height: 100%; padding: clamp(1.5rem, 5vh, 3.5rem) clamp(1rem, 4vw, 3rem) 2rem; }
-  h2 { position: relative; max-width: 20ch; margin-bottom: clamp(1.5rem, 5vh, 3rem); font-size: clamp(1.9rem, 4vw, 3.2rem); font-weight: 700; line-height: 1.08; letter-spacing: -0.03em; }
+  .board { position: relative; display: flex; flex-direction: column; min-height: 100%; padding: clamp(1rem, 2.5vh, 1.75rem) clamp(1rem, 3vw, 2rem) 1.25rem; }
+  h2 { position: relative; margin-bottom: 1rem; font-size: clamp(1.4rem, 2vw, 1.75rem); font-weight: 700; line-height: 1.2; letter-spacing: -0.02em; }
   .usage { position: relative; }
-  .usage:has(> :global(section)) { margin-bottom: 1.5rem; }
+  .usage:has(> :global(section)) { margin-bottom: 1.25rem; }
   .windows { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(17rem, 100%), 1fr)); gap: 1.5rem; }
   a {
     position: relative; display: grid; grid-template-rows: auto auto 1fr auto; gap: 0.3rem; min-height: 10.5rem; padding: 0 1rem 0.8rem; overflow: hidden;
@@ -145,7 +152,7 @@
   .plug:not(:only-child) { min-width: 11rem; }
   .away { opacity: 0.6; }
   .plug small { display: block; color: var(--quiet); font-size: 0.8rem; font-weight: 400; }
-  .windows { padding-bottom: 7rem; }
+  .windows { padding-bottom: 3rem; }
   /* So that the connector stays in sight */
   .many { grid-template-columns: repeat(auto-fill, minmax(min(13.5rem, 100%), 1fr)); gap: 1.1rem; }
   .many a { min-height: 0; border-radius: 14px; }

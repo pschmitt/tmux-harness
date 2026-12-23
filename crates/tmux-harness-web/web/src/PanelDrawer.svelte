@@ -26,7 +26,7 @@
   let opened = $derived(!!panel)
   $effect(() => {
     if (!opened || !matchMedia('(max-width: 50rem)').matches) return
-    if (!history.state?.panel) history.pushState({ panel: true }, '')
+    if (!history.state?.panel) history.pushState({ ...history.state, panel: true }, '')
     const back = () => { if (!history.state?.panel) dock.open = undefined }
     addEventListener('popstate', back)
     return () => {

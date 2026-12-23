@@ -6,6 +6,9 @@
   import { meters } from './lib/usage'
   import { usage } from './lib/usage.svelte'
 
+  /** One line for each account, which opens on a tap. */
+  let { compact = false }: { compact?: boolean } = $props()
+
   const kind = (id: string) => ['claude', 'codex', 'opencode', 'agy'].find((k) => id === k || id.startsWith(`${k}-`)) ?? id
   const names: Record<string, string> = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode', agy: 'Antigravity' }
   // A running conversation knows what its account is called
@@ -22,20 +25,46 @@
 </script>
 
 {#if cards.length}
-  <section aria-label="Usage limits">
+  <section aria-label="Usage limits" class={{ compact }}>
     {#each cards as card (card.key)}
-      <article style:--agent={card.color}>
-        <h3><ProgramIcon of={kind(card.usage.agentId)} />{card.label}{#if card.on}<small>{card.on}</small>{/if}</h3>
-        <Meters usage={card.usage} />
-      </article>
+      {#snippet name()}
+        <ProgramIcon of={kind(card.usage.agentId)} />{card.label}{#if card.on}<small>{card.on}</small>{/if}
+      {/snippet}
+      {#if compact}
+        <details style:--agent={card.color}>
+          <summary>{@render name()}<span>{meters(card.usage).map((m) => `${m.short} ${m.percent}%`).join(' · ')}</span></summary>
+          <div class="full"><Meters usage={card.usage} /></div>
+        </details>
+      {:else}
+        <article style:--agent={card.color}>
+          <h3>{@render name()}</h3>
+          <Meters usage={card.usage} />
+        </article>
+      {/if}
     {/each}
   </section>
 {/if}
 
 <style>
-  section { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr)); gap: 0.9rem; }
-  article { --agent-ink: color-mix(in oklab, var(--agent, var(--link)) 70%, var(--text)); display: grid; align-content: start; gap: 0.5rem; padding: 0.8rem 1rem; border: 1px solid var(--edge); border-radius: 16px; background: var(--solid); font-size: 0.92rem; }
-  h3 { display: flex; align-items: center; gap: 0.5rem; font-size: 1rem; }
-  h3 :global(svg) { flex: none; width: 1.1rem; height: 1.1rem; }
-  h3 small { margin-left: auto; color: var(--quiet); font-weight: 400; }
+  section { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(19rem, 100%), 1fr)); gap: 0.75rem; }
+  .compact { gap: 0.35rem; }
+  article, details { --agent-ink: color-mix(in oklab, var(--agent, var(--link)) 70%, var(--text)); border: 1px solid var(--edge); border-radius: 14px; background: var(--solid); font-size: 0.88rem; line-height: 1.3; }
+  /* A meter is a line, and the lines share their columns */
+  article, .full { display: grid; grid-template-columns: auto minmax(2rem, 1fr) auto auto; align-content: start; align-items: center; gap: 0.2rem 0.6rem; padding: 0.55rem 0.8rem; }
+  section :global(.meter) { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; white-space: nowrap; }
+  section :global(.meter > *) { grid-row: 1; }
+  section :global(.meter > span) { grid-column: 1; }
+  section :global(.meter > .track) { grid-column: 2; margin: 0; }
+  section :global(.meter > b) { grid-column: 3; text-align: right; }
+  section :global(.meter > small) { grid-column: 4; }
+  section :global(p) { grid-column: 1 / -1; }
+  h3, summary { display: flex; align-items: center; gap: 0.5rem; font-size: 0.95rem; }
+  h3 { grid-column: 1 / -1; }
+  h3 :global(svg), summary :global(svg) { flex: none; width: 1rem; height: 1rem; }
+  small { margin-left: auto; color: var(--quiet); font-weight: 400; }
+  summary { min-height: 40px; padding: 0 0.8rem; font-weight: 650; cursor: pointer; list-style: none; }
+  summary::-webkit-details-marker { display: none; }
+  summary small { margin-left: 0; }
+  summary span { margin-left: auto; color: var(--quiet); font-weight: 400; font-variant-numeric: tabular-nums; }
+  .full { padding-top: 0; }
 </style>

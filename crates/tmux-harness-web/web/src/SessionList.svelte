@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Bell, BellOff, History, PanelLeftClose, Plus, Search, Unplug } from '@lucide/svelte'
+  import { Bell, BellOff, History, PanelLeftClose, Plus, Search, SquareTerminal, Unplug } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
@@ -9,6 +9,7 @@
   import Usage from './Usage.svelte'
   import { takesFiles } from './lib/filedrop'
   import { windowKey } from './lib/hosts'
+  import { phone } from './lib/layout'
   import { movable } from './lib/move.svelte'
   import { folded, motion, prefs, setSlim } from './lib/prefs.svelte'
   import { call, reason } from './lib/api'
@@ -69,7 +70,28 @@
   }
   let away = $derived(sessions.hosts.filter((h) => h.name && h.link !== 'live'))
   const command = /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘ K' : 'Ctrl K'
+
+  let scroll = $state<HTMLElement>()
+  let terminals = $state<HTMLElement>()
+  /** To the terminals in the list; with none to jump to, a new one. */
+  const toTerminals = () => (terminals ? terminals.scrollIntoView({ block: 'start' }) : onterminal())
+  /** Arrows go from row to row once one has the focus. */
+  function rows(event: KeyboardEvent) {
+    const by = { ArrowDown: 1, ArrowUp: -1 }[event.key]
+    if (!by || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    const all = [...scroll!.querySelectorAll<HTMLElement>('a.row')]
+    const at = all.indexOf(event.target as HTMLElement)
+    if (at < 0) return
+    event.preventDefault()
+    all[at + by]?.focus()
+  }
 </script>
+
+{#snippet lost()}
+  {#each away as h (h.name)}
+    <p class="away" title={h.problem}><Unplug />{h.link === 'connecting' ? `Connecting to ${h.label}` : (h.problem ?? `Lost ${h.label}. Trying again.`)}</p>
+  {/each}
+{/snippet}
 
 <nav aria-label="Conversations" {@attach context(pageMenu)}>
   {#if folded()}
@@ -77,18 +99,22 @@
   {:else}
     <header>
       <a class="home" href="#/"><img src="/logo.svg" alt="" width="36" height="36" /><h1>{sessions.host || 'tmux-harness'}</h1></a>
-      <button class="plain icon fold" data-fold aria-label="Collapse the sidebar" title="Collapse the sidebar (Alt B)" onclick={() => setSlim(true, true)}><PanelLeftClose /></button>
+      {#if !phone.current}<button class="plain icon" data-fold aria-label="Collapse the sidebar" title="Collapse the sidebar (Alt B)" onclick={() => setSlim(true, true)}><PanelLeftClose /></button>{/if}
       <button class="plain icon" aria-label="Bell" aria-pressed={prefs.bell} title={prefs.bell ? 'The bell is on' : 'The bell is off'} onclick={onbell}>
         {#if prefs.bell}<Bell />{:else}<BellOff />{/if}
       </button>
-      <button class="plain icon" aria-label="History" title="History" onclick={onhistory}><History /></button>
-      <button class="primary icon" aria-label="New" title="New conversation" onclick={onnew}><Plus /></button>
+      {#if !phone.current}
+        <button class="plain icon" aria-label="History" title="History" onclick={onhistory}><History /></button>
+        <button class="primary icon" aria-label="New" title="New conversation" onclick={onnew}><Plus /></button>
+      {/if}
     </header>
-    <button class="find" onclick={onpalette}><Search /><span>Go to or do</span><kbd>{command}</kbd></button>
+    {#if !phone.current}<button class="find" onclick={onpalette}><Search /><span>Go to or do</span><kbd>{command}</kbd></button>{/if}
     {#if sessions.link === 'lost'}
       <p class="lost" role="status">Connection lost. Trying again. If it stays away, reload to sign in.</p>
     {/if}
-    <div class="scroll">
+    {#if phone.current}{@render lost()}{/if}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="scroll" bind:this={scroll} onkeydown={rows}>
       <!-- One list, so that a row glides to its new group -->
       {#each entries as { key, state, count, s } (key)}
         <div class={["slot", state]} animate:flip={{ duration: motion(450) }} in:fade={{ duration: motion(250) }} {@attach context(() => s && conversationMenu(s))}>
@@ -119,7 +145,7 @@
         <p class="none">{sessions.link === 'live' ? 'No agent is running in tmux.' : 'Connecting.'}</p>
       {/each}
       {#if windows.all.length}
-        <section>
+        <section bind:this={terminals}>
           <div class="heading"><h2>Terminals</h2><button class="plain icon" aria-label="New terminal" title="New terminal" onclick={onterminal}><Plus /></button></div>
           {#each shells as w (w.id)}
             <a class="row" {@attach context(() => terminalMenu(w))} href="#/t/{windowKey(w.id)}" aria-current={windowKey(w.id) === terminal ? 'page' : undefined}>
@@ -132,12 +158,21 @@
           {/each}
         </section>
       {/if}
-      {#each away as h (h.name)}
-        <p class="away" title={h.problem}><Unplug />{h.link === 'connecting' ? `Connecting to ${h.label}` : (h.problem ?? `Lost ${h.label}. Trying again.`)}</p>
-      {/each}
-      <!-- A phone has no board: the list is its start page -->
-      <div class="limits"><Usage /></div>
+      {#if !phone.current}
+        {@render lost()}
+      {:else}
+        <!-- A phone has no board: the list is its start page -->
+        <div class="limits"><Usage compact /></div>
+      {/if}
     </div>
+    {#if phone.current}
+      <div class="bar" role="toolbar" aria-label="Actions">
+        <button class="plain" onclick={onpalette}><Search /><span>Search</span></button>
+        <button class="plain" onclick={toTerminals}><SquareTerminal /><span>Terminals</span></button>
+        <button class="plain" aria-label="History" onclick={onhistory}><History /><span>History</span></button>
+        <button class="plain new" aria-label="New" title="New conversation" onclick={onnew}><Plus /><span>New</span></button>
+      </div>
+    {/if}
   {/if}
 </nav>
 
@@ -153,46 +188,58 @@
     --waiting: var(--failed);
   }
   nav { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--edge); border-radius: 22px; background: var(--side); box-shadow: var(--shadow); overflow: hidden; }
-  header { display: flex; align-items: center; gap: 0.25rem; padding: 0.9rem 0.9rem 0.6rem 1rem; }
+  header { display: flex; align-items: center; gap: 0.25rem; padding: 0.6rem 0.6rem 0.4rem 0.8rem; }
   .home { display: flex; flex: 1; align-items: center; gap: 0.6rem; min-width: 0; border-radius: 10px; color: inherit; text-decoration: none; }
-  .home img { transition: rotate 0.6s var(--spring); }
+  .home img { width: 2rem; height: 2rem; transition: rotate 0.6s var(--spring); }
   .home:hover img { rotate: -8deg; }
-  h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 1.2rem; }
+  h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 1.15rem; }
   button[aria-pressed='true'] { color: var(--yellow); }
-  .find { justify-content: flex-start; margin: 0 0.9rem 0.5rem; padding-right: 0.5rem; background: var(--well); color: var(--quiet); }
+  .find { justify-content: flex-start; margin: 0 0.6rem 0.25rem; padding-right: 0.5rem; background: var(--well); color: var(--quiet); }
   .find span { flex: 1; text-align: left; }
-  .lost { margin: 0 0.9rem 0.5rem; padding: 0.6rem 0.8rem; border-radius: 12px; background: color-mix(in oklab, var(--failed) 20%, transparent); font-size: 0.9rem; }
-  .scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 0.6rem 1rem; }
+  .lost { margin: 0 0.6rem 0.4rem; padding: 0.5rem 0.8rem; border-radius: 12px; background: color-mix(in oklab, var(--failed) 20%, transparent); font-size: 0.9rem; }
+  .scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 0.6rem 0.75rem; }
   .none { padding: 0.75rem; color: var(--quiet); }
-  h2 { padding: 0.8rem 0.6rem 0.35rem; color: var(--quiet); font-size: 0.88rem; font-weight: 600; letter-spacing: 0; }
+  h2 { padding: 0.35rem 0.6rem 0.15rem; color: var(--quiet); font-size: 0.88rem; font-weight: 600; line-height: 1.3; letter-spacing: 0; }
   .heading { display: flex; align-items: center; justify-content: space-between; margin-top: 0.3rem; }
-  .glyph { display: grid; grid-row: 1 / 3; place-items: center; width: 2.4rem; height: 2.4rem; border-radius: 13px; background: var(--well); color: var(--link); }
-  .away { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.4rem; padding: 0.35rem 0.7rem; color: var(--quiet); font-size: 0.875rem; overflow-wrap: anywhere; }
+  .glyph { display: grid; grid-row: 1 / 3; place-items: center; width: 2rem; height: 2rem; border-radius: 11px; background: var(--well); color: var(--link); }
+  .away { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.4rem; padding: 0.25rem 0.7rem; color: var(--quiet); font-size: 0.875rem; overflow-wrap: anywhere; }
   .away :global(svg) { flex: none; }
   .row {
-    position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 0.75rem; align-items: center; isolation: isolate;
-    padding: 0.65rem 0.7rem; border-radius: 16px; color: inherit; text-decoration: none; transition: background 0.15s;
+    position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 0.65rem; align-items: center; isolation: isolate;
+    padding: 0.35rem 0.6rem; border-radius: 13px; color: inherit; line-height: 1.3; text-decoration: none; transition: background 0.15s;
   }
-  .row :global(.mark) { grid-row: 1 / 3; align-self: start; }
+  .row :global(.mark) { grid-row: 1 / 3; align-self: start; width: 2rem; height: 2rem; margin-top: 0.1rem; border-radius: 11px; }
   .row:hover { background: color-mix(in oklab, var(--quiet) 11%, transparent); }
-  .picked { position: absolute; inset: 0; z-index: -1; border: 1px solid color-mix(in oklab, var(--link) 45%, transparent); border-radius: 16px; background: linear-gradient(100deg, color-mix(in oklab, var(--link) 24%, transparent), color-mix(in oklab, var(--link) 7%, transparent)); view-transition-name: picked; }
+  .picked { position: absolute; inset: 0; z-index: -1; border: 1px solid color-mix(in oklab, var(--link) 45%, transparent); border-radius: 13px; background: linear-gradient(100deg, color-mix(in oklab, var(--link) 24%, transparent), color-mix(in oklab, var(--link) 7%, transparent)); view-transition-name: picked; }
   .title, .snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .title { font-weight: 650; }
   .when, .snippet { color: var(--quiet); font-size: 0.875rem; }
   .when b { margin-right: 0.45rem; padding: 0.05rem 0.45rem; border-radius: 7px; background: color-mix(in oklab, var(--link) 16%, transparent); color: var(--text); font-weight: 600; }
   .snippet { grid-column: 2 / -1; }
-  .slot h2 { display: flex; align-items: center; gap: 0.5rem; padding-top: 0.9rem; color: var(--state); font-size: 0.95rem; font-weight: 700; }
-  .slot h2 :global(svg) { width: 1.25rem; height: 1.25rem; }
+  .slot h2 { display: flex; align-items: center; gap: 0.5rem; color: var(--state); font-weight: 700; }
+  .slot h2 :global(svg) { width: 1.1rem; height: 1.1rem; }
   .slot h2 small { margin-left: auto; color: var(--quiet); font-weight: 400; }
   .slot.waiting .snippet { color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 10; line-clamp: 10; }
   .slot { position: relative; isolation: isolate; }
-  .slot.waiting code { display: block; margin-top: 0.25rem; padding: 0.3rem 0.6rem; border-radius: 9px; background: var(--well); }
-  .verdicts { display: flex; gap: 0.5rem; padding: 0 0.7rem 0.7rem 3.85rem; }
-  .slot.idle .row { padding-block: 0.35rem; }
-  .slot.idle .row :global(.mark) { grid-row: 1; width: 1.75rem; height: 1.75rem; margin-inline: 0.32rem; border-radius: 10px; }
-  .slot.idle .row :global(.mark svg) { width: 1rem; height: 1rem; }
+  .slot.waiting .row { padding-bottom: 0.2rem; }
+  .slot.waiting code { display: block; margin-top: 0.15rem; padding: 0.2rem 0.55rem; border-radius: 9px; background: var(--well); }
+  .verdicts { display: flex; gap: 0.5rem; padding: 0 0.6rem 0.25rem 3.25rem; }
+  .verdicts button { min-height: 2rem; padding-block: 0.2rem; }
+  .slot.idle .row { padding-block: 0.3rem; }
+  .slot.idle .row :global(.mark) { grid-row: 1; width: 1.5rem; height: 1.5rem; margin: 0 0.25rem; border-radius: 8px; }
+  .slot.idle .row :global(.mark svg) { width: 0.95rem; height: 0.95rem; }
   .slot.idle .title { color: var(--quiet); font-weight: 400; }
-  @media (max-width: 50rem) { nav { border: 0; border-radius: 0; } .fold { display: none; } .find kbd { display: none; } }
-  .limits { display: none; }
-  @media (max-width: 50rem) { .limits { display: block; padding-block: 0.75rem; } }
+  .slot.idle .row[aria-current] .title { color: var(--text); }
+  @media (pointer: coarse) {
+    .verdicts { gap: 14px; }
+    .verdicts button { min-width: 88px; min-height: 44px; }
+    .slot.idle .row { min-height: 42px; }
+  }
+  :global(:root[data-phone]) nav { border: 0; border-radius: 0; }
+  :global(:root[data-phone]) header { padding-block: 0.1rem; }
+  .limits { padding-block: 0.75rem; }
+  .bar { display: flex; flex: none; padding: 0.15rem 0.35rem env(safe-area-inset-bottom); border-top: 1px solid var(--edge); }
+  .bar button { flex: 1; flex-direction: column; gap: 0.1rem; min-width: 0; min-height: 3rem; padding: 0.2rem; font-size: 0.75rem; line-height: 1.2; }
+  .bar button :global(svg) { width: 1.3rem; height: 1.3rem; }
+  .bar .new { color: var(--link); font-weight: 650; }
 </style>

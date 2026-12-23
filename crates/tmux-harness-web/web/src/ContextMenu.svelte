@@ -3,6 +3,7 @@
   import { onMount, untrack } from 'svelte'
   import Picker from './Picker.svelte'
   import { controls } from './lib/controls.svelte'
+  import { phone } from './lib/layout'
   import { isAction, place, step, typeahead, type Action } from './lib/menu'
   import { itemsFor, menu } from './lib/menu.svelte'
   import { sessions } from './lib/sessions.svelte'
@@ -25,7 +26,7 @@
     if (!shown || !box || !list) return
     untrack(() => {
       armed = -1
-      sheet = matchMedia('(max-width: 50rem)').matches
+      sheet = phone.current
       if (!box!.open) {
         origin = document.activeElement as HTMLElement | null
         box!.showModal()
@@ -225,6 +226,9 @@
   .context.sheet::backdrop { background: oklch(0.12 0.02 var(--hue) / 0.5); }
   @starting-style { .context.sheet[open] { opacity: 0; transform: translateY(2rem); } }
   .sheet .items { padding: 0.6rem 0.6rem max(0.75rem, env(safe-area-inset-bottom)); }
-  .sheet button { min-height: 3rem; font-size: 1rem; }
+  .sheet button { min-height: 44px; font-size: 1rem; }
+  /* What the menu is about stays in sight */
+  .sheet .first { position: sticky; top: -0.6rem; z-index: 1; margin-top: -0.6rem; padding-top: 0.9rem; background: var(--solid); }
+  @media (pointer: coarse) { button { min-height: 44px; } }
   .sheet kbd { display: none; }
 </style>

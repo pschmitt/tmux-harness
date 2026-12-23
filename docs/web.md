@@ -119,7 +119,15 @@ embeds a note instead of the page; the Nix package builds both.
   `lib/sessions.svelte.ts`), name the question they answer (`dialogId`), and
   are off for a moment after the questions moved.
 - The list folds to a rail of icons (`Alt B`), which still says by symbol who
-  needs the user. A narrow screen always shows it whole.
+  needs the user. On a tablet (50 to 64 rem) the rail is the default until one
+  chooses otherwise.
+- A narrow screen, or a phone on its side, has one column and the list whole,
+  with a bar at its bottom: Search, Terminals, History, New. A host that is away
+  is told at the top, and each account's usage limits are a line that opens on a
+  tap (`lib/layout.ts` has the breakpoints).
+- The back arrow goes back in the history when the list is the entry before,
+  and else takes the conversation's place.
+- With a mouse the page's base size is 15px, on touch 16px.
 - The list follows `GET /v1/events`. An open conversation loads its latest page
   from `/messages` and follows `/ws` from that offset, so a reconnect loses
   nothing; items change in place by id.
@@ -134,12 +142,15 @@ colour of its state, and signals on the wires of those that work or wait.
 
 | Key | |
 | --- | --- |
-| `Ctrl`/`⌘` `K` | the palette: go to a conversation, change the theme, turn the bell on |
+| `Ctrl`/`⌘` `K` | the palette: go to a conversation (what needs you first), stop or close the open one, change the theme, turn the bell on |
 | `Alt` `↑` / `↓` | the conversation above or below |
 | `Alt` `T` | the terminal of the open conversation, and back |
 | `Alt` `N`, `Alt` `H` | a new conversation, History |
 | `/` | the prompt; `Esc` leaves it while it is empty |
 | `1` to `9` | the choice of an open dialog, unless one is writing |
+| `↑` / `↓` | from row to row, once one in the list has the focus |
+| `?` | these shortcuts |
+| `Ctrl` `Enter` | start, in the new conversation sheet |
 
 The bell rings when an agent needs an answer or is done, with a notification
 while the page is hidden. Theme, light or dark, and the bell are kept per
@@ -191,7 +202,7 @@ Right click, the Menu key or `Shift` `F10`, or a long press on a touch screen
 
 | On | It offers |
 | --- | --- |
-| a conversation: its row, card or header | open (also in a new tab, or its terminal), model, permission mode, copy title, directory or link, close; *Allow* and *Deny* with the command, where the list offers them |
+| a conversation: its row, card or header | open (also in a new tab, or its terminal), model, permission mode, copy title, directory or link, stop while it works, close; *Allow* and *Deny* with the command, where the list offers them |
 | a terminal's row | open, copy directory or link, a new terminal |
 | the room around them, a host's connector | new conversation or terminal, history; bell, light or dark, theme |
 | a message, a code block, a tool step, a link | copy it (an answer as Markdown or plain text), put a prompt into the composer again, expand or collapse |
@@ -201,6 +212,8 @@ Right click, the Menu key or `Shift` `F10`, or a long press on a touch screen
 The browser's own menu stays in text fields, on a selection ours has nothing
 for, in a terminal without one, and always with `Shift` held. On a touch screen
 *Select text* in a message gives the long press back to the browser there.
+A finger's menu is shorter: no *Open* (a tap does that), and what copies is
+behind *Copy…*.
 
 A menu holds what was there when it opened; an answer from it names its
 `dialogId` like every other. The places give their items with

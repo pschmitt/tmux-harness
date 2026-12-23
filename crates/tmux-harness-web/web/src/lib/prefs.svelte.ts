@@ -1,5 +1,5 @@
 import { tick } from 'svelte'
-import { MediaQuery } from 'svelte/reactivity'
+import { phone, tablet } from './layout'
 
 /** How this browser shows the page. */
 export const themes = ['slate', 'violet', 'moss', 'ember'] as const
@@ -12,14 +12,15 @@ const stored = <T extends string>(key: string, all: readonly T[]) => all.find((v
 class Prefs {
   theme = $state<Theme>(stored('theme', themes))
   scheme = $state<Scheme>(stored('scheme', schemes))
+  /** What the user chose for the sidebar, if they did. */
+  sidebar = $state(localStorage.getItem('sidebar'))
   /** The sidebar folded to its icons; a narrow screen shows it whole. */
-  slim = $state(localStorage.getItem('sidebar') === 'slim')
+  get slim() { return this.sidebar ? this.sidebar === 'slim' : tablet.current }
   bell = $state(localStorage.getItem('bell') === 'on')
 }
 export const prefs = new Prefs()
 
-const wide = new MediaQuery('min-width: 50.0625rem')
-export const folded = () => prefs.slim && wide.current
+export const folded = () => prefs.slim && !phone.current
 
 const barColors = { dark: '#1b2029', light: '#e6ebf3' }
 
@@ -46,8 +47,8 @@ export function setScheme(scheme: Scheme) {
 
 /** `focus` moves the focus to the button that undoes it: the one pressed is gone. */
 export async function setSlim(slim: boolean, focus = false) {
-  prefs.slim = slim
-  localStorage.setItem('sidebar', slim ? 'slim' : 'full')
+  prefs.sidebar = slim ? 'slim' : 'full'
+  localStorage.setItem('sidebar', prefs.sidebar)
   applyLook()
   await tick()
   if (focus) document.querySelector<HTMLElement>('[data-fold]')?.focus()

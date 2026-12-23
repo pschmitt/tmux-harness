@@ -36,6 +36,10 @@
   scrollbar-color: var(--edge) transparent;
 }
 :root[data-slim] { --list: 4.5rem; }
+/* A mouse needs less than a finger. Phones keep 16px */
+@media (min-width: 50rem) and (pointer: fine) { :root { font-size: 15px; line-height: 1.45; } }
+/* The phone layout on a phone on its side too, where the others' `max-width` does not reach (lib/layout.ts) */
+:root[data-phone] a.back { display: grid; place-content: center; width: 2.5rem; height: 2.5rem; margin: 0 -0.5rem 0 -0.25rem; }
 :root[data-scheme='dark'] { color-scheme: dark; }
 :root[data-scheme='light'] { color-scheme: light; }
 :root[data-theme='violet'] { --hue: 295; --tint: 310; }

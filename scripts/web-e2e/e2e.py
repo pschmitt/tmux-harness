@@ -114,6 +114,141 @@ def many():
     return {"type": "snapshot", "host": "example", "sessions": sessions}
 
 
+def asking():
+    """`many()` with two yes-or-no questions, answerable in the list."""
+    snapshot = many()
+    options = [{"key": "1", "label": "Yes"}, {"key": "2", "label": "No"}]
+    for i, detail in [(1, ["cargo test --workspace", "Run the test suite"]), (3, ["git push origin main"])]:
+        snapshot["sessions"][i] |= {
+            "state": "waiting",
+            "dialog": {"id": f"d{i}", "title": "Bash command", "question": "Do you want to proceed?", "detail": detail, "options": options},
+        }
+    return snapshot
+
+
+def layouts(b, url, errs):
+    """Density, the phone's bar, the sheets and the keys, with a long mocked list."""
+    from playwright.sync_api import expect
+
+    def page(width, height, touch=False, scheme="dark", snapshot=asking, at=""):
+        c = b.new_context(viewport={"width": width, "height": height}, has_touch=touch, is_mobile=touch, color_scheme=scheme)
+        g = c.new_page()
+        g.on("pageerror", lambda e: errs.append(str(e)))
+        g.route_web_socket(re.compile("/v1/events"), lambda ws: ws.send(json.dumps(snapshot())))
+        g.goto(url + at)
+        return g
+
+    def done(g):
+        g.context.close()
+
+    def shot(g, name):
+        g.wait_for_timeout(600)
+        g.screenshot(path=name)
+
+    def boxes(g, selector):
+        return g.locator(selector).evaluate_all("all => all.map(e => e.getBoundingClientRect().toJSON())")
+
+    for width, height, least in [(390, 844, 9), (360, 640, 6)]:
+        for scheme in ["dark", "light"]:
+            g = page(width, height, True, scheme)
+            bar = g.get_by_role("toolbar", name="Actions")
+            expect(bar).to_be_visible()
+            shot(g, f"list-{width}-{scheme}.png")
+            below = bar.bounding_box()["y"]
+            seen = [r for r in boxes(g, "nav .slot a.row") if r["bottom"] <= below]
+            rows = {round(r["height"]) for r in boxes(g, "nav .slot:not(.waiting):not(.idle) a.row")}
+            idle = boxes(g, "nav .slot.idle a.row")[0]["height"]
+            headings = {round(r["height"]) for r in boxes(g, "nav .slot h2")}
+            print("list", width, height, "conversations", len(seen), "rows", rows, "idle", idle, "headings", headings, flush=True)
+            assert len(seen) >= least and max(rows) <= 54 and idle >= 42, (len(seen), rows, idle)
+            allow, deny = boxes(g, "nav .verdicts button")[:2]
+            assert allow["height"] >= 44 and min(allow["width"], deny["width"]) >= 88 and deny["x"] - allow["right"] >= 14, (allow, deny)
+            assert g.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            g.locator("nav .scroll").evaluate("e=>e.scrollTop=e.scrollHeight")
+            assert boxes(g, "nav .scroll > :last-child")[0]["bottom"] <= below + 1
+            done(g)
+
+    g = page(390, 844, True)
+    expect(g.get_by_role("button", name="New", exact=True)).to_have_count(1)
+    expect(g.get_by_role("button", name="History", exact=True)).to_have_count(1)
+    expect(g.locator("nav .find")).to_have_count(0)
+    g.get_by_role("button", name="Search").tap()
+    options = g.get_by_role("option")
+    expect(options.first).to_contain_text("Conversation number")
+    expect(g.get_by_role("option", name=re.compile("Next conversation|the sidebar"))).to_have_count(0)
+    # Measured once the sheet has grown to its size
+    shot(g, "palette-390.png")
+    assert 40 <= options.first.bounding_box()["height"] <= 46, options.first.bounding_box()
+    g.keyboard.press("Escape")
+    g.get_by_role("button", name="New", exact=True).tap()
+    start = g.get_by_role("button", name="Start", exact=True)
+    expect(g.locator(".entries button").first).to_be_visible()
+    assert g.evaluate("document.activeElement.tagName") == "DIALOG"
+    for width, height in [(390, 844), (360, 640)]:
+        g.set_viewport_size({"width": width, "height": height})
+        shot(g, f"new-{width}.png")
+        # The folder list is there without scrolling
+        assert g.locator(".entries button").first.bounding_box()["y"] < start.bounding_box()["y"] - 40
+        box = start.bounding_box()
+        assert box["y"] + box["height"] <= height and box["height"] >= 44, box
+    assert g.locator(".entries button").first.bounding_box()["height"] >= 42
+    g.get_by_role("button", name="Cancel").tap()
+    done(g)
+
+    g = page(1280, 720)
+    rows = g.locator("nav a.row")
+    expect(rows).not_to_have_count(0)
+    shot(g, "list-1280.png")
+    assert g.evaluate("getComputedStyle(document.documentElement).fontSize") == "15px"
+    assert g.locator("nav .slot.idle a.row").first.bounding_box()["height"] < 36
+    expect(g.locator("main h2")).to_have_text("2 need you, 1 failed.")
+    rows.first.focus()
+    g.keyboard.press("ArrowDown")
+    expect(rows.nth(1)).to_be_focused()
+    g.keyboard.press("ArrowUp")
+    expect(rows.first).to_be_focused()
+    g.keyboard.press("?")
+    keys = g.get_by_role("dialog", name="Keyboard shortcuts")
+    expect(keys).to_be_visible()
+    shot(g, "keys.png")
+    g.keyboard.press("Escape")
+    expect(keys).to_have_count(0)
+    g.keyboard.press("Control+k")
+    expect(g.get_by_role("option").first).to_contain_text("Conversation number 3")
+    shot(g, "palette-1280.png")
+    g.keyboard.press("Escape")
+    g.keyboard.press("Alt+n")
+    expect(g.get_by_role("textbox", name="Filter folders")).to_be_focused()
+    shot(g, "new-1280.png")
+    g.keyboard.press("Escape")
+    done(g)
+
+    for width, height, scheme in [(1440, 900, "dark"), (1440, 900, "light"), (1280, 720, "light")]:
+        g = page(width, height, scheme=scheme)
+        expect(g.locator("[data-window]")).to_have_count(11)
+        shot(g, f"board-{width}-{scheme}.png")
+        done(g)
+
+    g = page(900, 700)
+    expect(g.locator("nav .mini").first).to_be_visible()
+    assert g.locator("nav .mini").first.bounding_box()["height"] <= 40
+    shot(g, "tablet.png")
+    g.get_by_role("button", name="Expand the sidebar").click()
+    g.reload()
+    expect(g.locator("nav a.row").first).to_be_visible()
+    done(g)
+
+    # A phone on its side is still a phone
+    g = page(844, 390, True)
+    expect(g.get_by_role("toolbar", name="Actions")).to_be_visible()
+    expect(g.locator("main")).to_be_hidden()
+    shot(g, "landscape.png")
+    g.locator("nav a.row").first.tap()
+    expect(g.get_by_label("All conversations")).to_be_visible()
+    expect(g.locator("nav")).to_be_hidden()
+    done(g)
+
+
 def test(url):
     from playwright.sync_api import expect, sync_playwright
 
@@ -343,7 +478,7 @@ def test(url):
         time.sleep(1)
         after = filled()
         assert after[1] < before[1], (before, after)
-        g.set_viewport_size({"width": 1000, "height": 700})
+        g.set_viewport_size({"width": 900, "height": 700})
         time.sleep(1)
         assert filled()[0] < after[0]
         g.set_viewport_size({"width": 1280, "height": 860})
@@ -544,6 +679,31 @@ def test(url):
         crowd.close()
         step("board with many windows")
         talk(b, url, errs)
+        layouts(b, url, errs)
+        step("dense list, bar, sheets, keys, tablet and landscape")
+        c2 = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True)
+        back = c2.new_page()
+        back.on("pageerror", lambda e: errs.append(str(e)))
+        back.goto(url)
+        first = back.locator("nav a.row[href^='#/s/']").first
+        first.tap()
+        arrow = back.get_by_label("All conversations")
+        length = back.evaluate("history.length")
+        arrow.tap()
+        expect(first).to_be_visible()
+        # It went back rather than on, so the system's Forward, not Back, returns there
+        assert back.evaluate("history.length") == length and back.url.rstrip("#/") == url.rstrip("/"), back.url
+        back.go_forward()
+        expect(arrow).to_be_visible()
+        address = back.url
+        back.goto("about:blank")
+        back.goto(address)
+        length = back.evaluate("history.length")
+        arrow.tap()
+        expect(first).to_be_visible()
+        assert back.evaluate("history.length") == length
+        c2.close()
+        step("back goes back to the list, or takes its place")
         g.emulate_media(color_scheme="light")
         shot("light.png")
         print("console errors:", errs)
@@ -632,7 +792,9 @@ def talk(b, url, errs):
             g.locator("article .scroll").evaluate("e=>e.scrollTop=0")
             latest = g.get_by_role("button", name="Go to latest")
             box = latest.bounding_box()
-            assert (box["width"], box["height"]) == (40, 40) and box["x"] > size[0] / 2, box
+            # 2.5rem, of a mouse's 15px
+            side = 40 if touch else 37.5
+            assert (box["width"], box["height"]) == (side, side) and box["x"] > size[0] / 2, box
             shot("top")
             latest.click()
 
@@ -675,7 +837,7 @@ def talk(b, url, errs):
             stop = g.get_by_role("button", name="Stop", exact=True)
             expect(stop).to_be_visible()
             queue = g.get_by_role("button", name="Queue")
-            assert queue.bounding_box()["x"] - stop.bounding_box()["x"] - stop.bounding_box()["width"] >= 12
+            assert queue.bounding_box()["x"] - stop.bounding_box()["x"] - stop.bounding_box()["width"] >= (12 if touch else 11)
             shot("working")
             stop.click()
             expect(g.get_by_role("button", name="Stopping")).to_be_disabled()
@@ -1466,6 +1628,11 @@ def controls(url):
         limits = g.locator("nav").get_by_role("region", name="Usage limits")
         limits.scroll_into_view_if_needed()
         expect(limits).to_be_visible()
+        shot("controls-phone-limits.png")
+        first = limits.locator("details").first
+        assert first.bounding_box()["height"] <= 44, first.bounding_box()
+        first.locator("summary").click()
+        expect(first.get_by_role("meter").first).to_be_visible()
         shot("controls-phone-list.png")
         assert g.evaluate("document.documentElement.scrollWidth<=innerWidth")
         g.set_viewport_size({"width": 1280, "height": 860})
@@ -2115,7 +2282,14 @@ def menus(url):
         assert area["width"] >= 389 and abs(area["y"] + area["height"] - 780) < 2, area
         assert sheet.get_by_role("menuitem").first.bounding_box()["height"] >= 44
         shot("menus-phone.png", phone)
-        sheet.get_by_role("menuitem", name="Open", exact=True).tap()
+        expect(sheet.get_by_role("menuitem", name="Open", exact=True)).to_have_count(0)
+        expect(sheet.get_by_role("menuitem", name="Open in a new tab")).to_have_count(0)
+        expect(sheet.get_by_role("menuitem", name="Close conversation")).to_be_visible()
+        sheet.get_by_role("menuitem", name="Copy…").tap()
+        expect(sheet.get_by_role("menuitem", name="Copy title")).to_be_visible()
+        phone.keyboard.press("Escape")
+        expect(sheet).to_have_count(0)
+        entry.tap()
         expect(phone.locator(".answer").last).to_be_visible()
         step("phone: a long press opens a sheet, not the row")
         time.sleep(0.8)

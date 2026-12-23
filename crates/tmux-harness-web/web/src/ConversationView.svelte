@@ -70,6 +70,8 @@
   let top = 0
   /** Only going up leaves the end: an image that grew below may be noticed here first. */
   function scrolled() {
+    // A scroll can still be on its way when the view is gone
+    if (!scroller) return
     const up = scroller.scrollTop < top
     top = scroller.scrollTop
     if (up || !atEnd) measure()

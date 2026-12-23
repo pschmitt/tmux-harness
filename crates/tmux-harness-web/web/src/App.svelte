@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowLeftRight, ArrowUp, Bell, BellOff, Cpu, Download, History as Clock, LogOut, Network, Palette as Paint, PanelLeft, Plus, Shield, SquareTerminal, SunMoon } from '@lucide/svelte'
+  import { ArrowDown, ArrowLeftRight, ArrowUp, Bell, BellOff, Cpu, Download, History as Clock, Keyboard, LogOut, Network, Palette as Paint, PanelLeft, PencilLine, Plus, Shield, Square, SquareTerminal, SunMoon, X } from '@lucide/svelte'
   import { onMount, tick } from 'svelte'
   import { fly } from 'svelte/transition'
   import CloseDialog from './CloseDialog.svelte'
@@ -20,11 +20,13 @@
   import { controls } from './lib/controls.svelte'
   import { at, hostOf, split, term, windowId, windowKey } from './lib/hosts'
   import { moving } from './lib/move.svelte'
+  import { phone, touch } from './lib/layout'
   import { folded, motion, prefs, schemes, setScheme, setSlim, setTheme, themes } from './lib/prefs.svelte'
   import { grouped, needsYou, sessions } from './lib/sessions.svelte'
   import { shortPath } from './lib/timeline'
   import { installing, watchClicks } from './lib/pwa.svelte'
-  import { app } from './lib/menus'
+  import { app, stopAgent } from './lib/menus'
+  import { closing } from './lib/closing.svelte'
   import { dismiss, toast, toasts } from './lib/toasts.svelte'
   import { windows } from './lib/windows.svelte'
 
@@ -40,7 +42,7 @@
   let here = $derived(hostOf(current || terminal))
   /** The host the open sheet starts with. */
   let place = $state('')
-  let sheet = $state<'new' | 'history' | 'palette'>()
+  let sheet = $state<'new' | 'history' | 'palette' | 'keys'>()
 
   function start(what: 'new' | 'history', on = here) {
     place = on
@@ -69,19 +71,22 @@
   }
   function replaced(old: string, now: string) {
     if (current !== old) return
-    history.replaceState(null, '', link(now))
+    history.replaceState(history.state, '', link(now))
     current = headed.current = now
   }
   /** The open terminal went to another window of its session. */
   function turned(key: string) {
     if (!terminal || headed.terminal !== terminal) return
-    history.replaceState(null, '', `#/t/${key}`)
+    history.replaceState(history.state, '', `#/t/${key}`)
     terminal = headed.terminal = key
   }
   /** From the conversation to its terminal and back. */
   function flip() {
     const s = current ? sessions.find(current) : sessions.all.find((s) => s.windowId === windowId(terminal))
-    if (s?.windowId) location.replace(current ? `#/t/${windowKey(s.windowId)}` : link(s.id))
+    if (!s?.windowId) return
+    // In place, and with what is known of the entry before
+    history.replaceState(history.state, '', current ? `#/t/${windowKey(s.windowId)}` : link(s.id))
+    moved()
   }
   /** The shortcuts of the installed app's icon. */
   function shortcut() {
@@ -90,9 +95,23 @@
     history.replaceState(null, '', link(''))
     start(what)
   }
+  /** Each history entry remembers which one was before it, so that Back can tell whether that was the list. */
+  function mark(before: string | null) {
+    if (history.state?.before === undefined) history.replaceState({ before }, '')
+  }
+  /** The page's own way back to the list, which leaves the system's Back a way forward to here. */
+  function back(event: MouseEvent) {
+    if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+    if (!(current || terminal) || !(event.target as Element).closest?.('a.back, a.home')) return
+    event.preventDefault()
+    // An open panel has an entry of its own on top
+    if (['', '#/'].includes(history.state?.before)) history.go(history.state.panel ? -2 : -1)
+    else location.replace('#/')
+  }
   /** Where the view is going; a view transition shows it a frame later. */
   let headed = { current: fromHash(), terminal: terminalFromHash() }
-  function moved() {
+  function moved(event?: HashChangeEvent) {
+    if (event) mark(new URL(event.oldURL).hash)
     shortcut()
     const next = fromHash()
     const nextTerminal = terminalFromHash()
@@ -129,7 +148,22 @@
     ]
   }
 
+  const prompt = () => document.querySelector<HTMLElement>('footer textarea')
+  /** What one does to the conversation that is open. */
+  function actions(): Command[] {
+    const s = sessions.find(current)
+    if (!s) return []
+    return [
+      ...(s.state === 'working' ? [{ name: 'Stop the agent', hint: 'Interrupt what it does', icon: Square, run: () => void stopAgent(s) }] : []),
+      { name: 'Write a prompt', keys: '/', icon: PencilLine, run: () => prompt()?.focus() },
+      { name: 'Close conversation', hint: 'End it and its pane', icon: X, run: () => (closing.asked = { id: s.id, phase: s.state }) },
+    ]
+  }
+  /** On a touch screen there is no sidebar to fold, and the list is a tap away. */
+  const keyed = (commands: Command[]) => (touch() ? [] : commands)
+
   let commands = $derived<Command[]>([
+    ...actions(),
     ...settings(),
     ...move(),
     ...(sessions.find(current)?.windowId ? [{ name: 'Show the terminal', hint: 'Of this conversation', keys: 'Alt T', icon: SquareTerminal, run: flip }] : []),
@@ -137,12 +171,15 @@
     { name: 'New terminal', hint: 'A shell in a new tmux window', icon: SquareTerminal, run: () => void newTerminal() },
     ...sessions.hosts.filter((h) => h.name !== here && h.link === 'live').map((h) => ({ name: `New terminal on ${h.label}`, icon: SquareTerminal, run: () => void newTerminal(h.name) })),
     { name: 'History', hint: 'Reopen a recorded conversation', keys: 'Alt H', icon: Clock, run: () => start('history') },
-    { name: folded() ? 'Expand the sidebar' : 'Collapse the sidebar', keys: 'Alt B', icon: PanelLeft, run: () => void setSlim(!prefs.slim) },
+    ...keyed([{ name: folded() ? 'Expand the sidebar' : 'Collapse the sidebar', keys: 'Alt B', icon: PanelLeft, run: () => void setSlim(!prefs.slim) }]),
     { name: 'Overview', hint: 'All windows on one board', icon: Network, run: () => open('') },
     ...(account.user ? [{ name: 'Sign out', hint: `${account.user}, in this browser`, icon: LogOut, run: () => void account.signOut() }] : []),
     ...windows.all.map((w) => ({ name: `Terminal: ${w.name}`, hint: `${w.sessionName}:${w.index} in ${shortPath(w.cwd)}${sessions.several ? ` on ${sessions.on(w.host)?.label}` : ''}`, key: w.id, program: w.command, icon: SquareTerminal, run: () => openTerminal(w.id) })),
-    { name: 'Next conversation', keys: 'Alt ↓', icon: ArrowDown, run: () => step(1) },
-    { name: 'Previous conversation', keys: 'Alt ↑', icon: ArrowUp, run: () => step(-1) },
+    ...keyed([
+      { name: 'Next conversation', keys: 'Alt ↓', icon: ArrowDown, run: () => step(1) },
+      { name: 'Previous conversation', keys: 'Alt ↑', icon: ArrowUp, run: () => step(-1) },
+    ]),
+    { name: 'Keyboard shortcuts', keys: '?', icon: Keyboard, run: () => (sheet = 'keys') },
     ...(installing.prompt ? [{ name: 'Install as an app', hint: 'In a window of its own', icon: Download, run: () => void installing.ask() }] : []),
     { name: prefs.bell ? 'Turn the bell off' : 'Turn the bell on', hint: 'Rings when an agent needs you or is done', icon: prefs.bell ? BellOff : Bell, run: () => void bell() },
     ...themes.filter((t) => t !== prefs.theme).map((t) => ({ name: `Theme: ${t}`, hint: 'Colours', icon: Paint, run: () => setTheme(t) })),
@@ -163,18 +200,28 @@
       if (!run) return
       event.preventDefault()
       run()
-    } else if (event.key === '/' && !(event.target as Element).closest?.('input, textarea, select')) {
-      const prompt = document.querySelector<HTMLElement>('footer textarea')
-      if (prompt) event.preventDefault()
-      prompt?.focus()
+    } else if (!(event.target as Element).closest?.('input, textarea, select, [contenteditable]') && !event.ctrlKey && !event.metaKey) {
+      if (event.key === '?') {
+        event.preventDefault()
+        sheet = 'keys'
+      } else if (event.key === '/' && prompt()) {
+        event.preventDefault()
+        prompt()!.focus()
+      }
     }
   }
+  const shortcuts = [
+    ['Ctrl K', 'Go to or do'], ['Ctrl Shift Space', 'The same from a terminal'], ['Alt ↑ ↓', 'The conversation above or below'], ['↑ ↓', 'From row to row in the list'], ['Alt T', 'Terminal and chat'],
+    ['Alt N', 'New conversation'], ['Alt H', 'History'], ['Alt B', 'Fold the sidebar'], ['/', 'The prompt'], ['Esc', 'Leave the empty prompt'], ['1 to 9', 'Answer an open dialog'], ['M', 'Move a focused card or row'],
+    ['Ctrl Enter', 'Start, in the new conversation sheet'], ['?', 'This sheet'],
+  ]
 
   onMount(() => {
     const stop = new AbortController()
     sessions.onReplaced = replaced
     sessions.follow(stop.signal)
     watchClicks(open)
+    mark(null)
     shortcut()
     return () => stop.abort()
   })
@@ -185,6 +232,9 @@
   $effect(() => { void [held, terminal, sheet === 'palette']; void windows.refresh() })
 
   $effect(() => ring(sessions.all, current, open))
+  $effect(() => void document.documentElement.toggleAttribute('data-phone', phone.current))
+  // A tablet's default follows its width
+  $effect(() => void document.documentElement.toggleAttribute('data-slim', prefs.slim))
 
   let waiting = $derived(sessions.all.filter(needsYou).length)
   // On the icon of the installed app
@@ -193,7 +243,7 @@
   let title = $derived(shown?.title ?? windows.find(terminal)?.name ?? (sessions.host || 'tmux-harness'))
 </script>
 
-<svelte:window onhashchange={moved} {onkeydown} onfocus={() => void windows.refresh()} />
+<svelte:window onhashchange={moved} {onkeydown} onclick={back} onfocus={() => void windows.refresh()} />
 <svelte:head><title>{waiting ? `(${waiting}) ` : ''}{title}</title></svelte:head>
 
 <div class={["app", shown?.state, { reading: current || terminal }]}>
@@ -217,6 +267,13 @@
   <History host={place} onclose={() => (sheet = undefined)} onopen={open} />
 {:else if sheet === 'palette'}
   <Palette {commands} onclose={() => { if (sheet === 'palette') sheet = undefined }} onopen={open} />
+{:else if sheet === 'keys'}
+  <dialog class="keys" aria-label="Keyboard shortcuts" {@attach (box) => box.showModal()} onclose={() => { if (sheet === 'keys') sheet = undefined }} onclick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close() }}>
+    <div>
+      <h2>Keyboard shortcuts</h2>
+      <dl>{#each shortcuts as [keys, what] (keys)}<dt><kbd>{keys}</kbd></dt><dd>{what}</dd>{/each}</dl>
+    </div>
+  </dialog>
 {/if}
 
 {#if moving.sheet}<Move />{/if}
@@ -255,10 +312,16 @@
   .toast { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.4rem 0.5rem 0.4rem 1.25rem; min-height: 3.25rem; border: 1px solid var(--edge); border-radius: 999px; background: var(--raised); box-shadow: var(--shadow); overflow-wrap: anywhere; }
   .toast span { padding-right: 0.75rem; }
   .toast button { border-radius: 999px; color: var(--link); font-weight: 650; white-space: nowrap; }
-  @media (max-width: 50rem) {
-    .app { grid-template-columns: minmax(0, 1fr); gap: 0; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-    main { border: 0; border-radius: 0; }
-    .app:not(.reading) main, .app.reading > :global(nav) { display: none; }
-    .toasts { bottom: calc(6rem + env(safe-area-inset-bottom)); }
-  }
+  .keys { width: min(28rem, calc(100vw - 2rem)); padding: 0; }
+  .keys div { padding: 1.25rem 1.5rem; }
+  .keys dl { display: grid; grid-template-columns: auto 1fr; gap: 0.4rem 1rem; margin: 0; }
+  .keys dd { margin: 0; }
+  :global(:root[data-phone]) .app { grid-template-columns: minmax(0, 1fr); gap: 0; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  :global(:root[data-phone]) main { border: 0; border-radius: 0; }
+  :global(:root[data-phone]) .app:not(.reading) main, :global(:root[data-phone]) .app.reading > :global(nav) { display: none; }
+  /* The list's bar takes the safe area itself */
+  :global(:root[data-phone]) .app:not(.reading) { padding-bottom: 0; }
+  :global(:root[data-phone]) .toasts { bottom: calc(6rem + env(safe-area-inset-bottom)); }
+  /* Above the bar, which is all there is below the list */
+  :global(:root[data-phone]) .app:not(.reading) ~ .toasts { bottom: calc(4rem + env(safe-area-inset-bottom)); }
 </style>

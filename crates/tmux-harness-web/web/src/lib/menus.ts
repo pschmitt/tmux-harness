@@ -1,7 +1,7 @@
 // What the context menu holds for each kind of thing.
 import {
   ArrowLeftRight, Ban, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, History,
-  Link, Maximize, MessageSquare, OctagonX, Palette, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
+  Link, Maximize, MessageSquare, OctagonX, Square, Palette, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
   PanelLeft, SunMoon, TextSelect, Trash2, X,
 } from '@lucide/svelte'
 import { call, reason, session as path } from './api'
@@ -10,8 +10,9 @@ import { choices } from './controls'
 import { controls } from './controls.svelte'
 import { copyImage, copyText } from './copy'
 import { windowKey } from './hosts'
+import { phone, touch as coarse } from './layout'
 import { join, type MenuItem } from './menu'
-import type { At } from './menu.svelte'
+import { menu, type At } from './menu.svelte'
 import { moving } from './move.svelte'
 import { folded, prefs, schemes, setScheme, setSlim, setTheme, themes } from './prefs.svelte'
 import { sessions, verdicts } from './sessions.svelte'
@@ -43,6 +44,21 @@ async function answer(s: Session, action: string) {
   }
 }
 
+/** As the composer's Stop does. */
+export async function stopAgent(s: Session) {
+  try {
+    await call('POST', `${path(s.id)}/respond`, { action: 'interrupt' })
+  } catch (error) {
+    toast(reason(error))
+  }
+}
+
+/** A finger's menu is short: what copies is one step further. A mouse has it all at once. */
+function copies(title: string, items: MenuItem[]): MenuItem[] {
+  if (!coarse()) return items
+  return [{ label: 'Copy…', icon: Copy, run: () => menu.open({ x: 0, y: 0 }, [{ heading: title }, ...items]) }]
+}
+
 export function conversationMenu(s: Session, { phase = s.state as string | undefined } = {}): MenuItem[] {
   const can = choices(s.agent)
   const dialog = s.state === 'waiting' ? s.dialog : undefined
@@ -56,8 +72,9 @@ export function conversationMenu(s: Session, { phase = s.state as string | undef
       ...verdict.map((v) => ({ label: v.label, icon: v.label === 'Deny' ? Ban : Check, run: () => void answer(s, v.action), danger: v.label === 'Deny' })),
     ],
     [
-      location.hash !== chat(s.id) && { label: 'Open', icon: MessageSquare, run: () => go(chat(s.id)) },
-      { label: 'Open in a new tab', icon: ExternalLink, run: () => tab(chat(s.id)) },
+      // A tap on the thing opens it
+      !coarse() && location.hash !== chat(s.id) && { label: 'Open', icon: MessageSquare, run: () => go(chat(s.id)) },
+      !coarse() && { label: 'Open in a new tab', icon: ExternalLink, run: () => tab(chat(s.id)) },
       !!s.windowId && { label: 'Open terminal', icon: SquareTerminal, run: () => go(shell(s.windowId!)) },
     ],
     // Only what has a tmux window can be moved
@@ -66,24 +83,26 @@ export function conversationMenu(s: Session, { phase = s.state as string | undef
       can.model && { label: 'Switch model', icon: Cpu, run: pick('model') },
       can.modes.length > 0 && { label: 'Permission mode', icon: Shield, run: pick('mode') },
     ],
-    [
+    copies(title, [
       copying('Copy title', () => title),
       copying('Copy working directory', () => s.cwd, Folder),
       copying('Copy link', () => linkTo(chat(s.id)), Link),
-    ],
+    ]),
+    [phase === 'working' && { label: 'Stop the agent', icon: Square, run: () => void stopAgent(s) }],
     [{ label: 'Close conversation', icon: X, danger: true, run: () => (closing.asked = { id: s.id, phase }) }],
   )
 }
 
 export function terminalMenu(w: TmuxWindow): MenuItem[] {
   const hash = shell(w.id)
+  const title = `${w.sessionName}:${w.index} ${w.name}`
   return join(
-    [{ heading: `${w.sessionName}:${w.index} ${w.name}` }],
-    [
+    [{ heading: title }],
+    !coarse() && [
       location.hash !== hash && { label: 'Open', icon: SquareTerminal, run: () => go(hash) },
       { label: 'Open in a new tab', icon: ExternalLink, run: () => tab(hash) },
     ],
-    [copying('Copy working directory', () => w.cwd, Folder), copying('Copy link', () => linkTo(hash), Link)],
+    copies(title, [copying('Copy working directory', () => w.cwd, Folder), copying('Copy link', () => linkTo(hash), Link)]),
     [{ label: 'New terminal', icon: Plus, run: () => app.newTerminal(w.host) }],
   )
 }
@@ -99,7 +118,7 @@ export function pageMenu(): MenuItem[] {
       { label: 'History', icon: History, keys: 'Alt H', run: () => app.start('history') },
     ],
     [{ label: prefs.bell ? 'Turn the bell off' : 'Turn the bell on', icon: prefs.bell ? BellOff : Bell, run: () => app.bell() }],
-    matchMedia('(min-width: 50.0625rem)').matches && [{ label: folded() ? 'Expand the sidebar' : 'Collapse the sidebar', icon: PanelLeft, keys: 'Alt B', run: () => void setSlim(!prefs.slim) }],
+    !phone.current && [{ label: folded() ? 'Expand the sidebar' : 'Collapse the sidebar', icon: PanelLeft, keys: 'Alt B', run: () => void setSlim(!prefs.slim) }],
     schemes.map((s) => ({ label: names[s], icon: SunMoon, checked: prefs.scheme === s, run: () => setScheme(s) })),
     [{ label: `Theme: ${theme}`, hint: `Now ${prefs.theme}`, icon: Palette, run: () => setTheme(theme) }],
   )
