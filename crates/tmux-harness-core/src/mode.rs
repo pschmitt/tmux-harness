@@ -169,8 +169,9 @@ fn fail(reached: Option<PermissionMode>, reason: impl Into<String>) -> CycleErro
     }
 }
 
-/// How long to wait for the status line to redraw after a press, in steps.
-const REDRAW_STEPS: u32 = 20;
+/// How long to wait for the status line to redraw after a press, in steps: 3 s, as a busy machine
+/// takes its time. Only a press that changes nothing waits it out.
+const REDRAW_STEPS: u32 = 60;
 const REDRAW_STEP_MS: u64 = 50;
 
 /// Presses Shift-Tab until the status line shows `target`. The marker is
