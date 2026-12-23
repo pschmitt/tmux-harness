@@ -2274,6 +2274,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "clap",
+ "flate2",
  "futures-core",
  "futures-util",
  "libc",

@@ -12,6 +12,7 @@ tmux-harness-core = { path = "../tmux-harness-core" }
 tmux-harness-history = { path = "../tmux-harness-history" }
 axum = { version = "0.8", features = ["ws"] }
 clap = { version = "4", features = ["derive", "env"] }
+flate2 = "1"
 futures-core = "0.3"
 libc = "0.2"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }

@@ -112,7 +112,104 @@ pub fn router(state: AppState) -> Router {
             state.clone(),
             replaced_hint,
         ))
+        .layer(axum::middleware::from_fn(compress_response))
         .with_state(state)
+}
+
+/// Minimum body size before gzip compression is attempted.
+const GZIP_MIN_BYTES: usize = 512;
+
+/// Whether the client's `Accept-Encoding` header permits `gzip` (ignoring `gzip;q=0`).
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    let Some(raw) = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    raw.split(',').any(|part| {
+        let mut pieces = part.split(';');
+        let Some(enc) = pieces.next().map(str::trim) else {
+            return false;
+        };
+        if !enc.eq_ignore_ascii_case("gzip") {
+            return false;
+        }
+        // Reject explicit q=0
+        !pieces.any(|param| {
+            let Some((k, v)) = param.split_once('=') else {
+                return false;
+            };
+            k.trim().eq_ignore_ascii_case("q") && v.trim().parse::<f32>().is_ok_and(|q| q <= 0.0)
+        })
+    })
+}
+
+fn is_compressible_content_type(headers: &HeaderMap) -> bool {
+    let Some(ct) = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let mime = ct.split(';').next().unwrap_or("").trim();
+    mime.eq_ignore_ascii_case("application/json")
+        || mime.starts_with("text/")
+        || mime.eq_ignore_ascii_case("image/svg+xml")
+}
+
+/// Transparently gzip-compresses compressible `200 OK` responses (>= 512 B)
+/// when the client sends `Accept-Encoding: gzip`. Weakens strong ETags per
+/// RFC 9110 §8.8.3.3 (`etag_matches` uses weak comparison so `304` still works).
+async fn compress_response(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let want_gzip = accepts_gzip(req.headers());
+    let resp = next.run(req).await;
+    if !want_gzip
+        || resp.status() != StatusCode::OK
+        || resp.headers().contains_key(header::CONTENT_ENCODING)
+        || !is_compressible_content_type(resp.headers())
+    {
+        return resp;
+    }
+    let (mut parts, body) = resp.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 64 * 1024 * 1024).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    if bytes.len() < GZIP_MIN_BYTES {
+        return Response::from_parts(parts, axum::body::Body::from(bytes));
+    }
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    use std::io::Write;
+    if encoder.write_all(&bytes).is_err() {
+        return Response::from_parts(parts, axum::body::Body::from(bytes));
+    }
+    let Ok(compressed) = encoder.finish() else {
+        return Response::from_parts(parts, axum::body::Body::from(bytes));
+    };
+    if compressed.len() >= bytes.len() {
+        return Response::from_parts(parts, axum::body::Body::from(bytes));
+    }
+    parts.headers.insert(
+        header::CONTENT_ENCODING,
+        header::HeaderValue::from_static("gzip"),
+    );
+    parts.headers.append(
+        header::VARY,
+        header::HeaderValue::from_static("accept-encoding"),
+    );
+    parts.headers.remove(header::CONTENT_LENGTH);
+    if let Some(etag) = parts
+        .headers
+        .get(header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        && !etag.starts_with("W/")
+        && !etag.starts_with("w/")
+        && let Ok(weak) = header::HeaderValue::from_str(&format!("W/{etag}"))
+    {
+        parts.headers.insert(header::ETAG, weak);
+    }
+    Response::from_parts(parts, axum::body::Body::from(compressed))
 }
 
 /// A request for `/v1/sessions/{id}/...` that is a 404 because the session got
@@ -1372,6 +1469,11 @@ struct EventsQuery {
     max_body: Option<usize>,
     #[serde(default)]
     compact: Option<String>,
+    /// Opt-in: emit `item.append` (for growing Assistant/Thinking text) and
+    /// `item.patch` (for ToolCall/Diff/Shell updates) instead of resending the
+    /// whole `ChatItem` on every in-place update.
+    #[serde(default)]
+    deltas: Option<String>,
 }
 
 /// A connection's view of one transcript: a shared follower, re-pointed when
@@ -1464,12 +1566,14 @@ async fn ws_session(
 ) -> Result<Response, StatusCode> {
     let session = find_session(&id).await?;
     let max_body = resolve_max_body(query.max_body, query.compact.as_deref());
+    let deltas = parse_bool_flag(query.deltas.as_deref());
     Ok(serve_ws_opts(
         ws,
         state,
         session,
         query.offset.unwrap_or(0),
         max_body,
+        deltas,
     ))
 }
 
@@ -1480,7 +1584,7 @@ pub(crate) fn serve_ws(
     session: SessionInfo,
     initial_offset: u64,
 ) -> Response {
-    serve_ws_opts(ws, state, session, initial_offset, None)
+    serve_ws_opts(ws, state, session, initial_offset, None, false)
 }
 
 pub(crate) fn serve_ws_opts(
@@ -1489,8 +1593,140 @@ pub(crate) fn serve_ws_opts(
     session: SessionInfo,
     initial_offset: u64,
     max_body: Option<usize>,
+    deltas: bool,
 ) -> Response {
-    ws.on_upgrade(move |socket| handle_ws(socket, state, session, initial_offset, max_body))
+    ws.on_upgrade(move |socket| handle_ws(socket, state, session, initial_offset, max_body, deltas))
+}
+
+/// Tracks the last sent (already compacted) version of each `ChatItem` on a
+/// chat WebSocket so in-place updates can emit `item.append` or `item.patch`
+/// instead of resending the entire item.
+#[derive(Default)]
+struct ItemDeltaTracker {
+    enabled: bool,
+    sent: HashMap<String, ChatItem>,
+}
+
+impl ItemDeltaTracker {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            sent: HashMap::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.sent.clear();
+    }
+
+    /// Returns the JSON frame to send for `item`, or `None` if identical to the
+    /// last version already sent on this connection.
+    fn frame_for(&mut self, item: &ChatItem, offset: u64) -> Option<serde_json::Value> {
+        if !self.enabled {
+            return Some(serde_json::json!({
+                "type": "item",
+                "item": item,
+                "byteOffset": offset,
+            }));
+        }
+        let id = item.id().to_string();
+        if let Some(prev) = self.sent.get(&id) {
+            if prev == item {
+                return None;
+            }
+            if let Some(delta_frame) = compute_item_delta(prev, item, offset) {
+                self.sent.insert(id, item.clone());
+                return Some(delta_frame);
+            }
+        }
+        self.sent.insert(id, item.clone());
+        Some(serde_json::json!({
+            "type": "item",
+            "item": item,
+            "byteOffset": offset,
+        }))
+    }
+}
+
+/// Computes an `item.append` (for growing Assistant/Thinking text) or
+/// `item.patch` (for ToolCall/Diff/Shell updates) frame between two versions of
+/// the same item; returns `None` to fall back to a full `item` frame.
+fn compute_item_delta(prev: &ChatItem, next: &ChatItem, offset: u64) -> Option<serde_json::Value> {
+    match (prev, next) {
+        (
+            ChatItem::Assistant {
+                id,
+                timestamp: t1,
+                markdown: m1,
+                images: i1,
+            },
+            ChatItem::Assistant {
+                timestamp: t2,
+                markdown: m2,
+                images: i2,
+                ..
+            },
+        ) if t1 == t2 && i1 == i2 && m2.len() > m1.len() && m2.starts_with(m1.as_str()) => {
+            Some(serde_json::json!({
+                "type": "item.append",
+                "id": id,
+                "field": "markdown",
+                "delta": &m2[m1.len()..],
+                "byteOffset": offset,
+            }))
+        }
+        (
+            ChatItem::Thinking {
+                id,
+                timestamp: t1,
+                text: s1,
+            },
+            ChatItem::Thinking {
+                timestamp: t2,
+                text: s2,
+                ..
+            },
+        ) if t1 == t2 && s2.len() > s1.len() && s2.starts_with(s1.as_str()) => {
+            Some(serde_json::json!({
+                "type": "item.append",
+                "id": id,
+                "field": "text",
+                "delta": &s2[s1.len()..],
+                "byteOffset": offset,
+            }))
+        }
+        (ChatItem::ToolCall { .. }, ChatItem::ToolCall { id, .. })
+        | (ChatItem::Diff { .. }, ChatItem::Diff { id, .. })
+        | (ChatItem::Shell { .. }, ChatItem::Shell { id, .. }) => {
+            let (serde_json::Value::Object(p), serde_json::Value::Object(n)) = (
+                serde_json::to_value(prev).ok()?,
+                serde_json::to_value(next).ok()?,
+            ) else {
+                return None;
+            };
+            let mut patch = serde_json::Map::new();
+            for (k, v) in &n {
+                if p.get(k) != Some(v) {
+                    patch.insert(k.clone(), v.clone());
+                }
+            }
+            for k in p.keys() {
+                if !n.contains_key(k) {
+                    patch.insert(k.clone(), serde_json::Value::Null);
+                }
+            }
+            if patch.is_empty() {
+                return None;
+            }
+            Some(serde_json::json!({
+                "type": "item.patch",
+                "id": id,
+                "patch": patch,
+                "byteOffset": offset,
+            }))
+        }
+        _ => None,
+    }
 }
 
 async fn send_frame(socket: &mut WebSocket, frame: serde_json::Value) -> bool {
@@ -1505,6 +1741,7 @@ async fn send_items(
     items: &[ChatItem],
     offset: u64,
     max_body: Option<usize>,
+    tracker: &mut ItemDeltaTracker,
 ) -> bool {
     for item in items {
         let compacted;
@@ -1519,11 +1756,9 @@ async fn send_items(
             }
             None => item,
         };
-        let frame = serde_json::json!({
-            "type": "item",
-            "item": item,
-            "byteOffset": offset,
-        });
+        let Some(frame) = tracker.frame_for(item, offset) else {
+            continue;
+        };
         if !send_frame(socket, frame).await {
             return false;
         }
@@ -1672,9 +1907,11 @@ async fn handle_ws(
     mut session: SessionInfo,
     initial_offset: u64,
     max_body: Option<usize>,
+    deltas: bool,
 ) {
     let images = state.images.clone();
     let pane_id = session.pane_id.clone();
+    let mut item_tracker = ItemDeltaTracker::new(deltas);
 
     // Replay any items appended strictly after `initial_offset` (lossless across
     // reconnects!), or the last 50 for a fresh connection.
@@ -1691,7 +1928,15 @@ async fn handle_ws(
         replay,
     )
     .await;
-    if !send_items(&mut socket, &replayed, current_offset, max_body).await {
+    if !send_items(
+        &mut socket,
+        &replayed,
+        current_offset,
+        max_body,
+        &mut item_tracker,
+    )
+    .await
+    {
         return;
     }
     let mut structured = StructuredError::default();
@@ -1886,7 +2131,7 @@ async fn handle_ws(
                 }
             }
             update = feed.recv() => {
-                if !send_items(&mut socket, &update.items, update.offset, max_body).await {
+                if !send_items(&mut socket, &update.items, update.offset, max_body, &mut item_tracker).await {
                     return;
                 }
                 if structured.observe(&update.items) {
@@ -1938,7 +2183,8 @@ async fn handle_ws(
                     && !{
                         structured = StructuredError::default();
                         structured.observe(&items);
-                        send_items(&mut socket, &items, offset, max_body).await
+                        item_tracker.clear();
+                        send_items(&mut socket, &items, offset, max_body, &mut item_tracker).await
                     }
                 {
                     return;
@@ -1955,7 +2201,8 @@ async fn handle_ws(
                         && !{
                         structured = StructuredError::default();
                         structured.observe(&items);
-                        send_items(&mut socket, &items, offset, max_body).await
+                        item_tracker.clear();
+                        send_items(&mut socket, &items, offset, max_body, &mut item_tracker).await
                     }
                     {
                         return;
@@ -3737,5 +3984,156 @@ mod activity_tests {
         .await
         .unwrap();
         assert_eq!(i_304.status(), StatusCode::NOT_MODIFIED);
+    }
+
+    #[test]
+    fn item_delta_tracker_emits_append_patch_and_elides_identical() {
+        let mut tracker = ItemDeltaTracker::new(true);
+
+        // Assistant streaming growth -> item.append
+        let a1 = ChatItem::Assistant {
+            id: "a-1".into(),
+            timestamp: Some("2026-01-01T00:00:00Z".into()),
+            markdown: "Hello".into(),
+            images: Vec::new(),
+        };
+        let f1 = tracker.frame_for(&a1, 10).unwrap();
+        assert_eq!(f1["type"], "item");
+        assert!(tracker.frame_for(&a1, 10).is_none());
+
+        let a2 = ChatItem::Assistant {
+            id: "a-1".into(),
+            timestamp: Some("2026-01-01T00:00:00Z".into()),
+            markdown: "Hello, world!".into(),
+            images: Vec::new(),
+        };
+        let f2 = tracker.frame_for(&a2, 20).unwrap();
+        assert_eq!(f2["type"], "item.append");
+        assert_eq!(f2["id"], "a-1");
+        assert_eq!(f2["field"], "markdown");
+        assert_eq!(f2["delta"], ", world!");
+        assert_eq!(f2["byteOffset"], 20);
+
+        // Diff status flip -> item.patch without resending diff body
+        let d1 = ChatItem::Diff {
+            id: "d-1".into(),
+            timestamp: None,
+            path: "src/lib.rs".into(),
+            diff: "+line\n".repeat(200),
+            status: crate::model::ToolStatus::Running,
+            diff_truncated: false,
+        };
+        assert_eq!(tracker.frame_for(&d1, 30).unwrap()["type"], "item");
+        let mut d2 = d1;
+        if let ChatItem::Diff { status, .. } = &mut d2 {
+            *status = crate::model::ToolStatus::Ok;
+        }
+        let fd = tracker.frame_for(&d2, 40).unwrap();
+        assert_eq!(fd["type"], "item.patch");
+        assert_eq!(fd["id"], "d-1");
+        assert_eq!(fd["patch"], serde_json::json!({"status": "ok"}));
+
+        // ToolCall completion -> item.patch without resending input
+        let tc1 = ChatItem::ToolCall {
+            id: "tc-1".into(),
+            timestamp: None,
+            name: "Bash".into(),
+            summary: "cargo test".into(),
+            input: Some("{\"command\":\"cargo test\"}".into()),
+            output: None,
+            status: crate::model::ToolStatus::Running,
+            images: Vec::new(),
+            input_truncated: false,
+            output_truncated: false,
+        };
+        assert_eq!(tracker.frame_for(&tc1, 50).unwrap()["type"], "item");
+        let mut tc2 = tc1;
+        if let ChatItem::ToolCall { status, output, .. } = &mut tc2 {
+            *status = crate::model::ToolStatus::Ok;
+            *output = Some("ok".into());
+        }
+        let ft = tracker.frame_for(&tc2, 60).unwrap();
+        assert_eq!(ft["type"], "item.patch");
+        assert_eq!(
+            ft["patch"],
+            serde_json::json!({"status": "ok", "output": "ok"})
+        );
+    }
+
+    #[tokio::test]
+    async fn gzip_compresses_large_json_and_preserves_304_with_weak_etag() {
+        use std::io::Read;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{UnixListener, UnixStream};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        for i in 0..8 {
+            let mut s = session(AgentKind::Claude, &format!("%{i}"), "");
+            s.title = Some(format!("Conversation topic number {i} with padding text"));
+            state.hub.upsert_session(s);
+        }
+        let sock = dir.path().join("gz.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let app = Router::new()
+            .route("/v1/sessions", get(list_sessions))
+            .layer(axum::middleware::from_fn(compress_response))
+            .with_state(state);
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        async fn req(sock: &std::path::Path, extra_headers: &str) -> (String, Vec<u8>) {
+            let mut s = UnixStream::connect(sock).await.unwrap();
+            let raw = format!(
+                "GET /v1/sessions HTTP/1.1\r\nHost: x\r\n{extra_headers}Connection: close\r\n\r\n"
+            );
+            s.write_all(raw.as_bytes()).await.unwrap();
+            let mut buf = Vec::new();
+            s.read_to_end(&mut buf).await.unwrap();
+            let split = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            (
+                String::from_utf8_lossy(&buf[..split]).into_owned(),
+                buf[split + 4..].to_vec(),
+            )
+        }
+
+        // With Accept-Encoding: gzip -> compressed, weak ETag, valid gzip JSON
+        let (head, body) = req(&sock, "Accept-Encoding: gzip\r\n").await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert!(head.to_ascii_lowercase().contains("content-encoding: gzip"));
+        let etag = head
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix("etag: ")
+                    .or_else(|| l.strip_prefix("ETag: "))
+            })
+            .unwrap()
+            .trim()
+            .to_string();
+        assert!(etag.starts_with("W/\""), "{etag}");
+        let mut decoded = String::new();
+        flate2::read::GzDecoder::new(&body[..])
+            .read_to_string(&mut decoded)
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&decoded).unwrap();
+        assert_eq!(parsed["sessions"].as_array().unwrap().len(), 8);
+
+        // Weak ETag sent back in If-None-Match -> 304 Not Modified
+        let (head304, body304) = req(
+            &sock,
+            &format!("Accept-Encoding: gzip\r\nIf-None-Match: {etag}\r\n"),
+        )
+        .await;
+        assert!(head304.starts_with("HTTP/1.1 304"), "{head304}");
+        assert!(body304.is_empty());
+
+        // gzip;q=0 -> uncompressed
+        let (head_plain, body_plain) = req(&sock, "Accept-Encoding: gzip;q=0\r\n").await;
+        assert!(head_plain.starts_with("HTTP/1.1 200"), "{head_plain}");
+        assert!(
+            !head_plain
+                .to_ascii_lowercase()
+                .contains("content-encoding: gzip")
+        );
+        assert!(body_plain.len() > body.len());
     }
 }

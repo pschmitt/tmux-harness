@@ -199,6 +199,16 @@ of the pending draft, see the `draft` frame; omitted when empty).
   `/v1/sessions/{id}/items/{itemId}`, `/v1/sessions/{id}/file`,
   `/v1/panes/{pane}/file`, `/v1/panels/{pane}/content` and `/v1/images/{id}`
   (images include `?w=` in the ETag and send `Cache-Control: public, max-age=31536000, immutable`).
+- HTTP `gzip` compression: compressible `200 OK` responses (`application/json`,
+  `text/*`, `image/svg+xml`, at least 512 bytes) are gzip-compressed when the
+  client sends `Accept-Encoding: gzip`, with `Vary: accept-encoding` and a weak
+  `ETag` (`W/"..."`, which `If-None-Match` still matches for `304`).
+- `deltas=1` on `GET /v1/sessions/{id}/ws` (opt-in, capability `"item-deltas"`):
+  in-place updates of previously sent items emit `{"type":"item.append","id":ID,"field":"markdown"|"text","delta":S,"byteOffset":B}`
+  for growing `assistant`/`thinking` text, or
+  `{"type":"item.patch","id":ID,"patch":{...},"byteOffset":B}` for `tool_call`,
+  `diff` and `shell` changes (eliding identical re-emissions and falling back to
+  a full `item` frame otherwise).
 - Older daemons ignore both.
 
 **Image chips.** Claude Code shows an image in its composer as `[Image #N]`.
@@ -1176,7 +1186,11 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   object), `session.removed` (`id`, `paneId`), `session.replaced` and
   `usage.updated`. Raw `hook` frames (`paneId`, `event`) are omitted by default
   (they carry full tool inputs/outputs up to 4 MiB that UI clients do not use);
-  pass `?hooks=1` to receive them.
+  pass `?hooks=1` to receive them. With `?deltas=1` (opt-in, capability
+  `"session-deltas"`), updates to sessions already sent emit sparse
+  `{"type":"session.patched","id":ID,"paneId":P,"patch":{...}}` frames carrying
+  only changed keys (and `null` for removed keys) instead of full
+  `session.updated` objects.
   `session.replaced` (`old`, `new`, `paneId`) is published when the session of
   a pane gets another id: a new OpenCode TUI whose `pane-N` id becomes its
   session's (`opencode:ses_...`) once the session exists, or any agent that

@@ -1,6 +1,7 @@
 //! `GET /v1/events`: the global event stream. A WebSocket that starts with a
 //! snapshot of the sessions and then carries every [`HubEvent`] as JSON.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use axum::Router;
@@ -10,11 +11,12 @@ use axum::extract::{Query, State};
 use axum::response::Response;
 use axum::routing::get;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::MissedTickBehavior;
 
 use crate::hub::HubEvent;
+use crate::model::SessionInfo;
 use crate::server::AppState;
 
 const PING_EVERY: Duration = Duration::from_secs(20);
@@ -30,6 +32,14 @@ struct EventsQuery {
     /// clients do not use.
     #[serde(default)]
     hooks: Option<String>,
+    /// Opt-in: send sparse `session.patched` frames (only changed/removed fields)
+    /// instead of full `session.updated` objects.
+    #[serde(default)]
+    deltas: Option<String>,
+}
+
+fn truthy(raw: Option<&str>) -> bool {
+    matches!(raw.map(str::trim), Some("1" | "true" | "yes"))
 }
 
 async fn events(
@@ -37,14 +47,106 @@ async fn events(
     Query(query): Query<EventsQuery>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let want_hooks = matches!(
-        query.hooks.as_deref().map(str::trim),
-        Some("1" | "true" | "yes")
-    );
-    ws.on_upgrade(move |socket| stream(socket, state, want_hooks))
+    let want_hooks = truthy(query.hooks.as_deref());
+    let want_deltas = truthy(query.deltas.as_deref());
+    ws.on_upgrade(move |socket| stream(socket, state, want_hooks, want_deltas))
 }
 
-fn snapshot(state: &AppState) -> Message {
+fn session_map(session: &SessionInfo) -> Option<Map<String, Value>> {
+    match serde_json::to_value(session).ok()? {
+        Value::Object(map) => Some(map),
+        _ => None,
+    }
+}
+
+/// Computes a sparse JSON patch from `prev` to `next`: changed/added keys carry
+/// their new value, removed keys carry `null`. Returns `None` when identical.
+fn diff_session(
+    prev: &Map<String, Value>,
+    next: &Map<String, Value>,
+) -> Option<Map<String, Value>> {
+    let mut patch = Map::new();
+    for (k, v) in next {
+        if prev.get(k) != Some(v) {
+            patch.insert(k.clone(), v.clone());
+        }
+    }
+    for k in prev.keys() {
+        if !next.contains_key(k) {
+            patch.insert(k.clone(), Value::Null);
+        }
+    }
+    (!patch.is_empty()).then_some(patch)
+}
+
+#[derive(Default)]
+struct SessionTracker {
+    enabled: bool,
+    sent: HashMap<String, Map<String, Value>>,
+}
+
+impl SessionTracker {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            sent: HashMap::new(),
+        }
+    }
+
+    fn reset_from(&mut self, sessions: &[SessionInfo]) {
+        if !self.enabled {
+            return;
+        }
+        self.sent.clear();
+        for s in sessions {
+            if let Some(map) = session_map(s) {
+                self.sent.insert(s.pane_id.clone(), map);
+            }
+        }
+    }
+
+    /// Encodes a [`HubEvent`] into a wire frame; returns `None` if an unchanged
+    /// update was elided.
+    fn encode(&mut self, event: &HubEvent) -> Option<String> {
+        if !self.enabled {
+            return serde_json::to_string(event).ok();
+        }
+        match event {
+            HubEvent::SessionAdded { session } => {
+                if let Some(map) = session_map(session) {
+                    self.sent.insert(session.pane_id.clone(), map);
+                }
+                serde_json::to_string(event).ok()
+            }
+            HubEvent::SessionRemoved { pane_id, .. } => {
+                self.sent.remove(pane_id);
+                serde_json::to_string(event).ok()
+            }
+            HubEvent::SessionUpdated { session } => {
+                let next = session_map(session)?;
+                if let Some(prev) = self.sent.get(&session.pane_id) {
+                    let patch = diff_session(prev, &next)?;
+                    let frame = json!({
+                        "type": "session.patched",
+                        "id": session.id,
+                        "paneId": session.pane_id,
+                        "patch": patch,
+                    });
+                    self.sent.insert(session.pane_id.clone(), next);
+                    Some(frame.to_string())
+                } else {
+                    self.sent.insert(session.pane_id.clone(), next);
+                    serde_json::to_string(event).ok()
+                }
+            }
+            _ => serde_json::to_string(event).ok(),
+        }
+    }
+}
+
+fn snapshot(state: &AppState, tracker: &mut SessionTracker) -> Message {
+    let sessions = state.hub.sessions();
+    tracker.reset_from(&sessions);
     Message::Text(
         json!({
             "type": "snapshot",
@@ -52,7 +154,7 @@ fn snapshot(state: &AppState) -> Message {
             // Sessions carry `title`, `lastSnippet` and `options`, kept current
             // by `session.updated`; clients of older daemons poll for them.
             "summaries": true,
-            "sessions": state.hub.sessions(),
+            "sessions": sessions,
         })
         .to_string()
         .into(),
@@ -62,11 +164,12 @@ fn snapshot(state: &AppState) -> Message {
 /// Subscribes before taking the snapshot, so no event is lost; an event that
 /// is already in the snapshot may arrive again, and clients treat
 /// `session.added` and `session.updated` as upserts.
-async fn stream(mut socket: WebSocket, state: AppState, want_hooks: bool) {
+async fn stream(mut socket: WebSocket, state: AppState, want_hooks: bool, want_deltas: bool) {
     let mut events = state.hub.subscribe();
     // While this connection lives, usage changes are watched and sent
     let _usage = crate::usage_pace::client_connected(&state);
-    if socket.send(snapshot(&state)).await.is_err() {
+    let mut tracker = SessionTracker::new(want_deltas);
+    if socket.send(snapshot(&state, &mut tracker)).await.is_err() {
         return;
     }
     let mut ping = tokio::time::interval(PING_EVERY);
@@ -76,12 +179,12 @@ async fn stream(mut socket: WebSocket, state: AppState, want_hooks: bool) {
         let frame = tokio::select! {
             event = events.recv() => match event {
                 Ok(HubEvent::Hook { .. }) if !want_hooks => continue,
-                Ok(event) => match serde_json::to_string(&event) {
-                    Ok(text) => Message::Text(text.into()),
-                    Err(_) => continue,
+                Ok(event) => match tracker.encode(&event) {
+                    Some(text) => Message::Text(text.into()),
+                    None => continue,
                 },
                 // Too slow: events were dropped, so start over.
-                Err(RecvError::Lagged(_)) => snapshot(&state),
+                Err(RecvError::Lagged(_)) => snapshot(&state, &mut tracker),
                 Err(RecvError::Closed) => return,
             },
             _ = ping.tick() => Message::Ping(Bytes::new()),
@@ -156,7 +259,7 @@ mod tests {
                 ..Default::default()
             }),
         );
-        let Message::Text(text) = snapshot(&state) else {
+        let Message::Text(text) = snapshot(&state, &mut SessionTracker::default()) else {
             panic!("snapshot is a text frame");
         };
         let frame: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
@@ -251,6 +354,46 @@ mod tests {
         assert!(
             hooks_types.iter().any(|t| t == "hook"),
             "opt-in stream must receive hook frames: {hooks_types:?}"
+        );
+    }
+
+    #[test]
+    fn deltas_mode_emits_sparse_session_patched_with_null_removals() {
+        let mut s = SessionInfo::bare(AgentKind::Claude, "claude:s1", "%1");
+        s.title = Some("Keep me".into());
+        s.last_snippet = Some("Old snippet".into());
+        s.prompt = Some("Allow?".into());
+        s.state = Some("waiting".into());
+
+        let mut tracker = SessionTracker::new(true);
+        tracker.reset_from(std::slice::from_ref(&s));
+
+        // Identical update is elided
+        assert!(
+            tracker
+                .encode(&HubEvent::SessionUpdated { session: s.clone() })
+                .is_none()
+        );
+
+        // Changing snippet and clearing prompt emits only those two keys
+        let mut next = s.clone();
+        next.last_snippet = Some("New snippet".into());
+        next.prompt = None;
+        next.state = Some("working".into());
+        let raw = tracker
+            .encode(&HubEvent::SessionUpdated { session: next })
+            .expect("patched frame");
+        let v: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["type"], "session.patched");
+        assert_eq!(v["id"], "claude:s1");
+        assert_eq!(v["paneId"], "%1");
+        assert_eq!(
+            v["patch"],
+            json!({
+                "lastSnippet": "New snippet",
+                "prompt": null,
+                "state": "working",
+            })
         );
     }
 }
