@@ -61,8 +61,12 @@ export class WindowTerminal {
   /** The Ctrl key of the row below the terminal holds for one key. */
   ctrl = false
   onCtrl: () => void = () => {}
+  /** Its client shows another window now: tmux's `@3`. */
+  onTurned: (window: string) => void = () => {}
+  /** The keys for the other view of this window. */
+  onSwitch: () => void = () => {}
 
-  constructor(readonly box: HTMLElement, readonly window: string, look: { size: number; font: string; fit: boolean }, readonly onLink: (link: Link) => void) {
+  constructor(readonly box: HTMLElement, public window: string, look: { size: number; font: string; fit: boolean }, readonly onLink: (link: Link) => void) {
     this.#fit = look.fit
     this.#term = new Terminal({
       fontFamily: family(look.font), fontSize: look.size, theme: THEME, cursorBlink: true, scrollback: 0, allowProposedApi: true, macOptionIsMeta: true,
@@ -92,6 +96,11 @@ export class WindowTerminal {
       if (event.type === 'keydown' && event.ctrlKey && event.shiftKey && event.code === 'KeyC' && this.#term.hasSelection()) {
         event.preventDefault()
         void navigator.clipboard?.writeText(this.#term.getSelection())
+        return false
+      }
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === 'KeyT') {
+        event.preventDefault()
+        if (event.type === 'keydown') this.onSwitch()
         return false
       }
       return true
@@ -191,22 +200,26 @@ export class WindowTerminal {
   async #follow() {
     const { signal } = this.#stop
     let failures = 0
+    let back = false
     while (!signal.aborted) {
-      const { opened, ended } = await this.#connect()
+      const { opened, ended } = await this.#connect(back)
       if (signal.aborted) return
       if (ended) return this.onLink('ended')
-      if (opened) failures = 0
-      else void account.check()
+      if (opened) {
+        failures = 0
+        back = true
+      }
+      if (!opened) void account.check()
       this.onLink('lost')
       await pause(backoff(failures++), signal)
     }
   }
 
-  #connect(): Promise<{ opened: boolean; ended: boolean }> {
+  #connect(again: boolean): Promise<{ opened: boolean; ended: boolean }> {
     return new Promise((resolve) => {
       const { cols, rows } = this.#term
       const [host, number] = split(this.window)
-      const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}${term(host, `${number}/ws`)}?cols=${cols}&rows=${rows}&fit=${this.#fit}`)
+      const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}${term(host, `${number}/ws`)}?cols=${cols}&rows=${rows}&fit=${this.#fit}&again=${again}`)
       this.#socket = socket
       socket.binaryType = 'arraybuffer'
       let opened = false
@@ -217,7 +230,10 @@ export class WindowTerminal {
         // The box may have changed since the address was made
         this.#tell({ resize: { cols: this.#term.cols, rows: this.#term.rows } })
       }
-      socket.onmessage = ({ data }) => { if (data instanceof ArrayBuffer) this.#term.write(new Uint8Array(data)) }
+      socket.onmessage = ({ data }) => {
+        if (data instanceof ArrayBuffer) this.#term.write(new Uint8Array(data))
+        else this.onTurned((JSON.parse(data as string) as { window: string }).window)
+      }
       socket.onclose = ({ reason }) => resolve({ opened, ended: reason === 'ended' })
     })
   }

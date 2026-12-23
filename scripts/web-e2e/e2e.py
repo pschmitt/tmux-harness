@@ -377,10 +377,24 @@ def test(url):
         expect(g.locator(".picked")).to_have_count(1)
         g.locator("nav .row").first.click()
         g.get_by_role("link", name="Terminal", exact=True).click()
-        expect(g.get_by_role("button", name="Chat")).to_be_visible()
+        expect(g.locator(".switch a[aria-current]")).to_have_text("Terminal")
         time.sleep(1)
         shot("agent-terminal.png")
-        g.get_by_role("button", name="Chat").click()
+        # No session of its own, and the page goes along when the session does
+        tmux = lambda *args: subprocess.run(["tmux", "-S", f"{sys.argv[3]}/tmux.sock", *args], capture_output=True, text=True, check=True).stdout
+        assert tmux("list-sessions", "-F", "#{session_name}").split() == ["main"]
+        tmux("select-window", "-t", "main:1")
+        expect(g.locator("nav a.row[aria-current]")).to_contain_text("shell")
+        assert g.url.endswith("#/t/1"), g.url
+        expect(g.locator(".switch")).to_have_count(0)
+        tmux("select-window", "-t", "main:0")
+        expect(g.locator(".switch")).to_be_visible()
+        g.locator(".xterm-helper-textarea").focus()
+        g.keyboard.press("Alt+t")
+        expect(g.locator(".answer").last).to_be_visible()
+        g.keyboard.press("Alt+t")
+        expect(g.locator(".xterm-screen")).to_be_visible()
+        g.get_by_role("link", name="Chat", exact=True).click()
         expect(g.locator(".answer").last).to_be_visible()
         touch = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
         phone = touch.new_page()
@@ -434,7 +448,7 @@ def composer(url):
     def watch(page):
         page.on("pageerror", lambda e: errs.append(str(e)))
         # The refused upload is meant
-        page.on("console", lambda m: errs.append(m.text) if m.type == "error" and "413" not in m.text else None)
+        page.on("console", lambda m: errs.append(f"{m.text} {m.location.get('url')}") if m.type == "error" and "413" not in m.text else None)
 
     with sync_playwright() as p:
         b = p.chromium.launch()
@@ -566,6 +580,28 @@ def composer(url):
         phone.goto(url)
         phone.locator("nav a.row[href^='#/s/']").tap()
         field = phone.get_by_label("Prompt", exact=True)
+        foot = phone.locator("footer")
+        expect(foot.locator(".controls")).to_be_visible()
+        phone.wait_for_timeout(700)
+        phone.screenshot(path="composer-phone-idle.png")
+        idle = foot.bounding_box()["height"]
+        field.tap()
+        expect(foot.locator(".controls")).to_be_hidden()
+        typing = foot.bounding_box()["height"]
+        print("phone composer:", idle, typing)
+        assert idle <= 90 and typing <= 62, (idle, typing)
+        # The copy button is below the answer, not on it
+        expect(phone.get_by_role("button", name="Copy answer").last).to_be_visible()
+        over = phone.evaluate("""[...document.querySelectorAll('.copy')].filter(c => c.offsetParent)
+            .map(c => c.getBoundingClientRect().top - c.parentNode.querySelector('.answer').getBoundingClientRect().bottom)""")
+        assert over and min(over) >= -4, over
+        # Sending keeps the keyboard, and the button does not move away under the finger
+        field.fill("short")
+        phone.get_by_role("button", name="Send").tap()
+        expect(phone.locator(".outgoing, .prompt").last).to_be_visible()
+        expect(field).to_have_value("")
+        expect(field).to_be_focused()
+        expect(phone.locator(".answer").last).to_contain_text("short")
         phone.locator("footer input[type=file]").set_input_files([image, log])
         expect(phone.locator("li.done")).to_have_count(2)
         field.tap()
@@ -611,10 +647,13 @@ def hosts(url):
         print("ok hosts:", name, flush=True)
 
     def viewers():
+        """The clients of that host's tmux; its sessions stay the user's."""
         env = {**os.environ, "TMUX_TMPDIR": str(far)}
         env.pop("TMUX", None)
-        out = subprocess.run(["tmux", "list-sessions", "-F", "#{session_name}"], env=env, capture_output=True, text=True)
-        return [name for name in out.stdout.split() if name.startswith("web-")]
+        names = subprocess.run(["tmux", "list-sessions", "-F", "#{session_name}"], env=env, capture_output=True, text=True)
+        assert names.stdout.split() == ["main"], names
+        out = subprocess.run(["tmux", "list-clients", "-F", "#{client_name}"], env=env, capture_output=True, text=True)
+        return out.stdout.split()
 
     def settle(count):
         for _ in range(100):

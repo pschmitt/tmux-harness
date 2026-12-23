@@ -1,10 +1,9 @@
 //! Terminals: a tmux client in a PTY for each open one, its bytes over a
 //! WebSocket. See `docs/web.md`, "Terminals".
 //!
-//! The client gets a session of its own, grouped with the one that holds the
-//! window: it can show another window than the user's other clients do, and
-//! goes away with the connection. `@harness_viewer` marks it, so that the
-//! daemon does not see every pane twice.
+//! It is a plain client of the user's own session, as in any other terminal:
+//! no session is made for it, and none may ever be ended with it. What window
+//! it shows can change from elsewhere, so the page is told.
 
 use std::ffi::CStr;
 use std::fs::{File, OpenOptions};
@@ -26,7 +25,8 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::io::unix::AsyncFd;
 use tokio::process::{Child, Command};
-use tokio::time::{interval, timeout};
+use tokio::sync::{Notify, mpsc};
+use tokio::time::{interval, sleep, timeout};
 
 use crate::Config;
 use crate::remote::{At, quote};
@@ -37,6 +37,9 @@ const SILENCE: Duration = Duration::from_secs(90);
 const MAX_INPUT: usize = 1 << 20;
 /// What xterm.js can do and `xterm-256color` does not say.
 const FEATURES: &str = "256,RGB,clipboard,focus,hyperlinks,strikethrough,sync,usstyle";
+/// How long after new output to look whether another window is shown.
+const FOLLOW: Duration = Duration::from_secs(2);
+/// Not those of the viewers that older versions made.
 const NOT_VIEWERS: &str = "#{?@harness_viewer,0,1}";
 
 /// tmux gives a window the `PATH` of the client that opens it, even over `-e`,
@@ -124,17 +127,15 @@ pub struct Window {
     command: String,
     cwd: String,
     name: String,
-    #[serde(skip)]
-    session_path: String,
 }
 
-const FORMAT: &str = "#{window_id}\t#{window_index}\t#{session_id}\t#{session_name}\t#{pane_current_command}\t#{pane_current_path}\t#{session_path}\t#{window_name}";
+const FORMAT: &str = "#{window_id}\t#{window_index}\t#{session_id}\t#{session_name}\t#{pane_current_command}\t#{pane_current_path}\t#{window_name}";
 
 fn parse_windows(out: &str) -> Vec<Window> {
     let mut windows: Vec<Window> = Vec::new();
     for line in out.lines() {
-        let fields: Vec<&str> = line.splitn(8, '\t').collect();
-        let [id, index, session, session_name, command, cwd, path, name] = fields[..] else {
+        let fields: Vec<&str> = line.splitn(7, '\t').collect();
+        let [id, index, session, session_name, command, cwd, name] = fields[..] else {
             continue;
         };
         let Ok(index) = index.parse() else { continue };
@@ -150,7 +151,6 @@ fn parse_windows(out: &str) -> Vec<Window> {
             command: command.into(),
             cwd: cwd.into(),
             name: name.into(),
-            session_path: path.into(),
         });
     }
     windows
@@ -231,6 +231,9 @@ pub struct Attach {
     /// Whether this terminal's size counts from the start.
     #[serde(default)]
     fit: bool,
+    /// Back after a lost connection: whatever the session shows by now stays.
+    #[serde(default)]
+    again: bool,
 }
 
 /// What the page says besides keystrokes, which are binary messages.
@@ -246,7 +249,7 @@ pub async fn attach(
     State(config): State<Arc<Config>>,
     Extension(at): Extension<At>,
     Path(window): Path<u32>,
-    Query(Attach { cols, rows, fit }): Query<Attach>,
+    Query(asked): Query<Attach>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     let id = format!("@{window}");
@@ -265,53 +268,53 @@ pub async fn attach(
         .max_message_size(MAX_INPUT)
         .on_upgrade(move |socket| async move {
             let _lease = lease;
-            let name = viewer_name();
-            if let Err(error) = serve(
-                &config,
-                &at,
-                &window,
-                &name,
-                (Size { cols, rows }, fit),
-                socket,
-            )
-            .await
-            {
+            let mark = mark();
+            if let Err(error) = serve(&config, &at, &window, &mark, &asked, socket).await {
                 tracing::warn!(%error, "terminal");
             }
-            if at.0.as_ref().is_some_and(|remote| remote.mosh) {
-                // Fails when it has ended by itself
-                let session = format!("={name}");
-                let _ = run(tmux(&config, &at, false, &["kill-session", "-t", &session])).await;
+            // A mosh-server would keep its client attached
+            if at.0.as_ref().is_some_and(|remote| remote.mosh)
+                && let Ok(Some(client)) = client(&config, &at, &mark).await
+            {
+                let _ = run(tmux(
+                    &config,
+                    &at,
+                    false,
+                    &["detach-client", "-t", &client.name],
+                ))
+                .await;
             }
+            let _ = run(tmux(&config, &at, false, &["set-option", "-su", &mark])).await;
         })
 }
 
-/// A name for the session of a new viewer.
-fn viewer_name() -> String {
+/// A server option in which a new client says who it is.
+fn mark() -> String {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
-    format!("web-{}-{count}", std::process::id())
+    format!("@harness_web_{}_{count}", std::process::id())
 }
 
 fn viewer(
     config: &Config,
     at: &At,
     window: &Window,
-    name: &str,
-    fit: bool,
+    mark: &str,
+    asked: &Attach,
     pty: &Pty,
 ) -> io::Result<Child> {
-    let target = format!("={name}:{}", window.id);
+    let target = if asked.again {
+        window.session.clone()
+    } else {
+        format!("{}:{}", window.session, window.id)
+    };
     #[rustfmt::skip]
     let args = [
         "-T", FEATURES,
         // -E: our environment is none for the windows it may open
-        "new-session", "-E", "-f", if fit { "!ignore-size" } else { "ignore-size" },
-        "-t", &window.session, "-s", name, "-c", &window.session_path,
-        // Only now that it is attached: tmux ends unattached ones at once
-        ";", "set-option", "destroy-unattached", "on",
-        ";", "set-option", "@harness_viewer", "1",
-        ";", "select-window", "-t", &target,
+        "attach-session", "-E", "-f", if asked.fit { "!ignore-size" } else { "ignore-size" },
+        "-t", &target,
+        ";", "set-option", "-sF", mark, "#{client_name} #{client_pid}",
     ];
     let mut command = tmux(config, at, true, &args);
     // ssh passes TERM on
@@ -321,13 +324,42 @@ fn viewer(
     pty.spawn(command)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct Client {
+    name: String,
+    window: String,
+}
+
+/// The first line is what the mark says; one line for each client follows. A
+/// name alone may be another's by now, so the process has to be the same too.
+fn parse_client(out: &str) -> Option<Client> {
+    let (mark, clients) = out.split_once('\n')?;
+    let (name, _) = mark.rsplit_once(' ')?;
+    clients.lines().find_map(|line| {
+        let (who, window) = line.split_once('\t')?;
+        (who == mark).then(|| Client {
+            name: name.into(),
+            window: window.into(),
+        })
+    })
+}
+
+/// Our client as tmux knows it, while it is attached.
+async fn client(config: &Config, at: &At, mark: &str) -> Result<Option<Client>, String> {
+    #[rustfmt::skip]
+    let args = [
+        "show-options", "-sqv", mark,
+        ";", "list-clients", "-F", "#{client_name} #{client_pid}\t#{window_id}",
+    ];
+    let out = run(tmux(config, at, false, &args)).await?;
+    Ok(parse_client(&out))
+}
+
 /// Whether the viewer's size counts for the size of the window.
-async fn set_fit(config: &Config, at: &At, name: &str, fit: bool) -> Result<(), String> {
-    let session = format!("={name}");
-    let args = ["list-clients", "-t", &session, "-F", "#{client_name}"];
-    let client = run(tmux(config, at, false, &args)).await?;
+async fn set_fit(config: &Config, at: &At, mark: &str, fit: bool) -> Result<(), String> {
+    let client = client(config, at, mark).await?.ok_or("no such client")?;
     let flag = if fit { "!ignore-size" } else { "ignore-size" };
-    let args = ["refresh-client", "-t", client.trim(), "-f", flag];
+    let args = ["refresh-client", "-t", &client.name, "-f", flag];
     run(tmux(config, at, false, &args)).await.map(drop)
 }
 
@@ -335,13 +367,18 @@ async fn serve(
     config: &Config,
     at: &At,
     window: &Window,
-    name: &str,
-    (size, fit): (Size, bool),
+    mark: &str,
+    asked: &Attach,
     socket: WebSocket,
 ) -> io::Result<()> {
-    let pty = Pty::open(size)?;
-    // Killed when this returns; tmux then drops the viewer's session
-    let _client = viewer(config, at, window, name, fit, &pty)?;
+    let pty = Pty::open(Size {
+        cols: asked.cols,
+        rows: asked.rows,
+    })?;
+    // Killed when this returns, which detaches it
+    let _client = viewer(config, at, window, mark, asked, &pty)?;
+    let drawn = Notify::new();
+    let (follow, mut followed) = mpsc::channel(1);
     let (mut to_page, mut from_page) = socket.split();
 
     let output = async {
@@ -350,7 +387,10 @@ async fn serve(
         loop {
             let message = tokio::select! {
                 read = pty.read(&mut buffer) => match read {
-                    Ok(n) if n > 0 => Message::Binary(buffer[..n].to_vec().into()),
+                    Ok(n) if n > 0 => {
+                        drawn.notify_one();
+                        Message::Binary(buffer[..n].to_vec().into())
+                    }
                     // EIO: the client has ended, by a detach for instance
                     _ => {
                         let ended = CloseFrame { code: 1000, reason: "ended".into() };
@@ -358,10 +398,27 @@ async fn serve(
                         return;
                     }
                 },
+                Some(window) = followed.recv() => {
+                    Message::Text(serde_json::json!({ "window": window }).to_string().into())
+                }
                 _ = ping.tick() => Message::Ping(Vec::new().into()),
             };
             if to_page.send(message).await.is_err() {
                 return;
+            }
+        }
+    };
+    // tmux tells nobody which window a client shows, but it draws the new one
+    let watch = async {
+        let mut shown = window.id.clone();
+        loop {
+            drawn.notified().await;
+            sleep(FOLLOW).await;
+            if let Ok(Some(client)) = client(config, at, mark).await
+                && client.window != shown
+            {
+                shown.clone_from(&client.window);
+                let _ = follow.send(client.window).await;
             }
         }
     };
@@ -372,7 +429,7 @@ async fn serve(
                 Message::Text(text) => match serde_json::from_str(&text) {
                     Ok(Control::Resize(size)) => pty.resize(size)?,
                     Ok(Control::Fit(fit)) => {
-                        if let Err(error) = set_fit(config, at, name, fit).await {
+                        if let Err(error) = set_fit(config, at, mark, fit).await {
                             tracing::warn!(error, "refresh-client");
                         }
                     }
@@ -386,6 +443,7 @@ async fn serve(
     };
     tokio::select! {
         () = output => Ok(()),
+        () = watch => Ok(()),
         result = input => result,
     }
 }
@@ -501,13 +559,24 @@ mod tests {
 
     #[test]
     fn windows_once_each() {
-        let out =
-            "@1\t0\t$0\tmain\tzsh\t/tmp\t/home/me\ta\tb\n@1\t3\t$1\tother\tzsh\t/tmp\t/\ta\nbad\n";
+        let out = "@1\t0\t$0\tmain\tzsh\t/tmp\ta\tb\n@1\t3\t$1\tother\tzsh\t/tmp\ta\nbad\n";
         let windows = parse_windows(out);
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].name, "a\tb");
         assert_eq!(windows[0].session, "$0");
-        assert_eq!(windows[0].session_path, "/home/me");
+    }
+
+    #[test]
+    fn our_client_among_others() {
+        let others = "/dev/pts/1 11\t@1\n/dev/pts/2 22\t@5\n";
+        let ours = Client {
+            name: "/dev/pts/2".into(),
+            window: "@5".into(),
+        };
+        let found = |mark| parse_client(&format!("{mark}\n{others}"));
+        assert_eq!(found("/dev/pts/2 22"), Some(ours));
+        assert_eq!(found("/dev/pts/2 33"), None, "another has the name now");
+        assert_eq!(parse_client(others), None, "no mark");
     }
 
     #[test]

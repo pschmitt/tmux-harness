@@ -8,7 +8,8 @@
   import { imageMenu, messageMenu } from './lib/menus'
   import { toast } from './lib/toasts.svelte'
 
-  let { item }: { item: Exclude<Item, ToolItem> } = $props()
+  /** `closing`: the last word of a turn, which is what one copies. */
+  let { item, closing = false }: { item: Exclude<Item, ToolItem>; closing?: boolean } = $props()
   const view = getViewer()
   let copied = $state(false)
   async function copy() {
@@ -34,7 +35,7 @@
     void html
     for (const block of node.querySelectorAll('.code')) block.append(copyButton('Copy code', () => block.querySelector('code')!.textContent))
   }}>{@html html}</div>
-  <button class={["copy", { copied }]} aria-label={copied ? 'Copied' : 'Copy answer'} title="Copy answer" onclick={copy}>{#if copied}<Check />{:else}<Copy />{/if}</button>
+  <button class={["copy", { copied, closing }]} aria-label={copied ? 'Copied' : 'Copy answer'} title="Copy answer" onclick={copy}>{#if copied}<Check />{:else}<Copy />{/if}</button>
 {:else}
   <p class={["system", { problem: failed }]} {@attach menu}>{item.text}{item.status === 'retrying' ? ' (trying again)' : ''}</p>
 {/if}
@@ -79,5 +80,10 @@
   .copy:hover { border-color: var(--link); color: var(--text); }
   .copy.copied { border-color: var(--done); color: var(--done); }
   :global(.block:hover) > .copy, .copy:focus-visible, .copy.copied { opacity: 1; }
-  @media (hover: none) { .copy { opacity: 0.7; } }
+  /* Nothing points at an answer on a touch screen: a line of its own below the
+     last one of a turn, clear of the text. A long press copies the others. */
+  @media (hover: none) {
+    .copy { display: none; }
+    .copy.closing { position: static; display: grid; justify-self: start; margin: -0.2rem 0 -0.5rem -0.5rem; border-color: transparent; background: none; box-shadow: none; opacity: 1; }
+  }
 </style>

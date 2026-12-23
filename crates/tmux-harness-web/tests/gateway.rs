@@ -272,7 +272,7 @@ where
 }
 
 #[tokio::test]
-async fn a_terminal_leaves_the_other_clients_alone() {
+async fn a_terminal_is_a_client_of_the_users_session() {
     let g = Gateway::start(false);
     let list = format!("GET /term/windows HTTP/1.1{ALICE}");
     let answer = g.ask(&list, "").await;
@@ -312,18 +312,29 @@ async fn a_terminal_leaves_the_other_clients_alone() {
     ws.send(keys).await.unwrap();
     until(&mut ws, "in-42").await;
 
-    let sessions = "#{session_name} #{window_id} #{session_attached} #{@harness_viewer}";
-    let seen = tmux.run(&["list-sessions", "-F", sessions]);
-    assert!(seen.contains("main @0 0 \n"), "{seen}");
-    assert!(seen.contains(" @1 1 1\n"), "{seen}");
-    // The viewer's session is no session of the user's
+    let sessions = || {
+        let format = "#{session_name} #{window_id} #{session_attached}";
+        tmux.run(&["list-sessions", "-F", format])
+    };
+    assert_eq!(sessions(), "main @1 1\n");
     let answer = g.ask(&list, "").await;
     assert_eq!(
         answer.matches(r#""sessionName":"main""#).count(),
         2,
         "{answer}"
     );
-    assert!(!answer.contains("web-"), "{answer}");
+
+    // Another client goes to another window, and the page learns of it
+    tmux.run(&["select-window", "-t", "main:0"]);
+    let told = async {
+        loop {
+            if let tungstenite::Message::Text(text) = ws.next().await.unwrap().unwrap() {
+                return text.to_string();
+            }
+        }
+    };
+    let told = tokio::time::timeout(std::time::Duration::from_secs(10), told).await;
+    assert_eq!(told.unwrap(), r#"{"window":"@0"}"#);
 
     let flags = || {
         tmux.run(&[
@@ -348,8 +359,16 @@ async fn a_terminal_leaves_the_other_clients_alone() {
     wait(&|| !flags().contains("ignore-size") && flags().contains("50x15")).await;
 
     drop(ws);
-    wait(&|| !tmux.run(&["list-sessions"]).contains("web-")).await;
+    wait(&|| flags().is_empty()).await;
+    assert_eq!(sessions(), "main @0 0\n", "the session is the user's");
     assert!(tmux.run(&["list-windows", "-t", "main"]).contains("second"));
+    wait(&|| !tmux.run(&["show-options", "-s"]).contains("@harness_web")).await;
+    // Back after a lost connection it does not turn the page for the others
+    let (ws, _) = connect("1/ws?cols=60&rows=20&again=true").await.unwrap();
+    wait(&|| flags().contains("60x20")).await;
+    assert_eq!(sessions(), "main @0 1\n");
+    drop(ws);
+    wait(&|| flags().is_empty()).await;
 
     // As if the server had been started with more programs than the gateway has
     let path = format!("/the/user's/own:{}", std::env::var("PATH").unwrap());

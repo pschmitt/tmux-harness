@@ -135,7 +135,9 @@
   </div>
 {/if}
 {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
-<form class={{ live: working }} onsubmit={(event) => { event.preventDefault(); void send() }}>
+<!-- A press on a button leaves the focus, and with it a phone's keyboard, where it is -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<form class={{ live: working }} onmousedown={(event) => { if (event.target !== field && document.activeElement === field) event.preventDefault() }} onsubmit={(event) => { event.preventDefault(); void send() }}>
   <Completions {completer} id={listId} onchoose={choose_completion} />
   <Attachments {tray} />
   <textarea bind:this={field} bind:value={text} {onkeydown} {onpaste} oninput={look} onselectionchange={look} onblur={() => completer.close()}
@@ -148,12 +150,16 @@
 
 <style>
   @property --angle { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
-  form { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.4rem; padding: 0.45rem; border: 1.5px solid transparent; border-radius: 22px; background: linear-gradient(var(--solid), var(--solid)) padding-box, linear-gradient(var(--edge), var(--edge)) border-box; box-shadow: var(--shadow); }
+  form { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.25rem; padding: 0.25rem; border: 1.5px solid transparent; border-radius: 18px; background: linear-gradient(var(--solid), var(--solid)) padding-box, linear-gradient(var(--edge), var(--edge)) border-box; box-shadow: var(--shadow); }
   form:focus-within { background: linear-gradient(var(--solid), var(--solid)) padding-box, linear-gradient(120deg, var(--link), var(--blue)) border-box; }
   form.live { background: linear-gradient(var(--solid), var(--solid)) padding-box, conic-gradient(from var(--angle), var(--edge) 55%, var(--link), var(--blue), var(--edge)) border-box; animation: orbit 3.5s linear infinite; }
   @keyframes orbit { to { --angle: 360deg; } }
-  textarea { flex: 1 1 0; min-width: 0; max-height: 14rem; min-height: 2.75rem; padding: 0.6rem 0.8rem; border: 0; background: none; outline: none; resize: none; field-sizing: content; }
-  form button.icon { width: 2.75rem; min-height: 2.75rem; border-radius: 15px; }
+  textarea { flex: 1 1 0; min-width: 0; max-height: min(14rem, 32dvh); min-height: 2.25rem; padding: 0.35rem 0.4rem; line-height: 1.5rem; border: 0; background: none; outline: none; resize: none; field-sizing: content; }
+  form > :global(button.icon) { width: 2.25rem; min-height: 2.25rem; border-radius: 13px; }
+  @media (pointer: coarse) {
+    form > :global(button.icon) { width: 2.5rem; min-height: 2.5rem; }
+    textarea { min-height: 2.5rem; padding-block: 0.5rem; }
+  }
   .quick { display: flex; flex-wrap: wrap; gap: 0.45rem; }
   .quick button { border-radius: 999px; }
   .draft { display: flex; align-items: center; gap: 0.5rem; color: var(--quiet); font-size: 0.92rem; }

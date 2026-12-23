@@ -136,6 +136,7 @@ colour of its state, and signals on the wires of those that work or wait.
 | --- | --- |
 | `Ctrl`/`⌘` `K` | the palette: go to a conversation, change the theme, turn the bell on |
 | `Alt` `↑` / `↓` | the conversation above or below |
+| `Alt` `T` | the terminal of the open conversation, and back |
 | `Alt` `N`, `Alt` `H` | a new conversation, History |
 | `/` | the prompt |
 
@@ -251,8 +252,10 @@ proxy in front must allow that too (nginx: `client_max_body_size 250m`, and
 A terminal is a tmux client of its own: the gateway runs `tmux` in a
 pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
 
-- **It leaves the other clients alone.** Its client gets a session grouped with
-  the one the window is in, so it has a current window of its own.
+- **It is a client of your own session**, like any other terminal attached to
+  it: no session is made for it. Opening a window here therefore selects it for
+  the other clients of that session too, and the page follows when one of them
+  goes elsewhere. Closing the page only detaches.
 - **Its size counts** like that of any client, so with tmux's `window-size
   latest` the window has the size of the terminal used last. Switched off with
   *Fit window*, and from the start on a touch screen, the client is
@@ -263,11 +266,15 @@ pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
 - **The font** is the page's own monospace, or the files given with
   `--terminal-font`. They are served to who is signed in only, and are not kept
   for the start without a network.
-- The grouped session has the option `@harness_viewer` and
-  `destroy-unattached`: the daemon does not list its panes a second time, and
-  it goes when the browser does. A browser that says nothing for 90 s is taken
-  for gone.
-- After a lost connection the page connects again to the same window.
+- **Chat and terminal** of an agent's window are two views of the same thing:
+  the switch in the header, or `Alt` `T`, goes from one to the other.
+- tmux does not say which window a client shows. The gateway looks (one tmux
+  command) at most every 2 s, and only after the terminal was drawn on.
+- The client writes its name and process to a server option
+  (`@harness_web_…`), so that the gateway can tell it from the others. The
+  option goes with the connection. A browser that says nothing for 90 s is
+  taken for gone.
+- After a lost connection the page attaches again without selecting a window.
 - What is copied in tmux (OSC 52) lands in the browser's clipboard. Programs
   cannot read the clipboard. `Ctrl` `Shift` `C` copies the selection.
 - On a touch screen a drag scrolls, and a row of keys has what its keyboard
@@ -277,7 +284,7 @@ pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
 | --- | --- |
 | `GET /term/windows` | all windows. tmux tells of no changes without a client, so the page asks when it has a reason to |
 | `POST /term/windows` | `{"session": "$0"}`: a new window with a shell |
-| `GET /term/{window}/ws?cols=&rows=` | binary messages are keys and output; `{"resize": {"cols", "rows"}}` and `{"fit": true}` are text |
+| `GET /term/{window}/ws?cols=&rows=` | binary messages are keys and output; `{"resize": {"cols", "rows"}}` and `{"fit": true}` are text, and `{"window": "@3"}` from the gateway: what is shown now. `fit=true`: the size counts from the start; `again=true`: leave the session at the window it shows |
 
 ## Tests
 

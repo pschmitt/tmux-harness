@@ -18,7 +18,7 @@
   import { ring, toggleBell } from './lib/bell'
   import { choices, modelName } from './lib/controls'
   import { controls } from './lib/controls.svelte'
-  import { at, hostOf, split, term, windowKey } from './lib/hosts'
+  import { at, hostOf, split, term, windowId, windowKey } from './lib/hosts'
   import { moving } from './lib/move.svelte'
   import { folded, motion, prefs, schemes, setScheme, setSlim, setTheme, themes } from './lib/prefs.svelte'
   import { grouped, needsYou, sessions } from './lib/sessions.svelte'
@@ -72,6 +72,17 @@
     history.replaceState(null, '', link(now))
     current = headed.current = now
   }
+  /** The open terminal went to another window of its session. */
+  function turned(key: string) {
+    if (!terminal || headed.terminal !== terminal) return
+    history.replaceState(null, '', `#/t/${key}`)
+    terminal = headed.terminal = key
+  }
+  /** From the conversation to its terminal and back. */
+  function flip() {
+    const s = current ? sessions.find(current) : sessions.all.find((s) => s.windowId === windowId(terminal))
+    if (s?.windowId) location.replace(current ? `#/t/${windowKey(s.windowId)}` : link(s.id))
+  }
   /** The shortcuts of the installed app's icon. */
   function shortcut() {
     const what = { '#/new': 'new', '#/history': 'history' }[location.hash] as 'new' | 'history' | undefined
@@ -121,6 +132,7 @@
   let commands = $derived<Command[]>([
     ...settings(),
     ...move(),
+    ...(sessions.find(current)?.windowId ? [{ name: 'Show the terminal', hint: 'Of this conversation', keys: 'Alt T', icon: SquareTerminal, run: flip }] : []),
     { name: 'New conversation', keys: 'Alt N', icon: Plus, run: () => start('new') },
     { name: 'New terminal', hint: 'A shell in a new tmux window', icon: SquareTerminal, run: () => void newTerminal() },
     ...sessions.hosts.filter((h) => h.name !== here && h.link === 'live').map((h) => ({ name: `New terminal on ${h.label}`, icon: SquareTerminal, run: () => void newTerminal(h.name) })),
@@ -147,7 +159,7 @@
     }
     if (document.querySelector('dialog[open]')) return
     if (event.altKey && !event.ctrlKey && !event.metaKey) {
-      const run = { ArrowDown: () => step(1), ArrowUp: () => step(-1), KeyN: () => start('new'), KeyH: () => start('history'), KeyB: () => void setSlim(!prefs.slim) }[event.code]
+      const run = { ArrowDown: () => step(1), ArrowUp: () => step(-1), KeyN: () => start('new'), KeyH: () => start('history'), KeyB: () => void setSlim(!prefs.slim), KeyT: flip }[event.code]
       if (!run) return
       event.preventDefault()
       run()
@@ -192,7 +204,7 @@
         <ConversationView id={current} onreplaced={(now) => replaced(current, now)} />
       {/key}
     {:else if terminal}
-      {#key terminal}<TerminalView window={terminal} onopen={open} />{/key}
+      <TerminalView window={terminal} onturned={turned} onswitch={flip} />
     {:else}
       <Harness onnew={(host) => { place = host; sheet = 'new' }} />
     {/if}

@@ -12,10 +12,11 @@
   import Message from './Message.svelte'
   import PanelChips from './PanelChips.svelte'
   import PanelDrawer from './PanelDrawer.svelte'
+  import ViewSwitch from './ViewSwitch.svelte'
   import Work from './Work.svelte'
   import { reason } from './lib/api'
   import { closing } from './lib/closing.svelte'
-  import { hostOf, windowKey } from './lib/hosts'
+  import { hostOf } from './lib/hosts'
   import { context } from './lib/menu.svelte'
   import { conversationMenu } from './lib/menus'
   import { Conversation } from './lib/conversation.svelte'
@@ -100,6 +101,12 @@
     css: (t: number, u: number) => `opacity: ${t}; transform: translateY(${u * 18}px)`,
   })
 
+  /** Whether that block ends a turn: a prompt follows, or nothing any more. */
+  function closes(n: number) {
+    const next = list[n + 1]
+    return next ? next.type === 'item' && next.item.kind === 'user' : phase !== 'working'
+  }
+
   let prompts = $derived(list.flatMap((b) => (b.type === 'item' && b.item.kind === 'user' ? [{ id: b.id, text: b.item.text }] : [])).slice(-40))
   function jump(to: string) {
     scroller.querySelector(`[data-block="${CSS.escape(to)}"]`)?.scrollIntoView({ block: 'start', behavior: motion(1) ? 'smooth' : 'auto' })
@@ -145,7 +152,7 @@
       </p>
     </div>
     {#if phase}<span class="state"><StateIcon state={phase} />{talk.pane?.compacting ? 'Compacting' : ''}</span>{/if}
-    {#if session?.windowId}<a class="to-terminal" href="#/t/{windowKey(session.windowId)}" title="Open the terminal of this window"><SquareTerminal /><span>Terminal</span></a>{/if}
+    {#if session}<ViewSwitch {session} view="chat" />{/if}
     {#if session}<button class="plain close" title="Close this conversation" onclick={() => (closing.asked = { id, phase })}><X /><span>Close</span></button>{/if}
   </header>
 
@@ -154,12 +161,12 @@
       {#if talk.older !== undefined}
         <button class="plain older" disabled={talk.loadingOlder} onclick={older}>{talk.loadingOlder ? 'Loading' : 'Show earlier messages'}</button>
       {/if}
-      {#each list as block (block.id)}
+      {#each list as block, n (block.id)}
         <div class="block" data-block={block.id} in:rise>
           {#if block.type === 'work'}
             <Work items={block.items} conversation={id} />
           {:else}
-            <Message item={block.item} />
+            <Message item={block.item} closing={closes(n)} />
           {/if}
         </div>
       {:else}
@@ -233,8 +240,6 @@
   .about p span { display: inline-flex; align-items: center; gap: 0.35rem; }
   .window { display: inline-flex; align-items: center; gap: 0.35rem; min-height: 0; padding: 0; border: 0; border-radius: 6px; background: none; font-family: var(--mono); }
   .window:hover { color: var(--link); }
-  .to-terminal { display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; min-height: 2.5rem; padding: 0 0.95rem; border: 1px solid var(--edge); border-radius: 12px; background: var(--raised); color: inherit; text-decoration: none; }
-  .to-terminal:hover { border-color: color-mix(in oklab, var(--link) 60%, transparent); }
   .state { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--state); font-size: 0.92rem; font-weight: 650; white-space: nowrap; }
   .state :global(svg) { width: 1.6rem; height: 1.6rem; }
   .scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; mask: linear-gradient(transparent, #000 1.25rem calc(100% - 1.5rem), transparent); }
@@ -268,16 +273,18 @@
   .rail button:is(:hover, :focus-visible) span { opacity: 1; visibility: visible; }
   @media (min-width: 75rem) { .rail { display: grid; align-content: center; } }
 
-  footer { position: relative; display: grid; gap: 0.6rem; width: 100%; max-width: 54rem; max-height: 75%; margin-inline: auto; padding: 0.25rem 1.5rem 0.6rem; }
+  footer { position: relative; display: grid; gap: 0.4rem; width: 100%; max-width: 54rem; max-height: 75%; margin-inline: auto; padding: 0.25rem 1.5rem 0.6rem; }
   .latest { position: absolute; top: -3.2rem; left: 50%; border-radius: 999px; box-shadow: var(--shadow); translate: -50% 0; }
   .modal { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; color: var(--waiting); }
   @media (max-width: 50rem) {
     .back { display: grid; place-content: center; width: 2.5rem; height: 2.5rem; margin: 0 -0.5rem 0 -0.25rem; }
     header { gap: 0.6rem; padding: 0.6rem 0.5rem 0.6rem 0.75rem; }
     .about p span:nth-child(n + 2) { display: none; }
-    .close span, .to-terminal span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-    .close, .to-terminal { width: 2.5rem; padding: 0; }
+    .close span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .close { width: 2.5rem; padding: 0; }
     .column { padding-inline: 1rem; }
-    footer { padding-inline: 0.75rem; }
+    footer { gap: 0.25rem; padding: 0.2rem 0.5rem 0.35rem; }
   }
+  /* The keyboard leaves no room for it */
+  @media (max-width: 50rem) and (pointer: coarse) { :global(footer:has(textarea:focus) > .controls) { display: none; } }
 </style>

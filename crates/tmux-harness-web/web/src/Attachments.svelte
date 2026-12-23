@@ -59,5 +59,5 @@
     ul { flex-wrap: nowrap; overflow-x: auto; }
     li { flex: none; max-width: 15rem; }
   }
-  .attach { width: 2.75rem; min-height: 2.75rem; border-radius: 15px; color: var(--quiet); }
+  .attach { color: var(--quiet); }
 </style>

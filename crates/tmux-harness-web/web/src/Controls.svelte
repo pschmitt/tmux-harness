@@ -67,11 +67,11 @@
 
 <style>
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; min-width: 0; color: var(--quiet); font-size: 0.86rem; }
-  .chip { display: inline-flex; align-items: center; gap: 0.35rem; min-width: 0; min-height: 2rem; padding: 0.1rem 0.6rem; border-radius: 999px; white-space: nowrap; }
+  .chip { display: inline-flex; align-items: center; gap: 0.35rem; min-width: 0; min-height: 1.7rem; padding: 0 0.6rem; border-radius: 999px; white-space: nowrap; }
   button.chip:disabled { opacity: 1; }
   .model span { max-width: 14rem; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
   em { color: var(--link); font-style: normal; }
-  .effort { border: 1px solid var(--edge); min-height: 1.6rem; }
+  .effort { border: 1px solid var(--edge); min-height: 1.4rem; }
   .mode.acceptEdits, .mode.auto { color: var(--link); }
   .mode.plan { color: var(--done); }
   .mode.bypassPermissions { color: var(--yellow); }
@@ -92,7 +92,10 @@
     .numbers .limit small { display: inline; }
     .numbers .limit:not(.worst) { display: none; }
     .controls { gap: 0; }
-    .chip { padding-inline: 0.4rem; }
+    .chip { position: relative; min-height: 1.5rem; padding-inline: 0.4rem; }
+    .effort { min-height: 1.25rem; }
+    /* Thin to look at, not to hit */
+    button.chip::after { content: ''; position: absolute; inset: -0.35rem 0 -0.5rem; }
     .numbers { gap: 0.5rem; }
   }
 </style>

@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { AArrowDown, AArrowUp, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronLeft, Folder, MessagesSquare, Scaling, Server } from '@lucide/svelte'
+  import { AArrowDown, AArrowUp, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronLeft, Folder, Scaling, Server } from '@lucide/svelte'
   import { onMount, untrack } from 'svelte'
   import ProgramIcon from './ProgramIcon.svelte'
-  import { hostOf, windowId } from './lib/hosts'
+  import ViewSwitch from './ViewSwitch.svelte'
+  import { at, hostOf, windowId, windowKey } from './lib/hosts'
   import { context } from './lib/menu.svelte'
   import { selectionMenu } from './lib/menus'
   import { pause } from './lib/api'
@@ -12,7 +13,7 @@
   import { shortPath } from './lib/timeline'
   import { windows } from './lib/windows.svelte'
 
-  let { window: key, onopen }: { window: string; onopen: (id: string) => void } = $props()
+  let { window: key, onturned, onswitch }: { window: string; onturned: (key: string) => void; onswitch: () => void } = $props()
 
   let shown = $derived(windows.find(key))
   let talk = $derived(sessions.all.find((s) => s.windowId === windowId(key)))
@@ -28,6 +29,20 @@
   let size = $state(Number(localStorage.getItem('terminal-size')) || 14)
   let round = $state(0)
 
+  /** What our tmux client shows. It is one of the session's, so that can change anywhere. */
+  let showing = untrack(() => key)
+  function turned(id: string) {
+    showing = windowKey(at(hostOf(key), id))
+    if (terminal) terminal.window = showing
+    void windows.refresh()
+    onturned(showing)
+  }
+  $effect(() => {
+    if (key === showing) return
+    showing = key
+    round++
+  })
+
   $effect(() => {
     void round
     let gone = false
@@ -38,6 +53,8 @@
       if (gone) return
       terminal = new WindowTerminal(box, untrack(() => key), untrack(() => ({ size, font, fit })), (now) => (link = now))
       terminal.onCtrl = () => (ctrl = false)
+      terminal.onTurned = turned
+      terminal.onSwitch = onswitch
       const mine = terminal
       void ownFont().then((font) => { if (terminal === mine) mine.font = font })
       if (matchMedia('(pointer: fine)').matches) terminal.focus()
@@ -84,7 +101,7 @@
     <button class="plain icon small" aria-label="Smaller text" title="Smaller text" onclick={() => zoom(-1)}><AArrowDown /></button>
     <button class="plain icon small" aria-label="Larger text" title="Larger text" onclick={() => zoom(1)}><AArrowUp /></button>
     <button class="plain" aria-pressed={fit} title={fit ? 'The tmux window takes the size of this terminal while you use it' : 'The tmux window keeps the size its other viewers give it'} onclick={resize}><Scaling /><span>Fit window</span></button>
-    {#if talk}<button onclick={() => onopen(talk!.id)}><MessagesSquare /><span>Chat</span></button>{/if}
+    {#if talk}<ViewSwitch session={talk} view="terminal" />{/if}
   </header>
 
   <div class="stage">
