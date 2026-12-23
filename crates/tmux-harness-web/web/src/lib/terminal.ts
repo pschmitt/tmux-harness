@@ -11,6 +11,8 @@ export type Link = 'connecting' | 'live' | 'lost' | 'ended'
 
 const FONT = "'Atkinson Hyperlegible Mono Variable', 'Symbols Nerd Font Mono', 'Symbols Nerd Font', 'JetBrainsMono Nerd Font', ui-monospace, monospace"
 
+const family = (own: string) => (own ? `'${own}', ${FONT}` : FONT)
+
 /** Dark in both schemes: programs in tmux pick colours for the user's own terminal. */
 const THEME = {
   background: '#12161f', foreground: '#dde3ee', cursor: '#a9c7ff', cursorAccent: '#12161f', selectionBackground: '#4a6a9c88',
@@ -54,14 +56,16 @@ export class WindowTerminal {
   #stop = new AbortController()
   #socket?: WebSocket
   #fit = false
+  #gpu = false
   #resized: ResizeObserver
   /** The Ctrl key of the row below the terminal holds for one key. */
   ctrl = false
   onCtrl: () => void = () => {}
 
-  constructor(readonly box: HTMLElement, readonly window: string, fontSize: number, readonly onLink: (link: Link) => void) {
+  constructor(readonly box: HTMLElement, readonly window: string, look: { size: number; font: string; fit: boolean }, readonly onLink: (link: Link) => void) {
+    this.#fit = look.fit
     this.#term = new Terminal({
-      fontFamily: FONT, fontSize, theme: THEME, cursorBlink: true, scrollback: 0, allowProposedApi: true, macOptionIsMeta: true,
+      fontFamily: family(look.font), fontSize: look.size, theme: THEME, cursorBlink: true, scrollback: 0, allowProposedApi: true, macOptionIsMeta: true,
       linkHandler: { activate: (_, uri) => openLink(uri) },
     })
     this.#term.loadAddon(this.#size)
@@ -69,8 +73,9 @@ export class WindowTerminal {
     this.#term.open(box)
     try {
       const gpu = new WebglAddon()
-      gpu.onContextLoss(() => gpu.dispose())
+      gpu.onContextLoss(() => { this.#gpu = false; gpu.dispose(); this.#fill() })
       this.#term.loadAddon(gpu)
+      this.#gpu = true
     } catch {
       // Then it draws with elements
     }
@@ -98,14 +103,26 @@ export class WindowTerminal {
     box.addEventListener('mousedown', (event) => {
       if (event.button === 2 && !event.shiftKey && this.#term.hasSelection()) event.stopPropagation()
     }, { capture: true, signal: this.#stop.signal })
-    this.#resized = new ResizeObserver(() => this.#size.fit())
+    this.#resized = new ResizeObserver(() => this.#fill())
     this.#resized.observe(box)
     this.#touch()
-    this.#size.fit()
+    this.#fill()
     void this.#follow()
   }
 
   focus() { this.#term.focus() }
+
+  /** Takes the size of the box. */
+  #fill() {
+    // On the GPU a cell is as many whole pixels as fit into a letter, so up to one too few: letters touch
+    const pen = document.createElement('canvas').getContext('2d')
+    if (pen) {
+      pen.font = `${this.#term.options.fontSize}px ${this.#term.options.fontFamily}`
+      const width = pen.measureText('W').width * devicePixelRatio
+      this.#term.options.letterSpacing = this.#gpu && width % 1 >= 0.4 ? 1 : 0
+    }
+    this.#size.fit()
+  }
 
   get selection() { return this.#term.getSelection() }
 
@@ -116,7 +133,13 @@ export class WindowTerminal {
 
   set fontSize(size: number) {
     this.#term.options.fontSize = size
-    this.#size.fit()
+    this.#fill()
+  }
+
+  set font(own: string) {
+    if (this.#term.options.fontFamily === family(own)) return
+    this.#term.options.fontFamily = family(own)
+    this.#fill()
   }
 
   set fit(fit: boolean) {
@@ -183,7 +206,7 @@ export class WindowTerminal {
     return new Promise((resolve) => {
       const { cols, rows } = this.#term
       const [host, number] = split(this.window)
-      const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}${term(host, `${number}/ws`)}?cols=${cols}&rows=${rows}`)
+      const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}${term(host, `${number}/ws`)}?cols=${cols}&rows=${rows}&fit=${this.#fit}`)
       this.#socket = socket
       socket.binaryType = 'arraybuffer'
       let opened = false
@@ -193,7 +216,6 @@ export class WindowTerminal {
         this.onLink('live')
         // The box may have changed since the address was made
         this.#tell({ resize: { cols: this.#term.cols, rows: this.#term.rows } })
-        if (this.#fit) this.#tell({ fit: true })
       }
       socket.onmessage = ({ data }) => { if (data instanceof ArrayBuffer) this.#term.write(new Uint8Array(data)) }
       socket.onclose = ({ reason }) => resolve({ opened, ended: reason === 'ended' })

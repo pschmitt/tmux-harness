@@ -5,6 +5,8 @@
   import { hostOf, windowId } from './lib/hosts'
   import { context } from './lib/menu.svelte'
   import { selectionMenu } from './lib/menus'
+  import { pause } from './lib/api'
+  import { ownFont } from './lib/font'
   import type { Link, WindowTerminal } from './lib/terminal'
   import { sessions } from './lib/sessions.svelte'
   import { shortPath } from './lib/timeline'
@@ -20,7 +22,8 @@
   let terminal: WindowTerminal | undefined
   let link = $state.raw<Link>('connecting')
   let problem = $state('')
-  let fit = $state(false)
+  // A phone would make the window small for everyone, so there it has to be asked for
+  let fit = $state((localStorage.getItem('terminal-fit') ?? String(matchMedia('(pointer: fine)').matches)) === 'true')
   let ctrl = $state(false)
   let size = $state(Number(localStorage.getItem('terminal-size')) || 14)
   let round = $state(0)
@@ -29,11 +32,14 @@
     void round
     let gone = false
     untrack(() => (link = 'connecting'))
-    void Promise.all([import('./lib/terminal'), document.fonts.load("14px 'Atkinson Hyperlegible Mono Variable'").catch(() => [])]).then(([{ WindowTerminal }]) => {
+    // A slow font must not hold the terminal up
+    const font = Promise.race([ownFont(), pause(2500, new AbortController().signal).then(() => '')])
+    void Promise.all([import('./lib/terminal'), font, document.fonts.load("14px 'Atkinson Hyperlegible Mono Variable'").catch(() => [])]).then(([{ WindowTerminal }, font]) => {
       if (gone) return
-      terminal = new WindowTerminal(box, untrack(() => key), untrack(() => size), (now) => (link = now))
+      terminal = new WindowTerminal(box, untrack(() => key), untrack(() => ({ size, font, fit })), (now) => (link = now))
       terminal.onCtrl = () => (ctrl = false)
-      if (untrack(() => fit)) terminal.fit = true
+      const mine = terminal
+      void ownFont().then((font) => { if (terminal === mine) mine.font = font })
       if (matchMedia('(pointer: fine)').matches) terminal.focus()
     }, () => { if (!gone) problem = 'The terminal did not load. Reload the page.' })
     return () => {
@@ -51,6 +57,7 @@
   }
   function resize() {
     fit = !fit
+    localStorage.setItem('terminal-fit', String(fit))
     if (terminal) terminal.fit = fit
     terminal?.focus()
   }
@@ -76,7 +83,7 @@
     </div>
     <button class="plain icon small" aria-label="Smaller text" title="Smaller text" onclick={() => zoom(-1)}><AArrowDown /></button>
     <button class="plain icon small" aria-label="Larger text" title="Larger text" onclick={() => zoom(1)}><AArrowUp /></button>
-    <button class="plain" aria-pressed={fit} title="Give the tmux window the size of this terminal. Its other viewers see it change too." onclick={resize}><Scaling /><span>Fit window</span></button>
+    <button class="plain" aria-pressed={fit} title={fit ? 'The tmux window takes the size of this terminal while you use it' : 'The tmux window keeps the size its other viewers give it'} onclick={resize}><Scaling /><span>Fit window</span></button>
     {#if talk}<button onclick={() => onopen(talk!.id)}><MessagesSquare /><span>Chat</span></button>{/if}
   </header>
 

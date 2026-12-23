@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use clap::Parser;
 use tmux_harness_web::auth::Login;
+use tmux_harness_web::font::Face;
 use tmux_harness_web::remote::Remote;
 use tmux_harness_web::{Config, listen, router};
 use tokio::signal::unix::{SignalKind, signal};
@@ -52,6 +53,10 @@ struct Args {
     /// installed on both ends (repeatable). All else still goes through ssh
     #[arg(long, value_name = "NAME")]
     mosh: Vec<String>,
+    /// A file of the font for terminals (repeatable). STYLE is regular, bold,
+    /// italic or bold-italic; woff2, woff, otf and ttf work
+    #[arg(long = "terminal-font", value_name = "STYLE=PATH")]
+    font: Vec<Face>,
     /// The ssh program for them, with arguments, split at spaces
     #[arg(long, value_name = "COMMAND", default_value = "ssh")]
     ssh: String,
@@ -125,6 +130,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         users: args.users,
         login,
         remotes,
+        font: args.font,
     };
     let listener = match listen::from_systemd()? {
         Some(listener) => listener,

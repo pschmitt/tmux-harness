@@ -71,6 +71,42 @@ exec sh -c "$1"
         .into()
 }
 
+fn font(dir: &Path) -> PathBuf {
+    let path = dir.join("mine.woff2");
+    std::fs::write(&path, "a font").unwrap();
+    path
+}
+
+#[tokio::test]
+async fn serves_the_font_given_and_no_other_file() {
+    let g = Gateway::start(false);
+    let get = |path: &str| format!("GET {path} HTTP/1.1{ALICE}");
+    let list = g.ask(&get("/fonts"), "").await;
+    let url = list.split('"').find(|s| s.starts_with("/fonts/")).unwrap();
+    assert!(url.starts_with("/fonts/bold?v="), "{list}");
+    assert!(list.contains(r#""weight":"700""#), "{list}");
+    let file = g.ask(&get(url), "").await;
+    assert!(
+        file.contains("font/woff2") && file.ends_with("a font"),
+        "{file}"
+    );
+    assert!(file.contains("private, max-age"), "{file}");
+    for path in [
+        "/fonts/regular",
+        "/fonts/mine.woff2",
+        "/fonts/..%2Fmine.woff2",
+    ] {
+        let answer = g.ask(&get(path), "").await;
+        assert!(answer.starts_with("HTTP/1.1 404"), "{path}: {answer}");
+    }
+    for wrong in ["bold", "heavy=/x.otf", "bold=/etc/passwd", "bold=/none.otf"] {
+        assert!(
+            wrong.parse::<tmux_harness_web::font::Face>().is_err(),
+            "{wrong}"
+        );
+    }
+}
+
 impl Gateway {
     fn start(with_daemon: bool) -> Self {
         Self::start_with(with_daemon, None)
@@ -90,6 +126,11 @@ impl Gateway {
             users: vec!["alice".into()],
             login,
             remotes: remotes(dir.path()),
+            font: vec![
+                format!("bold={}", font(dir.path()).display())
+                    .parse()
+                    .unwrap(),
+            ],
         };
         let listener = listen::bind(&dir.path().join("web.sock")).unwrap();
         tokio::spawn(async { axum::serve(listener, router(config)).await });
@@ -318,6 +359,26 @@ async fn a_terminal_leaves_the_other_clients_alone() {
         .await;
     assert!(answer.contains(r#"{"id":"@"#), "{answer}");
     assert_eq!(tmux.run(&["list-windows", "-t", "main"]).lines().count(), 3);
+    // Not where the gateway runs
+    let paths = tmux.run(&["list-panes", "-s", "-t", "main", "-F", "#{pane_start_path}"]);
+    let home = std::env::var("HOME").unwrap();
+    assert_eq!(paths.lines().last(), Some(home.as_str()), "{paths}");
+
+    let (ws, _) = connect("1/ws?cols=70&rows=25&fit=true").await.unwrap();
+    wait(&|| flags().contains("70x25")).await;
+    assert!(!flags().contains("ignore-size"), "{}", flags());
+    let size = || {
+        tmux.run(&[
+            "display-message",
+            "-p",
+            "-t",
+            "@1",
+            "#{window_width}x#{window_height}",
+        ])
+    };
+    wait(&|| size().trim() == "70x24").await;
+    drop(ws);
+
     for (origin, session) in [("", "$0"), (OURS, "main; kill-server")] {
         let head =
             format!("POST /term/windows HTTP/1.1{ALICE}{origin}\r\nContent-Type: application/json");
@@ -462,6 +523,8 @@ async fn signs_in_with_openid_connect() {
         "/term/windows",
         "/index.html",
         "/auth/session",
+        "/fonts",
+        "/fonts/bold",
     ] {
         let answer = get(path, "").await;
         assert!(answer.starts_with("HTTP/1.1 401"), "{path}: {answer}");

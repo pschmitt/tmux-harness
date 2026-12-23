@@ -8,6 +8,7 @@ import os
 import pathlib
 import re
 import struct
+import subprocess
 import sys
 import time
 import zlib
@@ -313,13 +314,64 @@ def test(url):
         listing = pathlib.Path(sys.argv[3]) / "work/docs/typed-42"
         assert listing.exists(), "the shell did not get the keys"
         shot("terminal.png")
-        g.get_by_role("button", name="Fit window").click()
+        assert g.evaluate("[...document.fonts].some((f) => f.family.includes('Own Terminal Font') && f.status === 'loaded')")
+
+        def client():
+            fields = "#{client_width} #{client_height} #{window_width} #{window_height} #{client_flags}"
+            listed = subprocess.run(["tmux", "-S", f"{sys.argv[3]}/tmux.sock", "list-clients", "-F", fields], capture_output=True, text=True, check=True)
+            *size, flags = listed.stdout.split()
+            return [int(n) for n in size], flags
+
+        def filled():
+            """The window has the terminal's size, and the terminal fills its box."""
+            (cols, rows, wide, high), _ = client()
+            room = g.evaluate("(() => { const b = document.querySelector('.box'), s = b.querySelector('.xterm-screen'); return [b.clientWidth - s.clientWidth, b.clientHeight - s.clientHeight, s.clientWidth, s.clientHeight] })()")
+            assert (wide, high) == (cols, rows - 1), client()
+            assert 0 <= room[0] < 2 * room[2] / cols and 0 <= room[1] < 2 * room[3] / rows, (room, cols, rows)
+            return cols, rows
+
+        before = filled()
         g.get_by_role("button", name="Larger text").click()
-        step("terminal")
+        time.sleep(1)
+        after = filled()
+        assert after[1] < before[1], (before, after)
+        g.set_viewport_size({"width": 1000, "height": 700})
+        time.sleep(1)
+        assert filled()[0] < after[0]
+        g.set_viewport_size({"width": 1280, "height": 860})
+        time.sleep(1)
+        filled()
+        g.get_by_role("button", name="Fit window").click()
+        time.sleep(0.5)
+        assert "ignore-size" in client()[1]
+        step("terminal: its size, its font")
         expect(g.locator("nav .row")).to_have_count(2)
         time.sleep(6)
         expect(g.locator("nav .row")).to_have_count(2)
         step("a terminal is no second conversation")
+        g.get_by_role("button", name="Collapse the sidebar").click()
+        expect(g.get_by_role("button", name="Expand the sidebar")).to_be_focused()
+        expect(g.locator("nav .mini")).to_have_count(2)
+        assert g.locator("nav").bounding_box()["width"] < 80
+        time.sleep(1)
+        shot("rail.png")
+        g.locator("nav .mini").first.click()
+        expect(g.locator(".answer").last).to_be_visible()
+        expect(g.locator("nav .mini[aria-current]")).to_have_count(1)
+        g.reload()
+        expect(g.locator("nav .mini")).to_have_count(2)
+        shot("rail-chat.png")
+        g.set_viewport_size({"width": 390, "height": 780})
+        g.locator(".back").click()
+        expect(g.locator("nav .row")).to_have_count(2)
+        expect(g.get_by_role("button", name="Collapse the sidebar")).to_have_count(0)
+        g.set_viewport_size({"width": 1280, "height": 860})
+        expect(g.locator("nav .mini")).to_have_count(2)
+        g.keyboard.press("Alt+b")
+        expect(g.locator("nav .row")).to_have_count(2)
+        g.locator("nav a.row", has_text="shell").click()
+        expect(g.locator(".xterm-screen")).to_be_visible()
+        step("sidebar folds and unfolds")
         g.get_by_role("button", name="New terminal").click()
         expect(g.locator("nav a.row")).to_have_count(3)
         expect(g.locator(".picked")).to_have_count(1)

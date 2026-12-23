@@ -50,7 +50,7 @@
 <style>
   .targets { position: fixed; bottom: max(1rem, env(safe-area-inset-bottom)); left: 50%; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.5rem; width: max-content; max-width: calc(100vw - 2rem); max-height: 40dvh; overflow-y: auto; padding: 0.6rem 0.6rem 0.6rem 1rem; translate: -50% 0; border: 1px solid var(--edge); border-radius: 22px; background: var(--solid); box-shadow: var(--shadow); }
   /* Over the board, which the list is beside */
-  @media (min-width: 50.0625rem) { .targets { left: calc(50% + 11.375rem); max-width: calc(100vw - 26rem); } }
+  @media (min-width: 50.0625rem) { .targets { left: calc(50% + var(--list) / 2 + 0.375rem); max-width: calc(100vw - var(--list) - 4rem); } }
   .targets span { margin-right: 0.35rem; color: var(--quiet); font-size: 0.9rem; }
   .chip { display: grid; place-items: center; min-width: 6rem; min-height: 2.75rem; padding: 0 1rem; border: 2px dashed var(--edge); border-radius: 14px; font-weight: 650; overflow-wrap: anywhere; }
   .over { border-color: var(--link); background: color-mix(in oklab, var(--link) 20%, transparent); }

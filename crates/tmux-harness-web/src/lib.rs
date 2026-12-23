@@ -8,6 +8,7 @@
 
 mod assets;
 pub mod auth;
+pub mod font;
 mod guard;
 pub mod listen;
 mod proxy;
@@ -35,6 +36,8 @@ pub struct Config {
     pub login: Option<Arc<auth::Login>>,
     /// Other hosts whose agents and terminals the page shows too.
     pub remotes: Vec<Arc<remote::Remote>>,
+    /// The font of the terminals; empty: the page's own.
+    pub font: Vec<font::Face>,
 }
 
 pub fn router(config: Config) -> Router {
@@ -44,6 +47,8 @@ pub fn router(config: Config) -> Router {
         .route("/v1/{*rest}", any(proxy::forward))
         .route("/term/windows", get(term::list).post(term::create))
         .route("/term/{window}/ws", any(term::attach))
+        .route("/fonts", get(font::list))
+        .route("/fonts/{name}", get(font::file))
         .route("/auth/login", get(auth::login))
         .route("/auth/callback", get(auth::callback))
         .route("/auth/session", get(auth::who))

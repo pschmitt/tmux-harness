@@ -24,6 +24,7 @@
   --done: light-dark(oklch(0.52 0.12 145), oklch(0.82 0.13 145));
   --failed: light-dark(oklch(0.53 0.17 20), oklch(0.76 0.13 18));
   --shadow: 0 1rem 3rem -1rem light-dark(oklch(0.4 0.05 var(--hue) / 0.35), oklch(0.08 0.02 var(--hue) / 0.8));
+  --list: 22rem;
   --spring: linear(0, 0.35 12%, 0.78 26%, 1.03 42%, 1.05 52%, 1.01 72%, 1);
   --sans: 'Atkinson Hyperlegible Next Variable', system-ui, sans-serif;
   --mono: 'Atkinson Hyperlegible Mono Variable', ui-monospace, monospace;
@@ -34,6 +35,7 @@
   scrollbar-width: thin;
   scrollbar-color: var(--edge) transparent;
 }
+:root[data-slim] { --list: 4.5rem; }
 :root[data-scheme='dark'] { color-scheme: dark; }
 :root[data-scheme='light'] { color-scheme: light; }
 :root[data-theme='violet'] { --hue: 295; --tint: 310; }

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowLeftRight, ArrowUp, Bell, BellOff, Cpu, Download, History as Clock, LogOut, Network, Palette as Paint, Plus, Shield, SquareTerminal, SunMoon } from '@lucide/svelte'
+  import { ArrowDown, ArrowLeftRight, ArrowUp, Bell, BellOff, Cpu, Download, History as Clock, LogOut, Network, Palette as Paint, PanelLeft, Plus, Shield, SquareTerminal, SunMoon } from '@lucide/svelte'
   import { onMount, tick } from 'svelte'
   import { fly } from 'svelte/transition'
   import CloseDialog from './CloseDialog.svelte'
@@ -20,7 +20,7 @@
   import { controls } from './lib/controls.svelte'
   import { at, hostOf, split, term, windowKey } from './lib/hosts'
   import { moving } from './lib/move.svelte'
-  import { motion, prefs, schemes, setScheme, setTheme, themes } from './lib/prefs.svelte'
+  import { folded, motion, prefs, schemes, setScheme, setSlim, setTheme, themes } from './lib/prefs.svelte'
   import { grouped, needsYou, sessions } from './lib/sessions.svelte'
   import { shortPath } from './lib/timeline'
   import { installing, watchClicks } from './lib/pwa.svelte'
@@ -125,6 +125,7 @@
     { name: 'New terminal', hint: 'A shell in a new tmux window', icon: SquareTerminal, run: () => void newTerminal() },
     ...sessions.hosts.filter((h) => h.name !== here && h.link === 'live').map((h) => ({ name: `New terminal on ${h.label}`, icon: SquareTerminal, run: () => void newTerminal(h.name) })),
     { name: 'History', hint: 'Reopen a recorded conversation', keys: 'Alt H', icon: Clock, run: () => start('history') },
+    { name: folded() ? 'Expand the sidebar' : 'Collapse the sidebar', keys: 'Alt B', icon: PanelLeft, run: () => void setSlim(!prefs.slim) },
     { name: 'Overview', hint: 'All windows on one board', icon: Network, run: () => open('') },
     ...(account.user ? [{ name: 'Sign out', hint: `${account.user}, in this browser`, icon: LogOut, run: () => void account.signOut() }] : []),
     ...windows.all.map((w) => ({ name: `Terminal: ${w.name}`, hint: `${w.sessionName}:${w.index} in ${shortPath(w.cwd)}${sessions.several ? ` on ${sessions.on(w.host)?.label}` : ''}`, key: w.id, program: w.command, icon: SquareTerminal, run: () => openTerminal(w.id) })),
@@ -146,7 +147,7 @@
     }
     if (document.querySelector('dialog[open]')) return
     if (event.altKey && !event.ctrlKey && !event.metaKey) {
-      const run = { ArrowDown: () => step(1), ArrowUp: () => step(-1), KeyN: () => start('new'), KeyH: () => start('history') }[event.code]
+      const run = { ArrowDown: () => step(1), ArrowUp: () => step(-1), KeyN: () => start('new'), KeyH: () => start('history'), KeyB: () => void setSlim(!prefs.slim) }[event.code]
       if (!run) return
       event.preventDefault()
       run()
@@ -229,7 +230,7 @@
   /* The light in the room is the state of the conversation one reads */
   .app {
     --glow: color-mix(in oklab, var(--state, var(--link)) 30%, transparent);
-    display: grid; grid-template-columns: 22rem minmax(0, 1fr); gap: 0.75rem; height: 100dvh;
+    display: grid; grid-template-columns: var(--list) minmax(0, 1fr); gap: 0.75rem; height: 100dvh;
     /* An installed page reaches under the system's bars */
     padding: max(0.75rem, env(safe-area-inset-top)) max(0.75rem, env(safe-area-inset-right)) max(0.75rem, env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left));
     background:

@@ -1,15 +1,16 @@
 <script lang="ts">
-  import { Bell, BellOff, History, Plus, Search, Unplug } from '@lucide/svelte'
+  import { Bell, BellOff, History, PanelLeftClose, Plus, Search, Unplug } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
+  import Rail from './Rail.svelte'
   import StateIcon from './StateIcon.svelte'
   import Usage from './Usage.svelte'
   import { takesFiles } from './lib/filedrop'
   import { windowKey } from './lib/hosts'
   import { movable } from './lib/move.svelte'
-  import { motion, prefs } from './lib/prefs.svelte'
+  import { folded, motion, prefs, setSlim } from './lib/prefs.svelte'
   import { call, reason } from './lib/api'
   import { daemon, split } from './lib/hosts'
   import { context } from './lib/menu.svelte'
@@ -71,68 +72,73 @@
 </script>
 
 <nav aria-label="Conversations" {@attach context(pageMenu)}>
-  <header>
-    <a class="home" href="#/"><img src="/logo.svg" alt="" width="36" height="36" /><h1>{sessions.host || 'tmux-harness'}</h1></a>
-    <button class="plain icon" aria-label="Bell" aria-pressed={prefs.bell} title={prefs.bell ? 'The bell is on' : 'The bell is off'} onclick={onbell}>
-      {#if prefs.bell}<Bell />{:else}<BellOff />{/if}
-    </button>
-    <button class="plain icon" aria-label="History" title="History" onclick={onhistory}><History /></button>
-    <button class="primary icon" aria-label="New" title="New conversation" onclick={onnew}><Plus /></button>
-  </header>
-  <button class="find" onclick={onpalette}><Search /><span>Go to or do</span><kbd>{command}</kbd></button>
-  {#if sessions.link === 'lost'}
-    <p class="lost" role="status">Connection lost. Trying again. If it stays away, reload to sign in.</p>
-  {/if}
-  <div class="scroll">
-    <!-- One list, so that a row glides to its new group -->
-    {#each entries as { key, state, count, s } (key)}
-      <div class={["slot", state]} animate:flip={{ duration: motion(450) }} in:fade={{ duration: motion(250) }} {@attach context(() => s && conversationMenu(s))}>
-        {#if s}
-          {#if s.id === current}<span class="picked"></span>{/if}
-          <a href="#/s/{encodeURIComponent(s.id)}" class="row" {@attach movable(() => s!, false)} {@attach takesFiles(() => s!.id)} aria-current={s.id === current ? 'page' : undefined} title="{s.label ?? s.agent} in {shortPath(s.cwd)}, {s.tmuxSessionName || s.tmuxSession}:{s.windowIndex}">
-            <AgentMark agent={s.agent} color={s.color} />
-            <span class="title">{s.title || s.windowName}</span>
-            <span class="when">{#if s.host}<b>{sessions.on(s.host)?.label}</b>{/if}{s.since ? ago(s.since, now) : ''}</span>
-            {#if state === 'waiting' && s.dialog?.detail?.length}
-              <span class="snippet">{s.dialog.title ?? s.dialog.question}<code>{s.dialog.detail.join('\n')}</code></span>
-            {:else if state !== 'idle'}
-              <span class="snippet">{s.dialog?.question || s.lastSnippet || shortPath(s.cwd)}</span>
-            {/if}
-          </a>
-          {#if state === 'waiting' && s.dialog && verdicts(s.dialog).length}
-            <div class="verdicts">
-              {#each verdicts(s.dialog) as v, i (v.action)}
-                <button class={{ primary: i === 0 }} disabled={moving || answered === asked(s)} aria-label="{v.label}: {s.title || s.windowName}" onclick={() => answer(s, v.action)}>{v.label}</button>
-              {/each}
-            </div>
-          {/if}
-        {:else}
-          <h2><StateIcon {state} label="" />{stateLabel[state]}<small>{count}</small></h2>
-        {/if}
-      </div>
-    {:else}
-      <p class="none">{sessions.link === 'live' ? 'No agent is running in tmux.' : 'Connecting.'}</p>
-    {/each}
-    {#if windows.all.length}
-      <section>
-        <div class="heading"><h2>Terminals</h2><button class="plain icon" aria-label="New terminal" title="New terminal" onclick={onterminal}><Plus /></button></div>
-        {#each shells as w (w.id)}
-          <a class="row" {@attach context(() => terminalMenu(w))} href="#/t/{windowKey(w.id)}" aria-current={windowKey(w.id) === terminal ? 'page' : undefined}>
-            {#if windowKey(w.id) === terminal}<span class="picked"></span>{/if}
-            <span class="glyph"><ProgramIcon of={w.command} /></span>
-            <span class="title">{w.name}</span>
-            <span class="when">{w.sessionName}:{w.index}</span>
-            <span class="snippet">{w.command}{sessions.several ? ` on ${sessions.on(w.host)?.label}` : ''} in {shortPath(w.cwd)}</span>
-          </a>
-        {/each}
-      </section>
+  {#if folded()}
+    <Rail {current} {terminal} {shells} {onnew} {onpalette} />
+  {:else}
+    <header>
+      <a class="home" href="#/"><img src="/logo.svg" alt="" width="36" height="36" /><h1>{sessions.host || 'tmux-harness'}</h1></a>
+      <button class="plain icon fold" data-fold aria-label="Collapse the sidebar" title="Collapse the sidebar (Alt B)" onclick={() => setSlim(true, true)}><PanelLeftClose /></button>
+      <button class="plain icon" aria-label="Bell" aria-pressed={prefs.bell} title={prefs.bell ? 'The bell is on' : 'The bell is off'} onclick={onbell}>
+        {#if prefs.bell}<Bell />{:else}<BellOff />{/if}
+      </button>
+      <button class="plain icon" aria-label="History" title="History" onclick={onhistory}><History /></button>
+      <button class="primary icon" aria-label="New" title="New conversation" onclick={onnew}><Plus /></button>
+    </header>
+    <button class="find" onclick={onpalette}><Search /><span>Go to or do</span><kbd>{command}</kbd></button>
+    {#if sessions.link === 'lost'}
+      <p class="lost" role="status">Connection lost. Trying again. If it stays away, reload to sign in.</p>
     {/if}
-    {#each away as h (h.name)}
-      <p class="away" title={h.problem}><Unplug />{h.link === 'connecting' ? `Connecting to ${h.label}` : (h.problem ?? `Lost ${h.label}. Trying again.`)}</p>
-    {/each}
-    <!-- A phone has no board: the list is its start page -->
-    <div class="limits"><Usage /></div>
-  </div>
+    <div class="scroll">
+      <!-- One list, so that a row glides to its new group -->
+      {#each entries as { key, state, count, s } (key)}
+        <div class={["slot", state]} animate:flip={{ duration: motion(450) }} in:fade={{ duration: motion(250) }} {@attach context(() => s && conversationMenu(s))}>
+          {#if s}
+            {#if s.id === current}<span class="picked"></span>{/if}
+            <a href="#/s/{encodeURIComponent(s.id)}" class="row" {@attach movable(() => s!, false)} {@attach takesFiles(() => s!.id)} aria-current={s.id === current ? 'page' : undefined} title="{s.label ?? s.agent} in {shortPath(s.cwd)}, {s.tmuxSessionName || s.tmuxSession}:{s.windowIndex}">
+              <AgentMark agent={s.agent} color={s.color} />
+              <span class="title">{s.title || s.windowName}</span>
+              <span class="when">{#if s.host}<b>{sessions.on(s.host)?.label}</b>{/if}{s.since ? ago(s.since, now) : ''}</span>
+              {#if state === 'waiting' && s.dialog?.detail?.length}
+                <span class="snippet">{s.dialog.title ?? s.dialog.question}<code>{s.dialog.detail.join('\n')}</code></span>
+              {:else if state !== 'idle'}
+                <span class="snippet">{s.dialog?.question || s.lastSnippet || shortPath(s.cwd)}</span>
+              {/if}
+            </a>
+            {#if state === 'waiting' && s.dialog && verdicts(s.dialog).length}
+              <div class="verdicts">
+                {#each verdicts(s.dialog) as v, i (v.action)}
+                  <button class={{ primary: i === 0 }} disabled={moving || answered === asked(s)} aria-label="{v.label}: {s.title || s.windowName}" onclick={() => answer(s, v.action)}>{v.label}</button>
+                {/each}
+              </div>
+            {/if}
+          {:else}
+            <h2><StateIcon {state} label="" />{stateLabel[state]}<small>{count}</small></h2>
+          {/if}
+        </div>
+      {:else}
+        <p class="none">{sessions.link === 'live' ? 'No agent is running in tmux.' : 'Connecting.'}</p>
+      {/each}
+      {#if windows.all.length}
+        <section>
+          <div class="heading"><h2>Terminals</h2><button class="plain icon" aria-label="New terminal" title="New terminal" onclick={onterminal}><Plus /></button></div>
+          {#each shells as w (w.id)}
+            <a class="row" {@attach context(() => terminalMenu(w))} href="#/t/{windowKey(w.id)}" aria-current={windowKey(w.id) === terminal ? 'page' : undefined}>
+              {#if windowKey(w.id) === terminal}<span class="picked"></span>{/if}
+              <span class="glyph"><ProgramIcon of={w.command} /></span>
+              <span class="title">{w.name}</span>
+              <span class="when">{w.sessionName}:{w.index}</span>
+              <span class="snippet">{w.command}{sessions.several ? ` on ${sessions.on(w.host)?.label}` : ''} in {shortPath(w.cwd)}</span>
+            </a>
+          {/each}
+        </section>
+      {/if}
+      {#each away as h (h.name)}
+        <p class="away" title={h.problem}><Unplug />{h.link === 'connecting' ? `Connecting to ${h.label}` : (h.problem ?? `Lost ${h.label}. Trying again.`)}</p>
+      {/each}
+      <!-- A phone has no board: the list is its start page -->
+      <div class="limits"><Usage /></div>
+    </div>
+  {/if}
 </nav>
 
 <style>
@@ -186,7 +192,7 @@
   .slot.idle .row :global(.mark) { grid-row: 1; width: 1.75rem; height: 1.75rem; margin-inline: 0.32rem; border-radius: 10px; }
   .slot.idle .row :global(.mark svg) { width: 1rem; height: 1rem; }
   .slot.idle .title { color: var(--quiet); font-weight: 400; }
-  @media (max-width: 50rem) { nav { border: 0; border-radius: 0; } .find kbd { display: none; } }
+  @media (max-width: 50rem) { nav { border: 0; border-radius: 0; } .fold { display: none; } .find kbd { display: none; } }
   .limits { display: none; }
   @media (max-width: 50rem) { .limits { display: block; padding-block: 0.75rem; } }
 </style>

@@ -35,6 +35,7 @@ could open:
 | `--tmux PATH` | the tmux server's socket, for terminals (default: tmux's own default) |
 | `--remote NAME[=DESTINATION]` | another host to show, reached with `ssh DESTINATION`; repeatable ([below](#other-hosts)) |
 | `--mosh NAME` | open the terminals of this remote host with mosh; repeatable |
+| `--terminal-font STYLE=PATH` | a file of the font for [terminals](#terminals): `regular`, `bold`, `italic` or `bold-italic`; repeatable |
 | `--ssh COMMAND` | the ssh command, split at spaces (default `ssh`) |
 | `--host NAME` | a host name the page is opened under; repeatable. Loopback names always work |
 | `--user NAME` | let in only this user; repeatable |
@@ -117,6 +118,8 @@ embeds a note instead of the page; the Nix package builds both.
   plain yes or no whose command is there in full (`verdicts` in
   `lib/sessions.svelte.ts`), name the question they answer (`dialogId`), and
   are off for a moment after the questions moved.
+- The list folds to a rail of icons (`Alt B`), which still says by symbol who
+  needs the user. A narrow screen always shows it whole.
 - The list follows `GET /v1/events`. An open conversation loads its latest page
   from `/messages` and follows `/ws` from that offset, so a reconnect loses
   nothing; items change in place by id.
@@ -249,9 +252,16 @@ A terminal is a tmux client of its own: the gateway runs `tmux` in a
 pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
 
 - **It leaves the other clients alone.** Its client gets a session grouped with
-  the one the window is in, so it has a current window of its own, and
-  `ignore-size`, so the window keeps its size. *Fit window* lifts that until it
-  is pressed again.
+  the one the window is in, so it has a current window of its own.
+- **Its size counts** like that of any client, so with tmux's `window-size
+  latest` the window has the size of the terminal used last. Switched off with
+  *Fit window*, and from the start on a touch screen, the client is
+  `ignore-size`: the window keeps the size its other clients give it. The page
+  remembers the choice.
+- **A new terminal** starts in the home directory.
+- **The font** is the page's own monospace, or the files given with
+  `--terminal-font`. They are served to who is signed in only, and are not kept
+  for the start without a network.
 - The grouped session has the option `@harness_viewer` and
   `destroy-unattached`: the daemon does not list its panes a second time, and
   it goes when the browser does. A browser that says nothing for 90 s is taken

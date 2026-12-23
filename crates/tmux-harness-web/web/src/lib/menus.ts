@@ -2,7 +2,7 @@
 import {
   ArrowLeftRight, Ban, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, History,
   Link, Maximize, MessageSquare, OctagonX, Palette, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
-  SunMoon, TextSelect, Trash2, X,
+  PanelLeft, SunMoon, TextSelect, Trash2, X,
 } from '@lucide/svelte'
 import { call, reason, session as path } from './api'
 import { closing } from './closing.svelte'
@@ -13,7 +13,7 @@ import { windowKey } from './hosts'
 import { join, type MenuItem } from './menu'
 import type { At } from './menu.svelte'
 import { moving } from './move.svelte'
-import { prefs, schemes, setScheme, setTheme, themes } from './prefs.svelte'
+import { folded, prefs, schemes, setScheme, setSlim, setTheme, themes } from './prefs.svelte'
 import { sessions, verdicts } from './sessions.svelte'
 import { toast } from './toasts.svelte'
 import type { Item, Panel, Session, TmuxWindow, ToolItem } from './types'
@@ -99,6 +99,7 @@ export function pageMenu(): MenuItem[] {
       { label: 'History', icon: History, keys: 'Alt H', run: () => app.start('history') },
     ],
     [{ label: prefs.bell ? 'Turn the bell off' : 'Turn the bell on', icon: prefs.bell ? BellOff : Bell, run: () => app.bell() }],
+    matchMedia('(min-width: 50.0625rem)').matches && [{ label: folded() ? 'Expand the sidebar' : 'Collapse the sidebar', icon: PanelLeft, keys: 'Alt B', run: () => void setSlim(!prefs.slim) }],
     schemes.map((s) => ({ label: names[s], icon: SunMoon, checked: prefs.scheme === s, run: () => setScheme(s) })),
     [{ label: `Theme: ${theme}`, hint: `Now ${prefs.theme}`, icon: Palette, run: () => setTheme(theme) }],
   )

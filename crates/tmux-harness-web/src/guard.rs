@@ -103,6 +103,7 @@ mod tests {
             users: users.iter().map(|u| u.to_string()).collect(),
             login: None,
             remotes: Vec::new(),
+            font: Vec::new(),
         }
     }
 

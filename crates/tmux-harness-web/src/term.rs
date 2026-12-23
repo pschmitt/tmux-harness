@@ -178,6 +178,9 @@ pub async fn create(
     let args = [
         "new-window",
         "-d",
+        // Else it is where this service runs, "/". tmux knows the home on any host
+        "-c",
+        "#{HOME}",
         "-P",
         "-F",
         "#{window_id}",
@@ -196,6 +199,15 @@ pub struct Size {
     rows: u16,
 }
 
+#[derive(Deserialize)]
+pub struct Attach {
+    cols: u16,
+    rows: u16,
+    /// Whether this terminal's size counts from the start.
+    #[serde(default)]
+    fit: bool,
+}
+
 /// What the page says besides keystrokes, which are binary messages.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -209,7 +221,7 @@ pub async fn attach(
     State(config): State<Arc<Config>>,
     Extension(at): Extension<At>,
     Path(window): Path<u32>,
-    Query(size): Query<Size>,
+    Query(Attach { cols, rows, fit }): Query<Attach>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     let id = format!("@{window}");
@@ -229,7 +241,16 @@ pub async fn attach(
         .on_upgrade(move |socket| async move {
             let _lease = lease;
             let name = viewer_name();
-            if let Err(error) = serve(&config, &at, &window, &name, size, socket).await {
+            if let Err(error) = serve(
+                &config,
+                &at,
+                &window,
+                &name,
+                (Size { cols, rows }, fit),
+                socket,
+            )
+            .await
+            {
                 tracing::warn!(%error, "terminal");
             }
             if at.0.as_ref().is_some_and(|remote| remote.mosh) {
@@ -247,13 +268,20 @@ fn viewer_name() -> String {
     format!("web-{}-{count}", std::process::id())
 }
 
-fn viewer(config: &Config, at: &At, window: &Window, name: &str, pty: &Pty) -> io::Result<Child> {
+fn viewer(
+    config: &Config,
+    at: &At,
+    window: &Window,
+    name: &str,
+    fit: bool,
+    pty: &Pty,
+) -> io::Result<Child> {
     let target = format!("={name}:{}", window.id);
     #[rustfmt::skip]
     let args = [
         "-T", FEATURES,
         // -E: our environment is none for the windows it may open
-        "new-session", "-E", "-f", "ignore-size",
+        "new-session", "-E", "-f", if fit { "!ignore-size" } else { "ignore-size" },
         "-t", &window.session, "-s", name, "-c", &window.session_path,
         // Only now that it is attached: tmux ends unattached ones at once
         ";", "set-option", "destroy-unattached", "on",
@@ -283,12 +311,12 @@ async fn serve(
     at: &At,
     window: &Window,
     name: &str,
-    size: Size,
+    (size, fit): (Size, bool),
     socket: WebSocket,
 ) -> io::Result<()> {
     let pty = Pty::open(size)?;
     // Killed when this returns; tmux then drops the viewer's session
-    let _client = viewer(config, at, window, name, &pty)?;
+    let _client = viewer(config, at, window, name, fit, &pty)?;
     let (mut to_page, mut from_page) = socket.split();
 
     let output = async {
