@@ -134,7 +134,17 @@
 </nav>
 
 <style>
-  nav { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--edge); border-radius: 22px; background: var(--pane); box-shadow: var(--shadow); overflow: hidden; }
+  /* Its own surface, in the theme's tint; what lies on it keeps its contrast */
+  nav {
+    --well: light-dark(oklch(0.965 0.018 var(--tint)), oklch(0.215 0.035 var(--tint)));
+    --raised: light-dark(oklch(0.985 0.01 var(--tint)), oklch(0.39 0.05 var(--tint)));
+    --quiet: light-dark(oklch(0.43 0.04 var(--hue)), oklch(0.8 0.028 var(--hue)));
+    --working: light-dark(oklch(0.48 0.11 75), oklch(0.86 0.12 87));
+    --done: light-dark(oklch(0.45 0.11 145), oklch(0.82 0.13 145));
+    --failed: light-dark(oklch(0.48 0.17 20), oklch(0.8 0.11 18));
+    --waiting: var(--failed);
+  }
+  nav { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--edge); border-radius: 22px; background: var(--side); box-shadow: var(--shadow); overflow: hidden; }
   header { display: flex; align-items: center; gap: 0.25rem; padding: 0.9rem 0.9rem 0.6rem 1rem; }
   .home { display: flex; flex: 1; align-items: center; gap: 0.6rem; min-width: 0; border-radius: 10px; color: inherit; text-decoration: none; }
   .home img { transition: rotate 0.6s var(--spring); }
