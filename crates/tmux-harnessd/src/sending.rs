@@ -99,6 +99,12 @@ fn same_prompt(seen: &str, sent: &str) -> bool {
             .any(|line| squash(&without_images(line).0) == b)
 }
 
+/// [`same_prompt`] for an item of the transcript, whose images may have been taken
+/// out of its text: one of images only has none left.
+fn shows(text: &str, images: bool, sent: &str) -> bool {
+    same_prompt(text, sent) || (images && text.trim().is_empty() && same_prompt("[Image #1]", sent))
+}
+
 /// `text` without its image paths and `[Image #N]` placeholders, and whether it had any.
 fn without_images(text: &str) -> (String, bool) {
     const EXTS: [&str; 6] = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic"];
@@ -213,7 +219,7 @@ impl Confirmer {
                 } => {
                     let shown = update.items.iter().any(|item| matches!(
                         item,
-                        ChatItem::User { text, .. } if same_prompt(text, &self.prompt)
+                        ChatItem::User { text, images, .. } if shows(text, !images.is_empty(), &self.prompt)
                     ));
                     if shown {
                         return Ok(Some("transcript"));
@@ -423,6 +429,9 @@ mod tests {
             "'/u/a.png' /u/b.JPEG two shots"
         ));
         assert!(same_prompt("[Image #7]", "/u/only.png"));
+        assert!(shows("", true, "/u/only.png"));
+        assert!(!shows("", true, "look at this"));
+        assert!(!shows("", false, "/u/only.png"));
         assert!(!same_prompt("[Image #7]", "look at this"));
         assert!(!same_prompt(
             "[Image #7] other text",
