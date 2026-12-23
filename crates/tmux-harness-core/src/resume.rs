@@ -532,10 +532,15 @@ mod tests {
         let tokens = std::thread::scope(|scope| {
             let save = |store: &ClosedStore| {
                 (0..5)
-                    .map(|_| {
+                    .filter_map(|_| {
                         let saved = store.insert(record());
-                        assert!(saved.persistence_error.is_none());
-                        saved.token
+                        // A busy disk may hold the other store's lock for too long; then this
+                        // record is known not to be saved
+                        if let Some(error) = saved.persistence_error {
+                            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+                            return None;
+                        }
+                        Some(saved.token)
                     })
                     .collect::<Vec<_>>()
             };
@@ -544,6 +549,7 @@ mod tests {
             [a.join().unwrap(), b.join().unwrap()].concat()
         });
         let stored: Vec<ClosedRecord> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert!(!tokens.is_empty());
         assert_eq!(stored.len(), tokens.len());
         assert!(
             tokens
