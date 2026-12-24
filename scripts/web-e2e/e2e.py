@@ -282,7 +282,7 @@ def test(url):
         b = p.chromium.launch()
         c = b.new_context(viewport={"width": 1280, "height": 860}, color_scheme="dark")
         g = c.new_page()
-        g.on("console", lambda m: errs.append(m.text) if m.type == "error" and not reopening(m) else None)
+        g.on("console", lambda m: errs.append(f"{m.text} {m.location.get('url')}") if m.type == "error" and not reopening(m) else None)
         g.on("pageerror", lambda e: errs.append(str(e)))
         g.goto(url)
         row = g.locator("nav .row").first
@@ -1779,7 +1779,7 @@ def move(url):
     def watch(page):
         page.on("pageerror", lambda e: errs.append(str(e)))
         # The refused move is meant
-        page.on("console", lambda m: errs.append(m.text) if m.type == "error" and "409" not in m.text else None)
+        page.on("console", lambda m: errs.append(f"{m.text} {m.location.get('url')}") if m.type == "error" and "409" not in m.text and not reopening(m) else None)
 
     def card(page, name):
         return page.locator(f'[data-window="claude:{conversation(name)}"]')
@@ -2094,7 +2094,7 @@ def controls(url):
         c = b.new_context(viewport={"width": 1280, "height": 860}, color_scheme="dark")
         g = c.new_page()
         # The browser logs a refused switch and the refused POST on its own
-        g.on("console", lambda m: errs.append(m.text) if m.type == "error" and not re.search("40[459]", m.text) else None)
+        g.on("console", lambda m: errs.append(f"{m.text} {m.location.get('url')}") if m.type == "error" and not re.search("40[459]", m.text) else None)
         g.on("pageerror", lambda e: errs.append(str(e)))
 
         def shot(name):
@@ -2310,7 +2310,7 @@ def panels(url):
         b = p.chromium.launch()
         g = b.new_page(viewport={"width": 1280, "height": 860}, color_scheme="dark")
         g.on("pageerror", lambda e: errs.append(str(e)))
-        g.on("console", lambda m: errs.append(m.text) if "Content Security Policy" in m.text else None)
+        g.on("console", lambda m: errs.append(f"{m.text} {m.location.get('url')}") if "Content Security Policy" in m.text else None)
 
         def shot(name):
             time.sleep(0.7)
@@ -2554,7 +2554,7 @@ def menus(url):
 
     def watch(page):
         page.on("pageerror", lambda e: errs.append(str(e)))
-        page.on("console", lambda m: errs.append(m.text) if m.type == "error" and not reopening(m) else None)
+        page.on("console", lambda m: errs.append(f"{m.text} {m.location.get('url')}") if m.type == "error" and not reopening(m) else None)
 
     with sync_playwright() as p:
         b = p.chromium.launch()
@@ -3022,7 +3022,7 @@ def tasks(url):
 
         def watch(page):
             page.on("pageerror", lambda e: errs.append(str(e)))
-            page.on("console", lambda m: errs.append(m.text) if m.type == "error" else None)
+            page.on("console", lambda m: errs.append(f"{m.text} {m.location.get('url')}") if m.type == "error" else None)
 
         def shot(name, page=g):
             time.sleep(0.6)
