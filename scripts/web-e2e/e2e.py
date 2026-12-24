@@ -1709,6 +1709,9 @@ def resume(b, url, watch, step):
             break
         time.sleep(0.1)
 
+    # `m.url` lags behind: it is only as new as the last event that was read
+    at = lambda: m.evaluate("location.href")
+
     def swipe(x, to, y=420, down=0, shot=None, rest=0.8):
         cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
         for i in range(1, 11):
@@ -1717,26 +1720,46 @@ def resume(b, url, watch, step):
         if shot:
             m.screenshot(path=shot)
         cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
-        time.sleep(rest)
+        m.wait_for_timeout(rest * 1000)
 
-    here = m.url
+    here = at()
     depth = m.evaluate("history.length")
     swipe(300, 120)
-    there = m.url
+    there = at()
     assert there != here, "a swipe to the left goes to the next one"
     swipe(100, 280)
-    assert m.url == here, (m.url, here)
+    assert at() == here, (at(), here)
+    # What the finger is on goes when the conversation has loaded; the swipe goes on
+    held = []
+    m.route("**/messages*", lambda route: held.append(route))
+    swipe(100, 280, rest=0.3)
+    loading = at()
+    assert loading not in (here, there) and held, (loading, held)
+    line = m.get_by_text("Loading the conversation.").bounding_box()
+    y = line["y"] + line["height"] / 2
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": 300, "y": y}]})
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": 260, "y": y}]})
+    for route in held[:]:
+        route.continue_()
+    m.unroute("**/messages*")
+    expect(m.locator(".answer").last).to_be_visible()
+    time.sleep(0.2)
+    for x in (220, 180, 140):
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": x, "y": y}]})
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    time.sleep(0.8)
+    assert at() == here, ("lost while it loaded", at(), here)
     # Two at once: neither is lost
     swipe(300, 120, rest=0.05)
-    assert m.url == there, (m.url, there)
+    assert at() == there, (at(), there)
     swipe(100, 280, rest=0.05)
-    assert m.url == here, (m.url, here)
+    assert at() == here, (at(), here)
     time.sleep(0.6)
     # Up and down, too short, or from the edge: nothing
     swipe(300, 260, down=200)
     swipe(200, 170)
     swipe(5, 250)
-    assert m.url == here, (m.url, here)
+    assert at() == here, (at(), here)
     assert m.evaluate("history.length") == depth
     expect(m.locator(".peek")).to_have_count(0)
     # A picture ends the touch in Chromium, so of one that nothing hangs on
@@ -1760,7 +1783,7 @@ def resume(b, url, watch, step):
     row(300, 260, down=120)
     row(300, 200, shot="swipe-away-near.png")
     expect(mine).to_be_visible()
-    assert not away and "#/s/" not in m.url, (away, m.url)
+    assert not away and "#/s/" not in at(), (away, at())
     assert m.evaluate("document.querySelectorAll('.going').length") == 0
     row(320, 90)
     expect(mine).to_have_count(0)

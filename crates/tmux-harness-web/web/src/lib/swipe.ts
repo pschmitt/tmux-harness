@@ -47,7 +47,12 @@ export interface Swipe {
 export const swipe = ({ move, end, far = verdict, within = Infinity }: Swipe) => (node: HTMLElement) => {
   let from: { x: number; y: number; at: number } | undefined
   let side = false
+  let target: EventTarget | null = null
   const off = (by: -1 | 0 | 1) => {
+    target?.removeEventListener('touchmove', orphan)
+    target?.removeEventListener('touchend', orphan)
+    target?.removeEventListener('touchcancel', orphan)
+    target = null
     if (side) end(by)
     from = undefined
     side = false
@@ -59,6 +64,10 @@ export const swipe = ({ move, end, far = verdict, within = Infinity }: Swipe) =>
     if (touch.clientX < EDGE || touch.clientX > innerWidth - EDGE) return
     if (scrolls(event.target as Element, node) || getSelection()?.isCollapsed === false) return
     from = { x: touch.clientX, y: touch.clientY, at: event.timeStamp }
+    target = event.target
+    target?.addEventListener('touchmove', orphan)
+    target?.addEventListener('touchend', orphan)
+    target?.addEventListener('touchcancel', orphan)
   }
   const moved = (event: TouchEvent) => {
     const [touch] = event.touches
@@ -79,11 +88,20 @@ export const swipe = ({ move, end, far = verdict, within = Infinity }: Swipe) =>
     off(from && touch ? far(touch.clientX - from.x, event.timeStamp - from.at) : 0)
   }
   const cancel = () => off(0)
+  // What the finger came down on may go while it moves, as when a conversation has loaded.
+  // Its events then still go there, but no longer come up to `node`
+  const orphan = (event: Event) => {
+    if (node.contains(event.target as Node)) return
+    if (event.type === 'touchmove') moved(event as TouchEvent)
+    else if (event.type === 'touchend') up(event as TouchEvent)
+    else cancel()
+  }
   node.addEventListener('touchstart', start, { passive: true })
   node.addEventListener('touchmove', moved, { passive: false })
   node.addEventListener('touchend', up)
   node.addEventListener('touchcancel', cancel)
   return () => {
+    off(0)
     node.removeEventListener('touchstart', start)
     node.removeEventListener('touchmove', moved)
     node.removeEventListener('touchend', up)
