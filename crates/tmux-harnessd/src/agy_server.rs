@@ -364,6 +364,9 @@ impl Backend {
     }
 
     fn target(&self, pane: &str) -> Option<(Server, String, Track)> {
+        if self.asks_for_folder(pane) {
+            return None;
+        }
         let (server, id, _) = self.windows().into_iter().find(|(_, _, p)| p == pane)?;
         let track = self.lock().trackers.get(&server)?.get(&id)?.clone();
         track.supported().then_some((server, id, track))
@@ -633,6 +636,13 @@ mod tests {
         tx.send(plain("IDLE")).unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(hub.find("%77").unwrap().dialog.is_some());
+        // The answer is for the terminal
+        assert_eq!(
+            backend
+                .respond("%77", "option:1", None, None, Some("screen-1"))
+                .await,
+            Respond::NoRequest
+        );
         session.dialog = None;
         hub.upsert_session(session);
         until("answered", || {
