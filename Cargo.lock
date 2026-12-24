@@ -3309,7 +3309,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "futures-util",
- "hmac 0.12.1",
+ "hmac 0.13.0",
  "http-body-util",
  "hyper",
  "hyper-util",
