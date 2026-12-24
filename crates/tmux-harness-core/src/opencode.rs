@@ -1220,15 +1220,6 @@ pub fn decision_for_key(key: &str) -> Option<&'static str> {
     DECISIONS.get(index.checked_sub(1)?).copied()
 }
 
-fn clip(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        text.to_string()
-    } else {
-        let cut: String = text.chars().take(max).collect();
-        format!("{cut}…")
-    }
-}
-
 /// The dialog a permission request shows: what it wants, on what, and the
 /// three answers the API takes.
 pub fn permission_dialog(request: &PermissionRequest) -> Dialog {
@@ -1259,9 +1250,7 @@ pub fn permission_dialog(request: &PermissionRequest) -> Dialog {
         detail: request
             .resources
             .iter()
-            .flat_map(|r| r.lines())
-            .take(20)
-            .map(|l| clip(l, 300))
+            .flat_map(|r| crate::permission::detail_lines(r))
             .collect(),
         options: labels
             .iter()

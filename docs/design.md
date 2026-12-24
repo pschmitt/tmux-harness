@@ -1541,9 +1541,13 @@ The health capability `history` tells a client that these exist.
   The daemon keeps each request per pane (from the hook payload and
   `$TMUX_PANE`) as the session's `dialog`, built from the tool and its input,
   not from the screen (`tmux-harness-core`'s `permission` module): title from
-  the tool, `detail` the command (Bash), the URL (WebFetch) or the file and a
-  summary of the change (Edit, Write), question "Do you want to proceed?",
-  options `1` Allow and `2` Deny. An `AskUserQuestion` shows the question's
+  the tool (and `· from the NAME agent` when a subagent asks), `detail` the
+  whole command and then `Description: ...` (Bash), the URL (WebFetch) or the
+  file and a summary of the change (Edit, Write), question "Do you want to proceed?",
+  options `1` Allow and `2` Deny. Nothing is dropped silently (OpenCode the
+  same): past 32,000 characters the last line starts with `…` and says how much
+  is missing. The payload has no field for the TUI's warnings (a command it
+  could not parse safely). An `AskUserQuestion` shows the question's
   options as its options (flat fields for the first question; one at a time
   through `option:N`, then the next). Multi-select questions are held too.
   The dialog also carries `questions`, all of them, structured:

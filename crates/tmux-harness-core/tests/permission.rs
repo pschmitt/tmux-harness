@@ -28,15 +28,46 @@ fn bash_shows_the_command() {
     let d = request_dialog(&payload("permission_bash")).unwrap();
     assert_eq!(d.title.as_deref(), Some("Bash command"));
     assert_eq!(d.question, "Do you want to proceed?");
-    assert_eq!(d.detail, ["ls"]);
+    assert_eq!(
+        d.detail,
+        ["ls", "Description: List files in current directory"]
+    );
     assert_eq!(labels(&d), [("1", "Allow"), ("2", "Deny")]);
     assert!(d.options[0].selected && !d.options[1].selected);
 }
 
 #[test]
+fn a_long_command_is_shown_whole() {
+    let mut command: Vec<String> = (0..60).map(|i| format!("echo {i}")).collect();
+    command.push(format!("echo {} && rm -rf build", "x".repeat(900)));
+    let event = json!({"tool_name": "Bash", "agent_id": "a1", "agent_type": "fork",
+        "tool_input": {"command": command.join("\n"), "description": "Commit and\npush"}});
+    let d = request_dialog(&event).unwrap();
+    assert_eq!(
+        d.title.as_deref(),
+        Some("Bash command · from the fork agent")
+    );
+    assert_eq!(d.detail[..61], command[..]);
+    assert_eq!(d.detail[61..], ["Description: Commit and push"]);
+}
+
+#[test]
+fn a_cut_command_says_so() {
+    let command = format!("{}\nrm -rf build", "é".repeat(32_000));
+    let event = json!({"tool_name": "Bash", "tool_input": {"command": command}});
+    let d = request_dialog(&event).unwrap();
+    assert_eq!(d.detail.len(), 2);
+    assert_eq!(
+        d.detail[1],
+        "… 13 more characters are not shown here: read them in the terminal"
+    );
+}
+
+#[test]
 fn webfetch_shows_the_url() {
     let d = request_dialog(&payload("permission_webfetch_subagent")).unwrap();
-    assert_eq!(d.title.as_deref(), Some("Fetch"));
+    // A subagent asks: the title names it
+    assert_eq!(d.title.as_deref(), Some("Fetch · from the web-fetch agent"));
     assert_eq!(d.detail, ["https://example.com"]);
 }
 

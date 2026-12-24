@@ -17,9 +17,11 @@ use crate::model::{Dialog, DialogOption, DialogQuestion, QuestionAnswer, Questio
 /// The question every tool permission dialog asks.
 pub const PROCEED: &str = "Do you want to proceed?";
 
-/// Longest detail line and most detail lines a dialog carries.
+/// Longest summary line (an option's description, a subagent's name).
 const MAX_LINE: usize = 400;
-const MAX_LINES: usize = 40;
+/// The most characters of a command a dialog carries. It travels with every
+/// state of the session, so there is a limit, far above what people approve.
+const MAX_DETAIL: usize = 32_000;
 
 /// One question of an `AskUserQuestion` call.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,22 +187,22 @@ pub fn tool_dialog(event: &Value) -> Dialog {
         .unwrap_or("tool");
     let input = event.get("tool_input").unwrap_or(&Value::Null);
     let text = |k: &str| input.get(k).and_then(Value::as_str);
-    let (title, detail): (String, Vec<String>) = match tool {
+    let (title, mut detail): (String, Vec<String>) = match tool {
         "Bash" => (
             "Bash command".into(),
-            lines(text("command").unwrap_or_default()),
+            detail_lines(text("command").unwrap_or_default()),
         ),
         "WebFetch" => (
             "Fetch".into(),
-            text("url").map(|u| vec![clip(u)]).unwrap_or_default(),
+            text("url").map(detail_lines).unwrap_or_default(),
         ),
         "WebSearch" => (
             "Web search".into(),
-            text("query").map(|q| vec![clip(q)]).unwrap_or_default(),
+            text("query").map(detail_lines).unwrap_or_default(),
         ),
         "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
             let path = text("file_path").or_else(|| text("notebook_path"));
-            let mut detail: Vec<String> = path.map(|p| vec![clip(p)]).unwrap_or_default();
+            let mut detail: Vec<String> = path.map(detail_lines).unwrap_or_default();
             detail.extend(change_summary(tool, input));
             let title = match tool {
                 "Write" => "Write file",
@@ -213,13 +215,19 @@ pub fn tool_dialog(event: &Value) -> Dialog {
             format!("{tool} request"),
             text("file_path")
                 .or_else(|| text("pattern"))
-                .map(|p| vec![clip(p)])
+                .map(detail_lines)
                 .unwrap_or_default(),
         ),
         other => (mcp_title(other), generic_detail(input)),
     };
+    // The agent's own words, so after what it really asks for
+    if tool == "Bash"
+        && let Some(d) = text("description").map(str::trim).filter(|d| !d.is_empty())
+    {
+        detail.push(format!("Description: {}", clip(&d.replace('\n', " "))));
+    }
     Dialog {
-        title: Some(title),
+        title: Some(title + &from_agent(event)),
         question: PROCEED.into(),
         detail,
         options: vec![
@@ -263,7 +271,7 @@ fn generic_detail(input: &Value) -> Vec<String> {
     match input {
         Value::Null => Vec::new(),
         Value::Object(map) if map.is_empty() => Vec::new(),
-        other => vec![clip(&other.to_string())],
+        other => detail_lines(&other.to_string()),
     }
 }
 
@@ -299,8 +307,36 @@ fn clip(s: &str) -> String {
     out
 }
 
-fn lines(s: &str) -> Vec<String> {
-    s.lines().take(MAX_LINES).map(clip).collect()
+/// What is asked for, line by line and whole: nobody may approve a part they
+/// were not shown. What exceeds [`MAX_DETAIL`] is cut, and the last line says so
+/// (its `…` keeps clients from offering an answer without a look at it).
+pub fn detail_lines(s: &str) -> Vec<String> {
+    let Some((end, _)) = s.char_indices().nth(MAX_DETAIL) else {
+        return s.lines().map(str::to_string).collect();
+    };
+    let (shown, rest) = s.split_at(end);
+    let mut out: Vec<String> = shown.lines().map(str::to_string).collect();
+    out.push(format!(
+        "… {} more characters are not shown here: read them in the terminal",
+        rest.chars().count()
+    ));
+    out
+}
+
+/// ` · from the NAME agent` for a request of a subagent, as the TUI heads it.
+fn from_agent(event: &Value) -> String {
+    let text = |k: &str| {
+        event
+            .get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    match (text("agent_id"), text("agent_type")) {
+        (None, _) => String::new(),
+        (_, Some(name)) => format!(" · from the {} agent", clip(name)),
+        _ => " · from a subagent".into(),
+    }
 }
 
 /// The hook output that decides the request. `updated_input` replaces the
