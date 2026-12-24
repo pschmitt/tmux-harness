@@ -13,5 +13,6 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src"]
+  "include": ["src"],
+  "contentMappers": [{ "package": "@sveltejs/ts-content-mapper" }]
 }
