@@ -428,6 +428,9 @@ async fn a_terminal_is_a_client_of_the_users_session() {
     // As if the server had been started with more programs than the gateway has
     let path = format!("/the/user's/own:{}", std::env::var("PATH").unwrap());
     tmux.run(&["set-environment", "-g", "PATH", &path]);
+    // Not a login shell: a profile of the machine that runs the test may put
+    // its own directories first
+    tmux.run(&["set-option", "-g", "default-command", "exec sh"]);
     let answer = g
         .ask(
             &format!("POST /term/windows HTTP/1.1{ALICE}{OURS}\r\nContent-Type: application/json"),
