@@ -895,6 +895,14 @@ def talk(b, url, errs):
         {"kind": "tool_call", "id": "t", "name": "Bash", "summary": "Bash: Run the tests", "status": "ok",
          "input": json.dumps({"command": "cargo test login", "description": "Run the tests"})},
         {"kind": "assistant", "id": "a", "markdown": "Done.\n\n| Zone | Note |\n|---|---|\n| Berlin | " + "a long remark " * 8 + "|\n\n```sh\njust test\n```"},
+        {"kind": "thinking", "id": "w0", "text": "The retries need a look."},
+        {"kind": "tool_call", "id": "w1", "name": "Bash", "summary": "Bash: Check how the retries went", "status": "error",
+         "input": json.dumps({"command": "journalctl -u retry --since today | tail -n 40", "description": "Check how the retries went"}), "output": "No entries"},
+        {"kind": "tool_call", "id": "w2", "name": "Bash", "summary": "Bash: tail -n 5 retry.log", "status": "ok", "input": json.dumps({"command": "tail -n 5 retry.log"})},
+        {"kind": "tool_call", "id": "w3", "name": "Read", "summary": "Read: /home/me/app/src/session/expiry.ts", "status": "ok"},
+        {"kind": "diff", "id": "w4", "path": "/home/me/app/src/session/expiry.ts", "diff": "-a\n+b", "status": "ok", "added": 37, "removed": 4},
+        {"kind": "tool_call", "id": "w5", "name": "mcp__plugin_hm_concord__finish_work", "summary": "hm/concord/finish_work", "status": "ok"},
+        {"kind": "assistant", "id": "a2", "markdown": "The retries work again."},
         *({"kind": "system", "id": f"n{i}", "text": f'Agent "check {i}" finished', "status": "completed"} for i in range(6)),
         {"kind": "user", "id": "u1", "text": "Thanks."},
         {"kind": "system", "id": "c", "text": "Conversation compacted", "status": "compacted"},
@@ -940,12 +948,24 @@ def talk(b, url, errs):
                     break
                 g.wait_for_timeout(100)
             state("done")
-            tool = g.locator(".block.work > details")
-            tool.locator("summary").first.click()
-            step_ = tool.locator("details summary")
-            expect(step_).not_to_contain_text("Bash:")
-            step_.click()
+            tool = g.locator(".block.work > details").first
+            # A single step has no line over it
+            expect(tool.locator("summary")).to_have_text(re.compile("Run the tests"))
+            tool.locator("summary").click()
             expect(tool.locator("pre").first).to_have_text("cargo test login")
+            many = g.locator(".block.work > details").nth(1)
+            line = many.locator("summary").first
+            expect(line).to_contain_text("Ran 2 commands, read a file, edited a file, used Concord")
+            for part in (line.get_by_text("(1 failed)"), line.get_by_text("+37"), line.get_by_text("−4")):
+                expect(part).to_be_visible()
+            assert line.bounding_box()["x"] + line.bounding_box()["width"] <= size[0]
+            line.click()
+            steps = many.locator("details > summary")
+            expect(steps).to_have_count(6)
+            expect(steps.nth(1)).to_contain_text(re.compile(r"Check how the retries went\s*journalctl -u retry.*failed", re.S))
+            expect(steps.nth(3)).to_contain_text(re.compile(r"Read expiry\.ts\s*~/app/src/session"))
+            many.scroll_into_view_if_needed()
+            shot("steps")
             assert g.locator("td").nth(1).bounding_box()["width"] <= 290
             header = g.locator("article header").bounding_box()["height"]
             assert header <= (52 if touch else 56), header
@@ -3644,7 +3664,7 @@ def tasks(url):
         record("assistant", [{"type": "text", "text": "All looked at."}])
         expect(g.locator(".answer").last).to_contain_text("All looked at.")
         opens = g.locator(".scroll button.open")
-        g.locator(".scroll details > summary", has_text="2 tool calls").last.click()
+        g.locator(".scroll details > summary", has_text="agent").last.click()
         expect(opens).to_have_count(2)
         opens.last.click()
         expect(talk).to_contain_text("Three callers, all in src.")

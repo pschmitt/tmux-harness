@@ -4264,6 +4264,8 @@ pub(crate) mod activity_tests {
             diff: "+line\n".repeat(200),
             status: crate::model::ToolStatus::Running,
             diff_truncated: false,
+            added: 200,
+            removed: 0,
         };
         assert_eq!(tracker.frame_for(&d1, 30).unwrap()["type"], "item");
         let mut d2 = d1;

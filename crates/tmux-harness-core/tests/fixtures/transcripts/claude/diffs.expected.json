@@ -8,34 +8,42 @@
       "timestamp": "2026-01-01T00:00:01Z"
     },
     {
+      "added": 1,
       "diff": "-fn foo() {\n-    1\n-}\n+fn bar() {\n+    1\n+}\n",
       "id": "toolu_10",
       "kind": "diff",
       "path": "/home/user/project/src/lib.rs",
+      "removed": 1,
       "status": "running",
       "timestamp": "2026-01-01T00:00:02Z"
     },
     {
+      "added": 1,
       "diff": "-fn foo() {\n-    1\n-}\n+fn bar() {\n+    1\n+}\n",
       "id": "toolu_10",
       "kind": "diff",
       "path": "/home/user/project/src/lib.rs",
+      "removed": 1,
       "status": "ok",
       "timestamp": "2026-01-01T00:00:02Z"
     },
     {
+      "added": 1,
       "diff": "-foo()\n+bar()\n",
       "id": "toolu_11",
       "kind": "diff",
       "path": "/home/user/project/src/main.rs",
+      "removed": 1,
       "status": "running",
       "timestamp": "2026-01-01T00:00:04Z"
     },
     {
+      "added": 1,
       "diff": "-foo()\n+bar()\n",
       "id": "toolu_11",
       "kind": "diff",
       "path": "/home/user/project/src/main.rs",
+      "removed": 1,
       "status": "error",
       "timestamp": "2026-01-01T00:00:04Z"
     },
@@ -77,18 +85,22 @@
       "timestamp": "2026-01-01T00:00:01Z"
     },
     {
+      "added": 1,
       "diff": "-fn foo() {\n-    1\n-}\n+fn bar() {\n+    1\n+}\n",
       "id": "toolu_10",
       "kind": "diff",
       "path": "/home/user/project/src/lib.rs",
+      "removed": 1,
       "status": "ok",
       "timestamp": "2026-01-01T00:00:02Z"
     },
     {
+      "added": 1,
       "diff": "-foo()\n+bar()\n",
       "id": "toolu_11",
       "kind": "diff",
       "path": "/home/user/project/src/main.rs",
+      "removed": 1,
       "status": "error",
       "timestamp": "2026-01-01T00:00:04Z"
     },

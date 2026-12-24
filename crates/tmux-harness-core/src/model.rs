@@ -474,6 +474,10 @@ pub struct QuestionOption {
     pub recommended: bool,
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -553,6 +557,11 @@ pub enum ChatItem {
         status: ToolStatus,
         #[serde(default, rename = "diffTruncated", skip_serializing_if = "is_false")]
         diff_truncated: bool,
+        /// Lines, of the whole change: `diff` may be cut.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        added: usize,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        removed: usize,
     },
     System {
         id: String,
@@ -1103,6 +1112,8 @@ mod tests {
             diff: "+".repeat(300),
             status: ToolStatus::Ok,
             diff_truncated: false,
+            added: 1,
+            removed: 0,
         };
         diff.compact(20);
         let dj = serde_json::to_value(&diff).unwrap();

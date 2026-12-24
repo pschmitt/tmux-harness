@@ -215,6 +215,10 @@ coloured by that. What an account does not have gives way to what it has.
   at most). *Stop* says *Stopping* until the state changes.
 - On a phone an open dialog takes the place of the composer and the settings;
   what was written comes back. The header leaves *Close* to its long-press menu.
+- What the agent did between two messages is one plain line, "Ran 5 commands,
+  edited 2 files (1 failed) +37 −4" (`lib/work.ts`); while it works, the line
+  tells the running step. Unfolded, each step has what it was for (the agent's
+  own description) and below it the command, folder or server.
 - Notices that follow each other stand close together; three or more fold into
   one line. Errors are never folded.
 - A long prompt of one's own is cut to eight lines on a touch screen, with

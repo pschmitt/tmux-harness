@@ -1,19 +1,28 @@
 <script lang="ts">
   import { ChevronRight } from '@lucide/svelte'
+  import StepIcon from './StepIcon.svelte'
   import WorkStep from './WorkStep.svelte'
-  import { brief, workSummary } from './lib/timeline'
   import type { ToolItem } from './lib/types'
+  import { label, sort, summary } from './lib/work'
 
   let { items, conversation, whole }: { items: ToolItem[]; conversation: string; whole?: boolean } = $props()
   let open = $state(false)
   let running = $derived(items.findLast((i) => i.kind !== 'thinking' && i.status === 'running'))
-  const name = (i: ToolItem) => (i.kind === 'tool_call' ? brief(i.name, i.summary) || i.name : i.kind === 'diff' ? i.path : i.kind === 'shell' ? i.command : 'Thinking')
+  let sum = $derived(summary(items))
 </script>
 
+{#if items.length === 1}
+  <!-- A single step needs no line over it -->
+  <WorkStep item={items[0]!} {conversation} {whole} alone />
+{:else}
 <details bind:open>
   <summary class={{ live: running }}>
-    <ChevronRight /><span>{workSummary(items)}</span>
-    {#if running}<span class="now">{name(running)}</span>{/if}
+    <StepIcon sort={running ? sort(running) : sum.sort} />
+    <span class="text">{running ? label(running).title : sum.text}</span>
+    {#if sum.failed}<span class="failed">({sum.failed} failed)</span>{/if}
+    {#if sum.added}<span class="added">+{sum.added}</span>{/if}
+    {#if sum.removed}<span class="removed">−{sum.removed}</span>{/if}
+    <span class="turn"><ChevronRight /></span>
   </summary>
   {#if open}
     <div class="steps">
@@ -21,17 +30,20 @@
     </div>
   {/if}
 </details>
+{/if}
 
 <style>
-  details { color: var(--quiet); font-size: 0.94rem; }
-  summary { position: relative; display: inline-flex; align-items: center; gap: 0.5rem; max-width: 100%; padding: 0.15rem 0.8rem 0.15rem 0.5rem; border: 1px solid var(--edge); border-radius: 999px; background: color-mix(in oklab, var(--raised) 45%, transparent); cursor: pointer; white-space: nowrap; list-style: none; transition: color 0.15s, border-color 0.15s; }
-  summary:hover { border-color: color-mix(in oklab, var(--link) 60%, transparent); color: var(--text); }
-  summary :global(svg) { transition: rotate 0.35s var(--spring); }
-  details[open] > summary :global(svg) { rotate: 90deg; }
-  .now { overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 0.875rem; }
-  .live .now { background: linear-gradient(90deg, var(--working) 35%, var(--text) 50%, var(--working) 65%) 0 / 300% 100%; background-clip: text; color: transparent; animation: shine 2.2s linear infinite; }
+  details { color: var(--quiet); }
+  summary { position: relative; display: inline-flex; align-items: center; gap: 0.5rem; max-width: 100%; padding: 0.15rem 0; border-radius: 6px; cursor: pointer; white-space: nowrap; list-style: none; transition: color 0.15s; }
+  summary:hover { color: var(--text); }
+  .text { overflow: hidden; text-overflow: ellipsis; }
+  .added, .removed { font-variant-numeric: tabular-nums; }
+  .added { color: var(--done); }
+  .removed, .failed { color: var(--failed); }
+  .turn { display: flex; margin-left: -0.15rem; transition: rotate 0.35s var(--spring); }
+  details[open] > summary .turn { rotate: 90deg; }
+  .live .text { background: linear-gradient(90deg, var(--working) 35%, var(--text) 50%, var(--working) 65%) 0 / 300% 100%; background-clip: text; color: transparent; animation: shine 2.2s linear infinite; }
   @keyframes shine { from { background-position: 100% 0; } to { background-position: 0 0; } }
-  .steps { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.1rem; margin: 0.6rem 0 0 1rem; padding-left: 1rem; border-left: 2px solid var(--edge); }
-  @media (pointer: coarse) { summary::after { content: ''; position: absolute; inset: -0.35rem 0; } }
-  @media (max-width: 50rem) { .steps { margin: 0.5rem 0 0 0.25rem; padding-left: 0.5rem; } }
+  .steps { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.1rem; margin: 0.4rem 0 0 0.5rem; padding-left: 0.7rem; border-left: 2px solid var(--edge); }
+  @media (pointer: coarse) { summary::after { content: ''; position: absolute; inset: -0.4rem 0; } }
 </style>

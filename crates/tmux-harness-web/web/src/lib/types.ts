@@ -127,7 +127,7 @@ export type ToolItem =
       kind: 'tool_call'; name: string; summary: string; input?: string; output?: string
       status: ToolStatus; images?: ImageRef[]; inputTruncated?: boolean; outputTruncated?: boolean
     })
-  | (Base & { kind: 'diff'; path: string; diff: string; status: ToolStatus; diffTruncated?: boolean })
+  | (Base & { kind: 'diff'; path: string; diff: string; status: ToolStatus; diffTruncated?: boolean; added?: number; removed?: number })
   | (Base & { kind: 'shell'; command: string; output?: string; status: ToolStatus; outputTruncated?: boolean })
   | (Base & { kind: 'thinking'; text: string })
 

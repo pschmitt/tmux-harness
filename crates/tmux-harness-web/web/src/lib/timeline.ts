@@ -73,20 +73,6 @@ export function command(name: string, input: string): string {
   }
 }
 
-const count = (n: number, one: string, many: string) => (n ? [`${n} ${n === 1 ? one : many}`] : [])
-
-/** "3 tool calls, 2 edits, 1 failed" */
-export function workSummary(items: ToolItem[]): string {
-  const of = (test: (i: ToolItem) => boolean) => items.filter(test).length
-  const parts = [
-    ...count(of((i) => i.kind === 'tool_call'), 'tool call', 'tool calls'),
-    ...count(of((i) => i.kind === 'diff'), 'edit', 'edits'),
-    ...count(of((i) => i.kind === 'shell'), 'command of yours', 'commands of yours'),
-    ...count(of((i) => i.kind !== 'thinking' && i.status === 'error'), 'failed', 'failed'),
-  ]
-  return parts.join(', ') || 'Thinking'
-}
-
 const plain = (text: string) => text.replace(/\s+/g, ' ').trim()
 
 /** Whether a prompt of the transcript is the one that was sent. */

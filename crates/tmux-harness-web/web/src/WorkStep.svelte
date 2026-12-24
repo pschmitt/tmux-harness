@@ -1,20 +1,24 @@
 <script lang="ts">
-  import { Brain, PanelRight, Pencil, SquareTerminal, Wrench } from '@lucide/svelte'
+  import { ChevronRight, PanelRight } from '@lucide/svelte'
   import { call, reason, session } from './lib/api'
   import { adoptItem, hostOf } from './lib/hosts'
   import { context } from './lib/menu.svelte'
   import { imageMenu, stepMenu } from './lib/menus'
   import { getTasks } from './lib/tasks'
-  import { brief, command } from './lib/timeline'
+  import { command } from './lib/timeline'
   import type { ToolItem } from './lib/types'
+  import { label, sort, wrong } from './lib/work'
   import Diff from './Diff.svelte'
+  import StepIcon from './StepIcon.svelte'
   import { getViewer, viewing } from './ImageViewer.svelte'
 
-  let { item, conversation, whole = false }: {
+  let { item, conversation, whole = false, alone = false }: {
     item: ToolItem
     conversation: string
     /** There is no more of it than this: it is a subagent's. */
     whole?: boolean
+    /** It stands between two messages by itself. */
+    alone?: boolean
   } = $props()
   const view = getViewer()
   const tasks = getTasks()
@@ -29,6 +33,7 @@
       (item.kind === 'diff' && item.diffTruncated) || (item.kind === 'shell' && item.outputTruncated)
   ))
   let shown = $derived(cut && full ? full : item)
+  let what = $derived(label(shown))
 
   const fetched = () =>
     call<ToolItem>('GET', `${session(conversation)}/items/${encodeURIComponent(item.id)}`).then((i) => adoptItem(hostOf(conversation), i))
@@ -46,12 +51,19 @@
   })
 </script>
 
-<details bind:open {@attach menu}>
+<details class={{ alone }} bind:open {@attach menu}>
   <summary class={item.kind === 'thinking' ? '' : item.status}>
-    {#if item.kind === 'tool_call'}{#if item.name === 'Bash'}<SquareTerminal />{:else}<Wrench />{/if}<b>{item.name}</b> <code>{brief(item.name, item.summary)}</code>
-    {:else if item.kind === 'diff'}<Pencil /><b>Edit</b> <code>{item.path}</code>
-    {:else if item.kind === 'shell'}<SquareTerminal /><b>You ran</b> <code>{item.command}</code>
-    {:else}<Brain /><b>Thinking</b> <span>{item.text.slice(0, 120)}</span>{/if}
+    <StepIcon sort={sort(item)} />
+    <span class="what">
+      <span class={{ title: true, code: what.code }}>{what.title}</span>
+      {#if what.detail && !open && !alone}<span class={{ detail: true, code: sort(item) === 'command' || sort(item) === 'yours' }}>{what.detail}</span>{/if}
+    </span>
+    {#if item.kind === 'diff'}
+      {#if item.added}<span class="added">+{item.added}</span>{/if}
+      {#if item.removed}<span class="removed">−{item.removed}</span>{/if}
+    {/if}
+    {#if wrong(item)}<span class="removed">failed</span>{/if}
+    {#if alone}<span class="turn"><ChevronRight /></span>{/if}
     {#if started}<button class="plain open" onclick={(e) => { e.preventDefault(); tasks.open(started) }}><PanelRight />Open</button>{/if}
   </summary>
   {#if open}
@@ -75,12 +87,24 @@
 </details>
 
 <style>
-  summary { display: flex; align-items: center; gap: 0.55rem; padding: 0.3rem 0.5rem; border-radius: 10px; white-space: nowrap; cursor: pointer; list-style: none; }
-  summary:hover { background: color-mix(in oklab, var(--quiet) 12%, transparent); color: var(--text); }
-  summary code, summary span { overflow: hidden; text-overflow: ellipsis; }
-  summary.running { color: var(--working); }
-  summary.error { color: var(--failed); }
-  b { font-weight: 650; }
+  summary { display: flex; align-items: center; gap: 0.6rem; padding: 0.35rem 0.5rem; border-radius: 10px; white-space: nowrap; cursor: pointer; list-style: none; }
+  summary:hover { background: color-mix(in oklab, var(--quiet) 12%, transparent); }
+  summary > :global(svg) { flex: none; }
+  .what { flex: 1; display: grid; min-width: 0; line-height: 1.35; }
+  .what span { overflow: hidden; text-overflow: ellipsis; }
+  .title { color: var(--text); }
+  .detail { font-size: 0.875rem; }
+  .code { font-family: var(--mono); font-size: 0.875rem; }
+  .added { color: var(--done); }
+  .removed { color: var(--failed); }
+  summary.running .title { color: var(--working); }
+  .alone { color: var(--quiet); }
+  .alone > summary { position: relative; display: inline-flex; gap: 0.5rem; max-width: 100%; padding: 0.15rem 0; border-radius: 6px; }
+  .alone > summary:hover { background: none; color: var(--text); }
+  .alone > summary:not(.running) .title { color: inherit; }
+  .turn { display: flex; margin-left: -0.15rem; transition: rotate 0.35s var(--spring); }
+  .alone[open] > summary .turn { rotate: 90deg; }
+  @media (pointer: coarse) { .alone > summary::after { content: ''; position: absolute; inset: -0.4rem 0; } .alone .open { position: relative; z-index: 1; } }
   .open { flex: none; min-height: 1.9rem; margin: -0.3rem 0 -0.3rem auto; padding: 0 0.6rem; border-radius: 8px; color: var(--link); font-size: 0.875rem; }
   @media (pointer: coarse) { .open { min-height: 2.5rem; } }
   .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; padding: 0.35rem 0 0.8rem; }

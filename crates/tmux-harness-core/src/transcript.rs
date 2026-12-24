@@ -1595,6 +1595,7 @@ fn build_tool_or_diff(
                 .or_else(|| obj.get("Replacement"))
                 .and_then(Value::as_str);
             if let (Some(old), Some(new)) = (old, new) {
+                let (added, removed) = changed_lines(old, new);
                 return ChatItem::Diff {
                     id: id.to_string(),
                     timestamp,
@@ -1602,6 +1603,8 @@ fn build_tool_or_diff(
                     diff: format_unified_diff(old, new),
                     status: ToolStatus::Running,
                     diff_truncated: false,
+                    added,
+                    removed,
                 };
             }
         }
@@ -1609,13 +1612,16 @@ fn build_tool_or_diff(
     if name == "apply_patch"
         && let Some(patch) = input.and_then(Value::as_str)
     {
+        let starting = |c: char| patch.lines().filter(|l| l.starts_with(c)).count();
         return ChatItem::Diff {
             id: id.to_string(),
             timestamp,
-            path: "patch".to_string(),
+            path: patched_file(patch).unwrap_or("patch").to_string(),
             diff: truncate(patch, 8000),
             status: ToolStatus::Running,
             diff_truncated: false,
+            added: starting('+'),
+            removed: starting('-'),
         };
     }
 
@@ -1791,6 +1797,28 @@ fn summarize_tool(name: &str, input: Option<&Value>) -> String {
         }
     }
     display
+}
+
+/// How many lines were added and removed between two versions of a passage,
+/// without the ones it begins and ends with in both.
+fn changed_lines(old: &str, new: &str) -> (usize, usize) {
+    let (old, new): (Vec<_>, Vec<_>) = (old.lines().collect(), new.lines().collect());
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let (old, new) = (&old[head..], &new[head..]);
+    let ends = old.iter().rev().zip(new.iter().rev());
+    let tail = ends.take_while(|(a, b)| a == b).count();
+    (new.len() - tail, old.len() - tail)
+}
+
+/// The file that a patch of Codex is for; `None` when there are several.
+fn patched_file(patch: &str) -> Option<&str> {
+    let mut files = patch.lines().filter_map(|l| {
+        let l = l.strip_prefix("*** ")?;
+        ["Update File: ", "Add File: ", "Delete File: "]
+            .iter()
+            .find_map(|kind| l.strip_prefix(kind))
+    });
+    files.next().filter(|_| files.next().is_none())
 }
 
 fn format_unified_diff(old: &str, new: &str) -> String {
@@ -2641,6 +2669,28 @@ mod tests {
             }
         ));
         assert!(matches!(parser.items[3], ChatItem::Assistant { .. }));
+    }
+
+    #[test]
+    fn changed_lines_are_counted() {
+        assert_eq!(changed_lines("a\nb\nc", "a\nx\ny\nc"), (2, 1));
+        assert_eq!(changed_lines("a\na", "a\na\na"), (1, 0));
+        assert_eq!(changed_lines("", "a"), (1, 0));
+        let patch =
+            "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-old\n+new\n+more\n*** End Patch";
+        let item = |patch: &str| build_tool_or_diff("1", None, "apply_patch", Some(&json!(patch)));
+        let ChatItem::Diff {
+            path,
+            added,
+            removed,
+            ..
+        } = item(patch)
+        else {
+            panic!("no diff");
+        };
+        assert_eq!((path.as_str(), added, removed), ("src/a.rs", 2, 1));
+        let two = format!("{patch}\n*** Add File: b\n+x");
+        assert!(matches!(item(&two), ChatItem::Diff { path, .. } if path == "patch"));
     }
 
     #[test]

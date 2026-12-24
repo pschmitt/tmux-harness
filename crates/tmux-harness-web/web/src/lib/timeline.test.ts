@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ago, blocks, brief, command, merge, samePrompt, shortPath, workSummary, lasting, matches } from './timeline'
+import { ago, blocks, brief, command, merge, samePrompt, shortPath, lasting, matches } from './timeline'
 import type { Item } from './types'
 
 const user = (id: string, text = id): Item => ({ kind: 'user', id, text })
@@ -20,7 +20,7 @@ describe('timeline', () => {
     const list = blocks(items)
     expect(list.map((b) => b.type)).toEqual(['item', 'work', 'item'])
     const work = list[1]!
-    expect(work.type === 'work' && workSummary(work.items)).toBe('2 tool calls, 1 failed')
+    expect(work.type === 'work' && work.items.map((i) => i.id)).toEqual(['b', 'c'])
   })
 
   it('keeps notices together and trouble apart', () => {

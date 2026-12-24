@@ -8,26 +8,31 @@
       "timestamp": "2026-01-01T00:00:01Z"
     },
     {
+      "added": 1,
       "diff": "*** Begin Patch\n*** Update File: src/main.rs\n@@\n-println!(\"helo\");\n+println!(\"hello\");\n*** End Patch\n",
       "id": "call_10",
       "kind": "diff",
-      "path": "patch",
+      "path": "src/main.rs",
+      "removed": 1,
       "status": "running",
       "timestamp": "2026-01-01T00:00:02Z"
     },
     {
+      "added": 1,
       "diff": "*** Begin Patch\n*** Update File: src/main.rs\n@@\n-println!(\"helo\");\n+println!(\"hello\");\n*** End Patch\n",
       "id": "call_10",
       "kind": "diff",
-      "path": "patch",
+      "path": "src/main.rs",
+      "removed": 1,
       "status": "ok",
       "timestamp": "2026-01-01T00:00:02Z"
     },
     {
+      "added": 1,
       "diff": "*** Begin Patch\n*** Add File: notes.md\n+notes\n*** End Patch\n",
       "id": "call_11",
       "kind": "diff",
-      "path": "patch",
+      "path": "notes.md",
       "status": "running",
       "timestamp": "2026-01-01T00:00:04Z"
     },
@@ -47,18 +52,21 @@
       "timestamp": "2026-01-01T00:00:01Z"
     },
     {
+      "added": 1,
       "diff": "*** Begin Patch\n*** Update File: src/main.rs\n@@\n-println!(\"helo\");\n+println!(\"hello\");\n*** End Patch\n",
       "id": "call_10",
       "kind": "diff",
-      "path": "patch",
+      "path": "src/main.rs",
+      "removed": 1,
       "status": "ok",
       "timestamp": "2026-01-01T00:00:02Z"
     },
     {
+      "added": 1,
       "diff": "*** Begin Patch\n*** Add File: notes.md\n+notes\n*** End Patch\n",
       "id": "call_11",
       "kind": "diff",
-      "path": "patch",
+      "path": "notes.md",
       "status": "running",
       "timestamp": "2026-01-01T00:00:04Z"
     },
@@ -74,10 +82,11 @@
     "byteOffset": 1261,
     "emitted": [
       {
+        "added": 1,
         "diff": "*** Begin Patch\n*** Add File: notes.md\n+notes\n*** End Patch\n",
         "id": "call_11",
         "kind": "diff",
-        "path": "patch",
+        "path": "notes.md",
         "status": "running",
         "timestamp": "2026-01-01T00:00:04Z"
       },

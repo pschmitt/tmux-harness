@@ -8,18 +8,22 @@
       "timestamp": "2026-01-01T00:00:01Z"
     },
     {
+      "added": 1,
       "diff": "-fn foo() {}\n+fn bar() {}\n",
       "id": "tc-1",
       "kind": "diff",
       "path": "/home/user/project/src/lib.rs",
+      "removed": 1,
       "status": "ok",
       "timestamp": "2026-01-01T00:00:02Z"
     },
     {
+      "added": 2,
       "diff": "-foo()\n-foo()\n+bar()\n+bar()\n",
       "id": "tc-2",
       "kind": "diff",
       "path": "/home/user/project/src/main.rs",
+      "removed": 2,
       "status": "running",
       "timestamp": "2026-01-01T00:00:03Z"
     },
@@ -42,18 +46,22 @@
       "timestamp": "2026-01-01T00:00:01Z"
     },
     {
+      "added": 1,
       "diff": "-fn foo() {}\n+fn bar() {}\n",
       "id": "tc-1",
       "kind": "diff",
       "path": "/home/user/project/src/lib.rs",
+      "removed": 1,
       "status": "ok",
       "timestamp": "2026-01-01T00:00:02Z"
     },
     {
+      "added": 2,
       "diff": "-foo()\n-foo()\n+bar()\n+bar()\n",
       "id": "tc-2",
       "kind": "diff",
       "path": "/home/user/project/src/main.rs",
+      "removed": 2,
       "status": "running",
       "timestamp": "2026-01-01T00:00:03Z"
     },
