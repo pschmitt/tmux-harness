@@ -457,6 +457,38 @@ def test(url):
         step("palette, themes, board, keys")
 
         # The picker, and a theme with colours of its own
+        # Where people sign in, apps can be connected and ended
+        android = b.new_context(viewport={"width": 390, "height": 780}, color_scheme="dark", user_agent="Mozilla/5.0 (Linux; Android 16) Chrome/140 Mobile")
+        known = [{"id": "p1", "name": "Pixel", "created": 1, "used": int(time.time()) - 7200}]
+        ended = []
+
+        def end(route):
+            ended.append(route.request.url)
+            known.clear()
+            route.fulfill(status=204)
+
+        android.route("**/auth/session", lambda r: r.fulfill(json={"user": "kim"}))
+        android.route("**/auth/apps", lambda r: r.fulfill(json=known))
+        android.route("**/auth/apps/code", lambda r: r.fulfill(json={"code": "c-1", "expires": 1}))
+        android.route("**/auth/apps/*/revoke", end)
+        a = android.new_page()
+        a.goto(g.url.split("#")[0])
+        a.get_by_role("button", name="Settings").click()
+        apps = a.get_by_role("dialog", name="Settings")
+        expect(apps.get_by_text("last used 2 h ago")).to_be_visible()
+        with a.expect_request("**/auth/apps/code") as asked:
+            apps.get_by_role("button", name="Connect TermuxPP").click()
+        assert asked.value.method == "POST"
+        apps.get_by_role("button", name="Disconnect Pixel").scroll_into_view_if_needed()
+        a.screenshot(path="apps.png")
+        apps.get_by_role("button", name="Disconnect Pixel").click()
+        assert not ended
+        apps.get_by_role("button", name="Really disconnect Pixel").click()
+        expect(apps.get_by_text("Pixel")).to_have_count(0)
+        assert ended[0].endswith("/auth/apps/p1/revoke")
+        android.close()
+        step("connected apps are listed, added and ended")
+
         g.get_by_role("button", name="Settings").click()
         look = g.get_by_role("dialog", name="Settings")
         expect(look.locator(".themes label")).to_have_count(5)
@@ -464,7 +496,7 @@ def test(url):
         look.get_by_text("TermuxPP", exact=True).click()
         time.sleep(0.3)
         shot("theme-picker.png")
-        assert look.get_by_role("heading").all_inner_texts()[:4] == ["Settings", "Appearance", "Usage limits", "Notifications"]
+        assert look.get_by_role("heading").all_inner_texts() == ["Settings", "Appearance", "Usage limits", "Notifications"]
         look.get_by_text("Light", exact=True).click()
         shot("theme-picker-light.png")
         look.get_by_text("Dark", exact=True).click()

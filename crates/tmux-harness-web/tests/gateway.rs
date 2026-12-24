@@ -965,6 +965,26 @@ async fn an_app_signs_in_with_a_code_and_gets_the_api_only() {
             .await
             .starts_with("HTTP/1.1 401")
     );
+
+    // An app can also end its own token
+    let head = format!(
+        "POST /auth/apps/code HTTP/1.1\r\nX-Forwarded-Proto: https\r\nCookie: {cookie}{OURS}"
+    );
+    let code = body(&g.ask(&head, "").await)["code"].clone();
+    let pair = serde_json::json!({ "code": code, "name": "my phone" }).to_string();
+    let head = "POST /app/v1/pair HTTP/1.1\r\nContent-Type: application/json";
+    let token = body(&g.ask(head, &pair).await)["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for status in ["204", "401"] {
+        let head = format!("POST /app/v1/unpair HTTP/1.1\r\nAuthorization: Bearer {token}");
+        let answer = g.ask(&head, "").await;
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status}")),
+            "{answer}"
+        );
+    }
 }
 
 /// The stream of an app, unpacked.

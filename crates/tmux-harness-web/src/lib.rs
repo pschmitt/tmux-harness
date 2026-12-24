@@ -66,6 +66,7 @@ pub fn router(config: Config) -> Router {
         .route("/auth/apps/{id}/revoke", post(apps::revoke))
         .route("/app/v1", get(apps::about))
         .route("/app/v1/pair", post(apps::pair))
+        .route("/app/v1/unpair", post(apps::unpair))
         .route("/app/v1/stream", any(stream::open))
         .fallback(get(assets::serve))
         .layer(Extension(feed::Feed::new(config.clone())))

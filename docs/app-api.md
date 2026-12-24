@@ -28,6 +28,7 @@ over HTTPS only, and checks that the certificate is the host's.
 The gateway keeps the SHA-256 of each token, in `apps.json` beside the session
 key. `GET /auth/apps` lists a user's apps for the page, and
 `POST /auth/apps/{id}/revoke` ends one at once, its open connection included.
+An app ends its own with `POST /app/v1/unpair`.
 A token also ends after 90 days without use, and with its user's place in
 `--user`. As with sessions, the gateway does not hear of a user who loses the
 group at the provider: revoke the apps then.

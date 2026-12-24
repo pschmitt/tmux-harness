@@ -70,8 +70,9 @@ closes.
 ### Apps
 
 An app such as TermuxPP signs in with a one-time code from the page and then
-has a token of its own, which can be revoked. It has its own way in, made for
-mobile data: see [app-api.md](app-api.md).
+has a token of its own. *Settings* > *Connected apps* lists the apps and ends
+one; opened on the phone, it also connects TermuxPP. Apps have their own way
+in, made for mobile data: see [app-api.md](app-api.md).
 
 ## Other hosts
 

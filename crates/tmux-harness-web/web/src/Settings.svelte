@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Apps from './Apps.svelte'
   import UsageBars from './UsageBars.svelte'
   import { usageNames, usageStyles } from './lib/usage'
   import { LogOut, Monitor, Moon, Sun } from '@lucide/svelte'
@@ -56,6 +57,8 @@
     <h3>Notifications</h3>
     <label class="check"><input type="checkbox" checked={prefs.bell} onchange={async (e) => { const box = e.currentTarget; await app.bell(); box.checked = prefs.bell }} />Ring when an agent needs you or is done</label>
     {#if account.user}
+      <h3>Connected apps</h3>
+      <Apps />
       <h3>Account</h3>
       <div class="account"><span>Signed in as {account.user}</span><button class="plain" onclick={() => void account.signOut()}><LogOut />Sign out</button></div>
     {/if}

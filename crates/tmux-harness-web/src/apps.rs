@@ -300,6 +300,17 @@ pub async fn pair(State(config): State<Arc<Config>>, Json(ask): Json<Pairing>) -
     }
 }
 
+/// `POST /app/v1/unpair`: the app ends its own token.
+pub async fn unpair(State(config): State<Arc<Config>>, Extension(app): Extension<App>) -> Response {
+    let Some(apps) = &config.apps else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match apps.revoke(&app.user, &app.id) {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => failed(error),
+    }
+}
+
 /// `GET /app/v1`: what is here.
 pub async fn about(State(config): State<Arc<Config>>, Extension(app): Extension<App>) -> Response {
     let hosts: Vec<&str> = config.remotes.iter().map(|r| r.name.as_str()).collect();
