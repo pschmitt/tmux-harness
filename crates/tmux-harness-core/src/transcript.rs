@@ -2334,6 +2334,15 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     out
 }
 
+/// The last line of a message, unless it is one point of a list: which of them would a "yes" answer?
+fn closing_question(text: &str) -> Option<&str> {
+    let line = text.trim_end().lines().next_back()?.trim();
+    let point = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    let listed = line.starts_with(['-', '*', '•']) && !line.starts_with("**")
+        || point.len() < line.len() && point.starts_with(['.', ')']);
+    (!listed && line.matches('?').count() <= 1).then_some(line)
+}
+
 /// Extract up to 2 direct quick-answer buttons from the waiting prompt or last assistant message.
 pub fn detect_quick_options(
     state: Option<&str>,
@@ -2348,8 +2357,12 @@ pub fn detect_quick_options(
         }
     }
 
-    // 2. Look for explicit yes/no prompts.
-    for source in [prompt, last_assistant].into_iter().flatten() {
+    // 2. Look for explicit yes/no prompts. One tap sends the answer, so a message has to end with
+    // that one question.
+    for source in [prompt, last_assistant.and_then(closing_question)]
+        .into_iter()
+        .flatten()
+    {
         let lower = source.to_lowercase();
         if lower.contains("(y/n)")
             || lower.contains("[y/n]")
@@ -2927,6 +2940,27 @@ mod tests {
         assert_eq!(approval[0].action, "respond");
         assert_eq!(approval[0].value, "approve");
         assert_eq!(approval[1].value, "deny");
+    }
+
+    #[test]
+    fn yes_and_no_answer_only_the_question_a_message_ends_with() {
+        let labels = |text: &str| -> Vec<String> {
+            let options = detect_quick_options(Some("done"), None, Some(text));
+            options.into_iter().map(|o| o.label).collect()
+        };
+        assert_eq!(
+            labels("All tests pass.\n\nPush it, yes or no?\n"),
+            ["Yes", "No"]
+        );
+        assert_eq!(labels("**Push it?** (y/n)"), ["Yes", "No"]);
+        for text in [
+            "What I need from you\n\n1. **Tokens:** a new one.\n2. **Second cache:** yes or no? It is a hole.\n3. **Bridge:** nothing uses it. Delete it?",
+            "Two things:\n- Which colour?\n- Push it, yes or no?",
+            "Push it, yes or no? And which colour?",
+            "The yes/no buttons are fixed.\n\nAll tests pass.",
+        ] {
+            assert!(labels(text).is_empty(), "{text}");
+        }
     }
 
     #[test]

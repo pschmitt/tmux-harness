@@ -1252,7 +1252,8 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   the prompt while the agent waits or failed) and `options` (the quick
   answers: a dialog's approve and deny, numbered options or yes/no from the
   last assistant text, else approve/deny while waiting; a numbered list counts
-  only when the line leading into it or one after it asks to choose, because a
+  only when the line leading into it or one after it asks to choose, and yes/no
+  only when the text ends with that one question outside a list, because a
   quick option is sent at one tap). The snapshot says
   `"summaries": true`: a client can rely on them being current and need not
   poll `/v1/sessions?summary=1`; a daemon without the field sends none.
