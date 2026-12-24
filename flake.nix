@@ -68,6 +68,16 @@
             };
             nativeBuildInputs = [ pkgs.pkg-config ];
             buildInputs = [ pkgs.sqlite ];
+            # No tests under QEMU's user emulation (some ARM builders in CI):
+            # /proc shows QEMU instead of the program there, and a missing
+            # program starts. `readlink` looks at its parent, since QEMU makes
+            # up what a process reads about itself.
+            postBuild = ''
+              if [[ "$(readlink "/proc/$$/exe")" == *qemu* ]]; then
+                echo "emulated builder: skipping the tests"
+                doCheck=
+              fi
+            '';
             # The integration tests drive isolated tmux servers; the completion
             # tests build git repositories
             nativeCheckInputs = [
