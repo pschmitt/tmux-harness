@@ -392,9 +392,9 @@ mod tests {
         let program = dir.path().join("codex");
         fs::write(
             &program,
-            "#!/bin/sh\ncat > \"$CODEX_HOME/asked\" &\nexec <&-\n\
+            "#!/bin/sh\n\
              echo '{\"id\":1,\"result\":{}}'\necho '{\"method\":\"x\"}'\n\
-             echo '{\"id\":2,\"result\":{\"thread\":{\"id\":\"new\"}}}'\nwait\n",
+             echo '{\"id\":2,\"result\":{\"thread\":{\"id\":\"new\"}}}'\nexec cat > \"$CODEX_HOME/asked\"\n",
         )
         .unwrap();
         let mut mode = fs::metadata(&program).unwrap().permissions();
