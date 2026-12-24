@@ -120,11 +120,23 @@ fn fingerprint(row: &PaneRow) -> String {
 }
 
 /// Whether the session could show a question that no hook told of. agy says
-/// that it is idle before it asks whether to trust the folder.
+/// that it is idle, or done when it resumes a finished conversation, before it
+/// asks whether to trust the folder.
 fn may_ask(s: &SessionInfo) -> bool {
     let state = s.state.as_deref();
     matches!(state, None | Some("unknown" | "waiting"))
-        || (s.agent == AgentKind::Agy && state == Some("idle"))
+        || (s.agent == AgentKind::Agy && matches!(state, Some("idle" | "done")))
+}
+
+/// Whether the dialog is an agent's question if it may work in this folder. It comes before
+/// everything else, so no hook or server of the agent tells of it.
+pub(crate) fn asks_for_folder(dialog: Option<&tmux_harness_core::model::Dialog>) -> bool {
+    dialog.and_then(|d| d.kind.as_deref()) == Some("trust-folder")
+}
+
+/// Whether agy's server, which tells the rest, could miss a question for the folder.
+fn may_ask_for_folder(s: &SessionInfo) -> bool {
+    s.agent == AgentKind::Agy && s.state.as_deref() != Some("working")
 }
 
 /// The id of a session that has no real agent session id yet.
@@ -461,8 +473,10 @@ impl Syncer {
     /// (permission mode, working spinner, canary) and every pane that may
     /// wait for an answer without a hook telling so (see `scan_dialogs`).
     fn wants_screen(&self, hub: &Hub, s: &SessionInfo) -> bool {
-        !hub.is_backend(&s.pane_id)
-            && (s.agent == AgentKind::Claude || may_ask(s) || self.fallback.contains(&s.pane_id))
+        if hub.is_backend(&s.pane_id) {
+            return may_ask_for_folder(s);
+        }
+        s.agent == AgentKind::Claude || may_ask(s) || self.fallback.contains(&s.pane_id)
     }
 
     /// Reads the screens that need it: the permission mode, the working
@@ -813,9 +827,19 @@ impl Syncer {
         hub.permissions.cancel_missing(&live);
         hub.agy.retain(&live);
         for session in sessions {
-            // A structured backend owns the state and the dialog.
+            // A structured backend owns the state and the dialog, except for the question
+            // before it all
             if hub.is_backend(&session.pane_id) {
-                continue;
+                let asks = may_ask_for_folder(&session)
+                    && self.screens.get(&session.pane_id).is_some_and(|seen| {
+                        asks_for_folder(
+                            tmux_harness_core::dialog::detect_dialog(&seen.text).as_ref(),
+                        )
+                    });
+                if !asks {
+                    continue;
+                }
+                hub.set_backend(&session.pane_id, false);
             }
             let state = session.state.as_deref();
             let watch = may_ask(&session) || self.fallback.contains(&session.pane_id);
@@ -874,8 +898,7 @@ impl Syncer {
                 }
             } else if self.from_dialog.remove(&session.pane_id) && state == Some("waiting") {
                 // Behind the question for the folder is an empty prompt
-                let asked = session.dialog.as_ref().and_then(|d| d.kind.as_deref());
-                let idle = asked == Some("trust-folder");
+                let idle = asks_for_folder(session.dialog.as_ref());
                 next.state = idle.then(|| State::Idle.as_str().into());
                 next.since = idle.then(unix_now);
             }
@@ -1928,6 +1951,17 @@ pub(crate) mod tests {
         };
         let trust = include_str!("../../tmux-harness-core/tests/fixtures/agy/trust-1.6.1.txt");
         assert_eq!(look(trust), ("waiting".into(), true));
+        assert_eq!(look(">\n\n? for shortcuts"), ("idle".into(), false));
+
+        // Its server came first and says that the conversation is done
+        let mut s = hub.find("%1").unwrap();
+        s.state = Some("done".into());
+        hub.upsert_session(s);
+        hub.set_backend("%1", true);
+        assert_eq!(look(">\n\n? for shortcuts"), ("done".into(), false));
+        assert!(hub.is_backend("%1"));
+        assert_eq!(look(trust), ("waiting".into(), true));
+        assert!(!hub.is_backend("%1"));
         assert_eq!(look(">\n\n? for shortcuts"), ("idle".into(), false));
     }
 

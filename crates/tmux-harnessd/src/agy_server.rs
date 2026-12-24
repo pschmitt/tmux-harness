@@ -22,7 +22,7 @@ use crate::followers::raw_session_id;
 use crate::hub::{Hub, HubEvent};
 use crate::opencode::{exchange, open_stream};
 use crate::permissions::Respond;
-use crate::registry::{apply_backend_state, release_backend};
+use crate::registry::{apply_backend_state, asks_for_folder, release_backend};
 
 /// How long to wait before connecting to a server again while a window should have one.
 const RETRY: Duration = Duration::from_secs(5);
@@ -71,6 +71,8 @@ struct Backend {
     hub: Arc<Hub>,
     find: Find,
     inner: Mutex<Inner>,
+    /// Held while the panes are written: of two passes at once, the older could end last.
+    applying: Mutex<()>,
 }
 
 /// What an action does to a conversation: the method and its interaction, or none.
@@ -199,6 +201,7 @@ impl Backend {
             hub,
             find,
             inner: Mutex::new(Inner::default()),
+            applying: Mutex::new(()),
         }
     }
 
@@ -321,6 +324,7 @@ impl Backend {
 
     /// Writes state and dialog of every attached pane. Blocking: it writes pane options.
     fn apply_all(&self) {
+        let _one = self.applying.lock().unwrap_or_else(|e| e.into_inner());
         let windows = self.windows();
         let (plan, gone) = {
             let mut inner = self.lock();
@@ -328,7 +332,9 @@ impl Backend {
                 .into_iter()
                 .filter_map(|(server, id, pane)| {
                     let track = inner.trackers.get(&server)?.get(&id)?;
-                    track.supported().then(|| (pane, track.clone()))
+                    // The server knows nothing of the question for the folder
+                    (track.supported() && !self.asks_for_folder(&pane))
+                        .then(|| (pane, track.clone()))
                 })
                 .collect();
             let now: HashSet<String> = plan.iter().map(|(p, _)| p.clone()).collect();
@@ -337,7 +343,12 @@ impl Backend {
             (plan, gone)
         };
         for pane in gone {
-            release_backend(&self.hub, &pane);
+            if self.asks_for_folder(&pane) {
+                // The question on the screen stays
+                self.hub.set_backend(&pane, false);
+            } else {
+                release_backend(&self.hub, &pane);
+            }
         }
         for (pane, track) in plan {
             self.hub.set_backend(&pane, true);
@@ -345,6 +356,11 @@ impl Backend {
                 action_for(&track, current)
             });
         }
+    }
+
+    fn asks_for_folder(&self, pane: &str) -> bool {
+        let session = self.hub.find(pane);
+        asks_for_folder(session.and_then(|s| s.dialog).as_ref())
     }
 
     fn target(&self, pane: &str) -> Option<(Server, String, Track)> {
@@ -605,6 +621,26 @@ mod tests {
         until("release", || !hub.is_backend("%77")).await;
         tx.send(plain("RUNNING")).unwrap();
         until("return", || hub.is_backend("%77")).await;
+        until("work", state("working")).await;
+        // The question for the folder is on the screen only
+        let mut session = hub.find("%77").unwrap();
+        session.dialog = tmux_harness_core::dialog::detect_dialog(include_str!(
+            "../../tmux-harness-core/tests/fixtures/agy/trust-1.6.1.txt"
+        ));
+        assert!(session.dialog.is_some());
+        hub.upsert_session(session.clone());
+        until("ask", || !hub.is_backend("%77")).await;
+        tx.send(plain("IDLE")).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(hub.find("%77").unwrap().dialog.is_some());
+        session.dialog = None;
+        hub.upsert_session(session);
+        until("answered", || {
+            hub.is_backend("%77") && hub.find("%77").unwrap().state.as_deref() != Some("working")
+        })
+        .await;
+        tx.send(plain("RUNNING")).unwrap();
+        until("work", state("working")).await;
         // So does the end of the server
         tx.send(Value::Null).unwrap();
         until("release", || !hub.is_backend("%77")).await;

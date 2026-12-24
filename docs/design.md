@@ -1087,7 +1087,9 @@ neither is used.
 <a id="agy-shared-server"></a>**The server inside agy.** Every agy window runs a server of its own that
 knows how its conversation stands, and `agy server` is one that several windows share. The
 daemon follows them (`agy_server.rs`, recorded with 1.6.1) and then needs neither screen,
-hooks nor OSC. All speak Connect-JSON on a loopback port and want a token (never logged):
+hooks nor OSC. The one exception is the question whether to trust the folder, which agy
+asks before the conversation opens: it is only on the screen, so the daemon looks for it
+there, and the server has no say until it is answered. All speak Connect-JSON on a loopback port and want a token (never logged):
 
 - **A window's own server** takes its token from `ANTIGRAVITY_SERVER_CSRF_TOKEN`; without
   the variable it makes one up that never leaves the process. So start agy through a wrapper
