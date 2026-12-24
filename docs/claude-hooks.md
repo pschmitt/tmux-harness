@@ -118,6 +118,24 @@ Claude runs hooks from its environment: `$TMUX_PANE` identifies the pane and
 (`$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, or
 `$TMUX_HARNESS_SOCKET`).
 
+## `rm` in bypass mode
+
+In bypass-permissions mode Claude still asks before an `rm` that it takes for
+critical or cannot analyze, such as `rm -f build/*` or `rm -rf "$(…)"`. No
+allow rule answers that, and Claude's own switch for it
+(`CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS`) has no effect while any
+`PermissionRequest` hook is installed. The hook can say yes instead:
+
+```json
+{"type": "command", "command": "tmux-harness hook --wait --allow-rm-in-bypass", "timeout": 600}
+```
+
+It does so only in bypass mode, for the main agent and for subagents. You are
+still asked when the command names `/`, a directory right below it (`/etc`), your
+home, one of its parents, or, recursively or with `/*`, something right in your
+home (`~/devel`). What a variable or `$(…)` expands to is not known to the hook,
+so such an `rm` runs. Without the flag nothing changes.
+
 ## Codex and agy
 
 Both run the same `tmux-harness hook`. Where the daemon is connected to the

@@ -7,6 +7,7 @@ pub mod agy_log;
 pub mod agy_question;
 pub mod agy_server;
 pub mod branch;
+pub mod bypass_rm;
 pub mod canary;
 pub mod claude_facts;
 pub mod claude_registry;

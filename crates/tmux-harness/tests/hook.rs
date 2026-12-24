@@ -191,6 +191,26 @@ fn wait_prints_the_decision() {
 }
 
 #[test]
+fn an_rm_in_bypass_mode_is_allowed_when_asked_to() {
+    let request = |command: &str| {
+        format!(
+            r#"{{"hook_event_name":"PermissionRequest","permission_mode":"bypassPermissions","tool_name":"Bash","cwd":"/srv/app","tool_input":{{"command":"{command}"}}}}"#
+        )
+    };
+    let args = ["--wait", "--allow-rm-in-bypass"];
+    let envs = [("HOME", "/home/me")];
+    let out = run_hook_args(&args, &envs, &request("rm -f repro/*"));
+    assert!(out.status.success());
+    let json = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).unwrap();
+    assert_eq!(json(&out.stdout), json(ALLOW.as_bytes()));
+    // An obvious wipe, and any rm without the flag, are left to the user
+    let out = run_hook_args(&args, &envs, &request("rm -rf ~"));
+    assert!(out.status.success() && out.stdout.is_empty());
+    let out = run_hook_args(&["--wait"], &envs, &request("rm -f repro/*"));
+    assert!(out.status.success() && out.stdout.is_empty());
+}
+
+#[test]
 fn wait_without_decision_is_silent() {
     // Cancelled: 204
     let dir = scratch("wait-204");
