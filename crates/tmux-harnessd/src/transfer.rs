@@ -698,13 +698,17 @@ fn title(session: &SessionInfo) -> String {
     title.unwrap_or(&session.window_name).to_owned()
 }
 
-fn busy(session: &SessionInfo) -> Option<&'static str> {
+/// Also looks at the screen: a question is there before the registry knows.
+async fn busy(session: &SessionInfo) -> Option<&'static str> {
     match session.state.as_deref() {
-        _ if session.dialog.is_some() => Some("waiting"),
-        Some("working") => Some("working"),
-        Some("waiting") => Some("waiting"),
-        _ => None,
+        _ if session.dialog.is_some() => return Some("waiting"),
+        Some("working") => return Some("working"),
+        Some("waiting") => return Some("waiting"),
+        _ => {}
     }
+    let pane = session.pane_id.clone();
+    let asks = tokio::task::spawn_blocking(move || tmux::detect_pane_dialog(&pane).is_some());
+    asks.await.unwrap_or(false).then_some("waiting")
 }
 
 async fn session_of(state: &AppState, id: &str) -> Result<SessionInfo, Error> {
@@ -723,7 +727,7 @@ async fn look(
     let mut look = Look {
         host: state.host.clone(),
         title: title(&session),
-        busy: busy(&session),
+        busy: busy(&session).await,
         tasks: session
             .tasks
             .iter()
@@ -783,7 +787,7 @@ async fn archive(
     Json(request): Json<ArchiveRequest>,
 ) -> Result<Response, Error> {
     let session = session_of(&state, &id).await?;
-    if let Some(busy) = busy(&session) {
+    if let Some(busy) = busy(&session).await {
         return Err(conflict("busy", format!("the agent is {busy}")));
     }
     let (name, window, tmux_session) = (
@@ -935,7 +939,7 @@ async fn done(
     let session = session_of(&state, &id).await?;
     let place = order::queue(&session.pane_id);
     let changed = || conflict("changed", "the conversation went on here meanwhile");
-    if busy(&session).is_some() {
+    if busy(&session).await.is_some() {
         return Err(changed());
     }
     let shown = session.clone();
