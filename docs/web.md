@@ -353,7 +353,8 @@ pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
   (`timg -pi` does not). Of an animation the first frame is shown. tmux forgets
   a Sixel when the window's size changes, also its height, and paints the text
   only; kitty's stay. After the page is loaded again, kitty's come back when the
-  program draws them anew, as in any terminal. mosh carries no images.
+  program draws them anew, as in any terminal. mosh carries no images
+  (`--mosh`).
 - **A new terminal** starts in the home directory, with the `PATH` of the tmux
   server: tmux would take that of the client opening it, a service here.
 - **The font** is the page's own monospace, or the files given with

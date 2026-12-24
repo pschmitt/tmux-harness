@@ -218,7 +218,7 @@ run 140 controls "http://127.0.0.1:$((port + 3))/" "$ctl/d.sock" &
 controls=$!
 ! chosen panels || "${penv[@]}" TMUX="$panels/tmux.sock,0,0" FAR="$far" timeout 150 python3 "$here/e2e.py" panels "http://127.0.0.1:$((port + 4))/" "$panels" "$target/debug/tmux-harness" "${gateway[@]}" &
 shown=$!
-run 100 hosts "http://127.0.0.1:$((port + 1))/" "$far" &
+run 200 hosts "http://127.0.0.1:$((port + 1))/" "$far" &
 hosts=$!
 run 280 test "http://127.0.0.1:$port/" "$dir" || status=1
 wait "$hosts" || status=1

@@ -401,7 +401,8 @@ export class Graphics {
       end = term.rows - 1
     }
     pen.setTransform(scale, 0, 0, scale, 0, 0)
-    pen.clearRect(0, start * cell.height, cell.width * term.cols, (end - start + 1) * cell.height)
+    const [top, bottom] = [start, end + 1].map((row) => Math.round(row * cell.height * scale) / scale) as [number, number]
+    pen.clearRect(0, top, cell.width * term.cols + 1, bottom - top)
     const buffer = term.buffer.active
     const at = buffer.getNullCell()
     for (let y = start; y <= end; y++) {
@@ -423,7 +424,9 @@ export class Graphics {
 
   /** Cells of one row next to each other that show one stripe of a picture. */
   #stripe(pen: CanvasRenderingContext2D, cell: { width: number; height: number }, run: { x: number; from: Tile; length: number }, y: number) {
-    const box = [run.x * cell.width, y * cell.height, run.length * cell.width, cell.height] as const
+    // Its edges on whole pixels of the screen: where two stripes meet within one, the text's ground shines through
+    const whole = (at: number) => Math.round(at * devicePixelRatio) / devicePixelRatio
+    const [x0, y0, x1, y1] = [whole(run.x * cell.width), whole(y * cell.height), whole((run.x + run.length) * cell.width), whole((y + 1) * cell.height)]
     const picture = this.#pictures.get(run.from.id)
     if (!picture?.cells) return
     const { bitmap, cells } = picture
@@ -432,9 +435,9 @@ export class Graphics {
     const [w, h] = [bitmap.width * fit, bitmap.height * fit]
     pen.save()
     pen.beginPath()
-    pen.rect(...box)
+    pen.rect(x0, y0, x1 - x0, y1 - y0)
     pen.clip()
-    pen.drawImage(bitmap, box[0] - run.from.col * cell.width + (width - w) / 2, box[1] - run.from.row * cell.height + (height - h) / 2, w, h)
+    pen.drawImage(bitmap, (run.x - run.from.col) * cell.width + (width - w) / 2, (y - run.from.row) * cell.height + (height - h) / 2, w, h)
     pen.restore()
   }
 }

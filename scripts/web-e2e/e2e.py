@@ -1235,6 +1235,10 @@ def hosts(url):
         out = subprocess.run(["tmux", "list-clients", "-F", field], env=env, capture_output=True, text=True)
         return out.stdout.split()
 
+    def tmux(*args):
+        env = {k: v for k, v in os.environ.items() if k != "TMUX"} | {"TMUX_TMPDIR": str(far)}
+        return subprocess.run(["tmux", *args], env=env, check=True, capture_output=True, text=True).stdout
+
     def settle(count):
         for _ in range(100):
             if len(viewers()) == count:
@@ -1326,6 +1330,28 @@ def hosts(url):
             time.sleep(1)
             assert (far / f"work/{name}-42").exists(), f"{name}: the shell did not get the keys"
             expect(g.locator(".over")).to_have_count(0)
+            if name == "far":
+                # Over ssh they come as from here; mosh would leave them out
+                g.keyboard.press("Control+u")
+                tmux("set-option", "-g", "allow-passthrough", "on")
+                terminal_images(g, tmux, far, lambda file: g.screenshot(path=f"far-{file}"), brief=True)
+                phone = b.new_context(viewport={"width": 394, "height": 780}, device_scale_factor=2.6, has_touch=True, is_mobile=True)
+                p1 = phone.new_page()
+                p1.goto(f"{url}#/t/far/1")
+                expect(p1.locator(".xterm-screen")).to_be_visible()
+                settle(2)
+                tmux("send-keys", "-t", "main:1", f"cat {far}/tall.img", "Enter")
+                for _ in range(60):
+                    seams = p1.evaluate(SEAMS)
+                    if seams["rows"] > 200:
+                        break
+                    time.sleep(0.1)
+                p1.screenshot(path="far-phone.png")
+                print("seams", seams)
+                assert seams["rows"] > 200 and not seams["thin"], seams
+                phone.close()
+                settle(1)
+                tmux("send-keys", "-t", "main:1", "clear", "Enter")
             g.get_by_role("button", name="Fit window").click()
             time.sleep(1)
             g.screenshot(path=f"hosts-terminal-{name}.png")
@@ -1426,7 +1452,18 @@ COLORS = """() => {
 }"""
 
 
-def terminal_images(g, tmux, home, shot):
+# The rows of the canvas that the green picture reaches, and those between them where it is not opaque
+SEAMS = """() => {
+  const c = document.querySelector('.pictures')
+  if (!c?.width) return { rows: 0, thin: [] }
+  const { data } = c.getContext('2d').getImageData(60, 0, 1, c.height)
+  const alpha = Array.from({ length: c.height }, (_, y) => data[y * 4 + 3])
+  const [first, last] = [alpha.findIndex((a) => a > 0), alpha.findLastIndex((a) => a > 0)]
+  return first < 0 ? { rows: 0, thin: [] } : { rows: last - first + 1, thin: alpha.slice(first + 1, last).filter((a) => a < 255), size: [c.width, c.height, c.clientWidth, c.clientHeight] }
+}"""
+
+
+def terminal_images(g, tmux, home, shot, brief=False):
     """The open terminal shows the shell's window: images that programs draw in it."""
     through = lambda command: b"\x1bPtmux;" + command.replace(b"\x1b", b"\x1b\x1b") + b"\x1b\\"
 
@@ -1465,7 +1502,9 @@ def terminal_images(g, tmux, home, shot):
     # One of the marks that xterm.js takes for a character of its own
     number = 127 << 24 | 0x40FF30
     cells = "".join("\x1b[38;2;64;255;48m" + "".join(f"\U0010eeee{marks[y]}{marks[x]}\u082c" for x in range(6)) + "\x1b[39m\n" for y in range(2))
+    tall = "".join("\x1b[38;2;64;255;49m" + "".join(f"\U0010eeee{marks[y]}{marks[x]}" for x in range(6)) + "\x1b[39m\n" for y in range(6))
     files = {
+        "tall": kitty(f"a=T,q=2,f=100,U=1,c=6,r=6,i={0x40FF31}", solid(300, 600, (0, 255, 0))) + tall.encode(),
         "sixel": sixel,
         "placed": kitty(f"a=T,q=2,f=100,U=1,c=6,r=2,i={number}", solid(120, 80, (0, 255, 0))) + cells.encode(),
         "cursor": kitty("a=T,q=2,f=100,c=4,r=2", solid(40, 40, (0, 0, 255))) + b"\n\n\n",
@@ -1493,6 +1532,9 @@ def terminal_images(g, tmux, home, shot):
     # Where tmux left the cursor, which may be over the others
     show("cursor")
     seen("at the cursor", lambda c: c["blue"] > 1000)
+    if brief:
+        tmux("send-keys", "-t", "main:1", "clear", "Enter")
+        return seen("cleared", lambda c: not any(c.values()))
     # tmux draws anew what it knows of
     tmux("select-window", "-t", "main:0")
     seen("another window", lambda c: not any(c.values()))
