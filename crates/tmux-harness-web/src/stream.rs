@@ -24,6 +24,7 @@ use crate::Config;
 use crate::apps::App;
 use crate::feed::{Feed, connect};
 use crate::proxy;
+use crate::world::World;
 
 /// A bad line may stall; one that is gone does not come back.
 const STALLED: Duration = Duration::from_secs(30);
@@ -41,6 +42,8 @@ pub struct Ask {
     /// `1`: binary messages, together one raw deflate stream.
     #[serde(default)]
     deflate: String,
+    /// Hosts the app reaches another way, with commas between them.
+    skip: Option<String>,
     #[serde(flatten)]
     rhythm: Rhythm,
 }
@@ -86,6 +89,10 @@ impl Rhythm {
 #[serde(tag = "type", rename_all = "lowercase")]
 enum Said {
     Rhythm(Rhythm),
+    /// The hosts it reaches another way now; those no longer here come anew.
+    Skip {
+        hosts: Vec<String>,
+    },
     /// Follows a conversation, a background task or a panel.
     Open {
         ch: u32,
@@ -193,33 +200,31 @@ async fn serve(
 
     let (mut seen, first) = {
         let world = feed.world();
-        (world.last(), world.news(world.since(&ask.since)))
+        let mut seen = world.since(&ask.since);
+        if let Some(hosts) = &ask.skip {
+            skip(&world, &mut seen, hosts.split(','));
+        }
+        let first = world.news(&seen);
+        caught_up(&mut seen, world.last());
+        (seen, first)
     };
     // Also when nothing is new: then the app knows that it is up to date
     let first = first.unwrap_or_else(|| json!({ "type": "news", "at": ask.since, "hosts": [] }));
     line.say(first.to_string()).await?;
 
     loop {
-        let (last, urgent) = {
-            let world = feed.world();
-            (world.last(), world.urgent())
-        };
-        let due = (last > seen).then(|| {
-            let wait = if urgent > seen {
-                TOGETHER
-            } else {
-                rhythm.pace()
-            };
-            told + wait
-        });
+        let waiting = feed.world().waiting(&seen);
+        let due = waiting.map(|urgent| told + if urgent { TOGETHER } else { rhythm.pace() });
         let quiet = line.used + rhythm.ping();
         tokio::select! {
             _ = sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
-                let (news, now) = {
+                let news = {
                     let world = feed.world();
-                    (world.news(seen), world.last())
+                    let news = world.news(&seen);
+                    caught_up(&mut seen, world.last());
+                    news
                 };
-                (seen, told) = (now, Instant::now());
+                told = Instant::now();
                 if let Some(news) = news {
                     line.say(news.to_string()).await?;
                 }
@@ -264,6 +269,7 @@ async fn serve(
                 };
                 match said {
                     Said::Rhythm(new) => rhythm = new,
+                    Said::Skip { hosts } => skip(&feed.world(), &mut seen, hosts.iter().map(String::as_str)),
                     Said::Open { ch, path } => {
                         channels.remove(&ch);
                         let refused = if channels.len() >= MAX_CHANNELS {
@@ -294,6 +300,26 @@ async fn serve(
                 }
             }
         }
+    }
+}
+
+/// A host that is not told of has seen everything there will ever be.
+const SKIPPED: u64 = u64::MAX;
+
+fn skip<'a>(world: &World, seen: &mut [u64], hosts: impl Iterator<Item = &'a str>) {
+    let hosts: Vec<usize> = hosts.filter_map(|name| world.host(name)).collect();
+    for (n, seen) in seen.iter_mut().enumerate() {
+        match hosts.contains(&n) {
+            true => *seen = SKIPPED,
+            false if *seen == SKIPPED => *seen = 0,
+            false => {}
+        }
+    }
+}
+
+fn caught_up(seen: &mut [u64], last: u64) {
+    for seen in seen.iter_mut().filter(|seen| **seen != SKIPPED) {
+        *seen = last;
     }
 }
 

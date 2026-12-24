@@ -49,14 +49,15 @@ struct Host {
     gone: Vec<(String, u64)>,
     /// Up to this change, panes that went are forgotten.
     forgotten: u64,
+    /// Its last change, and the last one somebody waits for.
+    last: u64,
+    urgent: u64,
 }
 
 pub struct World {
     /// Tells this run of the gateway from others: its changes count anew.
     epoch: String,
     last: u64,
-    /// The last change somebody waits for.
-    urgent: u64,
     hosts: Vec<Host>,
 }
 
@@ -73,11 +74,12 @@ impl World {
             panes: BTreeMap::new(),
             gone: Vec::new(),
             forgotten: 0,
+            last: 1,
+            urgent: 1,
         };
         Self {
             epoch,
             last: 1,
-            urgent: 1,
             hosts: hosts.into_iter().map(host).collect(),
         }
     }
@@ -86,8 +88,26 @@ impl World {
         self.last
     }
 
-    pub fn urgent(&self) -> u64 {
-        self.urgent
+    /// The number of the change that is made now.
+    fn change(&mut self, host: usize, urgent: bool) -> u64 {
+        self.last += 1;
+        self.hosts[host].last = self.last;
+        if urgent {
+            self.hosts[host].urgent = self.last;
+        }
+        self.last
+    }
+
+    pub fn host(&self, name: &str) -> Option<usize> {
+        self.hosts.iter().position(|h| h.name == name)
+    }
+
+    /// Whether there is news, and whether somebody waits for it.
+    pub fn waiting(&self, seen: &[u64]) -> Option<bool> {
+        let hosts = || self.hosts.iter().zip(seen);
+        hosts()
+            .any(|(h, seen)| h.last > *seen)
+            .then(|| hosts().any(|(h, seen)| h.urgent > *seen))
     }
 
     /// The place a client names to go on from.
@@ -95,14 +115,18 @@ impl World {
         format!("{}.{}", self.epoch, self.last)
     }
 
-    /// The change a client has seen; 0 when it has to start over.
-    pub fn since(&self, at: &str) -> u64 {
-        at.rsplit_once('.')
+    /// The change a client has seen of each host; 0 where it has to start over.
+    pub fn since(&self, at: &str) -> Vec<u64> {
+        let seen = at
+            .rsplit_once('.')
             .filter(|(epoch, _)| *epoch == self.epoch)
             .and_then(|(_, seen)| seen.parse().ok())
             .filter(|seen| *seen <= self.last)
-            .filter(|seen| self.hosts.iter().all(|h| h.forgotten <= *seen))
-            .unwrap_or(0)
+            .unwrap_or(0);
+        let hosts = self.hosts.iter();
+        hosts
+            .map(|h| if h.forgotten <= seen { seen } else { 0 })
+            .collect()
     }
 
     pub fn problem(&self, host: usize) -> Option<String> {
@@ -110,18 +134,17 @@ impl World {
     }
 
     pub fn link(&mut self, host: usize, link: Link, problem: Option<String>) {
-        let next = self.last + 1;
-        let host = &mut self.hosts[host];
-        if host.link != link || host.problem != problem {
-            (host.link, host.problem, host.linked) = (link, problem, next);
-            self.last = next;
+        if self.hosts[host].link != link || self.hosts[host].problem != problem {
+            let now = self.change(host, false);
+            let host = &mut self.hosts[host];
+            (host.link, host.problem, host.linked) = (link, problem, now);
         }
     }
 
     pub fn usage(&mut self, host: usize, usage: Value) {
         if self.hosts[host].usage.0 != usage {
-            self.last += 1;
-            self.hosts[host].usage = (usage, self.last);
+            let now = self.change(host, false);
+            self.hosts[host].usage = (usage, now);
         }
     }
 
@@ -134,8 +157,8 @@ impl World {
                     && self.hosts[host].name.is_empty()
                     && self.hosts[host].label != label
                 {
-                    self.last += 1;
-                    (self.hosts[host].label, self.hosts[host].linked) = (label.into(), self.last);
+                    let now = self.change(host, false);
+                    (self.hosts[host].label, self.hosts[host].linked) = (label.into(), now);
                 }
                 let Value::Array(sessions) = frame["sessions"].take() else {
                     return;
@@ -218,48 +241,42 @@ impl World {
             there.gone.retain(|(gone, _)| gone != id);
         }
         if changed {
-            self.last = next;
-        }
-        if urgent {
-            self.urgent = next;
+            self.change(host, urgent);
         }
     }
 
     fn remove(&mut self, host: usize, id: &str) {
-        let there = &mut self.hosts[host];
-        if there.panes.remove(id).is_none() {
+        if self.hosts[host].panes.remove(id).is_none() {
             return;
         }
-        self.last += 1;
-        self.urgent = self.last;
-        there.gone.push((id.into(), self.last));
+        let now = self.change(host, true);
+        let there = &mut self.hosts[host];
+        there.gone.push((id.into(), now));
         if there.gone.len() > GONE {
             there.forgotten = there.gone.remove(0).1;
         }
     }
 
-    /// What is new after the change `seen`, 0 for everything; `None`: nothing.
-    pub fn news(&self, seen: u64) -> Option<Value> {
-        let full = seen == 0;
-        if !full && seen >= self.last {
-            return None;
-        }
+    /// What is new after the change `seen` of each host, 0 for all of it;
+    /// `None`: nothing.
+    pub fn news(&self, seen: &[u64]) -> Option<Value> {
         let hosts: Vec<Value> = self
             .hosts
             .iter()
-            .filter_map(|h| h.news(seen, full))
+            .zip(seen)
+            .filter_map(|(h, seen)| h.news(*seen))
             .collect();
-        let mut news = json!({ "type": "news", "at": self.at(), "hosts": hosts });
-        if full {
-            news["full"] = true.into();
-        }
-        Some(news)
+        (!hosts.is_empty()).then(|| json!({ "type": "news", "at": self.at(), "hosts": hosts }))
     }
 }
 
 impl Host {
-    fn news(&self, seen: u64, full: bool) -> Option<Value> {
+    fn news(&self, seen: u64) -> Option<Value> {
+        let full = seen == 0;
         let mut news = Map::new();
+        if full {
+            news.insert("full".into(), true.into());
+        }
         if self.linked > seen {
             news.insert("label".into(), self.label.clone().into());
             news.insert("link".into(), self.link.name().into());
@@ -345,13 +362,13 @@ mod tests {
     #[test]
     fn sends_everything_first_and_then_only_what_changed() {
         let mut w = world();
-        let all = w.news(0).unwrap();
-        assert_eq!(all["full"], true);
+        let all = w.news(&[0, 0]).unwrap();
+        assert_eq!(all["hosts"][0]["full"], true);
         assert_eq!(all["hosts"][0]["label"], "here");
         assert_eq!(all["hosts"][0]["sessions"][1]["set"]["title"], "B");
         assert_eq!(all["hosts"][1]["link"], "connecting");
         let seen = w.since(all["at"].as_str().unwrap());
-        assert_eq!(w.news(seen), None);
+        assert_eq!((w.news(&seen), w.waiting(&seen)), (None, None));
 
         w.take(
             0,
@@ -361,17 +378,16 @@ mod tests {
             0,
             json!({ "type": "session.patched", "paneId": "%1", "patch": { "title": "A3" } }),
         );
-        let news = w.news(seen).unwrap();
+        let news = w.news(&seen).unwrap();
         let hosts =
             json!([{ "host": "", "sessions": [{ "paneId": "%1", "set": { "title": "A3" } }] }]);
         assert_eq!(news["hosts"], hosts, "the last of both, and nothing else");
-        assert!(news.get("full").is_none());
     }
 
     #[test]
     fn a_daemon_that_starts_over_costs_nothing() {
         let mut w = world();
-        let seen = w.last();
+        let seen = vec![w.last(); 2];
         w.take(
             0,
             json!({ "type": "snapshot", "host": "here", "sessions": [
@@ -380,14 +396,14 @@ mod tests {
             ] }),
         );
         let hosts = json!([{ "host": "", "sessions": [{ "paneId": "%2", "set": {}, "unset": ["title"] }] }]);
-        assert_eq!(w.news(seen).unwrap()["hosts"], hosts);
-        let seen = w.last();
+        assert_eq!(w.news(&seen).unwrap()["hosts"], hosts);
+        let seen = vec![w.last(); 2];
         w.take(
             0,
             json!({ "type": "snapshot", "host": "here", "sessions": [] }),
         );
         assert_eq!(
-            w.news(seen).unwrap()["hosts"][0]["gone"],
+            w.news(&seen).unwrap()["hosts"][0]["gone"],
             json!(["%1", "%2"])
         );
         for odd in [
@@ -403,7 +419,7 @@ mod tests {
     #[test]
     fn a_pane_id_that_comes_back_is_another_session() {
         let mut w = world();
-        let seen = w.last();
+        let seen = vec![w.last(); 2];
         w.take(
             0,
             json!({ "type": "session.removed", "id": "claude:a", "paneId": "%1" }),
@@ -413,32 +429,43 @@ mod tests {
             json!({ "type": "session.added", "session": { "id": "agy:c", "paneId": "%1" } }),
         );
         let hosts = json!([{ "host": "", "sessions": [{ "paneId": "%1", "set": { "id": "agy:c" }, "new": true }] }]);
-        assert_eq!(w.news(seen).unwrap()["hosts"], hosts);
+        assert_eq!(w.news(&seen).unwrap()["hosts"], hosts);
     }
 
     #[test]
     fn tells_what_cannot_wait() {
         let mut w = world();
-        let before = w.urgent();
+        let seen = vec![w.last(); 2];
         w.take(
             0,
             json!({ "type": "session.patched", "paneId": "%1", "patch": { "lastSnippet": "x" } }),
         );
         w.usage(1, json!([{ "agentId": "claude" }]));
-        assert_eq!(w.urgent(), before);
+        assert_eq!(w.waiting(&seen), Some(false));
         w.take(
             0,
             json!({ "type": "session.patched", "paneId": "%1", "patch": { "state": "waiting" } }),
         );
-        assert_eq!(w.urgent(), w.last());
+        assert_eq!(w.waiting(&seen), Some(true));
+        // Another way leads to the first host: only the second counts
+        let seen = [u64::MAX, seen[1]];
+        assert_eq!(w.waiting(&seen), Some(false));
+        let news = w.news(&seen).unwrap();
+        assert_eq!(news["hosts"].as_array().unwrap().len(), 1);
+        assert_eq!(news["hosts"][0]["host"], "far");
+        assert_eq!(
+            w.news(&[0, w.last()]).unwrap()["hosts"][0]["full"],
+            true,
+            "and back, all of it"
+        );
     }
 
     #[test]
     fn starts_over_when_it_cannot_know() {
         let mut w = world();
-        assert_eq!(w.since("e.2"), 2);
+        assert_eq!(w.since("e.2"), [2, 2]);
         for at in ["", "e", "other.2", "e.99", "e.x"] {
-            assert_eq!(w.since(at), 0, "{at}");
+            assert_eq!(w.since(at), [0, 0], "{at}");
         }
         for n in 0..=GONE {
             let pane = format!("%9{n}");
@@ -448,19 +475,19 @@ mod tests {
             );
             w.take(0, json!({ "type": "session.removed", "paneId": pane }));
         }
-        assert_eq!(w.since("e.2"), 0, "a pane that went is forgotten");
-        assert_eq!(w.since(&w.at()), w.last());
+        assert_eq!(w.since("e.2"), [0, 2], "a pane that went is forgotten");
+        assert_eq!(w.since(&w.at()), [w.last(); 2]);
     }
 
     #[test]
     fn a_link_is_told_once() {
         let mut w = world();
-        let seen = w.last();
+        let seen = vec![w.last(); 2];
         w.link(1, Link::Lost, Some("No route to host".into()));
         let after = w.last();
         w.link(1, Link::Lost, Some("No route to host".into()));
         assert_eq!(w.last(), after);
         let hosts = json!([{ "host": "far", "label": "far", "link": "lost", "problem": "No route to host" }]);
-        assert_eq!(w.news(seen).unwrap()["hosts"], hosts);
+        assert_eq!(w.news(&seen).unwrap()["hosts"], hosts);
     }
 }

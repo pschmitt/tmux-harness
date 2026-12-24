@@ -56,6 +56,7 @@ app still has. Ask for conversations with `compact=1`.
 | --- | --- |
 | `since` | the last `at` the app has, to get only what is new |
 | `deflate=1` | messages come as binary ones, which together are one raw deflate stream (RFC 1951). Each ends with a sync flush, so it can be read at once. In Java: one `Inflater(true)` for the connection |
+| `skip` | hosts to leave out, with commas between them; see below |
 | `pace`, `ping` | see [Rhythm](#rhythm) |
 
 ### News
@@ -63,18 +64,18 @@ app still has. Ask for conversations with `compact=1`.
 The first message, and one whenever something changes:
 
 ```json
-{ "type": "news", "at": "Zk3xQ1aB.118", "full": true,
+{ "type": "news", "at": "Zk3xQ1aB.118",
   "hosts": [
-    { "host": "", "label": "desk", "link": "live", "usage": [ ... ],
+    { "host": "", "full": true, "label": "desk", "link": "live", "usage": [ ... ],
       "sessions": [ { "paneId": "%4", "set": { "id": "claude:…", "state": "waiting" }, "unset": ["dialog"] } ],
       "gone": ["%2"] } ] }
 ```
 
 - `at` is where the app is now. It is kept, also across restarts of the app
   together with the state, and sent as `since` the next time.
-- `full` means: forget everything, this is all there is. Otherwise a message
-  holds only what is new since the last one, or since `since`. Then an answer
-  without hosts says that nothing is.
+- `full` means: forget what was known of this host, this is all there is.
+  Otherwise a message holds only what is new since the last one, or since
+  `since`. A first message without hosts says that nothing is.
 - `host` is `""` for the gateway's own. `link` is `connecting`, `live` or
   `lost`, with a `problem` that says why. `label`, `link` and `problem` come
   together: without a `problem` there is none. The sessions of a lost host stay
@@ -87,6 +88,11 @@ The first message, and one whenever something changes:
 - `gone`: panes without a session now.
 
 A field that changed five times while nobody could listen is sent once.
+
+An app that reaches a host another way, over SSH for instance, needs nothing of
+it here: `{ "type": "skip", "hosts": ["", "HOST"] }` names all of those hosts,
+`""` being the gateway's own. One that is not in the next such list comes back
+with `full`.
 
 ### Rhythm
 

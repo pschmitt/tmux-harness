@@ -1045,7 +1045,7 @@ async fn one_stream_carries_all_hosts_and_goes_on_where_it_was() {
 
     let mut app = Listening::start(&g, &token, "pace=0").await;
     let first = app.next().await.unwrap();
-    assert_eq!(first["full"], true, "{first}");
+    assert!((0..3).all(|n| first["hosts"][n]["full"] == true), "{first}");
     assert_eq!(first["hosts"].as_array().unwrap().len(), 3, "{first}");
     let mut here = false;
     let mut there = false;
@@ -1064,11 +1064,27 @@ async fn one_stream_carries_all_hosts_and_goes_on_where_it_was() {
     let at = last["at"].as_str().unwrap().to_string();
     let mut app = Listening::start(&g, &token, &format!("since={at}")).await;
     let back = app.next().await.unwrap();
-    assert!(
-        back.get("full").is_none() && host(&back, "")["sessions"].is_null(),
-        "{back}"
-    );
+    assert!(host(&back, "")["sessions"].is_null(), "{back}");
     assert!(app.bytes < 120, "{} bytes to come back", app.bytes);
+
+    // One that is reached another way is left out until it is wanted again
+    app.say(serde_json::json!({ "type": "skip", "hosts": ["other"] }))
+        .await;
+    app.say(serde_json::json!({ "type": "skip", "hosts": [""] }))
+        .await;
+    let again = app.until(|v| host(v, "other")["full"] == true).await;
+    assert_eq!(
+        host(&again, "other")["sessions"][0]["set"]["title"],
+        "Two",
+        "{again}"
+    );
+    let mut without = Listening::start(&g, &token, "skip=other,asleep").await;
+    let some = without.next().await.unwrap();
+    assert!(
+        host(&some, "").is_object() && host(&some, "other").is_null(),
+        "{some}"
+    );
+    drop(without);
 
     // An open conversation goes over the same line
     app.say(serde_json::json!({ "type": "open", "ch": 7, "path": "/h/other/v1/sessions/x/ws?deltas=1" })).await;
