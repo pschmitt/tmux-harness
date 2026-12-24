@@ -156,6 +156,7 @@ fn detect_numbered(lines: &[String]) -> Option<Dialog> {
             kind: kind.map(str::to_string),
             numbered: true,
             questions: Vec::new(),
+            warning: warning_above(above, rule.is_some()),
         });
     }
 
@@ -180,6 +181,7 @@ fn detect_numbered(lines: &[String]) -> Option<Dialog> {
         kind: None,
         numbered: true,
         questions: Vec::new(),
+        warning: None,
     })
 }
 
@@ -290,6 +292,7 @@ fn known_dialog(
         kind: Some(kind.to_string()),
         numbered,
         questions: Vec::new(),
+        warning: None,
     }
 }
 
@@ -391,7 +394,27 @@ fn detect_usage_wait(lines: &[String]) -> Option<Dialog> {
         kind: Some("usage-limit-wait".into()),
         numbered: true,
         questions: Vec::new(),
+        warning: None,
     })
+}
+
+/// What Claude says about the request between the dashed rule that ends the
+/// command and the question: that it could not read the command safely, or
+/// what it could not rule out. `whole`: the top of the dialog is in `above`,
+/// where a single dashed rule stands before the body, not after it.
+fn warning_above(above: &[String], whole: bool) -> Option<String> {
+    let mut dashes = (0..above.len()).rev().filter(|&i| is_rule(&above[i], '╌'));
+    let end = dashes.next()?;
+    if whole && dashes.next().is_none() {
+        return None;
+    }
+    let text = above[end + 1..]
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !is_scroll_marker(l))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!text.is_empty()).then_some(text)
 }
 
 /// The title and the body of what sits between the top rule and the
@@ -552,6 +575,36 @@ mod tests {
         assert_eq!(d.options[0].label, "Yes");
         assert!(d.options[0].selected);
         assert_eq!(d.options[1].label, "No");
+    }
+
+    #[test]
+    fn a_warning_above_the_question_is_kept() {
+        let d = detect_dialog(include_str!(
+            "../tests/fixtures/screens/claude/dialog_bash_subagent_named_session_2_1_354.txt"
+        ))
+        .unwrap();
+        assert_eq!(
+            d.warning.as_deref(),
+            Some(
+                "Dangerous rm operation not ruled out — the shell may read this command \
+                 differently than it was parsed"
+            )
+        );
+        let rule = "─".repeat(20);
+        let dash = "╌".repeat(20);
+        let end = "\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n esc to cancel";
+        let warning = |between: &str| {
+            detect_dialog(&format!("{rule}\n Bash command\n{between}{end}"))
+                .unwrap()
+                .warning
+        };
+        assert_eq!(
+            warning(&format!("{dash}\n rm x\n{dash}\n Look\n twice.\n")).as_deref(),
+            Some("Look twice.")
+        );
+        assert_eq!(warning(&format!("{dash}\n rm x\n{dash}")), None);
+        // One dashed rule heads the body
+        assert_eq!(warning(&format!("{dash}\n rm x\n")), None);
     }
 
     #[test]

@@ -19,6 +19,8 @@ export interface Dialog {
   options: { key: string; label: string; selected: boolean }[]
   kind?: string
   questions?: DialogQuestion[]
+  /** What the agent warns about, as its terminal says it. */
+  warning?: string
 }
 
 export type PanelKind = 'log' | 'diff' | 'image' | 'file' | 'progress'
@@ -72,6 +74,9 @@ export interface Session {
   state?: State
   since?: number
   title?: string
+  /** The title is a name given by hand. */
+  renamed?: boolean
+  pinned?: boolean
   lastSnippet?: string
   options?: QuickOption[]
   dialog?: Dialog

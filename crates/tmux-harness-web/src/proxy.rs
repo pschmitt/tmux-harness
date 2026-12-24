@@ -46,6 +46,8 @@ const ROUTES: &[(Method, &str)] = &[
     (Method::POST, "sessions/*/model"),
     (Method::POST, "sessions/*/mode"),
     (Method::POST, "sessions/*/move"),
+    (Method::POST, "sessions/*/branch"),
+    (Method::POST, "sessions/*/label"),
     (Method::GET, "sessions/*/tasks/*/items"),
     (Method::GET, "sessions/*/tasks/*/stream"),
     (Method::GET, "panels/*/content"),
@@ -250,6 +252,9 @@ mod tests {
         assert!(!get("/v1/sessions/claude%3A1/model"));
         assert!(!get("/v1/sessions/claude%3A1/mode"));
         assert!(!post("/v1/sessions/../model"));
+        assert!(post("/v1/sessions/claude%3A1/branch"));
+        assert!(!get("/v1/sessions/claude%3A1/branch"));
+        assert!(!post("/v1/sessions/../branch"));
         assert!(!post("/v1/hook"));
         assert!(!post("/v1/statusline"));
         assert!(get("/v1/sessions/claude%3A1/complete"));

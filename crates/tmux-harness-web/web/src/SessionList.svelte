@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Bell, BellOff, History, PanelLeftClose, Plus, Search, Settings, SquareTerminal, Unplug } from '@lucide/svelte'
+  import { Bell, BellOff, History, PanelLeftClose, Pin, Plus, Search, Settings, SquareTerminal, Unplug } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
@@ -125,7 +125,7 @@
             <a href="#/s/{encodeURIComponent(s.id)}" class="row" {@attach movable(() => s!, false)} {@attach takesFiles(() => s!.id)} aria-current={s.id === current ? 'page' : undefined} title="{s.label ?? s.agent} in {shortPath(s.cwd)}, {s.tmuxSessionName || s.tmuxSession}:{s.windowIndex}">
               <AgentMark agent={s.agent} color={s.color} />
               <span class="title">{s.title || s.windowName}</span>
-              <span class="when">{#if s.host}<b>{sessions.on(s.host)?.label}</b>{/if}<TaskCount session={s} /> {s.since ? ago(s.since, now) : ''}</span>
+              <span class="when">{#if s.pinned}<Pin aria-label="Pinned" />{/if}{#if s.host}<b>{sessions.on(s.host)?.label}</b>{/if}<TaskCount session={s} /> {s.since ? ago(s.since, now) : ''}</span>
               {#if state === 'waiting' && s.dialog?.detail?.length}
                 <span class="snippet">{s.dialog.title ?? s.dialog.question}<code>{s.dialog.detail.join('\n')}</code></span>
               {:else if state !== 'idle'}

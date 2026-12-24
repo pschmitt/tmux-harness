@@ -8,7 +8,7 @@ vi.hoisted(() => {
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: () => {} }))
   vi.stubGlobal('location', { hash: '#/', origin: 'http://here', pathname: '/' })
 })
-const { attachmentMenu, conversationMenu, panelMenu, selectionMenu } = await import('./menus')
+const { attachmentMenu, conversationMenu, messageMenu, panelMenu, selectionMenu } = await import('./menus')
 
 const item = (label: string, more = {}): MenuItem => ({ label, run: () => {}, ...more })
 const labels = (items: MenuItem[] = []) => items.map((i) => ('separator' in i ? '-' : isAction(i) ? i.label : `# ${i.heading}`))
@@ -44,13 +44,25 @@ const session = (more: Partial<Session> = {}) =>
 
 test('a conversation offers only what its agent can switch', () => {
   expect(labels(conversationMenu(session()))).toEqual([
-    '# app', '-', 'Open', 'Open in a new tab', 'Open terminal', '-', 'Move', '-', 'Switch model', 'Permission mode', '-',
+    '# app', '-', 'Open', 'Open in a new tab', 'Open terminal', '-', 'Pin', 'Rename', 'Move', '-', 'Switch model', 'Permission mode', '-',
     'Copy title', 'Copy working directory', 'Copy link', '-', 'Close conversation',
   ])
   expect(labels(conversationMenu(session({ agent: 'opencode' })))).not.toContain('Permission mode')
   const gone = labels(conversationMenu(session({ agent: 'antigravity', windowId: undefined })))
   expect(gone).not.toContain('Switch model')
   expect(gone).not.toContain('Move')
+})
+
+test('a pinned conversation can be unpinned', () => {
+  expect(labels(conversationMenu(session({ pinned: true })))).toContain('Unpin')
+})
+
+test('a prompt is edited in a new chat only where its conversation is known', () => {
+  const at = { target: { closest: () => null } as unknown as Element, selection: '', touch: false } as Parameters<typeof messageMenu>[1]
+  const prompt = { kind: 'user' as const, id: 'u1', text: 'Go' }
+  expect(labels(messageMenu(prompt, at, session()))).toContain('Edit in a new chat')
+  expect(labels(messageMenu(prompt, at))).not.toContain('Edit in a new chat')
+  expect(labels(messageMenu({ kind: 'assistant', id: 'a1', markdown: 'Done' }, at, session()))).not.toContain('Edit in a new chat')
 })
 
 test('allow and deny are there with the command, only for a question that reads in full', () => {

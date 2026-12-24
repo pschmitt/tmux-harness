@@ -840,7 +840,7 @@ impl Syncer {
             // answered in the TUI
             if watch {
                 hub.permissions
-                    .note_screen(&session.pane_id, screen.is_some());
+                    .note_screen(&session.pane_id, screen.as_ref());
             }
             // The hook's dialog is the structured one: it wins over the
             // screen's, and so does a backend's own (Codex app-server)
@@ -849,7 +849,7 @@ impl Syncer {
                 .dialog(&session.pane_id)
                 .or_else(|| hub.agy.question(&session.pane_id))
                 .or_else(|| hub.overlay.dialog(&session.pane_id))
-                .or(screen)
+                .or(screen.map(|d| hub.permissions.complete(&session.pane_id, d)))
                 .or_else(|| hub.agy.block(&session.pane_id));
             // Codex has no hook for the answer to its request: the dialog that was on the
             // screen is gone, and the tool runs (or the turn ends, which has a hook)
@@ -1011,7 +1011,7 @@ impl Syncer {
             action_for(event)
         };
         // Another call of the same turn, or a subagent's: the open request still waits
-        if matches!(action, Action::Resume | Action::Begin(_)) && hub.permissions.pending(pane_id) {
+        if matches!(action, Action::Resume | Action::Begin(_)) && hub.permissions.asks(pane_id) {
             return;
         }
         let source = match event.get("origin").and_then(Value::as_str) {

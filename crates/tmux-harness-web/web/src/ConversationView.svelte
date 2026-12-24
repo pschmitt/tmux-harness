@@ -251,15 +251,15 @@
             <Work items={block.items} conversation={id} />
           {:else if block.type === 'notes'}
             {#if block.items.length < 3}
-              {#each block.items as item (item.id)}<Message {item} />{/each}
+              {#each block.items as item (item.id)}<Message {item} {session} />{/each}
             {:else}
               <details>
                 <summary><ChevronRight /><b>{block.items.length} notices</b><span>{block.items.at(-1)!.text}</span></summary>
-                <div>{#each block.items as item (item.id)}<Message {item} />{/each}</div>
+                <div>{#each block.items as item (item.id)}<Message {item} {session} />{/each}</div>
               </details>
             {/if}
           {:else}
-            <Message item={block.item} closing={closes(n)} />
+            <Message item={block.item} closing={closes(n)} {session} />
           {/if}
         </div>
       {:else}

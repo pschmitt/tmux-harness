@@ -179,6 +179,37 @@ pub struct Permissions {
     next_id: AtomicU64,
     /// Pending requests by pane, oldest first; the first one is the dialog.
     panes: Mutex<HashMap<String, Vec<Pending>>>,
+    /// Requests of subagents whose hook was let go, so that Claude shows its
+    /// own dialog; they are answered with its keys (see [`Self::release`]).
+    released: Mutex<HashMap<String, Vec<Released>>>,
+}
+
+/// A request the terminal decides, kept for what the screen does not show:
+/// the whole command, the description.
+struct Released {
+    origin: Origin,
+    dialog: Dialog,
+    /// The screen showed a dialog that can only be this one's.
+    seen: bool,
+    /// ... with its very command.
+    matched: bool,
+}
+
+/// The most released requests kept per pane.
+const MAX_RELEASED: usize = 16;
+
+/// Whether the dialog on the screen is the one of the request: its command,
+/// wrapped or cut off at the top, is a part of the request's.
+fn same_text(request: &Dialog, screen: &Dialog) -> bool {
+    let bare = |lines: &[String]| -> String {
+        lines
+            .iter()
+            .flat_map(|l| l.chars())
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    };
+    let shown = bare(&screen.detail);
+    !shown.is_empty() && bare(&request.detail).contains(&shown)
 }
 
 impl Default for Permissions {
@@ -190,6 +221,7 @@ impl Default for Permissions {
             run,
             next_id: AtomicU64::new(0),
             panes: Mutex::default(),
+            released: Mutex::default(),
         }
     }
 }
@@ -275,9 +307,75 @@ impl Permissions {
         self.lock().contains_key(pane)
     }
 
+    /// Whether the pane's agent waits for an answer, here or in the terminal.
+    pub fn asks(&self, pane: &str) -> bool {
+        self.pending(pane) || self.lock_released().contains_key(pane)
+    }
+
+    fn lock_released(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<Released>>> {
+        self.released.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Takes a subagent's tool request that is not to be held: Claude shows a
+    /// subagent's dialog only once the hook is done, so holding it hides the
+    /// prompt from the terminal. False for any other request.
+    pub fn release(&self, pane: &str, event: &Value) -> bool {
+        let origin = Origin::of(event);
+        if origin.agent.is_empty() || !is_permission_request(event) || questions(event).is_some() {
+            return false;
+        }
+        let Some(dialog) = request_dialog(event) else {
+            return false;
+        };
+        let mut released = self.lock_released();
+        let list = released.entry(pane.to_string()).or_default();
+        if list.len() >= MAX_RELEASED {
+            list.remove(0);
+        }
+        list.push(Released {
+            origin,
+            dialog,
+            seen: false,
+            matched: false,
+        });
+        true
+    }
+
+    /// The screen's dialog with the whole command and the description, when it
+    /// is one of a released request. Its id, options and keys stay.
+    pub fn complete(&self, pane: &str, mut screen: Dialog) -> Dialog {
+        let released = self.lock_released();
+        let Some(list) = released.get(pane) else {
+            return screen;
+        };
+        let known = match list.iter().find(|r| same_text(&r.dialog, &screen)) {
+            Some(r) => r,
+            // The command is above the pane's top: only one can be meant
+            None if screen.detail.is_empty() && screen.kind.is_none() && list.len() == 1 => {
+                &list[0]
+            }
+            None => return screen,
+        };
+        screen.title = known.dialog.title.clone();
+        screen.detail = known.dialog.detail.clone();
+        screen
+    }
+
+    /// Forgets the released requests that `over` names.
+    fn drop_released(&self, pane: &str, over: impl Fn(&Released) -> bool) {
+        let mut released = self.lock_released();
+        if let Some(list) = released.get_mut(pane) {
+            list.retain(|r| !over(r));
+            if list.is_empty() {
+                released.remove(pane);
+            }
+        }
+    }
+
     /// Wakes the hooks whose request `event` ended (see [`Origin::ended_by`])
     /// with "no decision". True when there was one.
     pub fn on_event(&self, pane: &str, event: &Value) -> bool {
+        self.drop_released(pane, |r| r.origin.ended_by(event));
         let ended: Vec<Pending> = {
             let mut panes = self.lock();
             let Some(list) = panes.get_mut(pane) else {
@@ -308,15 +406,40 @@ impl Permissions {
     /// itself when the screen showed one while it was pending and does not
     /// any more (the human answered in the TUI). A request that was never
     /// seen on the screen stays, since not every prompt is recognized there.
-    /// True when the request was cancelled.
-    pub fn note_screen(&self, pane: &str, on_screen: bool) -> bool {
+    /// True when the request was cancelled. A warning the screen shows with
+    /// the request is not in the hook's payload: it is taken from there.
+    pub fn note_screen(&self, pane: &str, screen: Option<&Dialog>) -> bool {
+        // Those that were on the screen and are not any more were answered there
+        self.drop_released(pane, |r| match screen {
+            None => r.seen,
+            Some(s) => r.matched && !s.detail.is_empty() && !same_text(&r.dialog, s),
+        });
+        if let Some(s) = screen
+            && let Some(list) = self.lock_released().get_mut(pane)
+        {
+            let only = list.len() == 1;
+            for r in list.iter_mut() {
+                r.matched |= same_text(&r.dialog, s);
+                r.seen |= only || r.matched;
+            }
+        }
         {
             let mut panes = self.lock();
-            let Some(first) = panes.get_mut(pane).and_then(|l| l.first_mut()) else {
+            let Some(list) = panes.get_mut(pane) else {
                 return false;
             };
-            if on_screen {
+            let only = list.len() == 1;
+            let Some(first) = list.first_mut() else {
+                return false;
+            };
+            if let Some(s) = screen {
                 first.screen_seen = true;
+                if s.warning.is_some()
+                    && matches!(first.kind, Kind::Tool)
+                    && (same_text(&first.dialog, s) || only && s.detail.is_empty())
+                {
+                    first.dialog.warning.clone_from(&s.warning);
+                }
                 return false;
             }
             if !first.screen_seen {
@@ -329,6 +452,7 @@ impl Permissions {
     /// Cancels the requests of panes that are not in `live`; the panes that
     /// had some.
     pub fn cancel_missing(&self, live: &HashSet<String>) -> Vec<String> {
+        self.lock_released().retain(|pane, _| live.contains(pane));
         let gone: Vec<String> = self
             .panes()
             .into_iter()
@@ -627,6 +751,13 @@ pub async fn wait(hub: &std::sync::Arc<Hub>, pane: &str, event: &Value) -> Verdi
             refresh_dialog(&self.0, &self.1);
         }
     }
+    if hub.permissions.release(pane, event) {
+        hub.publish(HubEvent::Hook {
+            pane_id: pane.to_string(),
+            event: event.clone(),
+        });
+        return None;
+    }
     let (id, rx) = hub.permissions.register(pane, event)?;
     let _forget = Forget(hub.clone(), pane.to_string(), id);
     refresh_dialog(hub, pane);
@@ -907,10 +1038,10 @@ mod tests {
         let p = Permissions::default();
         let (_, rx) = p.register("%1", &bash("ls")).unwrap();
         // Never on the screen (a prompt the screen rules do not know): stays
-        assert!(!p.note_screen("%1", false));
-        assert!(!p.note_screen("%1", true));
+        assert!(!p.note_screen("%1", None));
+        assert!(!p.note_screen("%1", Some(&Dialog::default())));
         // Seen, then gone: the human answered in the TUI
-        assert!(p.note_screen("%1", false));
+        assert!(p.note_screen("%1", None));
         assert_eq!(rx.blocking_recv().unwrap(), None);
     }
 
@@ -932,6 +1063,75 @@ mod tests {
             e[k] = v.clone();
         }
         e
+    }
+
+    fn subagents(command: &str) -> Value {
+        let mut e = bash(command);
+        e["agent_id"] = json!("sub1");
+        e
+    }
+
+    fn on_screen(lines: &[&str]) -> Dialog {
+        Dialog {
+            id: Some("screen-1".into()),
+            question: "Do you want to proceed?".into(),
+            detail: lines.iter().map(|l| l.to_string()).collect(),
+            warning: Some("Look twice.".into()),
+            ..Dialog::default()
+        }
+    }
+
+    #[test]
+    fn a_subagents_request_is_left_to_the_terminal() {
+        let p = Permissions::default();
+        assert!(!p.release("%1", &bash("ls")), "the main agent's is held");
+        assert!(!p.release("%1", &event("PreToolUse", json!({"agent_id": "a"}))));
+        assert!(p.release("%1", &subagents("first --one\nsecond --two")));
+        assert!(!p.pending("%1") && p.asks("%1"));
+
+        // The screen shows the end of the command, wrapped
+        let screen = on_screen(&["second", " --two"]);
+        assert!(!p.note_screen("%1", Some(&screen)));
+        let shown = p.complete("%1", screen.clone());
+        assert_eq!(shown.id, screen.id);
+        assert_eq!(shown.warning, screen.warning);
+        assert!(shown.detail.iter().any(|l| l == "first --one"));
+        let other = on_screen(&["rm x"]);
+        assert_eq!(p.complete("%1", other.clone()), other);
+
+        // Answered there
+        p.note_screen("%1", None);
+        assert!(!p.asks("%1"));
+        assert_eq!(p.complete("%1", screen.clone()), screen);
+    }
+
+    #[test]
+    fn a_released_request_ends_with_its_tool_or_the_next_dialog() {
+        let p = Permissions::default();
+        p.release("%1", &subagents("ls"));
+        p.release("%1", &subagents("pwd"));
+        p.note_screen("%1", Some(&on_screen(&["ls"])));
+        p.note_screen("%1", Some(&on_screen(&["pwd"])));
+        assert_eq!(p.lock_released()["%1"].len(), 1);
+        let mut done = subagents("pwd");
+        done["hook_event_name"] = json!("PostToolUse");
+        p.on_event("%1", &done);
+        assert!(!p.asks("%1"));
+        p.release("%1", &subagents("ls"));
+        p.cancel_missing(&HashSet::new());
+        assert!(!p.asks("%1"));
+    }
+
+    #[test]
+    fn the_screens_warning_joins_the_request() {
+        let p = Permissions::default();
+        let _rx = p.register("%1", &bash("rm -r x")).unwrap();
+        p.note_screen("%1", Some(&on_screen(&["another"])));
+        assert_eq!(p.dialog("%1").unwrap().warning, None);
+        p.note_screen("%1", Some(&on_screen(&["rm -r x"])));
+        let d = p.dialog("%1").unwrap();
+        assert_eq!(d.warning.as_deref(), Some("Look twice."));
+        assert_ne!(d.id.as_deref(), Some("screen-1"));
     }
 
     #[test]

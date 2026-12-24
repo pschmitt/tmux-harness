@@ -3,6 +3,7 @@
   import { onMount, tick } from 'svelte'
   import { fly } from 'svelte/transition'
   import CloseDialog from './CloseDialog.svelte'
+  import RenameDialog from './RenameDialog.svelte'
   import ContextMenu from './ContextMenu.svelte'
   import Settings from './Settings.svelte'
   import ConversationView from './ConversationView.svelte'
@@ -314,6 +315,7 @@
 {#if moving.sheet}<Move />{/if}
 <Moving />
 <CloseDialog />
+<RenameDialog />
 <ContextMenu {current} />
 
 <!-- Above, as below may be the question that the agent waits for -->

@@ -775,7 +775,10 @@ fn publish(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub, tx: &watch::Send
         } else {
             hook_dialog
                 .or_else(|| hub.agy.question(pane_id))
-                .or_else(|| snap.dialog.clone().map(|d| d.with_content_id()))
+                .or_else(|| {
+                    let seen = snap.dialog.clone()?.with_content_id();
+                    Some(hub.permissions.complete(pane_id, seen))
+                })
                 .or_else(|| hub.agy.block(pane_id))
         };
         // A dialog stands in the place of the composer: what looks like one is a line of the chat

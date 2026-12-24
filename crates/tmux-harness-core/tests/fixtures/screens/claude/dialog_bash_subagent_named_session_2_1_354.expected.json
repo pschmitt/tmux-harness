@@ -44,7 +44,8 @@
       }
     ],
     "question": "Do you want to proceed?",
-    "title": "Bash command · from the general-purpose agent"
+    "title": "Bash command · from the general-purpose agent",
+    "warning": "Dangerous rm operation not ruled out — the shell may read this command differently than it was parsed"
   },
   "draft": null,
   "modal": null,

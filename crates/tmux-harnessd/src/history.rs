@@ -186,6 +186,7 @@ fn page(
     cache: &Cache,
     query: &ListQuery,
     open: &HashMap<String, SessionInfo>,
+    named: &dyn Fn(&str) -> Option<String>,
     gone: &AtomicBool,
 ) -> Listing {
     let limit = query.limit.unwrap_or(PAGE).clamp(1, MAX_PAGE);
@@ -202,9 +203,12 @@ fn page(
         next: None,
     };
     let mut last = None;
-    discover(agents, cache, |session| {
+    discover(agents, cache, |mut session| {
         if gone.load(Ordering::Relaxed) {
             return false;
+        }
+        if let Some(name) = named(&registry_id(&session)) {
+            session.title = name;
         }
         if query.before.is_some_and(|before| session.stamp >= before) {
             return true;
@@ -296,9 +300,13 @@ async fn list(
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Listing>, Error> {
     let open = open_sessions(state.hub.sessions());
-    reading(move |gone| page(&agents(), &CACHE, &query, &open, gone))
-        .await
-        .map(Json)
+    let hub = state.hub.clone();
+    reading(move |gone| {
+        let named = |id: &str| hub.labels.title(id);
+        page(&agents(), &CACHE, &query, &open, &named, gone)
+    })
+    .await
+    .map(Json)
 }
 
 fn find(agent: &str, id: &str, gone: &AtomicBool) -> Option<Session> {
@@ -333,8 +341,12 @@ async fn show(
     Path((agent, id)): Path<(String, String)>,
 ) -> Result<Json<Shown>, Error> {
     let open = open_sessions(state.hub.sessions());
+    let hub = state.hub.clone();
     reading(move |gone| {
-        let session = find(&agent, &id, gone)?;
+        let mut session = find(&agent, &id, gone)?;
+        if let Some(name) = hub.labels.title(&registry_id(&session)) {
+            session.title = name;
+        }
         Some(Shown {
             item: item(&session, &open, None),
             messages: preview(&session).into_iter().map(Line::from).collect(),
@@ -489,6 +501,7 @@ mod tests {
             &Cache::default(),
             query,
             &HashMap::new(),
+            &|_| None,
             &AtomicBool::new(false),
         );
         let items = listing.items.into_iter().filter(|i| !i.remote);

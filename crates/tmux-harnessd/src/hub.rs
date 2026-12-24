@@ -216,6 +216,8 @@ pub struct Hub {
     pass_failures: Mutex<std::collections::BTreeMap<&'static str, PassFailures>>,
     /// The latest capture of each pane somebody reads (see `screens`).
     pub screens: ScreenCache,
+    /// The names and pins the user gave.
+    pub labels: crate::labels::Labels,
 }
 
 /// How tmux answered the registry's listings of the panes. While it does not,
@@ -368,6 +370,7 @@ impl Hub {
             worker_restarts: Mutex::default(),
             pass_failures: Mutex::default(),
             screens: ScreenCache::default(),
+            labels: crate::labels::Labels::default(),
         }
     }
 
@@ -899,6 +902,36 @@ impl Hub {
                 .get(&session.agent)
                 .cloned();
         }
+        self.labels.apply(session);
+    }
+
+    /// Names or pins a conversation and publishes its sessions that changed.
+    pub fn set_label(
+        &self,
+        id: &str,
+        change: &crate::labels::LabelRequest,
+        now: u64,
+    ) -> std::io::Result<()> {
+        self.labels.set(id, change, now)?;
+        let changed: Vec<SessionInfo> = {
+            let mut current = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            current
+                .iter_mut()
+                .filter(|s| s.id == id)
+                .filter_map(|s| {
+                    let mut next = s.clone();
+                    self.decorate(&mut next);
+                    (next != *s).then(|| {
+                        *s = next.clone();
+                        next
+                    })
+                })
+                .collect()
+        };
+        for session in changed {
+            self.publish(HubEvent::SessionUpdated { session });
+        }
+        Ok(())
     }
 
     /// The usage limit the account of `agent` has reached, if any.
@@ -1101,12 +1134,14 @@ impl Hub {
     /// Sets what the registry learned from the pane (hook status, permission
     /// mode) and publishes `session.updated` when it changed. False when the
     /// pane has no session.
-    pub fn set_pane_live(&self, pane_id: &str, live: Live) -> bool {
+    pub fn set_pane_live(&self, pane_id: &str, mut live: Live) -> bool {
         let updated = {
             let mut current = self.sessions.write().unwrap_or_else(|e| e.into_inner());
             let Some(s) = current.iter_mut().find(|s| s.pane_id == pane_id) else {
                 return false;
             };
+            // The user's, not the pane's
+            (live.pinned, live.renamed) = (s.live.pinned, s.live.renamed);
             if s.live == live {
                 return true;
             }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { TriangleAlert } from '@lucide/svelte'
   import { onMount, tick } from 'svelte'
   import { fly } from 'svelte/transition'
   import { motion } from './lib/prefs.svelte'
@@ -99,6 +100,7 @@
   {:else}
     {#if dialog.title}<h3>{dialog.title}</h3>{/if}
     {#if dialog.detail?.length}<pre>{dialog.detail.join('\n')}</pre>{/if}
+    {#if dialog.warning}<p class="warning"><TriangleAlert />{dialog.warning}</p>{/if}
     <p>{dialog.question}</p>
     <div class="options">
       {#each dialog.options as option, i (option.key)}
@@ -115,6 +117,8 @@
   section { --pad: 1.1rem; min-height: 0; overflow-y: auto; padding: var(--pad) 1.25rem; border: 1.5px solid var(--waiting); border-radius: 20px; background: linear-gradient(color-mix(in oklab, var(--waiting) 10%, transparent), transparent), var(--solid); box-shadow: 0 0 3rem -1rem var(--waiting); }
   h3 { font-size: 1.05rem; color: var(--waiting); }
   pre { max-height: 14rem; margin: 0.6rem 0; padding: 0.75rem 1rem; overflow: auto; border-radius: 14px; background: var(--well); font-size: 0.9rem; }
+  .warning { display: flex; gap: 0.5rem; margin-bottom: 0.6rem; color: var(--waiting); }
+  .warning :global(svg) { flex: none; width: 1.1rem; height: 1.1rem; margin-top: 0.2rem; }
   .options { display: grid; gap: 0.45rem; margin-top: 0.8rem; }
   .options button { justify-content: flex-start; text-align: left; overflow-wrap: anywhere; }
   /* A long form keeps its buttons in reach */

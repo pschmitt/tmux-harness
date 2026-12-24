@@ -3,6 +3,16 @@ import { grouped, verdicts } from './sessions.svelte'
 import type { Dialog, Session, State } from './types'
 
 const session = (id: string, state?: State, since = 0) => ({ id, state, since }) as Session
+test('a pinned one leads its group', () => {
+  const pinned = { ...session('p', 'done', 1), pinned: true }
+  expect(grouped([session('new', 'done', 9), pinned])[0]!.sessions.map((s) => s.id)).toEqual(['p', 'new'])
+})
+
+test('what comes with a warning is not answered from the list', () => {
+  expect(verdicts(dialog())).toHaveLength(2)
+  expect(verdicts(dialog({ warning: 'Look twice.' }))).toEqual([])
+})
+
 const dialog = (more: Partial<Dialog> = {}): Dialog => ({
   id: 'd', question: 'Do you want to proceed?', detail: ['touch hello.txt'],
   options: [{ key: '1', label: 'Yes', selected: true }, { key: '2', label: "Yes, and don't ask again", selected: false }, { key: '3', label: 'No', selected: false }],

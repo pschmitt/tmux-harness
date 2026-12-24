@@ -1,8 +1,8 @@
 // What the context menu holds for each kind of thing.
 import {
-  ArrowLeftRight, Ban, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, History,
+  ArrowLeftRight, Ban, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, GitBranch, History,
   Link, Maximize, MessageSquare, OctagonX, Square, Palette, Settings, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
-  PanelLeft, TextSelect, Trash2, X,
+  PanelLeft, Pin, PinOff, TextCursorInput, TextSelect, Trash2, X,
 } from '@lucide/svelte'
 import { call, reason, session as path } from './api'
 import { closing } from './closing.svelte'
@@ -11,6 +11,7 @@ import { controls } from './controls.svelte'
 import { copyImage, copyText } from './copy'
 import { windowKey } from './hosts'
 import { phone, touch as coarse } from './layout'
+import { label, renaming } from './label.svelte'
 import { join, type MenuItem } from './menu'
 import { menu, type At } from './menu.svelte'
 import { moving } from './move.svelte'
@@ -78,7 +79,11 @@ export function conversationMenu(s: Session, { phase = s.state as string | undef
       !!s.windowId && { label: 'Open terminal', icon: SquareTerminal, run: () => go(shell(s.windowId!)) },
     ],
     // Only what has a tmux window can be moved
-    [!!s.windowId && { label: 'Move', icon: ArrowLeftRight, keys: 'M', run: () => moving.start(s) }],
+    [
+      { label: s.pinned ? 'Unpin' : 'Pin', icon: s.pinned ? PinOff : Pin, run: () => void label(s, { pinned: !s.pinned }) },
+      { label: 'Rename', icon: TextCursorInput, run: () => (renaming.asked = { id: s.id, title, renamed: !!s.renamed }) },
+      !!s.windowId && { label: 'Move', icon: ArrowLeftRight, keys: 'M', run: () => moving.start(s) },
+    ],
     [
       can.model && { label: 'Switch model', icon: Cpu, run: pick('model') },
       can.modes.length > 0 && { label: 'Permission mode', icon: Shield, run: pick('mode') },
@@ -163,7 +168,20 @@ const selecting = (node: Element): MenuItem => ({
   },
 })
 
-export function messageMenu(item: Exclude<Item, ToolItem>, { target, selection, touch }: At): MenuItem[] {
+/** Goes on from an earlier prompt in a second conversation, with the prompt to be edited. */
+async function editInNewChat(s: Session, item: { id: string; text: string }) {
+  try {
+    const opened = sessions.put(s.host, await call<Session>('POST', `${path(s.id)}/branch`, { item: item.id }))
+    localStorage.setItem(`draft:${opened.id}`, item.text)
+    go(chat(opened.id))
+    toast('The first chat stays. Files are not changed back.')
+  } catch (error) {
+    toast(`Not possible: ${reason(error)}`)
+  }
+}
+
+/** `session`: the conversation it is in, when it can be gone on from there. */
+export function messageMenu(item: Exclude<Item, ToolItem>, { target, selection, touch }: At, session?: Session): MenuItem[] {
   const node = target.closest('.answer, .user, .system') ?? target
   const selected = !!selection && copying('Copy selection', () => selection, Clipboard, { selection: true })
   const select = touch && [selecting(node)]
@@ -171,6 +189,7 @@ export function messageMenu(item: Exclude<Item, ToolItem>, { target, selection, 
     return join(
       [selected],
       [copying('Copy prompt', () => item.text), !!composer.put && { label: 'Put into the composer', icon: Pencil, run: () => composer.put?.(item.text) }],
+      !!session && [{ label: 'Edit in a new chat', icon: GitBranch, run: () => void editInNewChat(session, item) }],
       select,
     )
   }

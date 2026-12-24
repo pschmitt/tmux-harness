@@ -343,6 +343,12 @@ pub struct Live {
     /// ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_hit: Option<LimitInfo>,
+    /// The user pinned the conversation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    /// The title is a name the user gave, not the agent's own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub renamed: bool,
 }
 
 /// A usage limit Claude hit.
@@ -395,6 +401,10 @@ pub struct Dialog {
     /// fields above describe the first question (older clients).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<DialogQuestion>,
+    /// What the agent warns about: Claude could not read the command safely,
+    /// or could not rule something out. Only the screen says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 fn is_true(b: &bool) -> bool {
@@ -431,6 +441,7 @@ impl Default for Dialog {
             kind: None,
             numbered: true,
             questions: Vec::new(),
+            warning: None,
         }
     }
 }
@@ -703,6 +714,7 @@ pub const CAPABILITIES: &[&str] = &[
     "item-deltas",
     "session-deltas",
     "branch",
+    "label",
 ];
 
 #[derive(Clone, Debug, Serialize)]

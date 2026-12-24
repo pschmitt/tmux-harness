@@ -81,6 +81,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/windows/new", post(create_window))
         .route("/v1/sessions/{id}/close", post(close_session))
         .route("/v1/sessions/{id}/branch", post(branch_session))
+        .route("/v1/sessions/{id}/label", post(label_session))
         .route("/v1/sessions/{id}/move", post(move_session))
         .route("/v1/agents", get(list_agents))
         .route("/v1/dirs", get(list_dirs))
@@ -524,6 +525,37 @@ pub(crate) async fn resume_model(
             .or_else(|| session.model.clone().filter(|m| m.contains('/'))),
         _ => session.model.clone(),
     }
+}
+
+/// Names or pins a conversation; answers with the session as it is then.
+async fn label_session(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(change): Json<crate::labels::LabelRequest>,
+) -> Result<Json<SessionInfo>, (StatusCode, String)> {
+    let session = lookup_session(&state.hub, &id)
+        .await
+        .map_err(session_lookup_error)?;
+    if !crate::labels::nameable(&session.id) {
+        return Err((
+            StatusCode::CONFLICT,
+            "it is not known yet which conversation this is; send a first message".into(),
+        ));
+    }
+    let hub = state.hub.clone();
+    tokio::task::spawn_blocking(move || {
+        hub.set_label(&session.id, &change, crate::resume::now_secs())
+            .map_err(|e| {
+                let message = format!("not saved: {e}");
+                (StatusCode::INTERNAL_SERVER_ERROR, message)
+            })?;
+        Ok(Json(hub.find(&session.id).unwrap_or(session)))
+    })
+    .await
+    .map_err(|_| {
+        let message = "worker join error".to_string();
+        (StatusCode::INTERNAL_SERVER_ERROR, message)
+    })?
 }
 
 #[derive(Deserialize)]
@@ -4268,6 +4300,47 @@ pub(crate) mod activity_tests {
             ft["patch"],
             serde_json::json!({"status": "ok", "output": "ok"})
         );
+    }
+
+    #[tokio::test]
+    async fn a_label_shows_at_once_and_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let mut known = session(AgentKind::Codex, "%1", "");
+        known.id = "codex:abc".into();
+        state.hub.upsert_session(known);
+        let mut fresh = session(AgentKind::Codex, "%2", "");
+        fresh.id = "codex:pane-2".into();
+        state.hub.upsert_session(fresh);
+        let mut events = state.hub.subscribe();
+        let label = |id: &str, change: serde_json::Value| {
+            label_session(
+                State(state.clone()),
+                AxumPath(id.to_string()),
+                Json(serde_json::from_value(change).unwrap()),
+            )
+        };
+
+        let change = serde_json::json!({"title": "Mine", "pinned": true});
+        let shown = label("codex:abc", change).await.unwrap().0;
+        assert_eq!(shown.title.as_deref(), Some("Mine"));
+        assert!(shown.live.pinned && shown.live.renamed);
+        assert!(matches!(
+            events.try_recv().unwrap(),
+            crate::hub::HubEvent::SessionUpdated { .. }
+        ));
+
+        // What the registry learns from the pane does not know the label
+        state.hub.set_pane_live("%1", Default::default());
+        assert!(events.try_recv().is_err(), "nothing changed");
+        assert!(state.hub.find("%1").unwrap().live.pinned);
+
+        let refused = label("codex:pane-2", serde_json::json!({"pinned": true})).await;
+        assert_eq!(refused.unwrap_err().0, StatusCode::CONFLICT);
+        let back = label("codex:abc", serde_json::json!({"title": ""}));
+        let back = back.await.unwrap().0;
+        assert_eq!(back.title, None);
+        assert!(back.live.pinned && !back.live.renamed);
     }
 
     #[tokio::test]

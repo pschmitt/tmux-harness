@@ -1551,6 +1551,20 @@ folder is opened instead. 404 when the item is not a prompt of the conversation
 (any more), 409 when the conversation is not known for certain (see above),
 502 with the reason when the agent could not do it. The model stays.
 
+### Names and pins
+
+`POST /v1/sessions/{id}/label {"title": "...", "pinned": true}` names or pins a
+conversation, whatever its agent; a field that is left out stays as it is, and
+an empty `title` gives the agent's own title back. It answers with the session.
+Sessions carry the name as `title`, with `renamed: true`, and `pinned: true`;
+both are left out when false. The daemon keeps them itself, by conversation id
+(`labels.json` in its state directory, mode 0600, the latest 1000): only some
+agents can rename a conversation and none knows a pin, and this way they
+survive closing and resuming. `/v1/history` shows and searches the names too.
+The agent's own title does not change, and neither moves to another host with
+the conversation. 409 while only the pane is known, not the conversation (an
+agent that was just started). The health capability is `label`.
+
 ### Recorded conversations
 
 `/v1/history` lists what the agents recorded on disk, whether or not it runs:
@@ -1619,7 +1633,8 @@ The health capability `history` tells a client that these exist.
   options `1` Allow and `2` Deny. Nothing is dropped silently (OpenCode the
   same): past 32,000 characters the last line starts with `…` and says how much
   is missing. The payload has no field for the TUI's warnings (a command it
-  could not parse safely). An `AskUserQuestion` shows the question's
+  could not parse safely): `warning` is what the screen says between the
+  command and the question, once it shows the same request. An `AskUserQuestion` shows the question's
   options as its options (flat fields for the first question; one at a time
   through `option:N`, then the next). Multi-select questions are held too.
   The dialog also carries `questions`, all of them, structured:
@@ -1628,6 +1643,15 @@ The health capability `history` tells a client that these exist.
   false) is set when Claude's label ended in "(Recommended)", and `label` is
   then shown without the suffix. When a request and a dialog read from the pane exist,
   the request's dialog is the one clients get; they describe the same prompt.
+
+  Claude shows a **subagent's** dialog only once the hook is done, so holding
+  its request would hide it from the terminal. A tool request with an
+  `agent_id` is therefore let go at once, without a decision. The daemon keeps
+  what the payload said: when the dialog comes up on the screen, clients get it
+  with the whole command, the description and who asks (matched by the
+  command's text), and their answer presses its keys. It is forgotten when the
+  dialog is gone or an event ends the request. `AskUserQuestion` is held as
+  ever.
 
   A response for a session with a pending request answers through the hook:
   `approve` and `option:1` allow, `deny` and `option:2` deny (the model sees
@@ -1762,7 +1786,9 @@ is below them. It reports:
 ```
 
 `title` and `detail` are optional (the heading, and the command or diff the
-question is about, one entry per line). `key` is the digit that selects the
+question is about, one entry per line), and so is `warning` (what Claude says
+between the command and the question, such as that it could not rule out
+something dangerous). `key` is the digit that selects the
 option. The registry looks at the screen of sessions with no state, an unknown
 state or `waiting` on its poll (only when the pane's activity stamp changed), and a session that shows a dialog is
 `waiting` unless a hook said otherwise, so sessions that started before the

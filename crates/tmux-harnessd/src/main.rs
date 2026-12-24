@@ -15,6 +15,7 @@ mod history;
 mod homeassistant;
 mod hooks;
 mod hub;
+mod labels;
 mod modes;
 mod opencode;
 mod operations;
@@ -115,6 +116,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let images = ImageStore::new(upload_dir);
     let hub = Arc::new(hub::Hub::new());
+    hub.labels.open(resume::state_dir().join("labels.json"));
     let state = AppState {
         host: host.clone(),
         images: images.clone(),

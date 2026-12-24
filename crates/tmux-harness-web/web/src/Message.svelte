@@ -2,7 +2,7 @@
   import { Check, Copy } from '@lucide/svelte'
   import { copyButton } from './lib/copy'
   import { render } from './lib/markdown'
-  import type { Item, ToolItem } from './lib/types'
+  import type { Item, Session, ToolItem } from './lib/types'
   import { getViewer, viewing } from './ImageViewer.svelte'
   import { context, type At } from './lib/menu.svelte'
   import { imageMenu, messageMenu } from './lib/menus'
@@ -10,7 +10,7 @@
   import { toast } from './lib/toasts.svelte'
 
   /** `closing`: the last word of a turn, which is what one copies. */
-  let { item, closing = false }: { item: Exclude<Item, ToolItem>; closing?: boolean } = $props()
+  let { item, closing = false, session }: { item: Exclude<Item, ToolItem>; closing?: boolean; session?: Session } = $props()
   const view = getViewer()
   let copied = $state(false)
   async function copy() {
@@ -23,7 +23,7 @@
     setTimeout(() => (copied = false), 1600)
   }
   let html = $derived(item.kind === 'assistant' ? render(item.markdown) : '')
-  const menu = context((at: At) => messageMenu(item, at))
+  const menu = context((at: At) => messageMenu(item, at, session))
   // A long prompt is cut short on a touch screen, where scrolling inside it would catch the thumb
   let long = $state(false)
   let all = $state(false)

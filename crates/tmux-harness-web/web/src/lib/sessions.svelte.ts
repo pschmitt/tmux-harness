@@ -163,7 +163,7 @@ export function grouped(all: Session[]): Group[] {
   const by = Map.groupBy(all, (s) => s.state ?? 'idle')
   return states.flatMap((state) => {
     const newest = state === 'waiting' || state === 'working' ? 1 : -1
-    const list = by.get(state)?.toSorted((a, b) => newest * ((a.since ?? 0) - (b.since ?? 0)) || a.id.localeCompare(b.id))
+    const list = by.get(state)?.toSorted((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || newest * ((a.since ?? 0) - (b.since ?? 0)) || a.id.localeCompare(b.id))
     return list ? [{ state, sessions: list }] : []
   })
 }
@@ -173,7 +173,8 @@ export function grouped(all: Session[]): Group[] {
  * the rest is answered in the conversation.
  */
 export function verdicts(dialog?: Dialog): { label: string; action: string }[] {
-  if (!dialog || dialog.questions?.length) return []
+  // A warning is read in the conversation first
+  if (!dialog || dialog.questions?.length || dialog.warning) return []
   const detail = dialog.detail ?? []
   // The daemon marks what it cut off
   if (!detail.length || detail.length > 5 || detail.join('').length > 240 || detail.some((line) => line.includes('…'))) return []
