@@ -321,6 +321,11 @@ an app* in the palette where the browser offers it. It needs HTTPS (or
 - **Notifications** go through the service worker, the only way on Android, and
   a click opens the conversation. They need the bell on and the page running,
   if hidden: there is no push, so an app the system has put to sleep is silent.
+- **From other apps**: on Android the installed app is in the share menu, for
+  files (a screenshot, say) and text. The page asks for the conversation and
+  puts it into its prompt; nothing is sent. The service worker keeps it until
+  then. An app installed before this gets the entry when Chrome updates it,
+  which can take a day, or when it is installed anew.
 - **The icon** carries the number of conversations that need the user, where
   the system shows badges, and has shortcuts to a new conversation and the
   history.
@@ -342,7 +347,9 @@ when no list is open, and when the word is complete already.
 pasted. Dropped onto a row of the list or a card of the board, they are
 attached to that conversation, which opens. Chrome on Android offers the images
 of the keyboard (its clipboard, stickers) only to a `contenteditable` element, so
-there the prompt is one, read as plain text (`lib/rich.ts`). An iPhone's text
+there the prompt is one, read as plain text (`lib/rich.ts`). Chrome 159 to 162
+have that switched off, unless `chrome://flags/#enable-android-media-insertion`
+is on; the share menu (see *Installing*) needs no flag. An iPhone's text
 field takes text only: there the `+` also has *Paste image*. A file dropped anywhere else is
 ignored. They are uploaded at once, three at a time, and go with the next
 prompt; up to 20, of 250 MiB each. They stay with their conversation while

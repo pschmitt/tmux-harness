@@ -28,6 +28,8 @@
   --tint: 215;
   --ground: light-dark(oklch(0.93 0.014 var(--hue)), oklch(0.195 0.022 var(--hue)));
   --pane: light-dark(oklch(0.985 0.006 var(--hue) / 0.82), oklch(0.245 0.024 var(--hue) / 0.72));
+  /* The pane without what shines through. Not derived from it: a hue that is hardly there gets lost on the way */
+  --page: light-dark(oklch(0.985 0.006 var(--hue)), oklch(0.245 0.024 var(--hue)));
   --side: light-dark(oklch(0.905 0.042 var(--tint)), oklch(0.305 0.052 var(--tint)));
   --solid: light-dark(oklch(0.985 0.006 var(--hue)), oklch(0.265 0.026 var(--hue)));
   --raised: light-dark(oklch(1 0 0), oklch(0.32 0.03 var(--hue)));
@@ -62,6 +64,7 @@
   --hue: 305; --tint: 305;
   --ground: light-dark(#f2ecfa, #0f0c13);
   --pane: light-dark(#fcf8ff, #141118);
+  --page: var(--pane);
   --side: light-dark(#efe6fa, #291f33);
   --solid: light-dark(#fcf8ff, #211c29);
   --raised: light-dark(#fff, #403450);

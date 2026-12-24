@@ -8,6 +8,7 @@ self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim(
 self.addEventListener('fetch', (event) => {
   const { request } = event
   const url = new URL(request.url)
+  if (request.method === 'POST' && url.origin === location.origin && url.pathname === '/share') return event.respondWith(share(request))
   if (request.method !== 'GET' || url.origin !== location.origin) return
   // The network first: it has the newest page, and the sign-in
   if (url.pathname === '/' && request.mode === 'navigate') event.respondWith(fetch(request).catch(() => kept('/')))
@@ -17,6 +18,23 @@ self.addEventListener('fetch', (event) => {
 })
 
 const kept = async (path) => (await caches.match(path)) ?? Response.error()
+
+/**
+ * Another app shared something with the installed one (`share_target`). It never goes to the server from here:
+ * the page asks for the conversation, and reads and deletes this (lib/shared.svelte.ts).
+ */
+async function share(request) {
+  const form = await request.formData()
+  await caches.delete('shared')
+  const cache = await caches.open('shared')
+  const files = form.getAll('files').filter((file) => file instanceof File && file.size)
+  await Promise.all(files.map((file, i) => cache.put(`/shared/${i}`, new Response(file, {
+    headers: { 'content-type': file.type || 'application/octet-stream', 'x-name': encodeURIComponent(file.name) },
+  }))))
+  const text = [...new Set(['title', 'text', 'url'].map((key) => form.get(key)).filter(Boolean))].join('\n')
+  if (text && !files.length) await cache.put('/shared/text', new Response(text))
+  return Response.redirect('/', 303)
+}
 
 self.addEventListener('message', (event) => {
   if (Array.isArray(event.data?.keep)) event.waitUntil(keep(event.data.keep))

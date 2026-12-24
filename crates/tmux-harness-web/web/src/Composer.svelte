@@ -206,7 +206,6 @@
   /* TermuxPP's prompt, with its measures: a flat pill, a tone above the page, and on its right end a tab for what
      runs that goes over into it with a small curve */
   .pill {
-    --page: oklch(from var(--pane) l c h / 1);
     --fill: light-dark(color-mix(in srgb, var(--text) 5%, var(--page)), color-mix(in srgb, var(--text) 7%, var(--page)));
     --knob: light-dark(color-mix(in srgb, var(--text) 12%, var(--page)), color-mix(in srgb, var(--text) 16%, var(--page)));
     --tone: light-dark(color-mix(in srgb, var(--link) 14%, var(--page)), color-mix(in srgb, var(--link) 24%, var(--page)));

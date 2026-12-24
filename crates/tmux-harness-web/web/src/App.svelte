@@ -12,6 +12,7 @@
   import Moving from './Moving.svelte'
   import NewSession from './NewSession.svelte'
   import Palette, { type Command } from './Palette.svelte'
+  import Share from './Share.svelte'
   import SessionList from './SessionList.svelte'
   import TerminalView from './TerminalView.svelte'
   import { account } from './lib/account.svelte'
@@ -24,6 +25,7 @@
   import { phone, touch } from './lib/layout'
   import { folded, motion, prefs, schemes, setScheme, setSlim, setTheme, themeNames, themes } from './lib/prefs.svelte'
   import { grouped, needsYou, sessions } from './lib/sessions.svelte'
+  import { remember, shared } from './lib/shared.svelte'
   import { shortPath } from './lib/timeline'
   import { installing, watchClicks } from './lib/pwa.svelte'
   import { app, stopAgent } from './lib/menus'
@@ -248,6 +250,7 @@
     watchClicks(open)
     mark(null)
     shortcut()
+    void shared.look()
     return () => stop.abort()
   })
   void account.check()
@@ -256,6 +259,7 @@
   let held = $derived([...sessions.all.map((s) => `${s.windowId} ${s.tmuxSession} ${s.windowIndex}`), ...sessions.hosts.map((h) => h.link)].join())
   $effect(() => { void [held, terminal, sheet === 'palette']; void windows.refresh() })
 
+  $effect(() => { if (current) remember(current) })
   $effect(() => ring(sessions.all, current, open))
   $effect(() => void document.documentElement.toggleAttribute('data-phone', phone.current))
   // A tablet's default follows its width
@@ -303,6 +307,7 @@
   </dialog>
 {/if}
 
+{#if shared.waiting}<Share onopen={open} />{/if}
 {#if moving.sheet}<Move />{/if}
 <Moving />
 <CloseDialog />

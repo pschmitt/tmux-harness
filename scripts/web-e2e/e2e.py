@@ -1206,6 +1206,12 @@ def composer(url):
             return plus === 36 && mic === 40 && send === 40 }"""
         phone.on("console", lambda m: print(m.text) if m.text.startswith("prompt") else None)
         phone.wait_for_function(sizes, timeout=10000)
+        # The theme's violet grey, not a brown
+        tone = phone.evaluate("""() => { const root = document.documentElement, was = root.dataset.theme; root.dataset.theme = 'termuxpp'
+            const paint = new OffscreenCanvas(1, 1).getContext('2d'); paint.fillStyle = getComputedStyle(document.querySelector('.pill form')).backgroundColor; paint.fillRect(0, 0, 1, 1)
+            if (was) root.dataset.theme = was; else delete root.dataset.theme
+            return [...paint.getImageData(0, 0, 1, 1).data] }""")
+        assert all(abs(a - b) <= 1 for a, b in zip(tone, [35, 31, 39, 255])), tone
         box_top = phone.locator(".pill form").bounding_box()["y"]
         scroll = phone.locator("article .scroll").bounding_box()
         assert scroll["y"] + scroll["height"] >= box_top + 20
@@ -2559,6 +2565,40 @@ def controls(url):
         errs[lost:] = [e for e in errs[lost:] if "ERR_INTERNET_DISCONNECTED" not in e]
         expect(g.locator("nav a.row")).not_to_have_count(0)
         step("starts offline, and comes back")
+
+        # As the system does it for the installed app: a POST that only the service worker sees
+        share = """async (kind) => { const form = new FormData(); form.append('title', 'Seen'); form.append('text', kind === 'text' ? 'see https://example.org' : '')
+            if (kind === 'image') { const c = new OffscreenCanvas(40, 30); c.getContext('2d').fillRect(0, 0, 40, 30); form.append('files', new File([await c.convertToBlob()], 'Schöner Schirm.png', { type: 'image/png' })) }
+            return (await fetch('/share', { method: 'POST', body: form })).redirected }"""
+        p1 = c.new_page()
+        p1.on("pageerror", lambda e: errs.append(str(e)))
+        p1.set_viewport_size({"width": 390, "height": 780})
+        p1.goto(url)
+        p1.wait_for_function("!!navigator.serviceWorker.controller")
+        assert p1.evaluate(share, "image")
+        p1.reload()
+        sheet = p1.get_by_role("dialog", name="Add to which conversation?")
+        expect(sheet).to_contain_text("Schöner Schirm.png")
+        expect(sheet.locator(".talks button")).not_to_have_count(0)
+        time.sleep(0.5)
+        p1.screenshot(path="controls-share.png")
+        sheet.locator(".talks button").first.click()
+        expect(sheet).to_have_count(0)
+        expect(p1.locator("footer li.done")).to_contain_text("Schöner Schirm.png")
+        assert not p1.evaluate("caches.has('shared')"), "nothing stays behind"
+        picked = p1.url
+        p1.goto(url)
+        p1.evaluate(share, "text")
+        p1.reload()
+        sheet.get_by_role("button", name="Cancel").click()
+        p1.wait_for_function("caches.has('shared').then(has => !has)")
+        p1.evaluate(share, "text")
+        p1.reload()
+        sheet.locator(".talks button").first.click()
+        assert p1.url == picked, "the one that was open last comes first"
+        expect(p1.locator("footer .prompt-field")).to_have_value("Seen\nsee https://example.org")
+        p1.close()
+        step("shared from another app")
         print("console errors:", errs)
         b.close()
         sys.exit(bool(errs))
