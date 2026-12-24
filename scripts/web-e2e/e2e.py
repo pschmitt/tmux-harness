@@ -1417,6 +1417,18 @@ def terminal_images(g, tmux, home, shot):
         g.screenshot(path="pictures-failed.png")
         raise AssertionError(f"{what}: {colors}")
 
+    def sized():
+        """The terminal fills its box and tmux knows its size: a resize later on makes tmux forget a Sixel."""
+        for _ in range(100):
+            room, high, *screen = g.evaluate("(() => { const b = document.querySelector('.box'), s = b.querySelector('.xterm-screen'); return [b.clientWidth - s.clientWidth, b.clientHeight - s.clientHeight, s.clientWidth, s.clientHeight] })()")
+            fields = "#{client_width} #{client_height} #{client_cell_width} #{client_cell_height} #{window_width} #{window_height}"
+            cols, rows, width, height, *window = map(int, tmux("list-clients", "-F", fields).split())
+            fills = 0 <= room < 2 * width and 0 <= high < 2 * height
+            if fills and abs(screen[0] - cols * width) < cols and abs(screen[1] - rows * height) < rows and window == [cols, rows - 1]:
+                return
+            time.sleep(0.1)
+        raise AssertionError(f"size: room {room} {high}, screen {screen}, tmux {cols}x{rows} of {width}x{height}, window {window}")
+
     sixel = b"\x1bPq#1;2;100;0;0" + b"#1!60~-" * 6 + b"\x1b\\\n"
     marks = "\u0305\u030d\u030e\u0310\u0312\u033d"
     # One of the marks that xterm.js takes for a character of its own
@@ -1433,6 +1445,7 @@ def terminal_images(g, tmux, home, shot):
     for name, data in files.items():
         (home / f"{name}.img").write_bytes(data)
     show = lambda name: tmux("send-keys", "-t", "main:1", f"cat {home}/{name}.img", "Enter")
+    sized()
     tmux("send-keys", "-t", "main:1", "C-c")
     tmux("send-keys", "-t", "main:1", "clear", "Enter")
     seen("none yet", lambda c: not any(c.values()))
@@ -1454,13 +1467,13 @@ def terminal_images(g, tmux, home, shot):
     tmux("select-window", "-t", "main:1")
     seen("back again", lambda c: c["red"] > 1000 and c["green"] == placed["green"])
     g.get_by_role("button", name="Larger text").click()
-    # tmux forgets a Sixel when the window gets narrower
+    # The number of cells changes with it, so tmux has forgotten the Sixel
     seen("larger", lambda c: c["green"] > placed["green"])
     tmux("send-keys", "-t", "main:1", "clear", "Enter")
     seen("cleared", lambda c: not any(c.values()))
     size = g.viewport_size
     g.set_viewport_size({"width": 1000, "height": 640})
-    time.sleep(0.6)
+    sized()
     show("sixel")
     show("placed")
     seen("after a resize", lambda c: c["red"] > 1000 and c["green"] > 1000)
