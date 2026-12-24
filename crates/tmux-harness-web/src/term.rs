@@ -35,6 +35,8 @@ const PING: Duration = Duration::from_secs(30);
 /// A browser that is gone without a word must not stay attached.
 const SILENCE: Duration = Duration::from_secs(90);
 const MAX_INPUT: usize = 1 << 20;
+/// Between the end of its terminal and that of a client.
+const REAP: Duration = Duration::from_secs(2);
 /// What xterm.js can do and `xterm-256color` does not say.
 const FEATURES: &str = "256,RGB,clipboard,focus,hyperlinks,sixel,strikethrough,sync,usstyle";
 /// How long after new output to look whether another window is shown.
@@ -312,7 +314,7 @@ fn viewer(
     window: &Window,
     mark: &str,
     asked: &Attach,
-    pty: &Pty,
+    pty: &mut Pty,
 ) -> io::Result<Child> {
     let target = if asked.again {
         window.session.clone()
@@ -422,14 +424,14 @@ async fn serve(
     asked: &Attach,
     socket: WebSocket,
 ) -> io::Result<()> {
-    let pty = Pty::open(Size {
+    let mut pty = Pty::open(Size {
         cols: asked.cols,
         rows: asked.rows,
         width: asked.width,
         height: asked.height,
     })?;
     // Killed when this returns, which detaches it
-    let _client = viewer(config, at, window, mark, asked, &pty)?;
+    let mut attached = viewer(config, at, window, mark, asked, &mut pty)?;
     let drawn = Notify::new();
     let (follow, mut followed) = mpsc::channel(1);
     let (mut to_page, mut from_page) = socket.split();
@@ -444,10 +446,19 @@ async fn serve(
                         drawn.notify_one();
                         Message::Binary(buffer[..n].to_vec().into())
                     }
-                    // EIO: the client has ended, by a detach for instance
+                    // EIO: the client has ended, by a detach for instance. ssh
+                    // says 255 when it was the connection, and the page is to
+                    // come back then
                     _ => {
-                        let ended = CloseFrame { code: 1000, reason: "ended".into() };
-                        let _ = to_page.send(Message::Close(Some(ended))).await;
+                        let status = timeout(REAP, attached.wait()).await;
+                        let status = status.ok().and_then(Result::ok).and_then(|s| s.code());
+                        let (code, reason) = if at.0.is_some() && status == Some(255) {
+                            (1001, "lost")
+                        } else {
+                            (1000, "ended")
+                        };
+                        let frame = CloseFrame { code, reason: reason.into() };
+                        let _ = to_page.send(Message::Close(Some(frame))).await;
                         return;
                     }
                 },
@@ -519,7 +530,10 @@ async fn serve(
 /// The near side of a pseudo-terminal. Dropping it hangs up on the client.
 struct Pty {
     master: AsyncFd<OwnedFd>,
-    slave: File,
+    /// The client's end, ours only until it runs: while anybody else has it
+    /// open, nothing tells us that the client is gone, and what is typed is
+    /// still echoed.
+    slave: Option<File>,
 }
 
 fn check(result: libc::c_int) -> io::Result<libc::c_int> {
@@ -557,16 +571,20 @@ impl Pty {
         // SAFETY: an OwnedFd stays the same open descriptor until it is dropped,
         // and the AsyncFd owns it from here on.
         let master = unsafe { AsyncFd::register(master) }?;
-        let pty = Self { master, slave };
+        let pty = Self {
+            master,
+            slave: Some(slave),
+        };
         pty.resize(size)?;
         Ok(pty)
     }
 
-    fn spawn(&self, mut command: Command) -> io::Result<Child> {
+    fn spawn(&mut self, mut command: Command) -> io::Result<Child> {
+        let slave = self.slave.take().ok_or(io::ErrorKind::NotConnected)?;
         command
-            .stdin(Stdio::from(self.slave.try_clone()?))
-            .stdout(Stdio::from(self.slave.try_clone()?))
-            .stderr(Stdio::from(self.slave.try_clone()?));
+            .stdin(Stdio::from(slave.try_clone()?))
+            .stdout(Stdio::from(slave.try_clone()?))
+            .stderr(Stdio::from(slave));
         // SAFETY: only async-signal-safe calls between fork and exec.
         unsafe {
             command.pre_exec(|| {

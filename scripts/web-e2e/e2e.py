@@ -1222,13 +1222,17 @@ def hosts(url):
     def step(name):
         print("ok hosts:", name, flush=True)
 
-    def viewers():
+    def cut_ssh():
+        """Ends the connections of this gateway, not those of a test that runs beside this one."""
+        subprocess.run(["pkill", "-f", f"ControlPath={far.parent}/run/.*ControlMaster=yes"], check=True)
+
+    def viewers(field="#{client_name}"):
         """The clients of that host's tmux; its sessions stay the user's."""
         env = {**os.environ, "TMUX_TMPDIR": str(far)}
         env.pop("TMUX", None)
         names = subprocess.run(["tmux", "list-sessions", "-F", "#{session_name}"], env=env, capture_output=True, text=True)
         assert names.stdout.split() == ["main"], names
-        out = subprocess.run(["tmux", "list-clients", "-F", "#{client_name}"], env=env, capture_output=True, text=True)
+        out = subprocess.run(["tmux", "list-clients", "-F", field], env=env, capture_output=True, text=True)
         return out.stdout.split()
 
     def settle(count):
@@ -1330,6 +1334,33 @@ def hosts(url):
             settle(0)
             step(f"terminal on {name}, and nothing left of it")
 
+        # A terminal whose connection is cut comes back, and takes keys again
+        g.locator("nav a.row[href='#/t/far/1']").click()
+        expect(g.locator(".xterm-screen")).to_be_visible()
+        settle(1)
+        before = viewers("#{client_pid}")
+        cut_ssh()
+        for _ in range(200):
+            if len(viewers()) == 1 and viewers("#{client_pid}") != before:
+                break
+            time.sleep(0.1)
+        else:
+            g.screenshot(path="hosts-terminal-cut.png")
+            raise AssertionError(f"still {before}: {viewers('#{client_pid}')}")
+        expect(g.locator(".over")).to_have_count(0)
+        time.sleep(1)
+        g.locator(".xterm-screen").click()
+        g.keyboard.type("touch back-$((40+2))\n")
+        for _ in range(50):
+            if (far / "work/back-42").exists():
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("the keys got lost after the connection was cut")
+        g.locator(".home").click()
+        settle(0)
+        step("a terminal comes back after its connection was cut")
+
         g.keyboard.press("Control+k")
         g.get_by_role("combobox", name="Go to or do").fill("new terminal on far")
         g.keyboard.press("Enter")
@@ -1353,7 +1384,7 @@ def hosts(url):
         # The conversation goes on after the connection was cut
         g.goto(url + "#/s/" + "far%2Fclaude%3A" + CONVERSATION)
         expect(g.locator(".answer").last).to_contain_text("Echo: hello far")
-        subprocess.run(["pkill", "-f", "ControlMaster=yes"], check=False)
+        cut_ssh()
         time.sleep(1)
         expect(g.locator("nav a.row[href^='#/s/far%2F']")).to_be_visible()
         box.fill("again")
@@ -1438,7 +1469,8 @@ def terminal_images(g, tmux, home, shot):
         "sixel": sixel,
         "placed": kitty(f"a=T,q=2,f=100,U=1,c=6,r=2,i={number}", solid(120, 80, (0, 255, 0))) + cells.encode(),
         "cursor": kitty("a=T,q=2,f=100,c=4,r=2", solid(40, 40, (0, 0, 255))) + b"\n\n\n",
-        "iterm": through(b"\x1b]1337;File=inline=1;size=%d:" % len(solid(40, 40, (0, 0, 255))) + base64.b64encode(solid(40, 40, (0, 0, 255))) + b"\x07") + b"\n\n\n",
+        # tmux passes it on without moving the cursor first, so say where: text would cover it
+        "iterm": through(b"\x1b[18;1H\x1b]1337;File=inline=1;size=%d:" % len(solid(40, 40, (0, 0, 255))) + base64.b64encode(solid(40, 40, (0, 0, 255))) + b"\x07") + b"\n\n\n",
         # The id would be typed into the shell
         "bad": through(b"\x1b_Ga=q,i=1\ntouch pwned\n;AAAA\x1b\\") + kitty("a=T,f=100,i=9", b"no picture"),
     }

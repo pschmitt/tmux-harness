@@ -410,6 +410,20 @@ async fn a_terminal_is_a_client_of_the_users_session() {
     assert_eq!(sessions(), "main @0 1\n");
     drop(ws);
     wait(&|| flags().is_empty()).await;
+    // A client that ends is not a terminal that hangs
+    let (mut ws, _) = connect("1/ws?cols=60&rows=20").await.unwrap();
+    wait(&|| flags().contains("60x20")).await;
+    tmux.run(&["detach-client", "-s", "main"]);
+    let closed = async {
+        loop {
+            if let tungstenite::Message::Close(frame) = ws.next().await.unwrap().unwrap() {
+                return frame.unwrap().reason.to_string();
+            }
+        }
+    };
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(10), closed).await;
+    assert_eq!(closed.expect("told of the end"), "ended");
+    tmux.run(&["select-window", "-t", "main:0"]);
 
     // As if the server had been started with more programs than the gateway has
     let path = format!("/the/user's/own:{}", std::env::var("PATH").unwrap());

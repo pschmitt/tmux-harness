@@ -363,6 +363,8 @@ pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
   option goes with the connection. A browser that says nothing for 90 s is
   taken for gone.
 - After a lost connection the page attaches again without selecting a window.
+  The same goes for a terminal on another host whose SSH connection ends (`ssh`
+  exits with 255). A client that was detached is not brought back unasked.
 - What is copied in tmux (OSC 52) lands in the browser's clipboard. Programs
   cannot read the clipboard. `Ctrl` `Shift` `C` copies the selection.
 - The page's shortcuts are off while a terminal has the keyboard, but for
