@@ -67,6 +67,12 @@ closes.
 
 **With neither**, whoever can open the socket is let in.
 
+### Apps
+
+An app such as TermuxPP signs in with a one-time code from the page and then
+has a token of its own, which can be revoked. It has its own way in, made for
+mobile data: see [app-api.md](app-api.md).
+
 ## Other hosts
 
 With `--remote`, the page shows the conversations and terminals of other
@@ -102,7 +108,9 @@ a WebSocket either way.
 - **The session**, or `Remote-User` behind a login proxy (see [Sign-in](#sign-in)).
 - **The route** is one the page uses. Agent hooks, tmux client commands and
   the rest of the daemon's API are not reachable.
-- Cookies and other headers of the login never go on to the daemon.
+- **A token** of an app counts instead of all that, never beside a session: a
+  wrong one is refused whatever cookies come with it.
+- Cookies, tokens and other headers of the login never go on to the daemon.
 
 The page's Content-Security-Policy allows its own scripts only. Answers are
 rendered as Markdown and sanitized, HTML in them is shown as text, and images

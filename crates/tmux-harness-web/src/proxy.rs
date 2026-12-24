@@ -15,6 +15,7 @@ use tokio::io::copy_bidirectional;
 use tokio::net::UnixStream;
 
 use crate::Config;
+use crate::apps::App;
 use crate::remote::{At, Lease};
 
 /// What the page needs, and nothing else: the daemon also takes agent hooks
@@ -53,10 +54,20 @@ const ROUTES: &[(Method, &str)] = &[
     (Method::POST, "panels/*/close"),
 ];
 
+/// What an app needs besides. It gets its events, and what else streams, from
+/// `/app/v1/stream`.
+const APP_ROUTES: &[(Method, &str)] = &[
+    (Method::GET, "sessions"),
+    (Method::GET, "sessions/*/file"),
+    (Method::GET, "panes/*/file"),
+    (Method::POST, "windows/new"),
+];
+
 /// The request headers the daemon has a use for. Cookies of the login proxy
 /// and the like stay here.
 const PASS: &[HeaderName] = &[
     header::ACCEPT,
+    header::ACCEPT_ENCODING,
     header::CONTENT_LENGTH,
     header::CONTENT_TYPE,
     header::IF_NONE_MATCH,
@@ -73,11 +84,12 @@ const PASS_UPGRADE: &[HeaderName] = &[
     header::SEC_WEBSOCKET_VERSION,
 ];
 
-fn allowed(method: &Method, path: &str) -> bool {
+pub fn allowed(method: &Method, path: &str, app: bool) -> bool {
     let Some(path) = path.strip_prefix("/v1/") else {
         return false;
     };
-    ROUTES.iter().any(|(m, pattern)| {
+    let more = if app { APP_ROUTES } else { &[] };
+    ROUTES.iter().chain(more).any(|(m, pattern)| {
         let mut want = pattern.split('/');
         let mut have = path.split('/');
         m == method
@@ -97,7 +109,8 @@ pub async fn forward(
     Extension(at): Extension<At>,
     req: Request,
 ) -> Response {
-    if !allowed(req.method(), req.uri().path()) {
+    let app = req.extensions().get::<App>().is_some();
+    if !allowed(req.method(), req.uri().path(), app) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let req = match limited(req) {
@@ -157,9 +170,13 @@ fn over_limit(error: &(dyn std::error::Error + 'static)) -> bool {
     std::iter::successors(Some(error), |e| e.source()).any(|e| e.is::<LengthLimitError>())
 }
 
-type Error = Box<dyn std::error::Error + Send + Sync>;
+pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
-async fn pass_on(socket: &Path, lease: Option<Lease>, mut req: Request) -> Result<Response, Error> {
+pub async fn pass_on(
+    socket: &Path,
+    lease: Option<Lease>,
+    mut req: Request,
+) -> Result<Response, Error> {
     let stream = UnixStream::connect(socket).await?;
     let (mut daemon, connection) = http1::handshake(TokioIo::new(stream)).await?;
     tokio::spawn(connection.with_upgrades());
@@ -219,8 +236,8 @@ mod tests {
 
     #[test]
     fn only_what_the_page_uses() {
-        let get = |path| allowed(&Method::GET, path);
-        let post = |path| allowed(&Method::POST, path);
+        let get = |path| allowed(&Method::GET, path, false);
+        let post = |path| allowed(&Method::POST, path, false);
         assert!(get("/v1/events"));
         assert!(get("/v1/sessions/claude%3A1/messages"));
         assert!(get("/v1/sessions/%2512/items/tool-1"));
@@ -255,18 +272,30 @@ mod tests {
 
     #[test]
     fn a_conversation_can_be_moved() {
-        assert!(allowed(&Method::POST, "/v1/sessions/claude%3A1/move"));
-        assert!(allowed(&Method::POST, "/v1/sessions/%2512/move"));
-        assert!(!allowed(&Method::GET, "/v1/sessions/claude%3A1/move"));
-        assert!(!allowed(&Method::POST, "/v1/sessions/../move"));
-        assert!(!allowed(&Method::POST, "/v1/sessions/claude%3A1/move/x"));
-        assert!(!allowed(&Method::POST, "/v1/move"));
+        assert!(allowed(
+            &Method::POST,
+            "/v1/sessions/claude%3A1/move",
+            false
+        ));
+        assert!(allowed(&Method::POST, "/v1/sessions/%2512/move", false));
+        assert!(!allowed(
+            &Method::GET,
+            "/v1/sessions/claude%3A1/move",
+            false
+        ));
+        assert!(!allowed(&Method::POST, "/v1/sessions/../move", false));
+        assert!(!allowed(
+            &Method::POST,
+            "/v1/sessions/claude%3A1/move/x",
+            false
+        ));
+        assert!(!allowed(&Method::POST, "/v1/move", false));
     }
 
     #[test]
     fn panels_can_be_watched_stopped_and_closed() {
-        let get = |path| allowed(&Method::GET, path);
-        let post = |path| allowed(&Method::POST, path);
+        let get = |path| allowed(&Method::GET, path, false);
+        let post = |path| allowed(&Method::POST, path, false);
         assert!(get("/v1/sessions/claude%3A1/tasks/tu_1/stream"));
         assert!(get("/v1/sessions/claude%3A1/tasks/a1/items"));
         assert!(!post("/v1/sessions/claude%3A1/tasks/tu_1/stream"));
@@ -304,6 +333,7 @@ mod tests {
             hosts: Vec::new(),
             users: Vec::new(),
             login: None,
+            apps: None,
             remotes: Vec::new(),
             font: Vec::new(),
         }))
@@ -392,5 +422,21 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[test]
+    fn apps_get_the_routes_of_their_own() {
+        for (method, path) in [
+            (Method::GET, "/v1/sessions"),
+            (Method::GET, "/v1/sessions/claude%3A1/file"),
+            (Method::GET, "/v1/panes/%251/file"),
+            (Method::POST, "/v1/windows/new"),
+        ] {
+            assert!(allowed(&method, path, true), "{path}");
+            assert!(!allowed(&method, path, false), "{path}");
+        }
+        assert!(allowed(&Method::GET, "/v1/health", true));
+        assert!(!allowed(&Method::POST, "/v1/hook", true));
+        assert!(!allowed(&Method::POST, "/v1/clients/suspend", true));
     }
 }

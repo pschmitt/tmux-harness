@@ -4,6 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use clap::Parser;
+use tmux_harness_web::apps::Apps;
 use tmux_harness_web::auth::Login;
 use tmux_harness_web::font::Face;
 use tmux_harness_web::remote::Remote;
@@ -84,6 +85,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         .with_writer(std::io::stderr)
         .init();
     let args = Args::parse();
+    let mut apps = None;
     let login = match (args.oidc_issuer, args.oidc_client, args.oidc_group) {
         (Some(issuer), Some(client), Some(group)) => {
             let key = args
@@ -93,6 +95,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
                     Some(PathBuf::from(dir).join("session.key"))
                 })
                 .ok_or("STATE_DIRECTORY is not set; pass --session-key")?;
+            let list = key.with_file_name("apps.json");
+            apps = Some(Apps::new(list.clone()).map_err(|e| format!("{}: {e}", list.display()))?);
             let scope = args.oidc_group_scope;
             let login = Login::new(&issuer, client, group, scope, &key);
             Some(login.map_err(|e| e as Box<dyn Error>)?)
@@ -129,6 +133,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         hosts: args.hosts,
         users: args.users,
         login,
+        apps,
         remotes,
         font: args.font,
     };

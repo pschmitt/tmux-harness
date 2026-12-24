@@ -241,7 +241,7 @@ pub fn session(config: &Config, headers: &HeaderMap) -> Option<Session> {
     allowed(config, &session.user).then_some(session)
 }
 
-fn allowed(config: &Config, user: &str) -> bool {
+pub fn allowed(config: &Config, user: &str) -> bool {
     config.users.is_empty() || config.users.iter().any(|u| u == user)
 }
 
@@ -471,7 +471,7 @@ fn is_in(group: &str, groups: &[String]) -> bool {
     })
 }
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())

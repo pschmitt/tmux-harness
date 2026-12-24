@@ -1,0 +1,134 @@
+# The API for apps
+
+`tmux-harness-web` is also a way in for apps, such as TermuxPP: one address and
+one connection for the agents of all its hosts, instead of an SSH connection to
+each daemon. It is made for phones on mobile data. The daemons' own sockets
+work as before; this is another way to them.
+
+Version 1. New fields and frames may be added to it; an app ignores what it
+does not know.
+
+## Signing in
+
+An app gets a token of its own by *pairing*:
+
+1. A user who is signed in on the page asks for a code:
+   `POST /auth/apps/code` answers `{"code","expires"}`. It works once, for five
+   minutes.
+2. The app sends `POST /app/v1/pair` with `{"code","name"}`, where the name is
+   what the user knows the device by. The answer is `{"id","name","token"}`.
+   A code that does not work gets `403` with `"code": "code_invalid"`.
+3. From then on each request carries `Authorization: Bearer TOKEN`. On `401`
+   the token has ended, and the app has to be paired again.
+
+A token is worth as much as a shell on every host: whoever has it can tell the
+agents what to do. An app keeps it where other apps cannot read it, sends it
+over HTTPS only, and checks that the certificate is the host's.
+
+The gateway keeps the SHA-256 of each token, in `apps.json` beside the session
+key. `GET /auth/apps` lists a user's apps for the page, and
+`POST /auth/apps/{id}/revoke` ends one at once, its open connection included.
+A token also ends after 90 days without use, and with its user's place in
+`--user`. As with sessions, the gateway does not hear of a user who loses the
+group at the provider: revoke the apps then.
+
+There are apps only where the gateway signs users in itself (`--oidc-issuer`).
+A token opens neither the page, nor the terminals, nor `/auth/`.
+
+## Requests
+
+- `GET /app/v1` answers `{"version":1,"app","user","hosts"}`. `hosts` names the
+  other hosts.
+- `/v1/...` is the API of the daemon beside the gateway and `/h/HOST/v1/...`
+  that of another host, as in [design.md](design.md#daemon-api). Which routes
+  there are is in `proxy.rs`: those of the page, and for apps `GET sessions`,
+  `GET sessions/{id}/file`, `GET panes/{pane}/file` and `POST windows/new`.
+- WebSockets are not reached this way; the stream below carries them.
+
+Send `Accept-Encoding: gzip`, and `If-None-Match` with the `ETag` of what the
+app still has. Ask for conversations with `compact=1`.
+
+## The stream
+
+`GET /app/v1/stream` (WebSocket) is the one connection an app holds.
+
+| Parameter | |
+| --- | --- |
+| `since` | the last `at` the app has, to get only what is new |
+| `deflate=1` | messages come as binary ones, which together are one raw deflate stream (RFC 1951). Each ends with a sync flush, so it can be read at once. In Java: one `Inflater(true)` for the connection |
+| `pace`, `ping` | see [Rhythm](#rhythm) |
+
+### News
+
+The first message, and one whenever something changes:
+
+```json
+{ "type": "news", "at": "Zk3xQ1aB.118", "full": true,
+  "hosts": [
+    { "host": "", "label": "desk", "link": "live", "usage": [ ... ],
+      "sessions": [ { "paneId": "%4", "set": { "id": "claude:…", "state": "waiting" }, "unset": ["dialog"] } ],
+      "gone": ["%2"] } ] }
+```
+
+- `at` is where the app is now. It is kept, also across restarts of the app
+  together with the state, and sent as `since` the next time.
+- `full` means: forget everything, this is all there is. Otherwise a message
+  holds only what is new since the last one, or since `since`. Then an answer
+  without hosts says that nothing is.
+- `host` is `""` for the gateway's own. `link` is `connecting`, `live` or
+  `lost`, with a `problem` that says why. `label`, `link` and `problem` come
+  together: without a `problem` there is none. The sessions of a lost host stay
+  as they were. The gateway goes on trying; the app has nothing to do.
+- `usage` is the whole list of the accounts' limits.
+- A session belongs to its pane. `set` holds the fields that changed, `unset`
+  those it no longer has. `new` means that another session had this pane id:
+  forget its fields first. When the `id` changes, the pane went on with another
+  conversation, and an app that shows it follows.
+- `gone`: panes without a session now.
+
+A field that changed five times while nobody could listen is sent once.
+
+### Rhythm
+
+`pace` is how many seconds lie at least between two news, 1 by default. A
+change of `state`, `dialog` or `id`, and a session that comes or goes, do not
+wait for it and take along what does. `ping` is after how many seconds without
+traffic the gateway tries the line, 45 by default, from 15 to 1500; if one is
+not answered until the next, the connection ends.
+
+Both can change at any time:
+
+```json
+{ "type": "rhythm", "pace": 60, "ping": 1200 }
+```
+
+An app on the screen takes the defaults. In the background, a long `pace` and
+`ping` let the radio sleep, and "needs you" and "done" still arrive at once.
+
+### Channels
+
+An open conversation (`sessions/{id}/ws`), a background task
+(`sessions/{id}/tasks/{task}/stream`) or a panel (`panels/{pane}/stream`) goes
+over the same connection, up to eight at a time:
+
+```json
+{ "type": "open", "ch": 1, "path": "/h/HOST/v1/sessions/ID/ws?offset=8123&deltas=1&compact=1" }
+{ "type": "send", "ch": 1, "data": { "type": "draft", "text": "…" } }
+{ "type": "close", "ch": 1 }
+```
+
+The daemon's frames come back as `{"ch":1,"data":{...}}`. `{"ch":1,"closed":"why"}`
+says that it has ended; the app opens it again with the last `byteOffset`, as
+it would with a connection of its own.
+
+`{"type":"error","message"}` answers what could not be read.
+
+## What it costs
+
+Measured on a desk with ten busy agents, for one minute of `/v1/events`: 128 kB
+as it is, 37 kB with `deltas=1`, under 8 kB in one deflate stream, and most of
+that is the first full state. Coming back with `since` costs about 100 bytes
+when nothing has changed.
+
+While no app listens, the gateway follows no host (after two minutes, so that a
+tunnel does not count).

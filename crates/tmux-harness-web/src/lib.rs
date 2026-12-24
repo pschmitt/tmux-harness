@@ -6,21 +6,25 @@
 //! host we serve, come from our own page and be signed in: with OpenID
 //! Connect here, or at a login proxy that names the user.
 
+pub mod apps;
 mod assets;
 pub mod auth;
+mod feed;
 pub mod font;
 mod guard;
 pub mod listen;
 mod proxy;
 pub mod remote;
+mod stream;
 mod term;
+mod world;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::Router;
 use axum::middleware::from_fn_with_state;
 use axum::routing::{any, get, post};
+use axum::{Extension, Router};
 
 #[derive(Clone)]
 pub struct Config {
@@ -34,6 +38,8 @@ pub struct Config {
     /// `login`, a login proxy names them in `Remote-User`.
     pub users: Vec<String>,
     pub login: Option<Arc<auth::Login>>,
+    /// Apps that signed in with a code; none without `login`.
+    pub apps: Option<Arc<apps::Apps>>,
     /// Other hosts whose agents and terminals the page shows too.
     pub remotes: Vec<Arc<remote::Remote>>,
     /// The font of the terminals; empty: the page's own.
@@ -55,7 +61,14 @@ pub fn router(config: Config) -> Router {
         .route("/auth/logout", post(auth::logout))
         .route("/auth/signed-out", get(auth::signed_out))
         .route("/auth/style.css", get(auth::style))
+        .route("/auth/apps", get(apps::list))
+        .route("/auth/apps/code", post(apps::code))
+        .route("/auth/apps/{id}/revoke", post(apps::revoke))
+        .route("/app/v1", get(apps::about))
+        .route("/app/v1/pair", post(apps::pair))
+        .route("/app/v1/stream", any(stream::open))
         .fallback(get(assets::serve))
+        .layer(Extension(feed::Feed::new(config.clone())))
         .layer(from_fn_with_state(config.clone(), guard::check))
         .with_state(config.clone());
     // Around the routes, which are chosen by what this leaves of the path

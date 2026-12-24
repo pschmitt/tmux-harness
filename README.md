@@ -95,6 +95,7 @@ To reach it from another machine, forward the socket over SSH
 | [Claude hooks](docs/claude-hooks.md) | The settings entries, how permission requests are answered and cancelled |
 | [Resume](docs/resume.md) | The `resume` command: picker, filters, options and where conversations are found |
 | [Web UI](docs/web.md) | `tmux-harness-web`: running it behind a proxy, what it checks, how the page works |
+| [API for apps](docs/app-api.md) | Pairing an app with the web UI, and the one connection it holds |
 | [Session picker](docs/pick.md) | `tmux-harness pick`: layout, keys, agent icons and the tmux binding |
 
 ## License

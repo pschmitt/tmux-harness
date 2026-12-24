@@ -5,11 +5,12 @@ use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::Path as AxumPath;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path as AxumPath, RawQuery};
 use axum::http::HeaderMap;
 use axum::routing::{any, get, post};
 use futures_util::{SinkExt, StreamExt};
+use tmux_harness_web::apps::Apps;
 use tmux_harness_web::auth::Login;
 use tmux_harness_web::remote::Remote;
 use tmux_harness_web::{Config, listen, router};
@@ -27,6 +28,24 @@ async fn echo(mut socket: WebSocket) {
     }
 }
 
+/// A session that gets another title a bit later.
+async fn events(mut socket: WebSocket) {
+    for (wait, frame) in [
+        (
+            0,
+            r#"{"type":"snapshot","host":"box","sessions":[{"id":"claude:a","paneId":"%1","state":"working","title":"One"}]}"#,
+        ),
+        (
+            400,
+            r#"{"type":"session.patched","id":"claude:a","paneId":"%1","patch":{"title":"Two"}}"#,
+        ),
+    ] {
+        tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+        let _ = socket.send(Message::Text(frame.into())).await;
+    }
+    while let Some(Ok(_)) = socket.recv().await {}
+}
+
 fn daemon() -> Router {
     Router::new()
         .route(
@@ -41,8 +60,24 @@ fn daemon() -> Router {
         )
         .route(
             "/v1/events",
+            any(
+                |RawQuery(query): RawQuery, ws: WebSocketUpgrade| async move {
+                    match query {
+                        Some(_) => ws.on_upgrade(events),
+                        None => ws.on_upgrade(echo),
+                    }
+                },
+            ),
+        )
+        .route(
+            "/v1/usage",
+            get(|| async { r#"{"usage":[{"agentId":"claude","weeklyPercent":16}]}"# }),
+        )
+        .route(
+            "/v1/sessions/{id}/ws",
             any(|ws: WebSocketUpgrade| async { ws.on_upgrade(echo) }),
         )
+        .route("/v1/sessions", get(|| async { "sessions" }))
         .route("/v1/hook", post(|| async { "hooked" }))
 }
 
@@ -124,6 +159,9 @@ impl Gateway {
             tmux: Some(dir.path().join("tmux.sock")),
             hosts: vec!["agents.example.org".into()],
             users: vec!["alice".into()],
+            apps: login
+                .is_some()
+                .then(|| Apps::new(dir.path().join("apps.json")).unwrap()),
             login,
             remotes: remotes(dir.path()),
             font: vec![
@@ -771,4 +809,308 @@ async fn reaches_other_hosts() {
     socket.send("hi".into()).await.unwrap();
     let answer = socket.next().await.unwrap().unwrap();
     assert_eq!(answer.into_text().unwrap().as_str(), "got hi");
+}
+
+/// Signed in through the provider, as a browser: the cookie of the session.
+async fn session(g: &Gateway, provider: &provider::Provider) -> String {
+    let get = async |path: &str, cookie: &str| {
+        let head = format!("GET {path} HTTP/1.1\r\nX-Forwarded-Proto: https\r\nCookie: {cookie}");
+        g.ask(&head, "").await
+    };
+    let answer = get("/auth/login", "").await;
+    let to = header(&answer, "location")[0];
+    let query = to.split_once('?').unwrap().1;
+    let asked: std::collections::HashMap<String, String> =
+        openidconnect::url::form_urlencoded::parse(query.as_bytes())
+            .into_owned()
+            .collect();
+    let state = asked["state"].clone();
+    *provider.asked.lock().unwrap() = asked;
+    let flow = header(&answer, "set-cookie")[0].split_once(';').unwrap().0;
+    let answer = get(&format!("/auth/callback?code=good&state={state}"), flow).await;
+    header(&answer, "set-cookie")[0]
+        .split_once(';')
+        .unwrap()
+        .0
+        .to_string()
+}
+
+async fn with_login() -> (Gateway, Arc<provider::Provider>, tempfile::TempDir) {
+    let provider = provider::start().await;
+    let keys = tempfile::tempdir().unwrap();
+    let text = |s: &str| s.to_string();
+    let key = keys.path().join("key");
+    let login = Login::new(
+        &provider.url,
+        text("agents"),
+        text("agents-users"),
+        text("groups"),
+        &key,
+    );
+    (
+        Gateway::start_with(true, Some(login.unwrap())),
+        provider,
+        keys,
+    )
+}
+
+fn body(answer: &str) -> serde_json::Value {
+    serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap_or_default()
+}
+
+/// The token of an app that was let in, and its id.
+async fn paired(g: &Gateway, cookie: &str) -> (String, String) {
+    let head = format!(
+        "POST /auth/apps/code HTTP/1.1\r\nX-Forwarded-Proto: https\r\nCookie: {cookie}{OURS}"
+    );
+    let code = body(&g.ask(&head, "").await)["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ask = format!(r#"{{"code":"{code}","name":"my phone"}}"#);
+    let head = "POST /app/v1/pair HTTP/1.1\r\nContent-Type: application/json";
+    let answer = body(&g.ask(head, &ask).await);
+    let again = g.ask(head, &ask).await;
+    assert!(
+        again.starts_with("HTTP/1.1 403"),
+        "a code works once: {again}"
+    );
+    let text = |key: &str| answer[key].as_str().unwrap().to_string();
+    (text("token"), text("id"))
+}
+
+#[tokio::test]
+async fn an_app_signs_in_with_a_code_and_gets_the_api_only() {
+    let (g, provider, _keys) = with_login().await;
+    let head = format!("POST /auth/apps/code HTTP/1.1{OURS}");
+    assert!(
+        g.ask(&head, "").await.starts_with("HTTP/1.1 401"),
+        "nobody is signed in"
+    );
+    let cookie = session(&g, &provider).await;
+    let foreign = format!(
+        "POST /auth/apps/code HTTP/1.1\r\nX-Forwarded-Proto: https\r\nCookie: {cookie}\r\nOrigin: https://evil.example"
+    );
+    assert!(g.ask(&foreign, "").await.starts_with("HTTP/1.1 403"));
+    let (token, id) = paired(&g, &cookie).await;
+
+    let ask = async |method: &str, path: &str, more: &str| {
+        let head = format!("{method} {path} HTTP/1.1\r\nAuthorization: Bearer {token}{more}");
+        g.ask(&head, "x").await
+    };
+    let about = body(&ask("GET", "/app/v1", "").await);
+    assert_eq!(
+        about["hosts"],
+        serde_json::json!(["other", "asleep"]),
+        "{about}"
+    );
+    assert_eq!(
+        (&about["version"], &about["app"]),
+        (&1.into(), &"my phone".into())
+    );
+    for (method, path) in [
+        ("GET", "/v1/sessions"),
+        ("GET", "/v1/health"),
+        ("GET", "/h/other/v1/health"),
+        ("POST", "/v1/sessions/1/send"),
+    ] {
+        let answer = ask(method, path, "").await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{path}: {answer}");
+        assert!(!answer.contains(&token), "{path}: the daemon gets no token");
+    }
+    let answer = ask("GET", "/v1/health", "\r\nAccept-Encoding: gzip").await;
+    assert!(answer.contains("gzip"), "the daemon hears of it: {answer}");
+    for (method, path) in [
+        ("GET", "/"),
+        ("GET", "/hosts"),
+        ("GET", "/term/windows"),
+        ("GET", "/auth/apps"),
+        ("POST", "/auth/apps/code"),
+        ("POST", "/v1/hook"),
+        ("GET", "/h/unknown/v1/health"),
+    ] {
+        let answer = ask(method, path, "").await;
+        assert!(answer.starts_with("HTTP/1.1 404"), "{path}: {answer}");
+    }
+    let upgrade = "\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==";
+    let answer = ask("GET", "/v1/events", upgrade).await;
+    assert!(
+        answer.starts_with("HTTP/1.1 404"),
+        "not past the stream that ends with the token: {answer}"
+    );
+
+    // Neither a wrong token nor the lack of one falls back to the session
+    for more in [
+        "\r\nAuthorization: Bearer thw_wrong",
+        "\r\nAuthorization: Basic x",
+    ] {
+        let head = format!(
+            "GET /v1/health HTTP/1.1\r\nX-Forwarded-Proto: https\r\nCookie: {cookie}{more}"
+        );
+        assert!(g.ask(&head, "").await.starts_with("HTTP/1.1 401"), "{more}");
+    }
+    let head = format!("GET /app/v1 HTTP/1.1\r\nX-Forwarded-Proto: https\r\nCookie: {cookie}");
+    assert!(g.ask(&head, "").await.starts_with("HTTP/1.1 401"));
+
+    let head = format!("GET /auth/apps HTTP/1.1\r\nX-Forwarded-Proto: https\r\nCookie: {cookie}");
+    let list = g.ask(&head, "").await;
+    assert_eq!(body(&list)[0]["name"], "my phone");
+    assert!(!list.contains("hash") && !list.contains(&token), "{list}");
+    let head = format!(
+        "POST /auth/apps/{id}/revoke HTTP/1.1\r\nX-Forwarded-Proto: https\r\nCookie: {cookie}{OURS}"
+    );
+    assert!(g.ask(&head, "").await.starts_with("HTTP/1.1 204"));
+    assert!(
+        ask("GET", "/v1/health", "")
+            .await
+            .starts_with("HTTP/1.1 401")
+    );
+}
+
+/// The stream of an app, unpacked.
+struct Listening {
+    ws: tokio_tungstenite::WebSocketStream<UnixStream>,
+    inflate: flate2::Decompress,
+    bytes: usize,
+}
+
+impl Listening {
+    async fn start(g: &Gateway, token: &str, query: &str) -> Self {
+        let url = format!("ws://agents.example.org/app/v1/stream?deflate=1&{query}");
+        let request = tungstenite::ClientRequestBuilder::new(url.parse().unwrap())
+            .with_header("Authorization", format!("Bearer {token}"));
+        let stream = UnixStream::connect(g.socket()).await.unwrap();
+        let (ws, _) = tokio_tungstenite::client_async(request, stream)
+            .await
+            .unwrap();
+        Self {
+            ws,
+            inflate: flate2::Decompress::new(false),
+            bytes: 0,
+        }
+    }
+
+    /// `None` once it has ended.
+    async fn next(&mut self) -> Option<serde_json::Value> {
+        let wait = std::time::Duration::from_secs(20);
+        loop {
+            match tokio::time::timeout(wait, self.ws.next())
+                .await
+                .expect("something is said")
+            {
+                Some(Ok(tungstenite::Message::Binary(data))) => {
+                    self.bytes += data.len();
+                    let mut out = Vec::with_capacity(1 << 16);
+                    self.inflate
+                        .decompress_vec(&data, &mut out, flate2::FlushDecompress::Sync)
+                        .unwrap();
+                    return Some(serde_json::from_slice(&out).unwrap());
+                }
+                Some(Ok(tungstenite::Message::Close(_)) | Err(_)) | None => return None,
+                Some(Ok(_)) => {}
+            }
+        }
+    }
+
+    async fn until(&mut self, wanted: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+        loop {
+            let said = self.next().await.expect("the stream goes on");
+            if wanted(&said) {
+                return said;
+            }
+        }
+    }
+
+    async fn say(&mut self, what: serde_json::Value) {
+        self.ws
+            .send(tungstenite::Message::Text(what.to_string().into()))
+            .await
+            .unwrap();
+    }
+}
+
+fn host<'a>(news: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+    let none = &serde_json::Value::Null;
+    let hosts = news["hosts"].as_array();
+    hosts
+        .and_then(|all| all.iter().find(|h| h["host"] == name))
+        .unwrap_or(none)
+}
+
+#[tokio::test]
+async fn one_stream_carries_all_hosts_and_goes_on_where_it_was() {
+    let (g, provider, _keys) = with_login().await;
+    let cookie = session(&g, &provider).await;
+    let (token, id) = paired(&g, &cookie).await;
+
+    let mut app = Listening::start(&g, &token, "pace=0").await;
+    let first = app.next().await.unwrap();
+    assert_eq!(first["full"], true, "{first}");
+    assert_eq!(first["hosts"].as_array().unwrap().len(), 3, "{first}");
+    let mut here = false;
+    let mut there = false;
+    let mut away = false;
+    let mut last = first;
+    while !(here && there && away) {
+        last = app.next().await.unwrap();
+        let two = |h: &serde_json::Value| h["sessions"][0]["set"]["title"] == "Two";
+        here |= two(host(&last, ""));
+        there |= two(host(&last, "other"));
+        away |= host(&last, "asleep")["problem"] == "No route to host";
+    }
+
+    // Back from a tunnel: what it knows is not sent again
+    drop(app);
+    let at = last["at"].as_str().unwrap().to_string();
+    let mut app = Listening::start(&g, &token, &format!("since={at}")).await;
+    let back = app.next().await.unwrap();
+    assert!(
+        back.get("full").is_none() && host(&back, "")["sessions"].is_null(),
+        "{back}"
+    );
+    assert!(app.bytes < 120, "{} bytes to come back", app.bytes);
+
+    // An open conversation goes over the same line
+    app.say(serde_json::json!({ "type": "open", "ch": 7, "path": "/h/other/v1/sessions/x/ws?deltas=1" })).await;
+    app.say(serde_json::json!({ "type": "send", "ch": 7, "data": { "a": 1 } }))
+        .await;
+    // The stand-in answers with no JSON, so it is seen as it is
+    let raw = loop {
+        match app.ws.next().await.unwrap().unwrap() {
+            tungstenite::Message::Binary(data) => {
+                let mut out = Vec::with_capacity(1 << 16);
+                app.inflate
+                    .decompress_vec(&data, &mut out, flate2::FlushDecompress::Sync)
+                    .unwrap();
+                let text = String::from_utf8(out).unwrap();
+                if text.starts_with(r#"{"ch":"#) {
+                    break text;
+                }
+            }
+            _ => continue,
+        }
+    };
+    assert_eq!(raw, r#"{"ch":7,"data":got {"a":1}}"#);
+    app.say(serde_json::json!({ "type": "close", "ch": 7 }))
+        .await;
+    for path in [
+        "/v1/hook",
+        "/v1/events",
+        "/h/unknown/v1/sessions/x/ws",
+        "/v1/sessions/x/messages",
+        "http://evil.example/v1/sessions/x/ws",
+    ] {
+        app.say(serde_json::json!({ "type": "open", "ch": 1, "path": path }))
+            .await;
+        let answer = app.until(|v| v["ch"] == 1).await;
+        assert_eq!(answer["closed"], "there is nothing to follow", "{path}");
+    }
+    app.say(serde_json::json!("what?")).await;
+    app.until(|v| v["type"] == "error").await;
+
+    let head = format!(
+        "POST /auth/apps/{id}/revoke HTTP/1.1\r\nX-Forwarded-Proto: https\r\nCookie: {cookie}{OURS}"
+    );
+    assert!(g.ask(&head, "").await.starts_with("HTTP/1.1 204"));
+    while app.next().await.is_some() {}
 }
