@@ -269,26 +269,23 @@
       {:else}
         {#if !talk.problem}<p class="quiet">{talk.loading ? 'Loading the conversation.' : 'Nothing said yet. Write the first prompt below.'}</p>{/if}
       {/each}
-      {#each talk.outgoing as out (out.id)}
+      {#each talk.pending as { key, text, out } (key)}
         <div class="outgoing" in:rise>
-          {#if out.files?.length}
+          {#if out?.files?.length}
             <div class="sent-files">
               {#each out.files as file (file.key)}
                 {#if file.thumb}<img src={file.thumb} alt={file.name} />{:else}<span>{file.name}</span>{/if}
               {/each}
             </div>
           {/if}
-          <p>{out.text}</p>
-          <small class={{ problem: out.state === 'unsure' }}>
-            {out.state === 'sending' ? (out.note ?? 'Sending')
-              : out.state === 'queued' ? 'Queued until the agent gets to it'
+          <p>{text || (out ? '' : 'An image')}</p>
+          <small class={{ problem: out?.state === 'unsure' }}>
+            {!out || out.state === 'queued' ? 'Queued until the agent gets to it'
+              : out.state === 'sending' ? (out.note ?? 'Sending')
               : out.state === 'unsure' ? `It may have arrived: ${out.note}` : 'Sent'}
           </small>
-          {#if out.state === 'unsure'}<button class="plain" onclick={() => talk.drop(out.id)}>Dismiss</button>{/if}
+          {#if out?.state === 'unsure'}<button class="plain" onclick={() => talk.drop(out.id)}>Dismiss</button>{/if}
         </div>
-      {/each}
-      {#each talk.waiting as text, n (n)}
-        <div class="outgoing"><p>{text || 'An image'}</p><small>Queued until the agent gets to it</small></div>
       {/each}
       {#if phase === 'working' && !talk.loading}
         <div class="busy">
@@ -391,13 +388,14 @@
 
   /* Signals on the wires of the logo while the agent works */
   .busy { display: flex; align-items: center; gap: 0.75rem; color: var(--quiet); font-variant-numeric: tabular-nums; }
-  .busy > svg { width: 2.75rem; height: 1.5rem; fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 10 14; }
+  .busy > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .busy > svg { flex: none; width: 2.75rem; height: 1.5rem; fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 10 14; }
   .busy > svg path { animation: run 0.9s linear infinite; }
   .busy > svg path:nth-child(1) { stroke: var(--blue); }
   .busy > svg path:nth-child(2) { stroke: var(--yellow); animation-duration: 1.3s; }
   .busy > svg path:nth-child(3) { stroke: var(--done); animation-duration: 1.1s; }
   .aside { justify-self: start; min-height: 2.25rem; margin-block: -0.5rem; padding: 0 0.6rem; color: var(--quiet); font-size: 0.93rem; white-space: nowrap; }
-  .busy button.icon { width: 2.25rem; min-height: 2.25rem; margin-block: -0.5rem; padding: 0; color: var(--link); }
+  .busy button.icon { flex: none; width: 2.25rem; min-height: 2.25rem; margin-block: -0.5rem; padding: 0; color: var(--link); }
   @keyframes run { to { stroke-dashoffset: -24; } }
 
   /* One tick for each prompt; it says which when pointed at */
@@ -421,6 +419,9 @@
   footer:not(.asking, .menu):has(> .compose > :global(.pill:first-child .chips)) > .latest { top: -5.5rem; }
   /* What the agent does is short and on the left; other last lines get out of its way */
   article:has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child .chips)) .column:not(:has(> .busy)) { padding-bottom: 3.25rem; }
+  /* The tab leaves 15rem. The header counts what is in the background as well */
+  article:has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child .chips)) .busy { max-width: 13.5rem; }
+  article:has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child .chips)) .busy > .aside { display: none; }
   .modal { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; color: var(--waiting); }
   @media (max-width: 50rem) {
     .back { display: grid; place-content: center; width: 2.5rem; height: 2.5rem; margin: 0 -0.5rem 0 -0.25rem; }
@@ -434,6 +435,8 @@
     .tasks { min-width: 2.5rem; min-height: 2.5rem; padding: 0 0.3rem; }
     .tasks.old { display: none; }
     .column { gap: 0.75rem; padding-inline: 0.9rem; }
+    .busy { gap: 0.5rem; }
+    .busy > svg { width: 2rem; }
     footer { gap: 0.25rem; padding: 0.2rem 0.5rem 0.35rem; }
     footer.asking { max-height: 85%; }
     /* A question has the room; what was being written comes back after it */

@@ -9,6 +9,7 @@
   import TaskList from './TaskList.svelte'
   import { context } from './lib/menu.svelte'
   import { panelMenu } from './lib/menus'
+  import { released } from './lib/sheet'
   import { panelPath, type PanelDock } from './lib/panels.svelte'
   import { ACTIVITY, outcome as endings, taskPath } from './lib/tasks'
   import type { Panel, Session } from './lib/types'
@@ -110,6 +111,7 @@
 
   let side = $derived(beside ? ('width' as const) : ('height' as const))
   function drag(event: PointerEvent) {
+    if (!beside && event.pointerType !== 'mouse') return pull(event, true)
     const handle = event.currentTarget as HTMLElement
     const view = box!.parentElement!.getBoundingClientRect()
     const end = box!.getBoundingClientRect()
@@ -123,6 +125,73 @@
     handle.addEventListener('pointermove', move)
     handle.addEventListener('lostpointercapture', up)
     event.preventDefault()
+  }
+  /** A finger at the bar or the title takes the drawer along, down and away. */
+  function pull(event: PointerEvent, bar: boolean) {
+    const grip = event.currentTarget as HTMLElement
+    const sheet = box!
+    const { height } = sheet.getBoundingClientRect()
+    const view = sheet.parentElement!.clientHeight
+    // As its min-height, which a browser does not work out
+    const least = Math.min(13 * parseFloat(getComputedStyle(document.documentElement).fontSize), view * 0.4)
+    let dy = 0
+    let taken = false
+    let trail: { y: number; at: number }[] = []
+    const put = (y: number) => {
+      sheet.style.translate = y ? `0 ${y}px` : ''
+      // What is below stays free
+      sheet.style.clipPath = y ? `inset(-2rem -2rem ${y}px)` : ''
+    }
+    const move = (e: PointerEvent) => {
+      dy = e.clientY - event.clientY
+      // How fast it is at the end counts, not how long it was held before
+      trail = [...trail.filter((t) => e.timeStamp - t.at < 100), { y: e.clientY, at: e.timeStamp }]
+      if (!taken) {
+        if (Math.abs(dy) < 8) return
+        // Sideways is not ours
+        if (Math.abs(e.clientX - event.clientX) > Math.abs(dy)) return off()
+        taken = true
+        grip.setPointerCapture(event.pointerId)
+        sheet.style.transition = 'none'
+      }
+      if (bar && dy < 0) dock.resize('height', ((height - dy) / view) * 100)
+      put(Math.max(0, dy))
+    }
+    const off = () => {
+      grip.removeEventListener('pointermove', move)
+      grip.removeEventListener('pointerup', up)
+      grip.removeEventListener('pointercancel', cancel)
+    }
+    const settle = () => {
+      sheet.style.transition = ''
+      put(0)
+    }
+    const cancel = () => {
+      off()
+      if (taken) settle()
+    }
+    const speed = (e: PointerEvent) => {
+      const from = trail.find((t) => e.timeStamp - t.at < 100)
+      return from ? (e.clientY - from.y) / Math.max(16, e.timeStamp - from.at) : 0
+    }
+    const up = (e: PointerEvent) => {
+      off()
+      if (!taken) return
+      const what = dy > 0 ? released({ dy, speed: speed(e), height, least }, bar) : 'back'
+      if (what === 'size') dock.resize('height', ((height - dy) / view) * 100)
+      if (what !== 'close') return settle()
+      sheet.style.transition = ''
+      put(height)
+      setTimeout(() => dock.dismiss(), matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180)
+    }
+    grip.addEventListener('pointermove', move)
+    grip.addEventListener('pointerup', up)
+    grip.addEventListener('pointercancel', cancel)
+  }
+  function grab(event: PointerEvent) {
+    // A button pressed here must not take the focus: the panel would grow under the finger
+    if ((event.target as Element).closest('button')) event.preventDefault()
+    else if (!beside && event.pointerType !== 'mouse') pull(event, false)
   }
   function nudge(event: KeyboardEvent) {
     const by = { ArrowUp: beside ? 0 : 4, ArrowDown: beside ? 0 : -4, ArrowLeft: beside ? 4 : 0, ArrowRight: beside ? -4 : 0 }[event.key]
@@ -147,9 +216,8 @@
       aria-valuemin={20} aria-valuemax={75} aria-valuenow={dock[side]} onpointerdown={drag} onkeydown={nudge}
     ></div>
     {#if panel}
-    <!-- A button pressed here must not take the focus: the panel would grow under the finger -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <header onpointerdown={(e) => { if ((e.target as Element).closest('button')) e.preventDefault() }} {@attach context(() => panelMenu(panel!, {
+    <header onpointerdown={grab} {@attach context(() => panelMenu(panel!, {
       shown: true, running, toggle: () => dock.dismiss(), act: (what) => void dock.act(session!.id, panel!.paneId, what),
     }))}>
       <PanelIcon kind={panel.kind} />
@@ -174,7 +242,7 @@
     </header>
     {:else}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <header onpointerdown={(e) => { if ((e.target as Element).closest('button')) e.preventDefault() }}>
+    <header onpointerdown={grab}>
       {#if dock.task}
         <button class="plain icon up" aria-label="All background tasks" title="All background tasks" onclick={() => dock.show()}><ChevronLeft /></button>
         <TaskIcon kind={task?.kind ?? 'agent'} />
@@ -213,7 +281,7 @@
 
 <style>
   .drawer:focus { outline: none; }
-  .drawer { position: relative; display: flex; flex-direction: column; flex: 0 1 var(--height); min-height: min(13rem, 40%); width: 100%; max-width: 54rem; margin-inline: auto; padding: 0 1.5rem 0.5rem; animation: rise 0.42s var(--spring); }
+  .drawer { position: relative; display: flex; flex-direction: column; flex: 0 1 var(--height); min-height: min(13rem, 40%); width: 100%; max-width: 54rem; margin-inline: auto; padding: 0 1.5rem 0.5rem; transition: translate 0.18s ease-out, clip-path 0.18s ease-out; animation: rise 0.42s var(--spring); }
   .drawer.beside { min-height: 0; min-width: 0; max-width: none; padding: 0 0.75rem 0.75rem 0; animation-name: slide; }
   @keyframes rise { from { opacity: 0; transform: translateY(1.5rem); } }
   @keyframes slide { from { opacity: 0; transform: translateX(1.5rem); } }
@@ -226,7 +294,9 @@
   .beside .handle:is(:hover, :focus-visible)::after { scale: 1 1.3; }
 
   header { display: flex; align-items: center; gap: 0.6rem; padding: 0.3rem 0.35rem 0.3rem 0.9rem; border: 1px solid var(--edge); border-bottom: 0; border-radius: 16px 16px 0 0; background: var(--solid); }
+  .drawer:not(.beside) header { touch-action: none; }
   .beside header { margin-top: 0.75rem; }
+  @media (prefers-reduced-motion: reduce) { .drawer { transition: none; } }
   header > :global(svg) { color: var(--quiet); }
   h3 { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.98rem; }
   .note { color: var(--quiet); font-size: 0.86rem; white-space: nowrap; font-variant-numeric: tabular-nums; }

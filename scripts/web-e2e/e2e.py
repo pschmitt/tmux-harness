@@ -457,13 +457,14 @@ def test(url):
         step("palette, themes, board, keys")
 
         # The picker, and a theme with colours of its own
-        g.get_by_role("button", name="Appearance").click()
-        look = g.get_by_role("dialog", name="Appearance")
+        g.get_by_role("button", name="Settings").click()
+        look = g.get_by_role("dialog", name="Settings")
         expect(look.locator(".themes label")).to_have_count(5)
         expect(look.get_by_role("radio", name="Slate")).to_be_checked()
         look.get_by_text("TermuxPP", exact=True).click()
         time.sleep(0.3)
         shot("theme-picker.png")
+        assert look.get_by_role("heading").all_inner_texts()[:4] == ["Settings", "Appearance", "Usage limits", "Notifications"]
         look.get_by_text("Light", exact=True).click()
         shot("theme-picker-light.png")
         look.get_by_text("Dark", exact=True).click()
@@ -475,7 +476,7 @@ def test(url):
         assert g.evaluate("document.querySelector('meta[name=theme-color]').content") == "#141118"
         time.sleep(0.4)
         shot("theme-termuxpp.png")
-        g.get_by_role("button", name="Appearance").click()
+        g.get_by_role("button", name="Settings").click()
         look.get_by_text("Light", exact=True).click()
         look.get_by_role("button", name="Done").click()
         time.sleep(0.3)
@@ -486,7 +487,7 @@ def test(url):
         time.sleep(0.5)
         shot("theme-termuxpp-terminal.png")
         # An open terminal follows
-        g.get_by_role("button", name="Appearance").click()
+        g.get_by_role("button", name="Settings").click()
         look.get_by_text("Slate", exact=True).click()
         look.get_by_text("Dark", exact=True).click()
         look.get_by_role("button", name="Done").click()
@@ -1178,6 +1179,24 @@ def composer(url):
         expect(field).to_have_value("")
         expect(field).to_be_focused()
         expect(phone.locator(".answer").last).to_contain_text("short")
+        # The clipboard's image, which a phone's text field does not take
+        touch.grant_permissions(["clipboard-read", "clipboard-write"])
+        phone.evaluate("""async () => {
+            const c = new OffscreenCanvas(40, 30); c.getContext('2d').fillRect(0, 0, 40, 30)
+            await navigator.clipboard.write([new ClipboardItem({ 'image/png': await c.convertToBlob() })])
+        }""")
+        phone.get_by_role("button", name="Attach files").tap()
+        expect(phone.get_by_role("menuitem", name="Photos and files")).to_be_visible()
+        phone.wait_for_timeout(500)
+        phone.screenshot(path="composer-phone-attach.png")
+        phone.get_by_role("menuitem", name="Paste image").tap()
+        expect(phone.locator("li.done")).to_contain_text("pasted.png")
+        phone.get_by_role("button", name="Remove pasted.png").tap()
+        phone.evaluate("navigator.clipboard.writeText('words')")
+        phone.get_by_role("button", name="Attach files").tap()
+        phone.get_by_role("menuitem", name="Paste image").tap()
+        expect(phone.get_by_text("There is no image in the clipboard")).to_be_visible()
+        expect(phone.locator("li.done")).to_have_count(0)
         phone.locator("footer input[type=file]").set_input_files([image, log])
         expect(phone.locator("li.done")).to_have_count(2)
         field.tap()
@@ -2165,11 +2184,11 @@ def phone_list(b, url, errs):
     # The pace until something else is chosen
     expect(lines.first).to_contain_text("+14")
     expect(m.locator("nav summary").get_by_role("meter")).to_have_count(4)
-    look = m.get_by_role("dialog", name="Appearance")
+    look = m.get_by_role("dialog", name="Settings")
     meters = lines.get_by_role("meter")
 
     def choose(name, count):
-        m.get_by_role("button", name="Appearance").tap()
+        m.get_by_role("button", name="Settings").tap()
         look.locator(".styles label", has_text=name).last.tap()
         if name == "Both":
             look.locator(".usage").scroll_into_view_if_needed()
@@ -2650,6 +2669,65 @@ def panels(url):
             row.click()
             expect(chips.get_by_role("button")).not_to_have_count(0)
             step("back to the list from an open panel")
+            touch = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
+            m = touch.new_page()
+            m.on("pageerror", lambda e: errs.append(str(e)))
+            m.goto(g.url)
+            finger = touch.new_cdp_session(m)
+            chip = m.get_by_role("group", name="Panels of the agent").locator("[data-kind=progress]")
+            sheet = m.locator("section.drawer")
+
+            def pull(grip, dy, ms, hold=False):
+                """The times are told, not taken: a busy machine sends late."""
+                time.sleep(0.6)
+                at = grip.bounding_box()
+                x, y = at["x"] + min(at["width"] / 2, 120), at["y"] + at["height"] / 2
+                start = time.time()
+
+                def touch_at(kind, part):
+                    points = [] if kind == "touchEnd" else [{"x": x, "y": y + dy * part}]
+                    finger.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points, "timestamp": start + ms * part / 1000})
+
+                touch_at("touchStart", 0)
+                for i in range(1, 9):
+                    touch_at("touchMove", i / 8)
+                if hold:
+                    m.screenshot(path="panels-phone-pulled.png")
+                touch_at("touchEnd", 1)
+
+            chip.tap()
+            title, bar = sheet.locator("header h3"), sheet.get_by_role("separator")
+            expect(title).to_be_visible()
+            time.sleep(0.6)
+            tall = sheet.bounding_box()
+            pull(title, 50, 900, hold=True)
+            time.sleep(0.4)
+            assert sheet.bounding_box() == tall, ("springs back", tall, sheet.bounding_box())
+            pull(title, 160, 700)
+            expect(sheet).to_have_count(0)
+            chip.tap()
+            pull(title, 70, 60)
+            expect(sheet).to_have_count(0)
+            # A tap right after a flick only stops it, everywhere in Chrome
+            time.sleep(1)
+            chip.tap()
+            pull(bar, -120, 700)
+            time.sleep(0.4)
+            assert sheet.bounding_box()["height"] > tall["height"] + 60, ("the bar sizes it", tall, sheet.bounding_box())
+            pull(bar, 100, 900)
+            expect(sheet).to_have_count(1)
+            pull(bar, 90, 60)
+            expect(sheet).to_have_count(0)
+            # A tap right after a flick only stops it, everywhere in Chrome
+            time.sleep(1)
+            # Slowly, until less than it can have is left
+            chip.tap()
+            expect(title).to_be_visible()
+            pull(bar, sheet.bounding_box()["height"] - 60, 700)
+            expect(sheet).to_have_count(0)
+            assert m.evaluate("location.hash") == g.evaluate("location.hash")
+            touch.close()
+            step("pulled down by a finger")
             g.emulate_media(color_scheme="light")
             progress.click()
             shot("panels-phone-light.png")
@@ -2911,8 +2989,8 @@ def menus(url):
         # An empty part of the board and of the sidebar
         right(g.locator(".board"), position={"x": 600, "y": 20})
         shot("menus-page.png")
-        item("Appearance").click()
-        look = g.get_by_role("dialog", name="Appearance")
+        item("Settings").click()
+        look = g.get_by_role("dialog", name="Settings")
         look.get_by_text("Light", exact=True).click()
         look.get_by_role("button", name="Done").click()
         assert g.evaluate("document.documentElement.dataset.scheme") == "light"
@@ -3211,6 +3289,34 @@ def tasks(url):
         expect(button).to_have_accessible_name("Background tasks: 2 running")
         expect(g.locator(".busy")).to_contain_text("2 in background")
         shot("tasks-indicator.png")
+
+        # The panels' tab stands in the page: the last line stays clear of it
+        def with_panel(ws):
+            server = ws.connect_to_server()
+
+            def adds(message):
+                frame = json.loads(message)
+                for s in frame.get("sessions", []) + [frame[k] for k in ["session"] if k in frame]:
+                    s["panels"] = [{"paneId": "%99", "kind": "progress", "title": "Deploy", "progress": {"steps": [{"title": t, "state": "pending"} for t in "abcd"]}}]
+                ws.send(json.dumps(frame))
+
+            server.on_message(adds)
+
+        for width in [390, 1280]:
+            narrow = b.new_page(viewport={"width": width, "height": 780}, color_scheme="dark")
+            watch(narrow)
+            narrow.route_web_socket(re.compile("/v1/events"), with_panel)
+            narrow.goto(g.url)
+            busy = narrow.locator(".busy")
+            expect(busy).to_contain_text("Working for")
+            tab = narrow.get_by_role("group", name="Panels of the agent")
+            expect(tab.get_by_role("button")).to_have_count(1)
+            shot(f"tasks-tab-{width}.png", narrow)
+            right = busy.evaluate("e => Math.max(...[...e.children].filter(c => c.offsetParent !== null || c.tagName === 'svg').map(c => c.getBoundingClientRect().right))")
+            assert right <= tab.bounding_box()["x"], (width, right, tab.bounding_box())
+            assert busy.bounding_box()["height"] < 40, ("one line", width, busy.bounding_box())
+            narrow.close()
+        step("the working line and the panels' tab side by side")
         g.locator(".busy").get_by_role("button", name="in the background").first.click()
         drawer = g.locator("section.drawer")
         lines = drawer.locator("li")

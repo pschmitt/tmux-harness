@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { ArrowDown, ArrowLeftRight, ArrowUp, Bell, BellOff, Cpu, Download, History as Clock, Keyboard, LogOut, Network, Palette as Paint, PanelLeft, PencilLine, Plus, Shield, Square, SquareTerminal, SunMoon, X } from '@lucide/svelte'
+  import { ArrowDown, ArrowLeftRight, ArrowUp, Bell, BellOff, Cog, Cpu, Download, History as Clock, Keyboard, LogOut, Network, Palette as Paint, PanelLeft, PencilLine, Plus, Shield, Square, SquareTerminal, SunMoon, X } from '@lucide/svelte'
   import { onMount, tick } from 'svelte'
   import { fly } from 'svelte/transition'
   import CloseDialog from './CloseDialog.svelte'
   import ContextMenu from './ContextMenu.svelte'
-  import Appearance from './Appearance.svelte'
+  import Settings from './Settings.svelte'
   import ConversationView from './ConversationView.svelte'
   import Harness from './Harness.svelte'
   import Resume from './Resume.svelte'
@@ -44,9 +44,9 @@
   /** The host the open sheet starts with. */
   let place = $state('')
   let withAgent = $state('')
-  let sheet = $state<'new' | 'history' | 'palette' | 'keys' | 'look'>()
+  let sheet = $state<'new' | 'history' | 'palette' | 'keys' | 'settings'>()
 
-  function start(what: 'new' | 'history' | 'look', on = here, agent = '') {
+  function start(what: 'new' | 'history' | 'settings', on = here, agent = '') {
     place = on
     withAgent = agent
     sheet = what
@@ -206,7 +206,7 @@
     { name: 'Keyboard shortcuts', keys: '?', icon: Keyboard, run: () => (sheet = 'keys') },
     ...(installing.prompt ? [{ name: 'Install as an app', hint: 'In a window of its own', icon: Download, run: () => void installing.ask() }] : []),
     { name: prefs.bell ? 'Turn the bell off' : 'Turn the bell on', hint: 'Rings when an agent needs you or is done', icon: prefs.bell ? BellOff : Bell, run: () => void bell() },
-    { name: 'Appearance', hint: 'Theme, light or dark', icon: Paint, run: () => start('look') },
+    { name: 'Settings', hint: 'Appearance, usage limits, notifications', icon: Cog, run: () => start('settings') },
     ...themes.filter((t) => t !== prefs.theme).map((t) => ({ name: `Theme: ${themeNames[t]}`, hint: 'Colours', icon: Paint, run: () => setTheme(t) })),
     { name: `Light or dark: ${after(schemes, prefs.scheme)}`, hint: `Now ${prefs.scheme}`, icon: SunMoon, run: () => setScheme(after(schemes, prefs.scheme)) },
   ])
@@ -290,8 +290,8 @@
   <NewSession host={place} agent={withAgent} onclose={() => (sheet = undefined)} onopen={open} onresume={(host) => start('history', host)} />
 {:else if sheet === 'history'}
   <Resume host={place} onclose={() => (sheet = undefined)} onopen={open} />
-{:else if sheet === 'look'}
-  <Appearance onclose={() => { if (sheet === 'look') sheet = undefined }} />
+{:else if sheet === 'settings'}
+  <Settings onclose={() => { if (sheet === 'settings') sheet = undefined }} />
 {:else if sheet === 'palette'}
   <Palette {commands} onclose={() => { if (sheet === 'palette') sheet = undefined }} onopen={open} />
 {:else if sheet === 'keys'}

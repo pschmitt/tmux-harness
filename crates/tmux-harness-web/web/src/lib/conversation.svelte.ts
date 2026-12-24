@@ -1,4 +1,5 @@
 import { ApiError, Unreachable, backoff, call, listen, newId, pause, reason, session } from './api'
+import { inOrder } from './queue'
 import { sameUpload } from './attachment'
 import { adoptItem, at, daemon, hostOf } from './hosts'
 import { sessions } from './sessions.svelte'
@@ -24,16 +25,6 @@ export interface Outgoing {
 const isSent = (o: Pick<Outgoing, 'text' | 'files'>, seen: string) =>
   o.files?.length ? sameUpload(o.text, seen, o.files.map((f) => f.path!)) : samePrompt(o.text, seen)
 
-/** The queue without ours. */
-function others(queue: string[], ours: Outgoing[]): string[] {
-  const left = [...queue]
-  for (const o of ours) {
-    const at = left.findIndex((q) => isSent(o, q))
-    if (at >= 0) left.splice(at, 1)
-  }
-  return left
-}
-
 interface Pane {
   state: State | null
   modal: string | null
@@ -58,8 +49,8 @@ export class Conversation {
   outgoing = $state<Outgoing[]>([])
   /** The prompts that wait in the agent's own queue, whoever sent them. */
   #queue = $state.raw<string[]>([])
-  /** Those of them that did not come from here. */
-  waiting = $derived(others(this.#queue, this.outgoing.filter((o) => o.state === 'queued')))
+  /** What the agent has not got to yet, in the order it will. */
+  pending = $derived(inOrder(this.#queue, this.outgoing, isSent))
 
   #host: string
   #stop = new AbortController()

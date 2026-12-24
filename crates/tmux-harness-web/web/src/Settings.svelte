@@ -1,7 +1,9 @@
 <script lang="ts">
   import UsageBars from './UsageBars.svelte'
   import { usageNames, usageStyles } from './lib/usage'
-  import { Monitor, Moon, Sun } from '@lucide/svelte'
+  import { LogOut, Monitor, Moon, Sun } from '@lucide/svelte'
+  import { account } from './lib/account.svelte'
+  import { app } from './lib/menus'
   import { prefs, schemes, setScheme, setTheme, setUsage, themeNames, themes } from './lib/prefs.svelte'
 
   let { onclose }: { onclose: () => void } = $props()
@@ -14,7 +16,8 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <dialog class="look" aria-labelledby="look" {@attach (box) => box.showModal()} {onclose} onclick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close() }}>
   <div class="all">
-    <h2 id="look">Appearance</h2>
+    <h2 id="look">Settings</h2>
+    <h3>Appearance</h3>
     <fieldset class="schemes">
       <legend class="sr">Light or dark</legend>
       {#each schemes as s (s)}
@@ -36,8 +39,9 @@
         </label>
       {/each}
     </fieldset>
+    <h3>Usage limits</h3>
     <fieldset class="usage">
-      <legend>Usage limits in the list</legend>
+      <legend class="sr">How they are shown in the list</legend>
       <div class="styles">
         {#each usageStyles as s (s)}
           <label>
@@ -49,6 +53,12 @@
       </div>
       <label class="check"><input type="checkbox" checked={prefs.usageNumbers} disabled={prefs.usage === 'text'} onchange={(e) => setUsage(prefs.usage, e.currentTarget.checked)} />Numbers beside the bars</label>
     </fieldset>
+    <h3>Notifications</h3>
+    <label class="check"><input type="checkbox" checked={prefs.bell} onchange={async (e) => { const box = e.currentTarget; await app.bell(); box.checked = prefs.bell }} />Ring when an agent needs you or is done</label>
+    {#if account.user}
+      <h3>Account</h3>
+      <div class="account"><span>Signed in as {account.user}</span><button class="plain" onclick={() => void account.signOut()}><LogOut />Sign out</button></div>
+    {/if}
     <div class="actions"><button onclick={(e) => e.currentTarget.closest('dialog')!.close()}>Done</button></div>
   </div>
 </dialog>
@@ -62,8 +72,9 @@
   .schemes { display: flex; gap: 0.25rem; padding: 0.25rem; border-radius: 14px; background: var(--well); }
   .schemes label { display: flex; flex: 1; align-items: center; justify-content: center; gap: 0.5rem; min-height: 2.75rem; border-radius: 11px; color: var(--quiet); transition: background 0.15s; }
   .schemes label:has(:checked) { background: var(--raised); color: var(--text); font-weight: 650; }
-  .usage { margin-top: 1rem; }
-  .usage legend { margin-bottom: 0.4rem; padding: 0; color: var(--quiet); font-weight: 600; }
+  h3 { margin: 1.5rem 0 0.6rem; color: var(--quiet); font-size: 0.93rem; font-weight: 600; }
+  h2 + h3 { margin-top: 0.75rem; }
+  .account { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 2.75rem; }
   .styles { display: grid; grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr)); gap: 0.5rem; }
   .styles label { display: grid; gap: 0.2rem; padding: 0.5rem 0.75rem; border: 2px solid var(--edge); border-radius: 14px; }
   .styles label:has(:checked) { border-color: var(--link); font-weight: 650; }

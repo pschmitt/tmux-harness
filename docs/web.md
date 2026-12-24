@@ -135,7 +135,7 @@ embeds a note instead of the page; the Nix package builds both.
   the list, in place (`lib/swipe.ts`). What scrolls to the side itself, and the
   edges, where the system's back gesture begins, are left out.
 - Prompts in the agent's own queue (`queue` of the `state` frame) are shown
-  below the messages, whichever client sent them.
+  below the messages in the agent's order, whichever client sent them.
 - The back arrow goes back in the history when the list is the entry before,
   and else takes the conversation's place.
 - With a mouse the page's base size is 15px, on touch 16px.
@@ -178,8 +178,9 @@ Agents and the programs in terminals have the icons TermuxPP gives them
 
 ## Themes
 
-*Appearance* (the palette button above the list, the menu of an empty spot, or
-`Ctrl`/`⌘` `K`) has the themes with a sample of each, and light or dark. A
+*Settings* (the gear above the list, the menu of an empty spot, or `Ctrl`/`⌘`
+`K`) has the themes with a sample of each, and light or dark, besides how usage
+limits are shown, the bell and the account. This browser keeps them. A
 theme is a block of variables in `app.css`: Slate, Violet, Moss and Ember only
 turn the hue; *TermuxPP* has the app's own palette (its `colors_ui.xml`), its
 accent for what the user wrote, and Tokyo Night in terminals and logs, in light
@@ -259,7 +260,7 @@ Right click, the Menu key or `Shift` `F10`, or a long press on a touch screen
 | --- | --- |
 | a conversation: its row, card or header | open (also in a new tab, or its terminal), model, permission mode, copy title, directory or link, stop while it works, close; *Allow* and *Deny* with the command, where the list offers them |
 | a terminal's row | open, copy directory or link, a new terminal |
-| the room around them, a host's connector | new conversation or terminal, resume one; bell, appearance |
+| the room around them, a host's connector | new conversation or terminal, resume one; bell, settings |
 | a message, a code block, a tool step, a link | copy it (an answer as Markdown or plain text), put a prompt into the composer again, expand or collapse |
 | an account's usage limits | new conversation with that agent, resume one, how usage is shown |
 | an image, a panel, an attachment | viewer, copy, download; open, stop, close (asked twice while it runs); remove, retry |
@@ -324,7 +325,8 @@ when no list is open, and when the word is complete already.
 
 **Files** are attached with the paperclip, dropped onto the conversation or
 pasted. Dropped onto a row of the list or a card of the board, they are
-attached to that conversation, which opens. A file dropped anywhere else is
+attached to that conversation, which opens. On a touch screen the `+` also has
+*Paste image*, as a phone's text field takes only text from the clipboard. A file dropped anywhere else is
 ignored. They are uploaded at once, three at a time, and go with the next
 prompt; up to 20, of 250 MiB each. They stay with their conversation while
 others are shown, but not over a reload, which the text of the prompt does.
@@ -409,7 +411,8 @@ show as chips at the composer, one each: a log with a dot while it runs, a
 progress panel with its count, running step and a bar. A chip opens the panel,
 one at a time: beside the conversation when the view is wide enough (52 rem),
 else in a drawer above the input. The edge between them drags (or takes the
-arrow keys) and the size is kept; Escape hides the panel.
+arrow keys) and the size is kept; Escape hides the panel. By touch, the drawer
+is pulled down by its bar or title to close it.
 What runs or has failed comes first among the chips. On a narrow screen the
 system's back closes the panel first, and where the keyboard leaves no room
 (under 35rem high) the panel shrinks to its header while one writes.

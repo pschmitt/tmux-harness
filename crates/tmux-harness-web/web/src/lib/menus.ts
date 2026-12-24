@@ -1,7 +1,7 @@
 // What the context menu holds for each kind of thing.
 import {
   ArrowLeftRight, Ban, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, History,
-  Link, Maximize, MessageSquare, OctagonX, Square, Palette, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
+  Link, Maximize, MessageSquare, OctagonX, Square, Palette, Settings, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
   PanelLeft, TextSelect, Trash2, X,
 } from '@lucide/svelte'
 import { call, reason, session as path } from './api'
@@ -21,9 +21,9 @@ import type { Item, Panel, Session, TmuxWindow, ToolItem } from './types'
 
 /** What only App and the composer can do; they fill these in. */
 export const app: {
-  start: (what: 'new' | 'history' | 'look', host?: string, agent?: string) => void
+  start: (what: 'new' | 'history' | 'settings', host?: string, agent?: string) => void
   newTerminal: (host?: string) => void
-  bell: () => void
+  bell: () => void | Promise<void>
 } = { start: () => {}, newTerminal: () => {}, bell: () => {} }
 export const composer: { put?: (text: string) => void } = {}
 
@@ -117,7 +117,7 @@ export function pageMenu(): MenuItem[] {
     ],
     [{ label: prefs.bell ? 'Turn the bell off' : 'Turn the bell on', icon: prefs.bell ? BellOff : Bell, run: () => app.bell() }],
     !phone.current && [{ label: folded() ? 'Expand the sidebar' : 'Collapse the sidebar', icon: PanelLeft, keys: 'Alt B', run: () => void setSlim(!prefs.slim) }],
-    [{ label: 'Appearance', icon: Palette, run: () => app.start('look') }],
+    [{ label: 'Settings', icon: Settings, run: () => app.start('settings') }],
   )
 }
 
@@ -131,7 +131,7 @@ export function agentMenu(host: string, agent: string, label: string): MenuItem[
       { label: `New conversation with ${label}`, icon: Plus, disabled, run: () => app.start('new', host, agent) },
       { label: 'Resume a conversation', icon: History, disabled, run: () => app.start('history', host) },
     ],
-    [{ label: 'How usage is shown', icon: Palette, run: () => app.start('look') }],
+    [{ label: 'How usage is shown', icon: Palette, run: () => app.start('settings') }],
   )
 }
 

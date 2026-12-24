@@ -1,8 +1,10 @@
 <script lang="ts">
-  import { File as FileIcon, Plus, RotateCw, X } from '@lucide/svelte'
+  import { ClipboardPaste, File as FileIcon, Paperclip, Plus, RotateCw, X } from '@lucide/svelte'
   import { size } from './lib/attachment'
-  import { context } from './lib/menu.svelte'
+  import { context, menu } from './lib/menu.svelte'
+  import type { MenuItem } from './lib/menu'
   import { attachmentMenu } from './lib/menus'
+  import { canPaste, pastedImages } from './lib/paste'
   import type { Tray } from './lib/uploads.svelte'
 
   // Its parts are children of the composer's form: the chips on a line of their own, then the button
@@ -12,6 +14,16 @@
   function picked() {
     tray.add(picker.files ?? [])
     picker.value = ''
+  }
+  const ways = (): MenuItem[] => [
+    { label: 'Photos and files', icon: Paperclip, run: () => picker.click() },
+    ...(canPaste() ? [{ label: 'Paste image', icon: ClipboardPaste, run: async () => tray.add(await pastedImages()) }] : []),
+  ]
+  /** With a keyboard, files are pasted into the prompt. */
+  function attach(event: MouseEvent) {
+    if (matchMedia('(pointer: fine)').matches || !canPaste()) return picker.click()
+    const { left, top } = (event.currentTarget as Element).getBoundingClientRect()
+    menu.open({ x: left, y: top }, ways())
   }
 </script>
 
@@ -35,7 +47,7 @@
     {/each}
   </ul>
 {/if}
-<button type="button" class="attach plain icon" aria-label="Attach files" title="Attach files (or drop or paste them)" onclick={() => picker.click()}><Plus /></button>
+<button type="button" class="attach plain icon" aria-label="Attach files" title="Attach files (or drop or paste them)" {@attach context(ways)} onclick={attach}><Plus /></button>
 <input bind:this={picker} type="file" multiple hidden onchange={picked} />
 
 <style>

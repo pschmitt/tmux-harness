@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Bell, BellOff, History, Palette, PanelLeftClose, Plus, Search, SquareTerminal, Unplug } from '@lucide/svelte'
+  import { Bell, BellOff, History, PanelLeftClose, Plus, Search, Settings, SquareTerminal, Unplug } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
@@ -102,7 +102,7 @@
     <header>
       <a class="home" href="#/"><img src="/logo.svg" alt="" width="36" height="36" /><h1>{sessions.host || 'tmux-harness'}</h1></a>
       {#if !phone.current}<button class="plain icon" data-fold aria-label="Collapse the sidebar" title="Collapse the sidebar (Alt B)" onclick={() => setSlim(true, true)}><PanelLeftClose /></button>{/if}
-      <button class="plain icon" aria-label="Appearance" title="Appearance: theme, light or dark" onclick={() => app.start('look')}><Palette /></button>
+      <button class="plain icon" aria-label="Settings" title="Settings" onclick={() => app.start('settings')}><Settings /></button>
       <button class="plain icon" aria-label="Bell" aria-pressed={prefs.bell} title={prefs.bell ? 'The bell is on' : 'The bell is off'} onclick={onbell}>
         {#if prefs.bell}<Bell />{:else}<BellOff />{/if}
       </button>
