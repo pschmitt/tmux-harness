@@ -1,0 +1,52 @@
+{
+  "attachments": [],
+  "dialog": {
+    "detail": [
+      "cd /tmp/demo",
+      "echo \"step 0: the sync settings are cut to two switches, use mobile data and keep",
+      " photos on this phone, and queued work never runs while roaming 0\"",
+      "echo \"step 1: the sync settings are cut to two switches, use mobile data and keep",
+      " photos on this phone, and queued work never runs while roaming 1\"",
+      "echo \"step 2: the sync settings are cut to two switches, use mobile data and keep",
+      " photos on this phone, and queued work never runs while roaming 2\"",
+      "echo \"step 3: the sync settings are cut to two switches, use mobile data and keep",
+      " photos on this phone, and queued work never runs while roaming 3\"",
+      "echo \"step 4: the sync settings are cut to two switches, use mobile data and keep",
+      " photos on this phone, and queued work never runs while roaming 4\"",
+      "echo \"step 5: the sync settings are cut to two switches, use mobile data and keep",
+      " photos on this phone, and queued work never runs while roaming 5\"",
+      "echo \"step 6: the sync settings are cut to two switches, use mobile data and keep",
+      " photos on this phone, and queued work never runs while roaming 6\"",
+      "echo \"step 7: the sync settings are cut to two switches, use mobile data and keep",
+      " photos on this phone, and queued work never runs while roaming 7\"",
+      "echo \"step 8: the sync settings are cut to two switches, use mobile data and keep",
+      " photos on this phone, and queued work never runs while roaming 8\"",
+      "echo \"step 9: the sync settings are cut to two switches, use mobile data and keep",
+      " photos on this phone, and queued work never runs while roaming 9\"",
+      "echo \"step 10: the sync settings are cut to two switches, use mobile data and keep",
+      " photos on this phone, and queued work never runs while roaming 10\"",
+      "echo \"step 11: the sync settings are cut to two switches, use mobile data and keep",
+      " photos on this phone, and queued work never runs while roaming 11\"",
+      "B=(${(f)\"$(git status --porcelain -uall | cut -c4-)\"}); print -l $B",
+      "rm -f -- $B || exit 1",
+      "git status --short"
+    ],
+    "options": [
+      {
+        "key": "1",
+        "label": "Yes",
+        "selected": true
+      },
+      {
+        "key": "2",
+        "label": "No",
+        "selected": false
+      }
+    ],
+    "question": "Do you want to proceed?",
+    "title": "Bash command · from the general-purpose agent"
+  },
+  "draft": null,
+  "modal": null,
+  "paneError": null
+}

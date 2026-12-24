@@ -1667,7 +1667,8 @@ Whatever the agent, an approval or choice dialog is read from the pane: the
 screen rule (`tmux-harness-core`'s `detect_dialog`) looks at a plain capture
 for a question line, numbered options directly below it (`1. Yes`, with or
 without the `❯` cursor, labels that wrap joined) and at most one footer line
-after them. Numbered lists in the transcript never match, since the composer
+after them (below it, Claude may draw the session name in a rule:
+`──── my-session ─`). Numbered lists in the transcript never match, since the composer
 is below them. It reports:
 
 ```json

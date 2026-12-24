@@ -159,6 +159,7 @@ fn dialogs_are_detected_only_when_they_are_open() {
         "claude/dialog_bash_dont_ask_2_1_346.txt",
         "claude/dialog_bash_cursor_on_2_2_1_346.txt",
         "claude/permission_bash.txt",
+        "claude/dialog_bash_subagent_named_session_2_1_354.txt",
         "codex/approval_prompt.txt",
     ] {
         assert!(dialog(open).is_some(), "{open}: no dialog found");

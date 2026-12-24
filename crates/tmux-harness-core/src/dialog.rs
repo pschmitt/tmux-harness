@@ -58,11 +58,15 @@ fn detect_numbered(lines: &[String]) -> Option<Dialog> {
     while block_end < len && continues(&lines[block_end], last_opt.col) {
         block_end += 1;
     }
-    let trailing: Vec<&str> = lines[block_end..]
+    let mut trailing: Vec<&str> = lines[block_end..]
         .iter()
         .map(|l| l.trim())
         .filter(|l| !l.is_empty() && !is_scroll_marker(l))
         .collect();
+    // Claude draws the session's name in a rule below the footer
+    if trailing.last().is_some_and(|l| is_named_rule(l)) {
+        trailing.pop();
+    }
     if trailing.len() > 1 {
         return None;
     }
@@ -395,7 +399,10 @@ fn detect_usage_wait(lines: &[String]) -> Option<Dialog> {
 /// rules (a command, a diff) or else the remaining lines.
 fn split_block(block: &[String]) -> (Option<String>, Vec<String>) {
     let mut iter = block.iter().skip_while(|l| l.trim().is_empty());
-    let title = iter.next().map(|l| l.trim().to_string());
+    // (A key hint may sit at the right end of the title's line)
+    let title = iter
+        .next()
+        .map(|l| l.trim().split("   ").next().unwrap_or("").to_string());
     let rest: Vec<&String> = iter.collect();
     let dashes: Vec<usize> = rest
         .iter()
@@ -459,6 +466,17 @@ fn is_scroll_marker(line: &str) -> bool {
 fn is_rule(line: &str, ch: char) -> bool {
     let t = line.trim().trim_matches(['╭', '╮', '╰', '╯']);
     t.chars().count() >= 10 && t.chars().all(|c| c == ch)
+}
+
+/// A rule that ends in a name: `──────── my-session ─`.
+fn is_named_rule(line: &str) -> bool {
+    let t = line.trim();
+    let name = t.trim_matches('─');
+    t.ends_with('─')
+        && t.chars().take_while(|c| *c == '─').count() >= 3
+        && name.starts_with(' ')
+        && name.ends_with(' ')
+        && !name.trim().is_empty()
 }
 
 fn is_question(line: &str) -> bool {
@@ -568,6 +586,30 @@ mod tests {
         assert_eq!(d.question, "Do you want to proceed?");
         assert_eq!(d.options.len(), 2);
         assert!(d.options.iter().all(|o| !o.selected));
+    }
+
+    #[test]
+    fn the_session_name_below_the_footer_does_not_hide_a_dialog() {
+        let d = detect_dialog(include_str!(
+            "../tests/fixtures/screens/claude/dialog_bash_subagent_named_session_2_1_354.txt"
+        ))
+        .unwrap();
+        assert_eq!(d.question, "Do you want to proceed?");
+        assert_eq!(labels(&d), ["Yes", "No"]);
+        // The name line heads the composer too: a list above that is no dialog
+        let composer =
+            "Pick one?\n 1. Yes\n 2. No\n\n──────── name ─\n❯ \n────────────\n esc to interrupt";
+        assert!(detect_dialog(composer).is_none());
+    }
+
+    #[test]
+    fn a_key_hint_is_not_part_of_the_title() {
+        let text = "────────────────\n Bash command · from the fork agent      ctrl+x r to report unwanted prompt\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n esc to cancel\n──────── name ─";
+        let d = detect_dialog(text).unwrap();
+        assert_eq!(
+            d.title.as_deref(),
+            Some("Bash command · from the fork agent")
+        );
     }
 
     fn fixture(name: &str) -> Dialog {
