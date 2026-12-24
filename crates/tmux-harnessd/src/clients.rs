@@ -215,11 +215,13 @@ fn suspended_clients(peer: u32, listed: &HashSet<u32>) -> Vec<(u32, String)> {
     candidates
         .into_iter()
         .filter(|&pid| is_ancestor(peer, pid, |p| ppids.get(&p).copied()))
-        .map(|pid| {
-            let tty = std::fs::read_link(format!("/proc/{pid}/fd/0"))
-                .map(|t| t.display().to_string())
-                .unwrap_or_else(|_| pid.to_string());
-            (pid, tty)
+        .filter_map(|pid| {
+            // An attached client has its terminal on stdin. A tmux command
+            // that runs right now is named and unlisted the same way, but has
+            // none, the daemon's own queries for one
+            let tty = std::fs::read_link(format!("/proc/{pid}/fd/0")).ok()?;
+            let tty = tty.display().to_string();
+            (tty.starts_with("/dev/pts/") || tty.starts_with("/dev/tty")).then_some((pid, tty))
         })
         .collect()
 }
