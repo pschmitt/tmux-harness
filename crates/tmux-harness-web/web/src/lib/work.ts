@@ -70,7 +70,7 @@ export function label(item: ToolItem): Label {
     if (!said || (run && run.startsWith(said.replace(/(…|\.\.\.)$/, '')))) return { title: run || said || 'Ran a command', code: !!(run || said) }
     return { title: upper(said), detail: run }
   }
-  if (said.startsWith('/') && (what === 'read' || what === 'edit')) {
+  if (said && !/\s/.test(said) && (what === 'read' || what === 'edit')) {
     return { title: `${what === 'read' ? 'Read' : 'Wrote'} ${base(said)}`, detail: folder(said) }
   }
   const { server, name } = tool(item.name)

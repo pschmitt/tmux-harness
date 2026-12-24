@@ -39,6 +39,7 @@ describe('a step', () => {
 
   it('names files and tools', () => {
     expect(label(call('Read', '/home/me/src/app.ts'))).toEqual({ title: 'Read app.ts', detail: '~/src' })
+    expect(label(call('Read', 'Cargo.toml'))).toEqual({ title: 'Read Cargo.toml', detail: '' })
     expect(label(edit('/home/me/src/app.ts'))).toEqual({ title: 'Edited app.ts', detail: '~/src' })
     expect(label({ kind: 'tool_call', id: 'x', name: 'mcp__plugin_hm_concord__start_work', summary: 'hm/concord/start_work', status: 'ok' })).toMatchObject({ title: 'Start work', detail: 'Concord' })
     expect(label(call('Grep', 'needle'))).toEqual({ title: 'Needle', detail: 'Grep' })
