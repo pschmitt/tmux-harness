@@ -473,6 +473,24 @@ fn file(tmux: &Tmux, owner: &str, target: &str, title: Option<&str>) -> Result<S
     )
 }
 
+/// What a progress panel's pane runs.
+#[cfg(not(test))]
+fn view_command() -> Result<Vec<String>, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(vec![
+        exe.to_string_lossy().into_owned(),
+        "panel".into(),
+        "progress-view".into(),
+    ])
+}
+
+/// In a test this program is the test runner: it would take the arguments as
+/// filters and run the panel tests again, which open such a pane again.
+#[cfg(test)]
+fn view_command() -> Result<Vec<String>, String> {
+    Ok(vec!["sleep".into(), "60".into()])
+}
+
 fn progress(tmux: &Tmux, owner: &str, args: ProgressArgs) -> Result<(), String> {
     let Some(cmd) = args.cmd else {
         if args.steps.is_empty() {
@@ -480,12 +498,7 @@ fn progress(tmux: &Tmux, owner: &str, args: ProgressArgs) -> Result<(), String> 
         }
         let state = PanelProgress::new(&args.steps, now());
         let json = serde_json::to_string(&state).map_err(|e| e.to_string())?;
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let command = vec![
-            exe.to_string_lossy().into_owned(),
-            "panel".into(),
-            "progress-view".into(),
-        ];
+        let command = view_command()?;
         let pane = ensure(
             tmux,
             owner,
