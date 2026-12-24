@@ -35,7 +35,7 @@ const PING: Duration = Duration::from_secs(30);
 /// A browser that is gone without a word must not stay attached.
 const SILENCE: Duration = Duration::from_secs(90);
 const MAX_INPUT: usize = 1 << 20;
-/// Between the end of its terminal and that of a client.
+/// Between the end of its terminal and that of a client, and for the page's goodbye.
 const REAP: Duration = Duration::from_secs(2);
 /// What xterm.js can do and `xterm-256color` does not say.
 const FEATURES: &str = "256,RGB,clipboard,focus,hyperlinks,sixel,strikethrough,sync,usstyle";
@@ -499,7 +499,10 @@ async fn serve(
     let input = async {
         while let Ok(Some(Ok(message))) = timeout(SILENCE, from_page.next()).await {
             match message {
-                Message::Binary(keys) => pty.write_all(&keys).await?,
+                // Fails once the client has ended, which `output` tells the page
+                Message::Binary(keys) => {
+                    let _ = pty.write_all(&keys).await;
+                }
                 Message::Text(text) => match serde_json::from_str(&text) {
                     Ok(Control::Resize(size)) => pty.resize(size)?,
                     Ok(Control::Fit(fit)) => {
@@ -521,10 +524,15 @@ async fn serve(
         Ok(())
     };
     tokio::select! {
-        () = output => Ok(()),
-        () = watch => Ok(()),
-        result = input => result,
+        () = output => {}
+        () = watch => {}
+        result = input => return result,
     }
+    // Hanging up on something unread can cost the page the reason it was just
+    // told; it answers with a close of its own
+    let answer = async { while let Some(Ok(_)) = from_page.next().await {} };
+    let _ = timeout(REAP, answer).await;
+    Ok(())
 }
 
 /// The near side of a pseudo-terminal. Dropping it hangs up on the client.
