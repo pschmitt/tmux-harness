@@ -702,6 +702,7 @@ pub const CAPABILITIES: &[&str] = &[
     "compact-items",
     "item-deltas",
     "session-deltas",
+    "branch",
 ];
 
 #[derive(Clone, Debug, Serialize)]

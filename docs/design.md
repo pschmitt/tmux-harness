@@ -1479,6 +1479,28 @@ so the TermuxPP app keeps working before it moves to the event stream.
 Payloads are JSON with camelCase keys, versioned by a `hello` frame on the
 stream.
 
+### Branching at a prompt
+
+`POST /v1/sessions/{id}/branch {"item": "<id of a user item>"}` goes back to an
+earlier prompt, for a client's "edit this prompt": it opens a second
+conversation with everything **before** that prompt in a new window beside the
+first, and answers with its session like `POST /v1/sessions/new`. The first
+conversation is not changed and goes on if it was working. The prompt itself is
+not sent; the client puts its text into the composer. Files are not changed
+back. The health capability `branch` tells a client that this exists.
+
+| Agent | How |
+|-------|-----|
+| Claude Code | The transcript up to the prompt's parent (`parentUuid`) is written as a new conversation next to the original (new UUID, mode 0600, never over an existing file) and resumed with `--resume`. Records after the parent (a direction the user had left before) and those that name the process, account or remote session of the original are left out. |
+| Codex | `thread/fork` with `lastTurnId`, the turn before the prompt's, on a `codex app-server` of the daemon's own with the rollout's `CODEX_HOME`, then `codex resume`. It cuts between turns: a prompt that was added to a running turn is refused with 409. |
+| OpenCode | `POST /api/session/{id}/fork {"before": "<message>"}` of its server, then `--session`. |
+| Antigravity | Has no way to do it: 409 with a message to show. |
+
+Nothing before the prompt: a new conversation of the same agent, model and
+folder is opened instead. 404 when the item is not a prompt of the conversation
+(any more), 409 when the conversation is not known for certain (see above),
+502 with the reason when the agent could not do it. The model stays.
+
 ### Recorded conversations
 
 `/v1/history` lists what the agents recorded on disk, whether or not it runs:

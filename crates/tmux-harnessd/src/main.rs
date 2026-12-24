@@ -39,7 +39,7 @@ mod watchdog;
 mod ws_tests;
 
 // The core modules, reachable as `crate::images` and so on from `server`.
-use tmux_harness_core::{activity, images, model, resume, tmux, transcript};
+use tmux_harness_core::{activity, branch, images, model, resume, tmux, transcript};
 
 use std::fs;
 use std::path::PathBuf;

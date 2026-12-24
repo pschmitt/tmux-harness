@@ -80,6 +80,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/resume", post(resume_session))
         .route("/v1/windows/new", post(create_window))
         .route("/v1/sessions/{id}/close", post(close_session))
+        .route("/v1/sessions/{id}/branch", post(branch_session))
         .route("/v1/sessions/{id}/move", post(move_session))
         .route("/v1/agents", get(list_agents))
         .route("/v1/dirs", get(list_dirs))
@@ -497,6 +498,137 @@ async fn close_session(
         })?
 }
 
+/// The agent's own id of the conversation the pane shows; `None` when it is
+/// not known for certain.
+async fn exact_conversation(session: &SessionInfo) -> Option<String> {
+    if session.agent == AgentKind::Opencode {
+        let (pane, cwd) = (session.pane_id.clone(), session.cwd.clone());
+        return tokio::task::spawn_blocking(move || tmux::opencode_exact_session(&pane, &cwd))
+            .await
+            .ok()
+            .flatten();
+    }
+    crate::resume::agent_session_of(session.agent, &session.id, &session.transcript_path)
+}
+
+/// The model it answers with, to resume with it. OpenCode's reported model
+/// has no provider, so the server is asked for the full reference.
+async fn resume_model(session: &SessionInfo, conversation: Option<&str>) -> Option<String> {
+    match (conversation, session.agent) {
+        (Some(id), AgentKind::Opencode) => crate::opencode::session_model(id)
+            .await
+            .or_else(|| session.model.clone().filter(|m| m.contains('/'))),
+        _ => session.model.clone(),
+    }
+}
+
+#[derive(Deserialize)]
+struct BranchRequest {
+    /// The id of the user item to go back to.
+    item: String,
+}
+
+/// Opens a second conversation with everything before a prompt, in a new
+/// window. The first one stays as it is. See "Branching at a prompt" in
+/// `docs/design.md`.
+async fn branch_session(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<BranchRequest>,
+) -> Result<(HeaderMap, Json<SessionInfo>), (StatusCode, String)> {
+    use crate::branch::{self, BranchError, Cut};
+    fn refused(error: BranchError) -> (StatusCode, String) {
+        match error {
+            BranchError::UnknownPrompt => (
+                StatusCode::NOT_FOUND,
+                "this prompt is not in the conversation any more".into(),
+            ),
+            BranchError::MidTurn => (
+                StatusCode::CONFLICT,
+                "Codex can only go back to a prompt that started a turn; this one was added \
+                 while it worked"
+                    .into(),
+            ),
+            BranchError::Failed(message) => (StatusCode::BAD_GATEWAY, message),
+        }
+    }
+    let session = lookup_session(&state.hub, &id)
+        .await
+        .map_err(session_lookup_error)?;
+    if session.agent == AgentKind::Agy {
+        return Err((
+            StatusCode::CONFLICT,
+            "Antigravity cannot go on from an earlier prompt".into(),
+        ));
+    }
+    let conversation = exact_conversation(&session).await.ok_or((
+        StatusCode::CONFLICT,
+        "it is not known for certain which conversation this is".to_string(),
+    ))?;
+    let model = resume_model(&session, Some(&conversation)).await;
+    let opencode = if session.agent == AgentKind::Opencode {
+        let message = branch::opencode_message(&req.item)
+            .ok_or_else(|| refused(BranchError::UnknownPrompt))?;
+        let forked = crate::opencode::fork(&conversation, message).await;
+        Some(forked.map_err(|e| (StatusCode::BAD_GATEWAY, e))?)
+    } else {
+        None
+    };
+    let images = state.images.clone();
+    let shown = session.clone();
+    let start_model = model.clone();
+    let (opened, new) = tokio::task::spawn_blocking(move || {
+        let path = std::path::Path::new(&shown.transcript_path);
+        let new = match opencode {
+            Some(id) => Some(id),
+            None => match branch::find_cut(shown.agent, path, &req.item, images)? {
+                Cut::Start => None,
+                Cut::Line(line) => {
+                    let id = branch::new_uuid()?;
+                    branch::copy_claude(path, line, &id)?;
+                    Some(id)
+                }
+                Cut::Turn(turn) => {
+                    let home = branch::codex_home(path)
+                        .ok_or_else(|| BranchError::Failed("no CODEX_HOME".into()))?;
+                    Some(branch::fork_codex("codex", home, &conversation, &turn)?)
+                }
+            },
+        };
+        let opened = match &new {
+            Some(new) => tmux::branch_conversation(&shown, new, start_model.as_deref()),
+            None => tmux::create_session(
+                shown.agent,
+                None,
+                Some(&shown.cwd),
+                Some(&shown.tmux_session),
+                Some(&shown.window_name),
+                shown.look.agent_id.as_deref(),
+                start_model.as_deref(),
+            ),
+        };
+        Ok((opened.map_err(BranchError::Failed)?, new))
+    })
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "worker join error; branch outcome unknown".to_string(),
+        )
+    })?
+    .map_err(refused)?;
+    // OpenCode's TUI takes no --model: switch it through the server.
+    if session.agent == AgentKind::Opencode
+        && let (Some(new), Some(model)) = (new, model)
+    {
+        crate::opencode::restore_model(new, model);
+    }
+    let complete = state.hub.rescan().await;
+    let headers = rescan_headers(complete);
+    let opened = state.hub.find(&opened.pane_id).unwrap_or(opened);
+    Ok((headers, Json(opened)))
+}
+
 async fn close(
     state: AppState,
     place: Place,
@@ -512,23 +644,8 @@ async fn close(
         .to_string();
     // The conversation the pane shows, exactly (see `resume::agent_session_of`
     // and `tmux::opencode_exact_session`); none when that is not known.
-    let agent_session = if session.agent == AgentKind::Opencode {
-        let (pane, cwd) = (session.pane_id.clone(), session.cwd.clone());
-        tokio::task::spawn_blocking(move || tmux::opencode_exact_session(&pane, &cwd))
-            .await
-            .ok()
-            .flatten()
-    } else {
-        crate::resume::agent_session_of(session.agent, &session.id, &session.transcript_path)
-    };
-    // The model it answers with, to resume with it. OpenCode's reported
-    // model has no provider, so the server is asked for the full reference.
-    let model = match (&agent_session, session.agent) {
-        (Some(id), AgentKind::Opencode) => crate::opencode::session_model(id)
-            .await
-            .or_else(|| session.model.clone().filter(|m| m.contains('/'))),
-        _ => session.model.clone(),
-    };
+    let agent_session = exact_conversation(&session).await;
+    let model = resume_model(&session, agent_session.as_deref()).await;
     let record = agent_session.map(|agent_session| crate::resume::ClosedRecord {
         token: String::new(),
         kind: session.agent,

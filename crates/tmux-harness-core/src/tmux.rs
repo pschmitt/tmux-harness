@@ -2372,6 +2372,32 @@ pub fn resume_session(record: &crate::resume::ClosedRecord) -> Result<SessionInf
     })
 }
 
+/// Opens a window beside `shown` running the resume command of conversation
+/// `id`, a branch of the one `shown` has, as the same configured agent.
+pub fn branch_conversation(
+    shown: &SessionInfo,
+    id: &str,
+    model: Option<&str>,
+) -> Result<SessionInfo, String> {
+    if !crate::resume::is_plain_id(id) {
+        return Err("not a conversation id".into());
+    }
+    launch_window(Launch {
+        agent: shown.agent,
+        command: None,
+        cwd: Some(&shown.cwd),
+        tmux_session: Some(&shown.tmux_session),
+        window_name: Some(&shown.window_name),
+        agent_id: shown.look.agent_id.as_deref(),
+        model: None,
+        resume: Some(ResumeAt {
+            agent_session: id,
+            window_index: None,
+            model,
+        }),
+    })
+}
+
 /// Opens a window running the resume command of the recorded conversation
 /// `id` of the configured agent `agent_id`, in its directory.
 pub fn resume_conversation(

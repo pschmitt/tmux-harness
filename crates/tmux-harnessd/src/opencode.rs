@@ -135,6 +135,20 @@ pub async fn session_model(session: &str) -> Option<String> {
     model_string(v.get("data")?.get("model")?)
 }
 
+/// A new session with the history of `session` before `message`
+/// (`POST /api/session/{id}/fork`); its id.
+pub async fn fork(session: &str, message: &str) -> Result<String, String> {
+    let service = Service::discover().ok_or("OpenCode's server is not running")?;
+    let body = serde_json::json!({ "before": message }).to_string();
+    let path = format!("/api/session/{session}/fork");
+    let (status, answer) = http(&service, "POST", &path, Some(&body)).await?;
+    let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap_or_default();
+    match answer.pointer("/data/id").and_then(|id| id.as_str()) {
+        Some(id) if (200..300).contains(&status) => Ok(id.to_string()),
+        _ => Err(format!("OpenCode could not fork the session ({status})")),
+    }
+}
+
 /// The OpenCode Go allowance (5 h, weekly and monthly meters) of the
 /// workspace the server is signed in to, as usage of the agent `opencode`
 /// (`GET /api/experimental/usage/limits`, which the console answers: asked

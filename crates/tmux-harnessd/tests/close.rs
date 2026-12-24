@@ -1116,3 +1116,65 @@ async fn failed_sends_carry_phase_and_duplicate_risk() {
     assert_eq!(e["phase"], "after_enter_unknown");
     assert_eq!(e["duplicateRisk"], true);
 }
+
+/// Editing an earlier prompt: the conversation up to it opens in a second
+/// window, and the first one is not touched.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_opens_beside_the_conversation() {
+    let mut env = Env::new();
+    let dir = env.dir.join(".claude/projects/p");
+    std::fs::create_dir_all(&dir).unwrap();
+    let transcript = dir.join(format!("{CLAUDE_ID}.jsonl"));
+    let records = [
+        r#"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"First"}}"#,
+        r#"{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"role":"assistant","model":"claude-test-1","content":[{"type":"text","text":"One"}]}}"#,
+        r#"{"type":"user","uuid":"u2","parentUuid":"a1","message":{"role":"user","content":"Second"}}"#,
+        r#"{"type":"assistant","uuid":"a2","parentUuid":"u2","message":{"role":"assistant","model":"claude-test-1","content":[{"type":"text","text":"Two"}]}}"#,
+    ];
+    let original = records.join("\n") + "\n";
+    std::fs::write(&transcript, &original).unwrap();
+    let pane = new_claude_pane(&env);
+    let sock = env.start_daemon();
+    let session = session_with_id(&sock, &pane).await;
+    let id = session["id"].as_str().unwrap();
+    let (_, body) = http(&sock, "GET", &format!("/v1/sessions/{id}/messages"), "").await;
+    let page: Value = serde_json::from_str(&body).unwrap();
+    let prompt = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["text"] == "Second")
+        .unwrap();
+    let path = format!("/v1/sessions/{id}/branch");
+
+    let (status, _) = http(&sock, "POST", &path, r#"{"item":"u-99"}"#).await;
+    assert_eq!(status, 404);
+    let request = serde_json::json!({"item": prompt["id"]}).to_string();
+    let (status, body) = http(&sock, "POST", &path, &request).await;
+    assert_eq!(status, 200, "{body}");
+    let opened: Value = serde_json::from_str(&body).unwrap();
+    let new_pane = opened["paneId"].as_str().unwrap();
+    assert_ne!(new_pane, pane);
+    let branch = session_with_id(&sock, new_pane).await;
+    let branch_id = branch["id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("claude:")
+        .unwrap();
+    assert_ne!(branch_id, CLAUDE_ID);
+    let copy = std::fs::read_to_string(dir.join(format!("{branch_id}.jsonl"))).unwrap();
+    assert!(copy.contains("One") && !copy.contains("Second"), "{copy}");
+    assert_eq!(std::fs::read_to_string(&transcript).unwrap(), original);
+    wait_until("the resume", PATIENCE, || {
+        env.args_log().contains(&format!(
+            "claude --resume {branch_id} --model claude-test-1"
+        ))
+    });
+    // The first one still runs
+    assert!(
+        sessions(&sock)
+            .await
+            .iter()
+            .any(|s| s["paneId"] == pane.as_str())
+    );
+}
