@@ -258,6 +258,40 @@ session of its host, with all other windows of its panes:
   another tmux session* in the palette, and from the tmux window named above an
   open conversation.
 
+### To another computer
+
+With [other hosts](#other-hosts), the sheet begins with them. A conversation
+goes there whole: what the agent recorded, subagents included, its scratch
+folder, and the folders below `~/.cache/agents/` that it works with, all to the
+same place. It opens in a new tmux window, in the tmux session of the same name
+if there is one, with the same model. Only once it runs there does the old
+window close; until then nothing is lost when something fails.
+
+The project's files do not go along, as they are in git:
+
+| The project's folder | What happens |
+| --- | --- |
+| is there, and everything here is pushed | it moves at once |
+| is there, but files here are not committed, commits not pushed, or the folder there lacks the commit | says so and asks first |
+| is not there, and is a git repository with a remote | offers to clone it to the same path, on the same branch |
+| is not there otherwise | does not move, and says why |
+
+It also asks first when background commands or subagents run, which end, and
+before it takes folders of more than 256 MiB, to be ticked one by one. While
+the agent works or waits for an answer, the move waits for the end of the
+turn, and can be called off. Should the conversation go on here while it is
+copied, the copy is closed again and the move starts over.
+
+The gateway carries it, not the page: a phone that loses its connection does
+not stop it, and a note at the top says how far it is. If the gateway itself
+is restarted in the middle, the conversation may be open on both; close the one
+here. Both hosts need a daemon that knows how
+([Moving to another host](design.md#moving-to-another-host)).
+
+The *Resume* dialog says of the copy that stays that the conversation was moved.
+
+### When it is refused
+
 The new order shows at once. When the daemon refuses (see [Moving a
 window](design.md#moving-a-window)), it goes back and a note says why.
 

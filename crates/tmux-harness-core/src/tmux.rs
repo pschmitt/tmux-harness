@@ -2406,6 +2406,8 @@ pub fn resume_conversation(
     id: &str,
     cwd: &str,
     tmux_session: Option<&str>,
+    window_name: Option<&str>,
+    model: Option<&str>,
 ) -> Result<SessionInfo, String> {
     if !crate::resume::is_plain_id(id) {
         return Err("not a conversation id".into());
@@ -2415,13 +2417,13 @@ pub fn resume_conversation(
         command: None,
         cwd: Some(cwd),
         tmux_session,
-        window_name: None,
+        window_name,
         agent_id: Some(agent_id),
         model: None,
         resume: Some(ResumeAt {
             agent_session: id,
             window_index: None,
-            model: None,
+            model,
         }),
     })
 }
@@ -2619,7 +2621,7 @@ fn window_index_free(session: &str, index: u32) -> Result<bool, String> {
 
 /// Whether a tmux session has exactly this name. Only an explicit missing
 /// session/server permits creating a replacement; an unknown result does not.
-fn session_exists(name: &str) -> Result<bool, String> {
+pub fn session_exists(name: &str) -> Result<bool, String> {
     match Tmux::query(["has-session", "-t", &format!("={name}")])
         .interactive()
         .run()

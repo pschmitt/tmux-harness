@@ -36,6 +36,8 @@ cleanup() {
   tmux -S "$dir/move/tmux.sock" kill-server 2>/dev/null
   tmux -S "$dir/menus/tmux.sock" kill-server 2>/dev/null
   tmux -S "$dir/tasks/tmux.sock" kill-server 2>/dev/null
+  tmux -S "$dir/hop/here/tmux.sock" kill-server 2>/dev/null
+  tmux -S "$dir/hop/there/tmux.sock" kill-server 2>/dev/null
   rm -rf "$dir"
 }
 trap cleanup EXIT
@@ -204,8 +206,42 @@ pids+=($!)
 socat "TCP-LISTEN:$((port + 8)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$tasks/w.sock" &
 pids+=($!)
 
+# Two hosts for conversations to go from one to the other; the project is at the same path on both
+hop=$dir/hop
+mkdir -p "$hop"/{here/run,there/run,work/app,work/repo}
+python3 "$here/e2e.py" move-seed "$hop/here"
+cp "$dir/seed.jsonl" "$hop/there/"
+git -C "$hop/work/repo" init -q
+echo unfinished >"$hop/work/repo/draft.txt"
+for h in here there; do
+  hopenv=(env -u TMUX HOME="$hop/$h" XDG_RUNTIME_DIR="$hop/$h/run" XDG_STATE_HOME="$hop/$h/state" XDG_DATA_HOME="$hop/$h/data" XDG_CACHE_HOME="$hop/$h/cache")
+  hoptmux=("${hopenv[@]}" tmux -S "$hop/$h/tmux.sock" -f /dev/null)
+  "${hoptmux[@]}" new-session -d -s main -n shell -x 120 -y 40 -c "$hop/work/app" "PS1='$ ' sh"
+  if [ $h = here ]; then
+    "${hoptmux[@]}" new-window -d -t main: -n alpha -c "$hop/work/repo" "$(agent 1)"
+    "${hoptmux[@]}" new-window -d -t main: -n beta -c "$hop/work/app" "$(agent 2)"
+  fi
+  "${hopenv[@]}" TMUX="$hop/$h/tmux.sock,0,0" "$target/debug/tmux-harnessd" --socket "$hop/$h/d.sock" 2>"$out/hop-$h.log" &
+  pids+=($!)
+done
+# Stands in for ssh: the other daemon's socket is only a link away
+cat >"$hop/ssh" <<EOF
+while [ \$# -gt 1 ]; do
+  [ "\$1" = -L ] && { ln -s "$hop/there/d.sock" "\${2%%:*}"; exit; }
+  shift
+done
+exec sh -c "\$1"
+EOF
+RUNTIME_DIRECTORY=$hop/here/run "$target/debug/tmux-harness-web" --daemon "$hop/here/d.sock" --tmux "$hop/here/tmux.sock" --socket "$hop/w.sock" \
+  --ssh "sh $hop/ssh" --remote there 2>"$out/hop-web.log" &
+pids+=($!)
+socat "TCP-LISTEN:$((port + 9)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$hop/w.sock" &
+pids+=($!)
+
 cd "$out"
 status=0
+run 120 hop "http://127.0.0.1:$((port + 9))/" "$hop" &
+hopped=$!
 run 120 tasks "http://127.0.0.1:$((port + 8))/" "$tasks" &
 tasked=$!
 run 150 move "http://127.0.0.1:$((port + 7))/" "$mv/tmux.sock" &
@@ -228,4 +264,5 @@ wait "$composer" || status=1
 wait "$moves" || status=1
 wait "$menued" || status=1
 wait "$tasked" || status=1
+wait "$hopped" || status=1
 exit $status

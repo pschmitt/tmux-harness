@@ -1,11 +1,14 @@
 <script lang="ts">
   import { ArrowLeft, ArrowRight, ArrowLeftToLine, ArrowRightToLine } from '@lucide/svelte'
   import { onMount } from 'svelte'
+  import Hop from './Hop.svelte'
   import { moving } from './lib/move.svelte'
   import { sessions } from './lib/sessions.svelte'
   import type { Drop } from './lib/move'
 
   let box: HTMLDialogElement
+  /** Another computer is chosen: the rest makes room. */
+  let away = $state(false)
   onMount(() => box.showModal())
 
   let s = $derived(sessions.find(moving.sheet ?? ''))
@@ -35,6 +38,8 @@
 <dialog bind:this={box} onclose={() => (moving.sheet = undefined)} aria-label="Move" onclick={(e) => { if (e.target === box) box.close() }}>
   <h2>Move</h2>
   <p class="what">{s?.title || s?.windowName}<small>Window {s?.windowIndex} of {own?.name}{sessions.several && s ? ` on ${sessions.on(s.host)?.label}` : ''}</small></p>
+  {#if sessions.several && s}<Hop session={s} bind:asking={away} ondone={() => box.close()} />{/if}
+  {#if !away}
   <h3>To another tmux session</h3>
   {#if !others.length}
     <p class="quiet">There is no other tmux session on this host.</p>
@@ -53,10 +58,11 @@
     {/each}
   </div>
   <div class="actions"><button onclick={() => box.close()}>Cancel</button></div>
+  {/if}
 </dialog>
 
 <style>
-  dialog { width: min(28rem, calc(100vw - 2rem)); }
+  dialog { max-height: calc(100dvh - 2rem); overflow-y: auto; width: min(28rem, calc(100vw - 2rem)); }
   h2 { margin-bottom: 0.5rem; }
   h3 { margin: 1.1rem 0 0.5rem; color: var(--quiet); font-size: 0.9rem; font-weight: 600; }
   .what { font-weight: 650; overflow-wrap: anywhere; }

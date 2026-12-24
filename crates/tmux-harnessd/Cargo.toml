@@ -14,11 +14,13 @@ axum = { version = "0.8", features = ["ws"] }
 clap = { version = "4", features = ["derive", "env"] }
 flate2 = "1"
 futures-core = "0.3"
+glob = "0.3"
 libc = "0.2"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 notify = { version = "9", default-features = false, features = ["macos_kqueue"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tar = { version = "0.4", default-features = false }
 tokio = { version = "1", features = ["full"] }
 syntect = { version = "5", default-features = false, features = ["parsing", "default-themes", "regex-fancy"] }
 tokio-stream = "0.1"
@@ -31,4 +33,5 @@ ureq = { version = "3", default-features = false, features = ["rustls-no-provide
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
+rusqlite = "0.44"
 tempfile = "3"

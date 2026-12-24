@@ -232,6 +232,11 @@ impl Tool {
         self
     }
 
+    pub fn env(mut self, name: &str, value: &str) -> Self {
+        self.cmd.env(name, value);
+        self
+    }
+
     /// Keeps up to `bytes` of the output instead of 8 MiB.
     pub fn max_output(mut self, bytes: usize) -> Self {
         self.max = bytes;

@@ -1975,6 +1975,119 @@ def resume(b, url, watch, step):
     step("tablet: a card is swiped away, and reopened")
 
 
+def hop(url):
+    """Conversations that go to another computer, and back."""
+    import subprocess
+
+    from playwright.sync_api import expect, sync_playwright
+
+    expect.set_options(timeout=20000)
+    base = pathlib.Path(sys.argv[3])
+    errs = []
+
+    def step(name):
+        print("ok hop:", name, flush=True)
+
+    def windows(host):
+        out = subprocess.run(["tmux", "-S", str(base / host / "tmux.sock"), "list-windows", "-t", "main", "-F", "#{window_name}"], capture_output=True, text=True, check=True)
+        return out.stdout.split()
+
+    def row(page, host, name):
+        return page.locator(f'nav a.row[href="#/s/{host + "%2F" if host else ""}claude%3A{conversation(name)}"]')
+
+    def sheet(page):
+        page.locator("header .window").click()
+        return page.get_by_role("dialog", name="Move")
+
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        g = b.new_page(viewport={"width": 1280, "height": 860}, color_scheme="dark")
+        g.on("pageerror", lambda e: errs.append(str(e)))
+        g.goto(url)
+        row(g, "", "beta").click()
+        expect(g.locator(".answer").last).to_contain_text("Looking into beta")
+        move = sheet(g)
+        there = move.get_by_role("button", name="there")
+        expect(there).to_be_enabled()
+        time.sleep(0.4)
+        g.screenshot(path="hop-sheet.png")
+        there.click()
+        # Nothing to ask: it goes at once, and the page goes along
+        expect(move).to_have_count(0)
+        expect(g).to_have_url(re.compile(r"there%2Fclaude"))
+        expect(g.locator(".toast")).to_contain_text("Moved to there")
+        expect(g.locator(".answer").last).to_contain_text("Looking into beta")
+        expect(row(g, "", "beta")).to_have_count(0)
+        assert (windows("here"), windows("there")) == (["shell", "alpha"], ["shell", "beta"]), (windows("here"), windows("there"))
+        box = g.get_by_label("Prompt", exact=True)
+        box.fill("still you?")
+        box.press("Enter")
+        expect(g.locator(".answer").last).to_contain_text("Echo: still you?")
+        step("goes to another computer and on from there")
+
+        # What stays behind is said first; on a phone
+        phone = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="light")
+        m = phone.new_page()
+        m.on("pageerror", lambda e: errs.append(str(e)))
+        m.goto(url)
+        row(m, "", "alpha").tap()
+        expect(m.locator(".answer").last).to_contain_text("Looking into alpha")
+        m.evaluate("document.querySelector('header .window').click()")
+        move = m.get_by_role("dialog", name="Move")
+        move.get_by_role("button", name="there").tap()
+        expect(move).to_contain_text("1 changed file is not committed")
+        move.locator("summary").tap()
+        expect(move).to_contain_text("draft.txt")
+        time.sleep(0.4)
+        m.screenshot(path="hop-notes.png")
+        go = move.get_by_role("button", name="Move", exact=True).bounding_box()
+        assert go["height"] >= 44 and go["y"] + go["height"] <= 780, go
+        move.get_by_role("button", name="Back").tap()
+        expect(move.get_by_role("button", name="there")).to_be_visible()
+        assert windows("here") == ["shell", "alpha"], windows("here")
+        # While it works, the move waits, and can be called off
+        m.keyboard.press("Escape")
+        box = m.get_by_label("Prompt", exact=True)
+        box.fill("ask")
+        m.get_by_role("button", name="Send", exact=True).tap()
+        expect(m.get_by_role("region", name="The agent asks")).to_be_visible()
+        m.evaluate("document.querySelector('header .window').click()")
+        move.get_by_role("button", name="there").tap()
+        expect(move).to_contain_text("finishes its turn first")
+        move.get_by_role("button", name="Move", exact=True).tap()
+        note = m.locator(".toast.hop")
+        expect(note).to_contain_text("waits until the agent is done")
+        time.sleep(0.4)
+        m.screenshot(path="hop-waits.png")
+        # It must not hide what the agent waits for
+        low, asks = note.bounding_box(), m.get_by_role("region", name="The agent asks").bounding_box()
+        assert low["y"] + low["height"] <= asks["y"], (low, asks)
+        note.get_by_role("button", name="Cancel").tap()
+        expect(note).to_have_count(0)
+        m.evaluate("document.querySelector('header .window').click()")
+        move.get_by_role("button", name="there").tap()
+        move.get_by_role("button", name="Move", exact=True).tap()
+        expect(note).to_contain_text("waits until the agent is done")
+        # The page is not needed for it
+        phone.close()
+        subprocess.run(["tmux", "-S", str(base / "here/tmux.sock"), "send-keys", "-t", "main:alpha", "1"], check=True)
+        expect(row(g, "there", "alpha")).to_be_visible()
+        expect(row(g, "", "alpha")).to_have_count(0)
+        assert (windows("here"), windows("there")) == (["shell"], ["shell", "beta", "alpha"]), (windows("here"), windows("there"))
+        step("what stays is told, it waits for the agent, and needs no page")
+
+        # Back again, with what was said there
+        move = sheet(g)
+        move.locator(".list button").first.click()
+        expect(g).to_have_url(re.compile(r"#/s/claude"))
+        expect(g.locator(".answer").last).to_contain_text("Echo: still you?")
+        assert (windows("here"), windows("there")) == (["shell", "beta"], ["shell", "alpha"]), (windows("here"), windows("there"))
+        step("and back")
+        b.close()
+    print("errors:", errs)
+    sys.exit(bool(errs))
+
+
 def move(url):
     """Moving conversations by drag and by the sheet, and files dropped on a row or card."""
     import subprocess
@@ -2534,7 +2647,7 @@ def controls(url):
         n.goto(url)
         expect(n.locator("nav a.row")).not_to_have_count(0)
         n.get_by_role("button", name="Bell").click()
-        expect(n.locator(".toasts")).to_contain_text("and a notification")
+        expect(n.locator(".toasts:not(.hops)")).to_contain_text("and a notification")
         n.evaluate("Object.defineProperty(document, 'hidden', { get: () => true })")
         # A headless browser shows none and takes its permission back, so the call is what can be seen
         n.evaluate("""() => {
@@ -3580,4 +3693,4 @@ def tasks(url):
 
 
 if __name__ == "__main__":
-    {"seed": seed, "test": test, "hosts": hosts, "controls": controls, "panels": panels, "composer": composer, "move-seed": move_seed, "move": move, "menus": menus, "tasks": tasks}[sys.argv[1]](sys.argv[2])
+    {"seed": seed, "test": test, "hosts": hosts, "controls": controls, "panels": panels, "composer": composer, "move-seed": move_seed, "move": move, "hop": hop, "menus": menus, "tasks": tasks}[sys.argv[1]](sys.argv[2])

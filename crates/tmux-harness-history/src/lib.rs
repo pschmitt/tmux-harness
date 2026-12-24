@@ -254,6 +254,14 @@ fn codex_titles(root: &Path) -> HashMap<String, String> {
         .collect()
 }
 
+/// Copies a database that is in use to `to`, with what is only in its log yet.
+pub fn snapshot(db: &Path, to: &Path) -> rusqlite::Result<()> {
+    let connection = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    connection.execute("VACUUM INTO ?1", [to.to_string_lossy()])?;
+    Ok(())
+}
+
 fn antigravity(agent: &str, db: &Path) -> rusqlite::Result<Vec<Session>> {
     let connection = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut statement = connection.prepare("SELECT conversation_id,title,preview,last_modified_time,workspace_uris FROM conversation_summaries")?;

@@ -534,7 +534,49 @@ nothing changes for them.
   already; the window is no longer in the session. A group with other members
   follows its windows. These are checked on one `list-windows -a` just before
   the move; a window that closes in between is not guarded against.
-- Moving to another host is not supported.
+- For another host see the next section.
+
+### Moving to another host
+
+Two daemons and somebody between them, the [web gateway](web.md#to-another-computer).
+Nothing here is on its list of what a browser may ask for.
+
+| Request | At | Does |
+|---|---|---|
+| `GET /v1/sessions/{id}/transfer` | source | `host`, `title`, `busy` (`working`, `waiting` or absent), `tasks` that run, `kind`, `agent`, `conversation`, `cwd`, `bytes`, `folders` (`path`, `bytes`, `files`), `repo` (`root`, `remote`, `branch`, `head`, `dirty`, `dirtyCount`, `unpushed`). `?brief=1`: only the first four |
+| `POST /v1/transfers/check` | target | of `kind`, `agent`, `conversation`, `cwd`, `repo`: whether the `agent` is configured, the conversation `open` here, the `directory` there, the place of the project `vacant`, and its `commit` (`same`, `newer`, `other`, `none`) |
+| `POST /v1/sessions/{id}/transfer/archive` `{with}` | source | the archive, with those of the `folders`; `x-tmux-harness-length` is the transcript's length. 409 `busy` during a turn |
+| `POST /v1/transfers[?clone=1]` | target | takes the archive, clones the project if asked to and its folder is missing, puts everything in place and opens the conversation; answers with the session |
+| `POST /v1/sessions/{id}/transfer/done` `{to, length}` | source | closes the window as `close` does. 409 `changed` when the conversation went on after `length` |
+
+The archive is a gzipped tar: `manifest.json`, `agent/…` (below the agent's
+directory), `with/N/…` and an empty `end`, without which it was cut off. All of
+it is read and checked before anything is written. Only the places of that one
+conversation are taken, whatever the archive says, and files are written beside
+their place and renamed. A copy that is there already, from before the
+conversation left, is kept in `replaced/` of the state directory for 30 days.
+In the extra folders a newer file wins; nothing is deleted.
+
+| Agent | What goes |
+|---|---|
+| Claude | `projects/DIR/ID.jsonl`, `projects/DIR/ID/` (subagents, long results), `file-history/ID/` |
+| Codex | the rollout in `sessions/`. Subagents have rollouts of their own, which stay |
+| OpenCode | `opencode session export` and `session import --directory`; the model is set through the server afterwards. Child sessions stay |
+| Antigravity | `conversations/ID.db` (copied with `VACUUM INTO`, as the last steps may only be in its log), `brain/ID/`, `annotations/ID.pbtxt` |
+
+The extra folders are those that the transcript names and that exist: the
+conversation's scratch folder in `/tmp/claude-UID/`, and folders directly in
+`~/.cache/agents/`, where agents put what is too large for `/tmp`. Claude's
+project memory stays, as it belongs to the project.
+
+A remote is only passed on if it is `https`, `ssh` or `user@host:path`, and
+without a password in it. The clone is made beside its place and renamed when
+the commit is checked out.
+
+The source leaves the note `moved/ID` ("to HOST at TIME") in
+`$XDG_STATE_HOME/tmux-agents/`. `tmux-agents` does not open such a conversation
+again after a reboot, and `GET /v1/history` tells it as `movedTo`. Opening it
+here again, or its return, removes the note.
 
 ### Closing and resuming
 

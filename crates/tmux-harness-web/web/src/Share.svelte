@@ -44,6 +44,7 @@
 </dialog>
 
 <style>
+  button:focus-visible { outline-offset: -2px; }
   dialog { padding: 1.1rem; }
   dialog[open] { display: flex; flex-direction: column; }
   h2 { margin: 0 0.4rem 0.6rem; font-size: 1.2rem; }

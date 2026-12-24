@@ -1,0 +1,533 @@
+//! Taking a conversation from one daemon to another. Both are real processes
+//! with a home and a tmux server of their own and stub agents; the test is the
+//! gateway between them. The user's own tmux server is never involved.
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+
+const ID: &str = "0b6d4a52-1111-4222-8333-444455556666";
+/// Builders run the tests next to other builds.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+fn temp(what: &str) -> PathBuf {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("tht-{}-{n}{what}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::canonicalize(dir).unwrap()
+}
+
+/// What both hosts have at the same path: the project, and the cache folder.
+struct Shared {
+    dir: PathBuf,
+}
+
+impl Shared {
+    fn new() -> Self {
+        let dir = temp("s");
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        Self { dir }
+    }
+
+    fn work(&self) -> PathBuf {
+        self.dir.join("work")
+    }
+
+    fn cached(&self) -> PathBuf {
+        self.dir.join("cache/agents/proj")
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct Host {
+    dir: PathBuf,
+    daemon: Child,
+}
+
+impl Host {
+    fn new(shared: &Shared) -> Self {
+        let dir = temp("h");
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let folder: String = shared
+            .work()
+            .to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let stubs = [
+            (
+                "claude",
+                r#"[ -t 0 ] || exit 0
+id=@ID@
+[ "$1" = --resume ] && id=$2
+c=$HOME/.claude; f=$c/projects/@FOLDER@/$id.jsonl
+mkdir -p $c/sessions $c/projects/@FOLDER@/$id/subagents
+printf '{"sessionId":"%s"}' "$id" > $c/sessions/$$.json
+[ -s $f ] || {
+  printf '%s\n' '{"type":"user","cwd":"@WORK@","sessionId":"@ID@","message":{"role":"user","content":"See @CACHED@/run.sh"}}' \
+   '{"type":"assistant","message":{"role":"assistant","model":"claude-test-1","content":[{"type":"text","text":"hi"}]}}' > $f
+  echo '{}' > $c/projects/@FOLDER@/$id/subagents/agent-1.jsonl
+}
+"#,
+            ),
+            (
+                "codex",
+                r#"[ -t 0 ] || exit 0
+id=@ID@
+[ "$1" = resume ] && id=$2
+d=$HOME/.codex/sessions/2026/01/02; f=$d/rollout-2026-01-02T00-00-00-$id.jsonl
+mkdir -p $d
+[ -s $f ] || printf '%s\n' '{"type":"turn_context","payload":{"model":"gpt-test"}}' > $f
+exec 3>>$f
+"#,
+            ),
+            (
+                "agy",
+                r#"[ -t 0 ] || exit 0
+id=@ID@
+[ "$1" = --conversation ] && id=$2
+a=$HOME/.gemini/antigravity-cli
+mkdir -p $a/conversations $a/brain/$id
+[ -s $a/conversations/$id.db ] || { cp $HOME/seed.db $a/conversations/$id.db; echo plan > $a/brain/$id/plan.md; }
+exec 3>>$a/conversations/$id.db
+"#,
+            ),
+            (
+                "opencode",
+                r#"case "$1 $2" in
+  "session export") echo '{"info":{"id":"ses_one"}}'; exit ;;
+  "session import") echo "import $4 $(cat $5)" >> $HOME/args.log; exit ;;
+esac
+printf '\033]2;OC | Fix login\007'
+"#,
+            ),
+            (
+                "sqlite3",
+                r#"case $3 in *session_v2*) printf 'ses_one\t1000\tFix login\n' ;; esac
+exit
+"#,
+            ),
+        ];
+        for (name, script) in stubs {
+            let script = script
+                .replace("@ID@", ID)
+                .replace("@FOLDER@", &folder)
+                .replace("@WORK@", &shared.work().to_string_lossy())
+                .replace("@CACHED@", &shared.cached().to_string_lossy());
+            let end = format!("echo \"{name} $*\" >> $HOME/args.log\nsleep 600\n");
+            let path = dir.join("bin").join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{script}{end}")).unwrap();
+            Command::new("chmod").arg("+x").arg(&path).status().unwrap();
+        }
+        std::fs::create_dir_all(dir.join("data/opencode")).unwrap();
+        std::fs::write(dir.join("data/opencode/opencode.db"), "").unwrap();
+        let seed = rusqlite::Connection::open(dir.join("seed.db")).unwrap();
+        seed.execute_batch("create table steps(t); insert into steps values('one')")
+            .unwrap();
+        let mut host = Self {
+            daemon: Command::new("true").spawn().unwrap(),
+            dir,
+        };
+        host.tmux(&["new-session", "-d", "-s", "main", "-x", "80", "-y", "24"]);
+        host.daemon = host
+            .command(env!("CARGO_BIN_EXE_tmux-harnessd"), &shared.dir)
+            .arg("--socket")
+            .arg(host.socket())
+            .env("TMUX", format!("{},0,0", host.dir.join("tmux").display()))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let end = Instant::now() + PATIENCE;
+        while !host.socket().exists() {
+            assert!(Instant::now() < end, "no daemon");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        host
+    }
+
+    fn command(&self, program: &str, shared: &Path) -> Command {
+        let mut command = Command::new(program);
+        let path = std::env::var("PATH").unwrap_or_default();
+        command
+            .env_remove("TMUX")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
+            .env("PATH", format!("{}:{path}", self.dir.join("bin").display()))
+            .env("SHELL", "/bin/sh")
+            .env("HOME", &self.dir)
+            .env("XDG_STATE_HOME", self.dir.join("state"))
+            .env("XDG_DATA_HOME", self.dir.join("data"))
+            .env("XDG_CONFIG_HOME", self.dir.join("config"))
+            .env("XDG_CACHE_HOME", shared.join("cache"));
+        command
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.dir.join("sock")
+    }
+
+    fn tmux(&self, args: &[&str]) -> String {
+        let out = self
+            .command("tmux", &self.dir)
+            .arg("-S")
+            .arg(self.dir.join("tmux"))
+            .args(["-f", "/dev/null"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn run(&self, agent: &str, cwd: &Path) -> String {
+        let cwd = cwd.to_string_lossy();
+        self.tmux(&[
+            "new-window",
+            "-dP",
+            "-F",
+            "#{pane_id}",
+            "-n",
+            "mine",
+            "-c",
+            &cwd,
+            agent,
+        ])
+    }
+
+    fn panes(&self) -> String {
+        self.tmux(&["list-panes", "-a", "-F", "#{pane_id}"])
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("args.log")).unwrap_or_default()
+    }
+
+    async fn ask(&self, method: &str, path: &str, body: &[u8]) -> (u16, String, Vec<u8>) {
+        let mut stream = UnixStream::connect(self.socket()).await.unwrap();
+        let head = format!(
+            "{method} {path} HTTP/1.0\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let _ = stream.write_all(body).await;
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await.unwrap();
+        let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&raw[..end]).into_owned();
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, head, raw[end + 4..].to_vec())
+    }
+
+    async fn json(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
+        let (status, _, answer) = self.ask(method, path, body.to_string().as_bytes()).await;
+        let plain = || Value::String(String::from_utf8_lossy(&answer).into_owned());
+        (
+            status,
+            serde_json::from_slice(&answer).unwrap_or_else(|_| plain()),
+        )
+    }
+
+    /// Asks until the daemon knows what the pane shows.
+    async fn look(&self, pane: &str) -> Value {
+        let path = format!("/v1/sessions/{}/transfer", pane.replace('%', "%25"));
+        let end = Instant::now() + PATIENCE;
+        loop {
+            let (status, answer) = self.json("GET", &path, Value::Null).await;
+            if status == 200 && answer["busy"].is_null() {
+                return answer;
+            }
+            assert!(Instant::now() < end, "{status} {answer}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    async fn pack(&self, pane: &str, with: Value) -> (Vec<u8>, u64) {
+        let path = format!("/v1/sessions/{}/transfer/archive", pane.replace('%', "%25"));
+        let body = json!({ "with": with }).to_string();
+        let (status, head, archive) = self.ask("POST", &path, body.as_bytes()).await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&archive));
+        let length = head
+            .lines()
+            .find_map(|l| l.strip_prefix("x-tmux-harness-length: "));
+        (archive, length.unwrap().trim().parse().unwrap())
+    }
+
+    async fn unpack(&self, archive: &[u8], query: &str) -> (u16, Value) {
+        let path = format!("/v1/transfers{query}");
+        let (status, _, answer) = self.ask("POST", &path, archive).await;
+        let text = String::from_utf8_lossy(&answer).into_owned();
+        (
+            status,
+            serde_json::from_slice(&answer).unwrap_or(Value::String(text)),
+        )
+    }
+
+    async fn done(&self, pane: &str, length: u64) -> (u16, Value) {
+        let path = format!("/v1/sessions/{}/transfer/done", pane.replace('%', "%25"));
+        self.json("POST", &path, json!({ "to": "there", "length": length }))
+            .await
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+        let _ = Command::new("tmux")
+            .arg("-S")
+            .arg(self.dir.join("tmux"))
+            .arg("kill-server")
+            .stderr(Stdio::null())
+            .status();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn files(dir: &Path, end: &str) -> Vec<PathBuf> {
+    let pattern = format!("{}/**/*{end}", dir.display());
+    glob::glob(&pattern).unwrap().flatten().collect()
+}
+
+#[tokio::test]
+async fn a_claude_conversation_goes_and_comes_back() {
+    let shared = Shared::new();
+    let (here, there) = (Host::new(&shared), Host::new(&shared));
+    let cached = shared.cached();
+    std::fs::create_dir_all(&cached).unwrap();
+    std::fs::write(cached.join("run.sh"), "echo 1").unwrap();
+    std::os::unix::fs::symlink("run.sh", cached.join("link")).unwrap();
+    let pane = here.run("claude", &shared.work());
+    let look = here.look(&pane).await;
+    assert_eq!(look["conversation"], ID, "{look}");
+    assert_eq!(look["agent"], "claude");
+    assert_eq!(look["cwd"], shared.work().to_str().unwrap());
+    assert_eq!(look["repo"], Value::Null);
+    assert_eq!(look["folders"][0]["path"], cached.to_str().unwrap());
+
+    let question = json!({"kind": "claude", "agent": "claude", "conversation": ID, "cwd": look["cwd"], "repo": null});
+    let (_, answer) = there.json("POST", "/v1/transfers/check", question).await;
+    assert_eq!(answer["agent"], true, "{answer}");
+    assert_eq!(answer["open"], false);
+    assert_eq!(answer["directory"], true);
+
+    let (archive, length) = here.pack(&pane, json!([cached, "/etc"])).await;
+    // As if this were another disk; what is newer there is kept
+    std::fs::remove_dir_all(&cached).unwrap();
+    std::fs::create_dir_all(&cached).unwrap();
+
+    // Cut off: nothing of it is taken
+    let (status, answer) = there.unpack(&archive[..archive.len() / 2], "").await;
+    assert_eq!(status, 400, "{answer}");
+    let (status, answer) = there.unpack(&archive[..archive.len() - 1], "").await;
+    assert_eq!(status, 400, "{answer}");
+    assert!(files(&there.dir, ".jsonl").is_empty());
+
+    let (status, session) = there.unpack(&archive, "").await;
+    assert_eq!(status, 200, "{session}");
+    let new = session["paneId"].as_str().unwrap();
+    assert_eq!(there.look(new).await["conversation"], ID);
+    assert_eq!(
+        there.tmux(&[
+            "display-message",
+            "-p",
+            "-t",
+            new,
+            "#{session_name}:#{window_name}"
+        ]),
+        "main:mine"
+    );
+    assert!(
+        there
+            .log()
+            .contains(&format!("claude --resume {ID} --model claude-test-1")),
+        "{}",
+        there.log()
+    );
+    assert_eq!(files(&there.dir, "agent-1.jsonl").len(), 1);
+    assert_eq!(std::fs::read(cached.join("run.sh")).unwrap(), b"echo 1");
+    assert_eq!(
+        std::fs::read_link(cached.join("link")).unwrap(),
+        Path::new("run.sh")
+    );
+    // Twice is once too often
+    let (status, answer) = there.unpack(&archive, "").await;
+    assert_eq!((status, &answer["code"]), (409, &json!("open")));
+
+    // It went on here: then it is not closed
+    let transcript = files(&here.dir, &format!("{ID}.jsonl")).remove(0);
+    let before = std::fs::read(&transcript).unwrap();
+    let mut more = before.clone();
+    more.extend(b"{\"type\":\"user\",\"message\":{\"content\":\"wait\"}}\n");
+    std::fs::write(&transcript, &more).unwrap();
+    let (status, answer) = here.done(&pane, length).await;
+    assert_eq!((status, &answer["code"]), (409, &json!("changed")));
+    assert!(here.panes().contains(&pane));
+    // A note of Claude's own is not the conversation
+    let mut more = before.clone();
+    more.extend(b"{\"type\":\"last-prompt\"}\n");
+    std::fs::write(&transcript, &more).unwrap();
+    let (status, answer) = here.done(&pane, length).await;
+    assert_eq!(status, 200, "{answer}");
+    assert!(!here.panes().contains(&pane));
+    let marker = here.dir.join("state/tmux-agents/moved").join(ID);
+    assert!(
+        std::fs::read_to_string(&marker)
+            .unwrap()
+            .starts_with("to there at ")
+    );
+    let (_, shown) = here
+        .json("GET", &format!("/v1/history/claude/{ID}"), Value::Null)
+        .await;
+    assert_eq!(shown["movedTo"], "there", "{shown}");
+
+    // And back: what stayed here is set aside, not lost
+    let (archive, length) = there.pack(new, json!([])).await;
+    let (status, session) = here.unpack(&archive, "").await;
+    assert_eq!(status, 200, "{session}");
+    assert!(!marker.exists());
+    assert_eq!(std::fs::read(&transcript).unwrap(), before);
+    let kept = files(&here.dir.join("state/tmux-harness/replaced"), ".jsonl");
+    assert_eq!(std::fs::read(&kept[0]).unwrap(), more);
+    assert_eq!(there.done(new, length).await.0, 200);
+}
+
+#[tokio::test]
+async fn the_other_agents_move_too() {
+    let shared = Shared::new();
+    let (here, there) = (Host::new(&shared), Host::new(&shared));
+    for (agent, resumed, file) in [
+        (
+            "codex",
+            format!("codex resume {ID}"),
+            format!("rollout-2026-01-02T00-00-00-{ID}.jsonl"),
+        ),
+        (
+            "agy",
+            format!("agy --conversation {ID}"),
+            format!("{ID}.db"),
+        ),
+        (
+            "opencode",
+            "opencode --session ses_one".into(),
+            String::new(),
+        ),
+    ] {
+        let pane = here.run(agent, &shared.work());
+        here.look(&pane).await;
+        let (archive, length) = here.pack(&pane, json!([])).await;
+        let (status, session) = there.unpack(&archive, "").await;
+        assert_eq!(status, 200, "{agent}: {session}");
+        there.look(session["paneId"].as_str().unwrap()).await;
+        assert!(there.log().contains(&resumed), "{agent}: {}", there.log());
+        if !file.is_empty() {
+            assert_eq!(files(&there.dir, &file).len(), 1, "{agent}");
+        }
+        let (status, answer) = here.done(&pane, length).await;
+        assert_eq!(status, 200, "{agent}: {answer}");
+        assert!(!here.panes().contains(&pane));
+    }
+    let db = files(&there.dir, &format!("{ID}.db")).remove(0);
+    let db = rusqlite::Connection::open(db).unwrap();
+    let step: String = db
+        .query_row("select t from steps", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(step, "one");
+    assert_eq!(files(&there.dir, "plan.md").len(), 1);
+    let imported = format!(
+        "import {} {}",
+        shared.work().display(),
+        r#"{"info":{"id":"ses_one"}}"#
+    );
+    assert!(there.log().contains(&imported), "{}", there.log());
+}
+
+#[tokio::test]
+async fn a_project_that_is_not_there_is_cloned() {
+    let shared = Shared::new();
+    let (here, there) = (Host::new(&shared), Host::new(&shared));
+    let git = |args: &[&str]| {
+        let out = here
+            .command("git", &shared.dir)
+            .current_dir(&shared.dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.org",
+                "-c",
+                "protocol.file.allow=always",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let origin = shared.dir.join("origin.git");
+    git(&["init", "-q", "--bare", origin.to_str().unwrap()]);
+    git(&["init", "-q", "-b", "topic", "work"]);
+    git(&["-C", "work", "commit", "-q", "--allow-empty", "-m", "one"]);
+    git(&[
+        "-C",
+        "work",
+        "push",
+        "-q",
+        origin.to_str().unwrap(),
+        "topic",
+    ]);
+    git(&[
+        "-C",
+        "work",
+        "remote",
+        "add",
+        "origin",
+        "https://me:pw@example.invalid/a.git",
+    ]);
+    let config = format!(
+        "[url \"{}\"]\n insteadOf = https://example.invalid/a.git\n",
+        origin.display()
+    );
+    std::fs::write(there.dir.join(".gitconfig"), config).unwrap();
+    let head = git(&["-C", "work", "rev-parse", "HEAD"]);
+    git(&[
+        "-C",
+        "work",
+        "update-ref",
+        "refs/remotes/origin/topic",
+        "HEAD",
+    ]);
+    std::fs::write(shared.work().join("new.txt"), "x").unwrap();
+
+    let pane = here.run("claude", &shared.work());
+    let repo = &here.look(&pane).await["repo"];
+    assert_eq!(repo["remote"], "https://example.invalid/a.git");
+    assert_eq!(repo["dirty"], json!(["new.txt"]));
+    assert_eq!(repo["unpushed"], 0);
+    assert_eq!(repo["branch"], "topic");
+    let (archive, _) = here.pack(&pane, json!([])).await;
+
+    std::fs::rename(shared.work(), shared.dir.join("gone")).unwrap();
+    let question = json!({"kind": "claude", "agent": "claude", "conversation": ID, "cwd": shared.work(), "repo": repo});
+    let (_, answer) = there.json("POST", "/v1/transfers/check", question).await;
+    assert_eq!(answer["directory"], false);
+    assert_eq!(answer["vacant"], true);
+    let (status, answer) = there.unpack(&archive, "").await;
+    assert_eq!((status, &answer["code"]), (409, &json!("directory_gone")));
+    let (status, answer) = there.unpack(&archive, "?clone=1").await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(git(&["-C", "work", "rev-parse", "HEAD"]), head);
+    assert_eq!(git(&["-C", "work", "branch", "--show-current"]), "topic");
+}

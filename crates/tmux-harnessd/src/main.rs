@@ -33,6 +33,7 @@ mod status;
 mod summaries;
 mod supervise;
 mod tasks;
+mod transfer;
 mod usage_pace;
 mod watchdog;
 #[cfg(test)]

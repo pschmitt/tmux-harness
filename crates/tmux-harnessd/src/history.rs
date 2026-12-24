@@ -101,6 +101,9 @@ struct Item {
     /// Recorded on another host.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     remote: bool,
+    /// The host it was moved to; this is the copy that stayed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moved_to: Option<String>,
     /// The latest message that contains the searched text.
     #[serde(rename = "match", skip_serializing_if = "Option::is_none")]
     found: Option<Line>,
@@ -152,6 +155,7 @@ fn item(session: &Session, open: &HashMap<String, SessionInfo>, found: Option<Me
         session: open.get(&registry_id(session)).map(|s| s.id.clone()),
         missing: session.remote.is_none() && !session.cwd.is_dir(),
         remote: session.remote.is_some(),
+        moved_to: crate::transfer::moved_to(&session.key.1),
         found: found.map(Line::from),
     }
 }
@@ -361,6 +365,7 @@ async fn resume(
     // One at a time, so that two taps do not open it twice.
     let _one = RESUMING.lock().await;
     let key = (request.agent.clone(), request.id.clone());
+    let key_id = key.1.clone();
     let just_opened = {
         let mut opened = OPENED.lock().unwrap_or_else(PoisonError::into_inner);
         opened.retain(|_, (at, _)| at.elapsed() < JUST_OPENED);
@@ -382,6 +387,8 @@ async fn resume(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert(key, (Instant::now(), session.pane_id.clone()));
+    // Wherever it went, it goes on here
+    crate::transfer::is_back(&key_id);
     state.hub.rescan().await;
     Ok(Json(state.hub.find(&session.pane_id).unwrap_or(session)))
 }
@@ -429,6 +436,8 @@ fn launch(
         &session.key.1,
         &session.cwd.to_string_lossy(),
         tmux_session,
+        None,
+        None,
     )
     .map_err(failed)
 }

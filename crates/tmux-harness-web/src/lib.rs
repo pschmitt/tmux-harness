@@ -17,6 +17,7 @@ mod proxy;
 pub mod remote;
 mod stream;
 mod term;
+mod transfer;
 mod world;
 
 use std::path::PathBuf;
@@ -53,6 +54,9 @@ pub fn router(config: Config) -> Router {
         .route("/v1/{*rest}", any(proxy::forward))
         .route("/term/windows", get(term::list).post(term::create))
         .route("/term/{window}/ws", any(term::attach))
+        .route("/moves", get(transfer::list).post(transfer::start))
+        .route("/moves/plan", post(transfer::plan))
+        .route("/moves/{id}/cancel", post(transfer::cancel))
         .route("/fonts", get(font::list))
         .route("/fonts/{name}", get(font::file))
         .route("/auth/login", get(auth::login))
@@ -69,6 +73,7 @@ pub fn router(config: Config) -> Router {
         .route("/app/v1/unpair", post(apps::unpair))
         .route("/app/v1/stream", any(stream::open))
         .fallback(get(assets::serve))
+        .layer(Extension(transfer::Moves::default()))
         .layer(Extension(feed::Feed::new(config.clone())))
         .layer(from_fn_with_state(config.clone(), guard::check))
         .with_state(config.clone());

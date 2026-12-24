@@ -283,6 +283,7 @@
             <p class="warn" role="alert">It is open outside tmux. Two agents writing to one conversation can damage it.</p>
           {:else if refused}<p class="problem" role="alert">{refused}</p>
           {:else if item.missing}<p>Its folder is gone, so it can only be read.</p>
+          {:else if item.movedTo && !item.session}<p>It was moved to {item.movedTo} and goes on there. This is the copy from before.</p>
           {:else if item.remote}<p>Recorded on another machine. It is fetched first.</p>{/if}
           {#if tmuxSessions.length > 1 && !item.session && !item.missing}
             <label>in <select bind:value={tmux} aria-label="tmux session">

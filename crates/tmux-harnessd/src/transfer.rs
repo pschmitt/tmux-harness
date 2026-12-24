@@ -1,0 +1,1491 @@
+//! Taking a conversation to another host: this daemon packs up what the agent
+//! recorded, the one over there unpacks it to the same places and opens it, and
+//! then this one closes its window. The web gateway carries it across. See
+//! "Moving to another host" in `docs/design.md`.
+
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
+
+use axum::{
+    Json, Router,
+    body::{Body, Bytes},
+    extract::{Path as AxumPath, Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::{Deserialize, Serialize};
+use tmux_harness_core::{
+    activity::TaskStatus,
+    config,
+    model::{AgentKind, SessionInfo},
+    resume::{agent_session_of, is_plain_id, now_secs, state_dir},
+    run::Tool,
+    tmux,
+};
+use tmux_harness_history::{Agent, Agents, active_sessions, agents_of};
+use tokio::io::AsyncWriteExt;
+use tokio_stream::{StreamExt, wrappers::ReceiverStream};
+
+use crate::order::{self, Target};
+use crate::server::{self, AppState};
+
+const FORMAT: u32 = 1;
+const GIT: Duration = Duration::from_secs(15);
+const CLONE: Duration = Duration::from_secs(15 * 60);
+const EXPORT: Duration = Duration::from_secs(120);
+/// Unpacked. More than this is not a conversation.
+const MOST: u64 = 64 << 30;
+/// How many changed files are named.
+const NAMED: usize = 20;
+/// Another scratch folder is the conversation's own when it is named this often.
+const OFTEN: usize = 5;
+/// How long what an import replaced is kept.
+const KEEP: Duration = Duration::from_secs(30 * 24 * 3600);
+
+static RECEIVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+type Error = (StatusCode, Json<serde_json::Value>);
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/v1/sessions/{id}/transfer", get(look))
+        .route("/v1/sessions/{id}/transfer/archive", post(archive))
+        .route("/v1/sessions/{id}/transfer/done", post(done))
+        .route("/v1/transfers", post(receive))
+        .route("/v1/transfers/check", post(check))
+}
+
+fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Error {
+    let body = serde_json::json!({ "code": code, "message": message.into() });
+    (status, Json(body))
+}
+
+fn conflict(code: &str, message: impl Into<String>) -> Error {
+    error(StatusCode::CONFLICT, code, message)
+}
+
+fn broken(what: impl std::fmt::Display) -> Error {
+    error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "failed",
+        what.to_string(),
+    )
+}
+
+fn invalid(what: impl std::fmt::Display) -> Error {
+    error(StatusCode::BAD_REQUEST, "bad_archive", what.to_string())
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|_| Err(broken("the worker ended")))
+}
+
+fn agents() -> Agents {
+    config::refresh(false);
+    agents_of(&config::current())
+}
+
+/// An id that is also a harmless file name.
+fn sound(id: &str) -> bool {
+    is_plain_id(id) && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+}
+
+/// Where `tmux-agents`, which opens agents again after a reboot, looks for
+/// conversations that live on another host by now.
+fn moved_marker(id: &str) -> Option<PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
+    sound(id).then(|| state.join("tmux-agents/moved").join(id))
+}
+
+/// The host a conversation of this one was moved to.
+pub fn moved_to(id: &str) -> Option<String> {
+    let note = fs::read_to_string(moved_marker(id)?).ok()?;
+    let host = note.strip_prefix("to ")?.split_whitespace().next()?;
+    Some(host.to_owned())
+}
+
+/// It is here again.
+pub fn is_back(id: &str) {
+    if let Some(marker) = moved_marker(id) {
+        let _ = fs::remove_file(marker);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// What a conversation consists of
+
+/// The first entry of an archive.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Manifest {
+    format: u32,
+    kind: AgentKind,
+    /// The configured agent.
+    agent: String,
+    /// The agent's own id of the conversation.
+    id: String,
+    cwd: String,
+    title: String,
+    model: Option<String>,
+    window_name: String,
+    tmux_session: String,
+    repo: Option<Repo>,
+    /// The folders whose contents follow as `with/N/…`.
+    with: Vec<PathBuf>,
+}
+
+/// The git checkout a conversation works in.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Repo {
+    root: String,
+    /// Where it can be cloned from, without credentials.
+    remote: Option<String>,
+    /// `None` when no branch is checked out.
+    branch: Option<String>,
+    head: Option<String>,
+    /// Changed and untracked files, the first ones.
+    dirty: Vec<String>,
+    dirty_count: usize,
+    /// Commits that no remote branch has.
+    unpushed: u32,
+}
+
+/// A folder outside the project that the conversation works with.
+#[derive(Clone, Debug, Serialize)]
+struct Folder {
+    path: PathBuf,
+    bytes: u64,
+    files: usize,
+}
+
+struct Part {
+    from: PathBuf,
+    /// Its place below the agent's directory.
+    name: String,
+}
+
+struct Conversation {
+    kind: AgentKind,
+    agent: String,
+    id: String,
+    cwd: String,
+    parts: Vec<Part>,
+    /// What tells whether it went on: the transcript.
+    transcript: Option<PathBuf>,
+    folders: Vec<Folder>,
+    /// Copies made for the archive.
+    _made: Option<Made>,
+}
+
+/// A file or directory of ours that goes with this value.
+struct Made(PathBuf);
+
+impl Made {
+    fn dir() -> io::Result<Self> {
+        let mut random = [0u8; 8];
+        File::open("/dev/urandom")?.read_exact(&mut random)?;
+        let name = format!("{:016x}", u64::from_le_bytes(random));
+        let path = state_dir().join("transfers").join(name);
+        private_dirs(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn private_dirs(path: &Path) -> io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+}
+
+fn unknown() -> Error {
+    conflict(
+        "unknown_conversation",
+        "it is not known which conversation this window shows",
+    )
+}
+
+/// The regular files below `dir`, with their paths from there, and the links.
+fn walk(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut files, mut links) = (Vec::new(), Vec::new());
+    let mut open = vec![PathBuf::new()];
+    while let Some(at) = open.pop() {
+        for entry in fs::read_dir(dir.join(&at)).into_iter().flatten().flatten() {
+            let path = at.join(entry.file_name());
+            match entry.file_type() {
+                Ok(t) if t.is_dir() => open.push(path),
+                Ok(t) if t.is_file() => files.push(path),
+                Ok(t) if t.is_symlink() => links.push(path),
+                _ => {}
+            }
+        }
+    }
+    (files, links)
+}
+
+fn parts_below(parts: &mut Vec<Part>, root: &Path, name: &str) {
+    for file in walk(root).0 {
+        if let Some(file) = file.to_str() {
+            parts.push(Part {
+                from: root.join(file),
+                name: format!("{name}/{file}"),
+            });
+        }
+    }
+}
+
+fn found(root: &Path, pattern: &str) -> Option<PathBuf> {
+    let root = glob::Pattern::escape(&root.to_string_lossy());
+    glob::glob(&format!("{root}/{pattern}"))
+        .ok()?
+        .flatten()
+        .next()
+}
+
+/// The configured agent a session runs as.
+fn agent_of<'a>(session: &SessionInfo, agents: &'a Agents) -> Option<(&'a String, &'a Agent)> {
+    let fits = |agent: &Agent| agent.kind == session.agent;
+    if let Some(id) = &session.look.agent_id {
+        return agents.get_key_value(id).filter(|(_, a)| fits(a));
+    }
+    let holds = |agent: &Agent| {
+        fs::canonicalize(&session.transcript_path)
+            .is_ok_and(|t| fs::canonicalize(&agent.config_dir).is_ok_and(|dir| t.starts_with(dir)))
+    };
+    let mut same = agents.iter().filter(|(_, a)| fits(a));
+    same.clone().find(|(_, a)| holds(a)).or_else(|| same.next())
+}
+
+/// Gathers what `session` consists of. Reads files and runs the agent's own
+/// export where it has one.
+fn conversation(session: &SessionInfo) -> Result<Conversation, Error> {
+    let kind = session.agent;
+    let id = match kind {
+        AgentKind::Opencode => tmux::opencode_exact_session(&session.pane_id, &session.cwd),
+        _ => agent_session_of(kind, &session.id, &session.transcript_path),
+    };
+    let id = id.filter(|id| sound(id)).ok_or_else(unknown)?;
+    let agents = agents();
+    let (agent, entry) = agent_of(session, &agents).ok_or_else(|| {
+        conflict(
+            "unknown_agent",
+            "the configuration does not say where this agent keeps its conversations",
+        )
+    })?;
+    let dir = &entry.config_dir;
+    let shown = Some(PathBuf::from(&session.transcript_path)).filter(|t| t.is_file());
+    let mut parts = Vec::new();
+    let mut made = None;
+    let mut transcript = None;
+    match kind {
+        AgentKind::Claude => {
+            let file = shown
+                .or_else(|| found(dir, &format!("projects/*/{id}.jsonl")))
+                .ok_or_else(nothing)?;
+            let project = file.parent().ok_or_else(nothing)?;
+            let folder = project
+                .file_name()
+                .and_then(OsStr::to_str)
+                .ok_or_else(nothing)?;
+            parts.push(Part {
+                name: format!("projects/{folder}/{id}.jsonl"),
+                from: file.clone(),
+            });
+            // Subagents, and results too long for the transcript
+            parts_below(
+                &mut parts,
+                &project.join(&id),
+                &format!("projects/{folder}/{id}"),
+            );
+            // What its /rewind goes back to
+            let kept = format!("file-history/{id}");
+            parts_below(&mut parts, &dir.join(&kept), &kept);
+            transcript = Some(file);
+        }
+        AgentKind::Codex => {
+            let below = |file: &PathBuf| {
+                let sessions = fs::canonicalize(dir.join("sessions")).ok()?;
+                let file = fs::canonicalize(file).ok()?;
+                let name = file.strip_prefix(sessions).ok()?.to_str()?;
+                Some(format!("sessions/{name}"))
+            };
+            let file = shown
+                .filter(|file| below(file).is_some())
+                .or_else(|| found(dir, &format!("sessions/*/*/*/rollout-*{id}.jsonl")))
+                .ok_or_else(nothing)?;
+            parts.push(Part {
+                name: below(&file).ok_or_else(nothing)?,
+                from: file.clone(),
+            });
+            transcript = Some(file);
+        }
+        AgentKind::Agy => {
+            let db = dir.join(format!("conversations/{id}.db"));
+            if !db.is_file() {
+                return Err(nothing());
+            }
+            // The last steps may only be in the write-ahead log
+            let copies = Made::dir().map_err(broken)?;
+            let copy = copies.0.join("conversation.db");
+            tmux_harness_history::snapshot(&db, &copy).map_err(broken)?;
+            parts.push(Part {
+                name: format!("conversations/{id}.db"),
+                from: copy,
+            });
+            made = Some(copies);
+            let brain = format!("brain/{id}");
+            parts_below(&mut parts, &dir.join(&brain), &brain);
+            let notes = format!("annotations/{id}.pbtxt");
+            if dir.join(&notes).is_file() {
+                parts.push(Part {
+                    from: dir.join(&notes),
+                    name: notes,
+                });
+            }
+        }
+        AgentKind::Opencode => {
+            let answer = Tool::leaving_servers("opencode", EXPORT)
+                .args(["session", "export", &id])
+                .max_output(1 << 30)
+                .run()
+                .ok()
+                .and_then(|answer| answer.complete())
+                .filter(|text| serde_json::from_slice::<serde::de::IgnoredAny>(text).is_ok())
+                .ok_or_else(|| broken("opencode did not export the conversation"))?;
+            let copies = Made::dir().map_err(broken)?;
+            let copy = copies.0.join("session.json");
+            fs::write(&copy, answer).map_err(broken)?;
+            parts.push(Part {
+                name: OPENCODE.into(),
+                from: copy,
+            });
+            made = Some(copies);
+        }
+    }
+    let folders = folders(&parts[0].from);
+    Ok(Conversation {
+        kind,
+        agent: agent.clone(),
+        id,
+        cwd: working_directory(kind, session, &parts[0]),
+        parts,
+        transcript,
+        folders,
+        _made: made,
+    })
+}
+
+const OPENCODE: &str = "session.json";
+
+fn nothing() -> Error {
+    conflict("nothing_recorded", "nothing is recorded of it yet")
+}
+
+/// Claude looks for a conversation in the folder named after the directory it
+/// is started in, which need not be the one it is in by now.
+fn working_directory(kind: AgentKind, session: &SessionInfo, main: &Part) -> String {
+    let folder = main.name.split('/').nth(1).unwrap_or_default();
+    let named = |cwd: &str| cwd.replace(|c: char| !c.is_ascii_alphanumeric(), "-") == folder;
+    if kind != AgentKind::Claude || named(&session.cwd) {
+        return session.cwd.clone();
+    }
+    let started = File::open(&main.from).ok().and_then(|file| {
+        BufReader::new(file)
+            .lines()
+            .take(200)
+            .map_while(Result::ok)
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
+            .filter_map(|record| Some(record["cwd"].as_str()?.to_owned()))
+            .find(|cwd| named(cwd))
+    });
+    started.unwrap_or_else(|| session.cwd.clone())
+}
+
+// ---------------------------------------------------------------------------
+// Folders outside the project
+
+/// `/tmp/claude-UID`: below it Claude gives each conversation a scratch folder.
+fn scratch_root() -> PathBuf {
+    // SAFETY: getuid has no preconditions and cannot fail
+    PathBuf::from(format!("/tmp/claude-{}", unsafe { libc::getuid() }))
+}
+
+/// Where agents put what is too large for `/tmp`, a folder per project.
+fn cache_root() -> Option<PathBuf> {
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache")))?;
+    Some(cache.join("agents"))
+}
+
+/// Whether `path` is a scratch folder, or a project's folder in the cache.
+fn is_folder(path: &Path) -> bool {
+    let plain = path.is_absolute()
+        && path
+            .components()
+            .all(|c| matches!(c, Component::RootDir | Component::Normal(_)));
+    let scratch = path.starts_with(scratch_root()) && path.ends_with("scratchpad");
+    let cache = cache_root().is_some_and(|root| path.parent() == Some(&*root));
+    plain && (scratch || cache)
+}
+
+/// The folders that `text` names, with how often.
+fn named(text: &[u8], count: &mut Vec<(PathBuf, usize)>) {
+    let scratch = format!("{}/", scratch_root().display());
+    let cache = cache_root().map(|root| format!("{}/", root.display()));
+    let mut add = |path: PathBuf| match count.iter_mut().find(|(p, _)| *p == path) {
+        Some((_, n)) => *n += 1,
+        None => count.push((path, 1)),
+    };
+    let word = |from: &[u8]| {
+        let plain = |c: &&u8| c.is_ascii_alphanumeric() || b"._-/".contains(c);
+        let word: Vec<u8> = from.iter().take_while(plain).copied().collect();
+        String::from_utf8(word).unwrap_or_default()
+    };
+    for at in finds(text, scratch.as_bytes()) {
+        let rest = word(&text[at + scratch.len()..]);
+        let mut path = PathBuf::from(&scratch);
+        for part in rest.split('/') {
+            path.push(part);
+            if part == "scratchpad" {
+                add(path);
+                break;
+            }
+        }
+    }
+    let home = [cache.as_deref(), Some("~/.cache/agents/")];
+    for prefix in home.into_iter().flatten() {
+        for at in finds(text, prefix.as_bytes()) {
+            let rest = word(&text[at + prefix.len()..]);
+            let name = rest.split('/').next().unwrap_or_default();
+            if let Some(root) = cache_root()
+                && !name.is_empty()
+            {
+                add(root.join(name));
+            }
+        }
+    }
+}
+
+fn finds<'a>(text: &'a [u8], what: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
+    let first = what[0];
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        while let Some(at) = text[from..].iter().position(|c| *c == first) {
+            let at = from + at;
+            from = at + 1;
+            if text[at..].starts_with(what) {
+                return Some(at);
+            }
+        }
+        None
+    })
+}
+
+/// The scratch folder and the cache folders that the conversation speaks of
+/// and that are here.
+fn folders(transcript: &Path) -> Vec<Folder> {
+    let mut count = Vec::new();
+    if let Ok(file) = File::open(transcript) {
+        // A line at a time; a database has some that are long, too
+        let mut lines = BufReader::with_capacity(1 << 20, file);
+        let mut line = Vec::new();
+        while lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+            named(&line, &mut count);
+            line.clear();
+        }
+    }
+    let scratch = scratch_root();
+    let mut own = false;
+    count
+        .into_iter()
+        .filter(|(path, n)| {
+            // Others are those of conversations that this one looked at
+            let first = !path.starts_with(&scratch) || !std::mem::replace(&mut own, true);
+            first || *n >= OFTEN
+        })
+        .filter(|(path, _)| is_folder(path) && path.is_dir() && !path.is_symlink())
+        .map(|(path, _)| {
+            let (files, _) = walk(&path);
+            let size = |f: &PathBuf| fs::symlink_metadata(path.join(f)).map_or(0, |m| m.len());
+            Folder {
+                bytes: files.iter().map(size).sum(),
+                files: files.len(),
+                path,
+            }
+        })
+        .filter(|folder| folder.files > 0)
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// The project
+
+fn git(dir: &str, args: &[&str]) -> Option<String> {
+    let answer = Tool::new("git", GIT)
+        .args(["--no-optional-locks", "-C", dir])
+        .args(args)
+        .run()
+        .ok()?
+        .complete()?;
+    Some(String::from_utf8_lossy(&answer).trim_end().to_owned())
+}
+
+/// `url` when another host can clone from it, without a password in it.
+fn portable(url: &str) -> Option<String> {
+    let url = url.trim();
+    if url.contains(|c: char| c.is_control() || c.is_whitespace()) || url.starts_with('-') {
+        return None;
+    }
+    if let Some((scheme @ ("https" | "http"), rest)) = url.split_once("://") {
+        let (host, path) = rest.split_once('/')?;
+        let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+        return Some(format!("{scheme}://{host}/{path}"));
+    }
+    if url.starts_with("ssh://") && !url.starts_with("ssh://-") {
+        return Some(url.to_owned());
+    }
+    // `git@host:path`; anything else with a colon could name a helper program
+    let (host, path) = url.split_once(':').filter(|_| !url.contains("://"))?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || "@._-".contains(c);
+    (host.chars().all(plain) && !path.starts_with(':')).then(|| url.to_owned())
+}
+
+fn repo(cwd: &str) -> Option<Repo> {
+    let root = git(cwd, &["rev-parse", "--show-toplevel"])?;
+    let one = |args: &[&str]| git(cwd, args).filter(|text| !text.is_empty());
+    let branch = one(&["symbolic-ref", "-q", "--short", "HEAD"]);
+    let remote = branch
+        .as_ref()
+        .and_then(|b| one(&["config", &format!("branch.{b}.remote")]))
+        .filter(|name| name != ".")
+        .unwrap_or_else(|| "origin".into());
+    let status = git(cwd, &["status", "--porcelain"]).unwrap_or_default();
+    let dirty: Vec<String> = status
+        .lines()
+        .filter_map(|line| Some(line.get(3..)?.to_owned()))
+        .collect();
+    Some(Repo {
+        remote: one(&["remote", "get-url", "--", &remote]).and_then(|url| portable(&url)),
+        head: one(&["rev-parse", "HEAD"]),
+        unpushed: one(&["rev-list", "--count", "HEAD", "--not", "--remotes"])
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0),
+        dirty_count: dirty.len(),
+        dirty: dirty.into_iter().take(NAMED).collect(),
+        branch,
+        root,
+    })
+}
+
+/// How the checkout there relates to the commit here.
+fn compare(cwd: &str, head: &str) -> &'static str {
+    match git(cwd, &["rev-parse", "HEAD"]) {
+        None => "none",
+        Some(there) if there == head => "same",
+        Some(_) if git(cwd, &["merge-base", "--is-ancestor", head, "HEAD"]).is_some() => "newer",
+        Some(_) => "other",
+    }
+}
+
+/// Clones `repo` to where it is on the other host, at the same commit.
+fn clone(repo: &Repo) -> Result<(), Error> {
+    let failed = |message: String| error(StatusCode::BAD_GATEWAY, "not_cloned", message);
+    let root = Path::new(&repo.root);
+    let (Some(remote), Some(parent), Some(name)) = (
+        repo.remote.as_deref().and_then(portable),
+        root.parent().filter(|_| root.is_absolute()),
+        root.file_name(),
+    ) else {
+        return Err(failed("there is nowhere to clone it from".into()));
+    };
+    if fs::symlink_metadata(root).is_ok() {
+        return Err(failed(format!("{} exists already", root.display())));
+    }
+    fs::create_dir_all(parent).map_err(broken)?;
+    let mut hidden = std::ffi::OsString::from(".");
+    hidden.push(name);
+    hidden.push(format!(".{}", std::process::id()));
+    // Whole or not there at all
+    let made = Made(parent.join(hidden));
+    let at = made.0.to_string_lossy().into_owned();
+    let answer = Tool::new("sh", CLONE)
+        .args(["-c", "exec git clone --quiet -- \"$1\" \"$2\" 2>&1", "sh"])
+        .args([&remote, &at])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .run()
+        .map_err(|e| failed(format!("git clone: {e}")))?;
+    if !answer.success {
+        let text = String::from_utf8_lossy(&answer.stdout);
+        let said = text.lines().rfind(|l| !l.trim().is_empty());
+        return Err(failed(format!(
+            "git clone: {}",
+            said.unwrap_or("it failed")
+        )));
+    }
+    let word = |w: &&String| !w.starts_with('-');
+    let branch = repo.branch.as_ref().filter(word);
+    let on_branch = branch.is_some_and(|b| git(&at, &["checkout", "-q", b, "--"]).is_some());
+    let head = repo.head.as_ref().filter(word);
+    let there = on_branch
+        || head.is_some_and(|h| git(&at, &["checkout", "-q", "--detach", h, "--"]).is_some());
+    // What was never pushed cannot be there, and the user was told
+    if !there && repo.unpushed == 0 {
+        return Err(failed("the clone does not have its commit".into()));
+    }
+    fs::rename(&made.0, root).map_err(broken)
+}
+
+// ---------------------------------------------------------------------------
+// Leaving
+
+#[derive(Deserialize)]
+struct LookQuery {
+    /// Only whether it is busy.
+    brief: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Look {
+    host: String,
+    title: String,
+    /// `working`, or `waiting` for an answer; absent when it can go.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    busy: Option<&'static str>,
+    /// Background commands and subagents, which end here.
+    tasks: Vec<String>,
+    #[serde(flatten)]
+    more: Option<More>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct More {
+    kind: AgentKind,
+    agent: String,
+    conversation: String,
+    cwd: String,
+    bytes: u64,
+    folders: Vec<Folder>,
+    repo: Option<Repo>,
+}
+
+fn title(session: &SessionInfo) -> String {
+    let title = session.title.as_deref().map(str::trim);
+    let title = title.filter(|t| !t.is_empty());
+    title.unwrap_or(&session.window_name).to_owned()
+}
+
+fn busy(session: &SessionInfo) -> Option<&'static str> {
+    match session.state.as_deref() {
+        _ if session.dialog.is_some() => Some("waiting"),
+        Some("working") => Some("working"),
+        Some("waiting") => Some("waiting"),
+        _ => None,
+    }
+}
+
+async fn session_of(state: &AppState, id: &str) -> Result<SessionInfo, Error> {
+    server::lookup_session(&state.hub, id)
+        .await
+        .map_err(|status| error(status, "unknown_session", "the conversation is not open"))
+}
+
+async fn look(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<LookQuery>,
+) -> Result<Json<Look>, Error> {
+    let session = session_of(&state, &id).await?;
+    let running = |t: &&tmux_harness_core::activity::Task| t.status == TaskStatus::Running;
+    let mut look = Look {
+        host: state.host.clone(),
+        title: title(&session),
+        busy: busy(&session),
+        tasks: session
+            .tasks
+            .iter()
+            .filter(running)
+            .map(|t| t.label.clone())
+            .collect(),
+        more: None,
+    };
+    if query.brief.is_none() {
+        let more = blocking(move || {
+            let it = conversation(&session)?;
+            let size = |p: &Part| p.from.metadata().map_or(0, |m| m.len());
+            Ok(More {
+                bytes: it.parts.iter().map(size).sum(),
+                repo: repo(&it.cwd),
+                kind: it.kind,
+                agent: it.agent,
+                conversation: it.id,
+                cwd: it.cwd,
+                folders: it.folders,
+            })
+        });
+        look.more = Some(more.await?);
+    }
+    Ok(Json(look))
+}
+
+#[derive(Deserialize)]
+struct ArchiveRequest {
+    /// Of the folders that `look` named, those to take along.
+    #[serde(default)]
+    with: Vec<PathBuf>,
+}
+
+/// Hands what is written to it on to a response.
+struct Outlet(tokio::sync::mpsc::Sender<io::Result<Bytes>>);
+
+impl Write for Outlet {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .blocking_send(Ok(Bytes::copy_from_slice(bytes)))
+            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// How long the transcript was when it was packed up.
+const LENGTH: &str = "x-tmux-harness-length";
+
+async fn archive(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<ArchiveRequest>,
+) -> Result<Response, Error> {
+    let session = session_of(&state, &id).await?;
+    if let Some(busy) = busy(&session) {
+        return Err(conflict("busy", format!("the agent is {busy}")));
+    }
+    let (name, window, tmux_session) = (
+        title(&session),
+        session.window_name.clone(),
+        session.tmux_session_name.clone(),
+    );
+    let shown = server::exact_conversation(&session).await;
+    let model = server::resume_model(&session, shown.as_deref()).await;
+    let (it, manifest, length) = blocking(move || {
+        let it = conversation(&session)?;
+        let with = request.with.into_iter();
+        let manifest = Manifest {
+            format: FORMAT,
+            kind: it.kind,
+            agent: it.agent.clone(),
+            id: it.id.clone(),
+            cwd: it.cwd.clone(),
+            title: name,
+            model,
+            window_name: window,
+            tmux_session,
+            repo: repo(&it.cwd),
+            with: with
+                .filter(|path| it.folders.iter().any(|f| f.path == *path))
+                .collect(),
+        };
+        let length = it.transcript.as_ref().and_then(|t| t.metadata().ok());
+        Ok((it, manifest, length.map_or(0, |m| m.len())))
+    })
+    .await?;
+    let (sender, receiver) = tokio::sync::mpsc::channel(16);
+    tokio::task::spawn_blocking(move || {
+        let outlet = io::BufWriter::with_capacity(64 << 10, Outlet(sender.clone()));
+        if let Err(error) = pack(&it, &manifest, outlet) {
+            tracing::warn!(%error, "a conversation could not be packed up");
+            // Ends the answer early, so that the other side drops it
+            let _ = sender.blocking_send(Err(error));
+        }
+    });
+    let body = Body::from_stream(ReceiverStream::new(receiver));
+    let headers = [("content-type", "application/gzip".to_string())];
+    let length = [(LENGTH, length.to_string())];
+    Ok((headers, length, body).into_response())
+}
+
+fn pack(it: &Conversation, manifest: &Manifest, to: impl Write) -> io::Result<()> {
+    let fast = flate2::Compression::fast();
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(to, fast));
+    let text = serde_json::to_vec(manifest)?;
+    append(
+        &mut tar,
+        "manifest.json",
+        &text[..],
+        text.len() as u64,
+        0,
+        0o600,
+    )?;
+    for part in &it.parts {
+        append_file(&mut tar, &part.from, Path::new("agent").join(&part.name))?;
+    }
+    for (n, folder) in manifest.with.iter().enumerate() {
+        let at = PathBuf::from(format!("with/{n}"));
+        let (files, links) = walk(folder);
+        for file in files {
+            match append_file(&mut tar, &folder.join(&file), at.join(&file)) {
+                // Others may work in it
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
+                other => other?,
+            }
+        }
+        for link in links {
+            if let Ok(target) = fs::read_link(folder.join(&link)) {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(tar::EntryType::Symlink);
+                header.set_size(0);
+                header.set_mode(0o777);
+                tar.append_link(&mut header, at.join(&link), target)?;
+            }
+        }
+    }
+    // An archive without it was cut off
+    append(&mut tar, "end", io::empty(), 0, 0, 0o600)?;
+    tar.into_inner()?.finish()?.flush()
+}
+
+fn append_file(tar: &mut tar::Builder<impl Write>, from: &Path, name: PathBuf) -> io::Result<()> {
+    let file = File::open(from)?;
+    let meta = file.metadata()?;
+    let changed = u64::try_from(meta.mtime()).unwrap_or(0);
+    append(tar, name, file, meta.len(), changed, meta.mode() & 0o777)
+}
+
+fn append(
+    tar: &mut tar::Builder<impl Write>,
+    name: impl AsRef<Path>,
+    from: impl Read,
+    length: u64,
+    changed: u64,
+    mode: u32,
+) -> io::Result<()> {
+    let mut header = tar::Header::new_gnu();
+    header.set_size(length);
+    header.set_mtime(changed);
+    header.set_mode(mode);
+    // As long as the header says, also when it grows or shrinks meanwhile
+    let from = from.take(length).chain(io::repeat(0)).take(length);
+    tar.append_data(&mut header, name, from)
+}
+
+#[derive(Deserialize)]
+struct DoneRequest {
+    /// The host it is on now.
+    to: String,
+    /// `x-tmux-harness-length` of the archive.
+    length: u64,
+}
+
+/// Whether the conversation went on after `length`. Claude also notes things
+/// that are no part of it.
+fn went_on(it: &Conversation, length: u64) -> io::Result<bool> {
+    let Some(transcript) = &it.transcript else {
+        return Ok(false);
+    };
+    let mut file = File::open(transcript)?;
+    if file.metadata()?.len() < length {
+        return Ok(true);
+    }
+    file.seek(SeekFrom::Start(length))?;
+    let mut more = Vec::new();
+    file.read_to_end(&mut more)?;
+    Ok(more.split(|c| *c == b'\n').any(|line| {
+        let record: serde_json::Value = serde_json::from_slice(line).unwrap_or_default();
+        matches!(
+            record["type"].as_str(),
+            Some("user" | "assistant" | "response_item")
+        )
+    }))
+}
+
+/// The conversation runs on another host by now: closes it here, unless it
+/// went on since it was packed up.
+async fn done(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<DoneRequest>,
+) -> Result<Response, Error> {
+    let session = session_of(&state, &id).await?;
+    let place = order::queue(&session.pane_id);
+    let changed = || conflict("changed", "the conversation went on here meanwhile");
+    if busy(&session).is_some() {
+        return Err(changed());
+    }
+    let shown = session.clone();
+    let marker = blocking(move || {
+        let it = conversation(&shown)?;
+        if went_on(&it, request.length).map_err(broken)? {
+            return Err(changed());
+        }
+        let marker = moved_marker(&it.id).ok_or_else(unknown)?;
+        let host = request.to.replace(char::is_whitespace, "-");
+        let note = format!("to {host} at {}\n", now_secs());
+        let written = private_dirs(marker.parent().expect("has a parent"))
+            .and_then(|()| fs::write(&marker, note));
+        if let Err(error) = written {
+            tracing::warn!(%error, "could not note where the conversation went");
+        }
+        Ok(it.id)
+    })
+    .await?;
+    let target = Target::named(session, &id);
+    let closed = order::complete(server::close(state, place, target)).await;
+    match closed {
+        Some(Ok(answer)) => Ok(answer.into_response()),
+        other => {
+            is_back(&marker);
+            let why = other.and_then(Result::err).map(|(_, why)| why);
+            Err(broken(why.unwrap_or_else(|| "it was not closed".into())))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Arriving
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckRequest {
+    kind: AgentKind,
+    agent: String,
+    conversation: String,
+    cwd: String,
+    repo: Option<Repo>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Checked {
+    host: String,
+    /// The agent is configured here.
+    agent: bool,
+    /// The conversation is open here already.
+    open: bool,
+    directory: bool,
+    /// The project's folder is not there, so it can be cloned.
+    vacant: bool,
+    /// `same`, `newer`, `other`, or `none` without a checkout.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commit: Option<&'static str>,
+}
+
+fn is_open(state: &AppState, agent: &str, kind: AgentKind, id: &str, agents: &Agents) -> bool {
+    let own = format!("{}:{id}", kind.as_str());
+    state.hub.find(&own).is_some()
+        || active_sessions(agents).contains_key(&(agent.to_owned(), id.to_owned()))
+}
+
+async fn check(
+    State(state): State<AppState>,
+    Json(request): Json<CheckRequest>,
+) -> Result<Json<Checked>, Error> {
+    blocking(move || {
+        let agents = agents();
+        let agent = agents.get(&request.agent);
+        let head = request.repo.as_ref().and_then(|r| r.head.as_deref());
+        let head = head.filter(|h| h.chars().all(|c| c.is_ascii_hexdigit()));
+        let directory = Path::new(&request.cwd).is_dir();
+        let vacant = |repo: &Repo| fs::symlink_metadata(&repo.root).is_err();
+        Ok(Json(Checked {
+            host: state.host.clone(),
+            agent: agent.is_some_and(|a| a.kind == request.kind),
+            open: is_open(
+                &state,
+                &request.agent,
+                request.kind,
+                &request.conversation,
+                &agents,
+            ),
+            directory,
+            vacant: request.repo.as_ref().is_some_and(vacant),
+            commit: head
+                .filter(|_| directory)
+                .map(|head| compare(&request.cwd, head)),
+        }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct ReceiveQuery {
+    /// Clone the project when its folder is not here.
+    clone: Option<String>,
+}
+
+/// Takes an archive, puts everything in its place and opens the conversation.
+async fn receive(
+    State(state): State<AppState>,
+    Query(query): Query<ReceiveQuery>,
+    body: Body,
+) -> Result<Json<SessionInfo>, Error> {
+    let made = Made::dir().map_err(broken)?;
+    let file = made.0.join("archive");
+    let mut out = tokio::fs::File::create(&file).await.map_err(broken)?;
+    let mut parts = body.into_data_stream();
+    while let Some(part) = parts.next().await {
+        let part = part.map_err(|e| invalid(format!("it did not arrive: {e}")))?;
+        out.write_all(&part).await.map_err(broken)?;
+    }
+    out.flush().await.map_err(broken)?;
+    drop(out);
+
+    let _one = RECEIVING.lock().await;
+    let shared = state.clone();
+    let (session, manifest) = blocking(move || {
+        let _made = made;
+        let manifest = inspect(&file)?;
+        let agents = agents();
+        let agent = agents
+            .get(&manifest.agent)
+            .filter(|a| a.kind == manifest.kind)
+            .ok_or_else(|| {
+                conflict(
+                    "unknown_agent",
+                    format!("there is no agent {}", manifest.agent),
+                )
+            })?;
+        if is_open(
+            &shared,
+            &manifest.agent,
+            manifest.kind,
+            &manifest.id,
+            &agents,
+        ) {
+            return Err(conflict("open", "the conversation is open here already"));
+        }
+        let cwd = Path::new(&manifest.cwd);
+        if !cwd.is_dir()
+            && query.clone.is_some()
+            && let Some(repo) = &manifest.repo
+        {
+            clone(repo)?;
+        }
+        if !cwd.is_dir() {
+            return Err(conflict(
+                "directory_gone",
+                format!("{} does not exist", cwd.display()),
+            ));
+        }
+        forget_replaced();
+        unpack(&file, &manifest, &agent.config_dir)?;
+        let session = open(&manifest)?;
+        is_back(&manifest.id);
+        Ok((session, manifest))
+    })
+    .await?;
+    if manifest.kind == AgentKind::Opencode
+        && let Some(model) = manifest.model
+    {
+        crate::opencode::restore_model(manifest.id, model);
+    }
+    state.hub.rescan().await;
+    Ok(Json(state.hub.find(&session.pane_id).unwrap_or(session)))
+}
+
+fn open(manifest: &Manifest) -> Result<SessionInfo, Error> {
+    // In the tmux session of the same name, if there is one
+    let name = Some(manifest.tmux_session.as_str()).filter(|name| !name.is_empty());
+    let name = name.filter(|name| tmux::session_exists(name).unwrap_or(false));
+    tmux::resume_conversation(
+        manifest.kind,
+        &manifest.agent,
+        &manifest.id,
+        &manifest.cwd,
+        name,
+        Some(&manifest.window_name),
+        manifest.model.as_deref(),
+    )
+    .map_err(|e| error(StatusCode::BAD_GATEWAY, "not_started", e))
+}
+
+type Archive = tar::Archive<flate2::read::GzDecoder<BufReader<File>>>;
+
+fn archive_at(file: &Path) -> io::Result<Archive> {
+    let file = BufReader::new(File::open(file)?);
+    Ok(tar::Archive::new(flate2::read::GzDecoder::new(file)))
+}
+
+/// Reads all of it before anything is written, and says what it is.
+fn inspect(file: &Path) -> Result<Manifest, Error> {
+    let mut archive = archive_at(file).map_err(invalid)?;
+    let mut manifest: Option<Manifest> = None;
+    let mut size = 0u64;
+    let mut complete = false;
+    for entry in archive.entries().map_err(invalid)? {
+        let mut entry = entry.map_err(invalid)?;
+        if complete {
+            return Err(invalid("something follows its end"));
+        }
+        size = size.saturating_add(entry.size());
+        if size > MOST {
+            return Err(invalid("it is too large"));
+        }
+        let name = entry.path().map_err(invalid)?.into_owned();
+        match &manifest {
+            None if name == Path::new("manifest.json") => {
+                let read: Manifest =
+                    serde_json::from_reader(entry.by_ref().take(1 << 20)).map_err(invalid)?;
+                if read.format != FORMAT {
+                    return Err(invalid("another version of tmux-harness made it"));
+                }
+                if !sound(&read.id) || !read.with.iter().all(|path| is_folder(path)) {
+                    return Err(invalid("it names what is no conversation"));
+                }
+                manifest = Some(read);
+            }
+            None => return Err(invalid("it does not say what it is")),
+            Some(_) if name == Path::new("end") => complete = true,
+            Some(manifest) => {
+                let kind = entry.header().entry_type();
+                let place = place(manifest, &name);
+                let link = matches!(place, Some(Place::With(..))) && kind.is_symlink();
+                if place.is_none() || !(kind.is_file() || link) {
+                    return Err(invalid(format!("{} has no place", name.display())));
+                }
+            }
+        }
+        io::copy(&mut entry, &mut io::sink()).map_err(invalid)?;
+    }
+    // The checksum comes last
+    io::copy(&mut archive.into_inner(), &mut io::sink()).map_err(invalid)?;
+    manifest
+        .filter(|_| complete)
+        .ok_or_else(|| invalid("it is not complete"))
+}
+
+#[derive(Debug, PartialEq)]
+enum Place {
+    /// Below the agent's directory; whether it is the conversation itself.
+    Agent(PathBuf, bool),
+    /// What OpenCode imports.
+    Import,
+    /// In that folder of the manifest.
+    With(usize, PathBuf),
+}
+
+/// Where an entry belongs; `None` for one that has no business here.
+fn place(manifest: &Manifest, name: &Path) -> Option<Place> {
+    let parts: Vec<&str> = name
+        .components()
+        .map(|c| match c {
+            Component::Normal(part) => part.to_str(),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let id = &manifest.id;
+    if let ["with", n, rest @ ..] = &parts[..] {
+        let n: usize = n.parse().ok()?;
+        return (n < manifest.with.len() && !rest.is_empty())
+            .then(|| Place::With(n, rest.iter().collect()));
+    }
+    let ["agent", rest @ ..] = &parts[..] else {
+        return None;
+    };
+    let main = match (manifest.kind, rest) {
+        (AgentKind::Opencode, [OPENCODE]) => return Some(Place::Import),
+        (AgentKind::Claude, ["projects", _, file]) if *file == format!("{id}.jsonl") => true,
+        (AgentKind::Claude, ["projects", _, own, _, ..]) if own == id => false,
+        (AgentKind::Claude, ["file-history", own, _, ..]) if own == id => false,
+        (AgentKind::Codex, ["sessions", _, _, _, file])
+            if file.starts_with("rollout-") && file.ends_with(&format!("{id}.jsonl")) =>
+        {
+            true
+        }
+        (AgentKind::Agy, ["conversations", file]) if *file == format!("{id}.db") => true,
+        (AgentKind::Agy, ["brain", own, _, ..]) if own == id => false,
+        (AgentKind::Agy, ["annotations", file]) if *file == format!("{id}.pbtxt") => false,
+        _ => return None,
+    };
+    Some(Place::Agent(rest.iter().collect(), main))
+}
+
+fn unpack(file: &Path, manifest: &Manifest, config_dir: &Path) -> Result<(), Error> {
+    for folder in &manifest.with {
+        prepare(folder).map_err(broken)?;
+    }
+    let mut links = Vec::new();
+    let mut archive = archive_at(file).map_err(invalid)?;
+    for entry in archive.entries().map_err(invalid)? {
+        let mut entry = entry.map_err(invalid)?;
+        let name = entry.path().map_err(invalid)?.into_owned();
+        let at = name.display().to_string();
+        let result = match place(manifest, &name) {
+            None => Ok(()),
+            Some(Place::Agent(path, main)) => {
+                let path = config_dir.join(path);
+                if main {
+                    set_aside(&path, &manifest.id).map_err(broken)?;
+                }
+                write(&path, &mut entry)
+            }
+            Some(Place::Import) => {
+                let copy = file.with_file_name(OPENCODE);
+                write(&copy, &mut entry).map_err(broken)?;
+                import(&copy, &manifest.cwd)?;
+                Ok(())
+            }
+            Some(Place::With(n, path)) => {
+                let path = manifest.with[n].join(path);
+                if entry.header().entry_type().is_symlink() {
+                    if let Ok(Some(target)) = entry.link_name() {
+                        links.push((path, target.into_owned()));
+                    }
+                    Ok(())
+                } else if newer(&path, entry.header().mtime().unwrap_or(0)) {
+                    Ok(())
+                } else {
+                    write(&path, &mut entry)
+                }
+            }
+        };
+        result.map_err(|e| broken(format!("{at}: {e}")))?;
+    }
+    // Last, so that nothing is written through one
+    for (path, target) in links {
+        if fs::symlink_metadata(&path).is_err() {
+            let made = private_dirs(path.parent().unwrap_or(Path::new("/")))
+                .and_then(|()| std::os::unix::fs::symlink(target, &path));
+            made.map_err(|e| broken(format!("{}: {e}", path.display())))?;
+        }
+    }
+    Ok(())
+}
+
+/// Makes `folder`. Anyone could have put something else in its place in `/tmp`.
+fn prepare(folder: &Path) -> io::Result<()> {
+    let scratch = scratch_root();
+    if folder.starts_with(&scratch) {
+        private_dirs(&scratch)?;
+        let meta = fs::symlink_metadata(&scratch)?;
+        // SAFETY: getuid has no preconditions and cannot fail
+        if !meta.is_dir() || meta.uid() != unsafe { libc::getuid() } {
+            return Err(io::Error::other(format!(
+                "{} is not ours",
+                scratch.display()
+            )));
+        }
+    }
+    private_dirs(folder)
+}
+
+fn newer(path: &Path, than: u64) -> bool {
+    path.metadata()
+        .is_ok_and(|meta| u64::try_from(meta.mtime()).unwrap_or(0) > than)
+}
+
+/// The whole file or none: it is written beside its place first.
+fn write(path: &Path, entry: &mut tar::Entry<impl Read>) -> io::Result<()> {
+    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    private_dirs(dir)?;
+    let mut name = std::ffi::OsString::from(".");
+    name.push(path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+    name.push(".part");
+    let part = dir.join(name);
+    let _ = fs::remove_file(&part);
+    let written = (|| {
+        let mut file = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&part)?;
+        io::copy(entry, &mut file)?;
+        let mode = entry.header().mode().unwrap_or(0) & 0o777 | 0o600;
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        if let Ok(changed) = entry.header().mtime() {
+            // The list of conversations goes by it
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(changed))?;
+        }
+        fs::rename(&part, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    written
+}
+
+fn replaced_dir() -> PathBuf {
+    state_dir().join("replaced")
+}
+
+/// Keeps what is about to be replaced: an older copy, from before the
+/// conversation left this host. A database's log must not outlive it.
+fn set_aside(path: &Path, id: &str) -> io::Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    for end in ["", "-wal", "-shm"] {
+        let old = path.with_file_name(format!("{name}{end}"));
+        if !old.is_file() {
+            continue;
+        }
+        let dir = replaced_dir().join(format!("{id}-{}", now_secs()));
+        private_dirs(&dir)?;
+        let kept = dir.join(format!("{name}{end}"));
+        if fs::rename(&old, &kept).is_err() {
+            fs::copy(&old, &kept)?;
+            fs::remove_file(&old)?;
+        }
+    }
+    Ok(())
+}
+
+fn forget_replaced() {
+    for entry in fs::read_dir(replaced_dir()).into_iter().flatten().flatten() {
+        let age = entry.metadata().and_then(|m| m.modified());
+        if age.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > KEEP)) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn import(file: &Path, cwd: &str) -> Result<(), Error> {
+    let answer = Tool::leaving_servers("opencode", EXPORT)
+        .args(["session", "import", "--directory", cwd])
+        .args([file])
+        .run()
+        .map_err(|e| broken(format!("opencode: {e}")))?;
+    if answer.success {
+        Ok(())
+    } else {
+        Err(broken("opencode did not import the conversation"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(kind: AgentKind) -> Manifest {
+        Manifest {
+            format: FORMAT,
+            kind,
+            agent: "a".into(),
+            id: "id-1".into(),
+            cwd: "/w".into(),
+            title: String::new(),
+            model: None,
+            window_name: String::new(),
+            tmux_session: String::new(),
+            repo: None,
+            with: vec!["/tmp/x".into()],
+        }
+    }
+
+    #[test]
+    fn only_the_conversation_itself_has_a_place() {
+        let at = |kind, name: &str| place(&manifest(kind), Path::new(name));
+        let own = |path: &str, main| Some(Place::Agent(path.into(), main));
+        use AgentKind::{Agy, Claude, Codex, Opencode};
+        assert_eq!(
+            at(Claude, "agent/projects/-w/id-1.jsonl"),
+            own("projects/-w/id-1.jsonl", true)
+        );
+        assert_eq!(
+            at(Claude, "agent/projects/-w/id-1/subagents/a.jsonl"),
+            own("projects/-w/id-1/subagents/a.jsonl", false)
+        );
+        assert_eq!(
+            at(Codex, "agent/sessions/2026/01/02/rollout-x-id-1.jsonl"),
+            own("sessions/2026/01/02/rollout-x-id-1.jsonl", true)
+        );
+        assert_eq!(
+            at(Agy, "agent/conversations/id-1.db"),
+            own("conversations/id-1.db", true)
+        );
+        assert_eq!(at(Opencode, "agent/session.json"), Some(Place::Import));
+        assert_eq!(at(Claude, "with/0/a/b"), Some(Place::With(0, "a/b".into())));
+        for bad in [
+            "agent/settings.json",
+            "agent/projects/-w/id-2.jsonl",
+            "agent/projects/-w/id-1/../../../settings.json",
+            "agent/../x",
+            "/etc/passwd",
+            "with/1/a",
+            "with/0",
+            "with/0/../a",
+            "agent/session.json",
+            "agent/conversations/id-1.db",
+        ] {
+            assert_eq!(at(Claude, bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_remote_is_told_without_its_password_and_runs_no_program() {
+        let same = |url: &str| portable(url).as_deref() == Some(url);
+        assert!(same("https://example.org/a/b.git"));
+        assert!(same("git@example.org:a/b.git"));
+        assert!(same("ssh://git@example.org:22/a/b"));
+        assert_eq!(
+            portable("https://me:secret@example.org/a").as_deref(),
+            Some("https://example.org/a")
+        );
+        for bad in [
+            "/srv/a.git",
+            "file:///srv/a",
+            "ext::sh -c x",
+            "ext::sh",
+            "--upload-pack=x:y",
+            "ssh://-oProxyCommand=x/a",
+            "",
+        ] {
+            assert_eq!(portable(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn folders_are_found_where_the_transcript_names_them() {
+        let scratch = scratch_root().join("s/1/scratchpad");
+        let text = format!(
+            "x {0}/a.sh and {0}/b, /tmp/claude-/no, {1}/foo/run.sh `~/.cache/agents/bar`, ~/.cache/agents/<NAME>",
+            scratch.display(),
+            cache_root().unwrap().display()
+        );
+        let mut count = Vec::new();
+        named(text.as_bytes(), &mut count);
+        assert_eq!(count[0], (scratch.clone(), 2));
+        let cache = cache_root().unwrap();
+        assert_eq!(count[1..], [(cache.join("foo"), 1), (cache.join("bar"), 1)]);
+        assert!(is_folder(&scratch) && is_folder(&cache.join("foo")));
+        for bad in [
+            scratch_root().join("../x/scratchpad"),
+            scratch_root(),
+            cache.clone(),
+            cache.join("a/b"),
+            cache.join(".."),
+        ] {
+            assert!(!is_folder(&bad), "{}", bad.display());
+        }
+    }
+
+    #[test]
+    fn an_id_is_no_path() {
+        assert!(sound("0b6d4a52-1111") && sound("ses_1"));
+        assert!(!sound("..") && !sound(".a") && !sound("a/b") && !sound(""));
+    }
+}

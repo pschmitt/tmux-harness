@@ -31,6 +31,7 @@
   import { app, stopAgent } from './lib/menus'
   import { after as afterClosing, closing } from './lib/closing.svelte'
   import { dismiss, toast, toasts } from './lib/toasts.svelte'
+  import { hops, says } from './lib/hop.svelte'
   import { windows } from './lib/windows.svelte'
 
   const fromHash = () => (location.hash.startsWith('#/s/') ? decodeURIComponent(location.hash.slice(4)) : '')
@@ -160,7 +161,7 @@
 
   function move(): Command[] {
     const s = sessions.find(current)
-    return s ? [{ name: 'Move to another tmux session', hint: "This conversation's tmux window", icon: ArrowLeftRight, run: () => moving.start(s) }] : []
+    return s ? [{ name: sessions.several ? 'Move to another computer or tmux session' : 'Move to another tmux session', hint: 'This conversation', icon: ArrowLeftRight, run: () => moving.start(s) }] : []
   }
 
   /** Model and mode of the conversation that is open. */
@@ -247,6 +248,8 @@
     const stop = new AbortController()
     sessions.onReplaced = replaced
     sessions.follow(stop.signal)
+    hops.onArrived = (old, now) => { if (current === old) replaced(old, now) }
+    void hops.follow()
     watchClicks(open)
     mark(null)
     shortcut()
@@ -313,6 +316,20 @@
 <CloseDialog />
 <ContextMenu {current} />
 
+<!-- Above, as below may be the question that the agent waits for -->
+<div class="toasts hops" role="status">
+  {#each hops.shown as h (h.id)}
+    <div class="toast hop">
+      {#if h.phase === 'failed'}
+        <span>“{h.title}” was not moved. {h.message}</span><button class="plain" onclick={() => hops.dismiss(h)}>OK</button>
+      {:else}
+        <span>Moving “{h.title}” to {sessions.on(h.to)?.label ?? h.to}<small>{says(h)}</small></span>
+        {#if h.phase === 'waiting'}<button class="plain" onclick={() => hops.cancel(h)}>Cancel</button>{/if}
+      {/if}
+    </div>
+  {/each}
+</div>
+
 <div class="toasts" role="status">
   {#if account.out}
     <div class="toast"><span>You are signed out. Copy what you have not sent yet.</span><button class="plain" onclick={() => account.signIn()}>Sign in</button></div>
@@ -343,6 +360,9 @@
   .toasts { position: fixed; bottom: 1.5rem; left: 50%; z-index: 2; display: grid; gap: 0.5rem; width: max-content; max-width: calc(100vw - 2rem); translate: -50% 0; }
   .toast { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.4rem 0.5rem 0.4rem 1.25rem; min-height: 3.25rem; border: 1px solid var(--edge); border-radius: 999px; background: var(--raised); box-shadow: var(--shadow); overflow-wrap: anywhere; }
   .toast span { padding-right: 0.75rem; }
+  .toast small { display: block; color: var(--quiet); font-size: 0.86rem; }
+  .hop { max-width: 34rem; border-radius: 26px; }
+  .hops { top: calc(4.25rem + env(safe-area-inset-top)); bottom: auto; }
   .toast button { border-radius: 999px; color: var(--link); font-weight: 650; white-space: nowrap; }
   .keys { width: min(28rem, calc(100vw - 2rem)); padding: 0; }
   .keys div { padding: 1.25rem 1.5rem; }
@@ -353,7 +373,7 @@
   :global(:root[data-phone]) .app:not(.reading) main, :global(:root[data-phone]) .app.reading > :global(nav) { display: none; }
   /* The list's bar takes the safe area itself */
   :global(:root[data-phone]) .app:not(.reading) { padding-bottom: 0; }
-  :global(:root[data-phone]) .toasts { bottom: calc(6rem + env(safe-area-inset-bottom)); }
+  :global(:root[data-phone]) .toasts:not(.hops) { bottom: calc(6rem + env(safe-area-inset-bottom)); }
   /* Above the bar, which is all there is below the list */
-  :global(:root[data-phone]) .app:not(.reading) ~ .toasts { bottom: calc(4rem + env(safe-area-inset-bottom)); }
+  :global(:root[data-phone]) .app:not(.reading) ~ .toasts:not(.hops) { bottom: calc(4rem + env(safe-area-inset-bottom)); }
 </style>

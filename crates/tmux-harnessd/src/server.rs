@@ -110,6 +110,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::clients::routes())
         .merge(crate::events_api::routes())
         .merge(crate::history::routes())
+        .merge(crate::transfer::routes())
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             replaced_hint,
@@ -470,7 +471,7 @@ fn log_closed_store_recovery() {
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct CloseResponse {
+pub(crate) struct CloseResponse {
     /// Token for `POST /v1/sessions/resume`; absent when not resumable.
     #[serde(skip_serializing_if = "Option::is_none")]
     resume: Option<String>,
@@ -500,7 +501,7 @@ async fn close_session(
 
 /// The agent's own id of the conversation the pane shows; `None` when it is
 /// not known for certain.
-async fn exact_conversation(session: &SessionInfo) -> Option<String> {
+pub(crate) async fn exact_conversation(session: &SessionInfo) -> Option<String> {
     if session.agent == AgentKind::Opencode {
         let (pane, cwd) = (session.pane_id.clone(), session.cwd.clone());
         return tokio::task::spawn_blocking(move || tmux::opencode_exact_session(&pane, &cwd))
@@ -513,7 +514,10 @@ async fn exact_conversation(session: &SessionInfo) -> Option<String> {
 
 /// The model it answers with, to resume with it. OpenCode's reported model
 /// has no provider, so the server is asked for the full reference.
-async fn resume_model(session: &SessionInfo, conversation: Option<&str>) -> Option<String> {
+pub(crate) async fn resume_model(
+    session: &SessionInfo,
+    conversation: Option<&str>,
+) -> Option<String> {
     match (conversation, session.agent) {
         (Some(id), AgentKind::Opencode) => crate::opencode::session_model(id)
             .await
@@ -629,7 +633,7 @@ async fn branch_session(
     Ok((headers, Json(opened)))
 }
 
-async fn close(
+pub(crate) async fn close(
     state: AppState,
     place: Place,
     target: Target,

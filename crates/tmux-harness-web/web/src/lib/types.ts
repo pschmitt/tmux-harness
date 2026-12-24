@@ -160,6 +160,8 @@ export interface Recorded {
   kind?: string
   /** Recorded on another machine. */
   remote?: boolean
+  /** The host it was moved to; this is the copy that stayed. */
+  movedTo?: string
   /** The message in which the searched text was found. */
   match?: { role: 'user' | 'assistant'; text: string }
 }
