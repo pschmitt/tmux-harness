@@ -276,8 +276,8 @@ The project's files do not go along, as they are in git:
 | is not there, and is a git repository with a remote | offers to clone it to the same path, on the same branch |
 | is not there otherwise | does not move, and says why |
 
-It also asks first when background commands or subagents run, which end, and
-before it takes folders of more than 256 MiB, to be ticked one by one. While
+It also asks first when background commands or subagents run, which end, and it
+names folders of more than 256 MiB that go along, with their size. While
 the agent works or waits for an answer, the move waits for the end of the
 turn, and can be called off. Should the conversation go on here while it is
 copied, the copy is closed again and the move starts over.

@@ -232,7 +232,13 @@ exit
     }
 
     async fn json(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
-        let (status, _, answer) = self.ask(method, path, body.to_string().as_bytes()).await;
+        // What nobody reads would reset the connection when it closes
+        let body = if body.is_null() {
+            String::new()
+        } else {
+            body.to_string()
+        };
+        let (status, _, answer) = self.ask(method, path, body.as_bytes()).await;
         let plain = || Value::String(String::from_utf8_lossy(&answer).into_owned());
         (
             status,

@@ -2,7 +2,7 @@
 <script lang="ts">
   import { ArrowLeft, Monitor } from '@lucide/svelte'
   import { reason } from './lib/api'
-  import { hops, size, type Plan } from './lib/hop.svelte'
+  import { hops, type Plan } from './lib/hop.svelte'
   import { sessions } from './lib/sessions.svelte'
   import type { Session } from './lib/types'
 
@@ -13,7 +13,6 @@
   let plan = $state.raw<Plan>()
   let problem = $state.raw('')
   let busy = $state.raw(false)
-  let large = $state<string[]>([])
   let place = $derived(sessions.on(to ?? '')?.label ?? to)
   $effect(() => { asking = to !== undefined })
 
@@ -21,7 +20,6 @@
     to = name
     plan = undefined
     problem = ''
-    large = []
     try {
       const found = await hops.plan(session, name)
       // Left meanwhile
@@ -36,7 +34,7 @@
   async function go() {
     busy = true
     try {
-      await hops.start(session, to!, plan?.notes.map((n) => n.code) ?? [], $state.snapshot(large))
+      await hops.start(session, to!, plan?.notes.map((n) => n.code) ?? [])
       ondone()
     } catch (error) {
       problem = reason(error)
@@ -65,9 +63,7 @@
         <li>
           {note.text}
           {#if note.code === 'folders'}
-            {#each plan.folders.filter((f) => f.large) as f (f.path)}
-              <label><input type="checkbox" value={f.path} bind:group={large} /><span>{f.path}</span><small>{size(f.bytes)}</small></label>
-            {/each}
+            {#each note.items ?? [] as item (item)}<code>{item}</code>{/each}
           {:else if note.items?.length}
             <details><summary>{note.items.length === 1 ? 'Show it' : 'Show them'}</summary>{#each note.items as item, n (n)}<code>{item}</code>{/each}</details>
           {/if}
@@ -93,8 +89,6 @@
   details { margin-top: 0.35rem; }
   summary { min-height: 2rem; align-content: center; color: var(--link); cursor: pointer; }
   code { display: block; padding: 0.15rem 0; font-size: 0.86rem; }
-  label { display: flex; align-items: center; gap: 0.6rem; min-height: 2.75rem; }
-  label span { flex: 1; }
   .actions button { min-height: 2.75rem; }
   .problem { color: var(--failed); overflow-wrap: anywhere; }
 </style>

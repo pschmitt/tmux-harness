@@ -11,7 +11,6 @@ export interface Note { code: string; text: string; items?: string[] }
 export interface Plan {
   busy: string | null
   bytes: number
-  folders: { path: string; bytes: number; large: boolean }[]
   notes: Note[]
   clone?: string
 }
@@ -66,9 +65,9 @@ class Hops {
     return call<Plan>('POST', '/moves/plan', { from, to, session })
   }
 
-  async start(s: Session, to: string, accepted: string[], large: string[]) {
+  async start(s: Session, to: string, accepted: string[]) {
     const [from, session] = split(s.id)
-    const hop = await call<Hop>('POST', '/moves', { from, to, session, accepted, with: large })
+    const hop = await call<Hop>('POST', '/moves', { from, to, session, accepted })
     this.#seen.add(hop.id)
     this.all = [...this.all, hop]
     void this.follow()

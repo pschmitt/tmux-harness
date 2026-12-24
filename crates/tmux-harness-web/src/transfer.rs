@@ -37,7 +37,7 @@ const ARRIVE: Duration = Duration::from_secs(20 * 60);
 const START: Duration = Duration::from_secs(20);
 /// How long one that has ended is still told of.
 const TOLD: Duration = Duration::from_secs(600);
-/// A folder larger than this goes only when asked for.
+/// A folder larger than this is worth a warning.
 const LARGE: u64 = 256 << 20;
 const LENGTH: &str = "x-tmux-harness-length";
 
@@ -236,9 +236,6 @@ pub struct Wanted {
     /// The `code`s of the notes the user has seen.
     #[serde(default)]
     accepted: Vec<String>,
-    /// Large folders to take along.
-    #[serde(default)]
-    with: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -250,20 +247,11 @@ struct Note {
 }
 
 #[derive(Serialize)]
-struct Folder {
-    path: String,
-    bytes: u64,
-    /// Too large to go without being asked for.
-    large: bool,
-}
-
-#[derive(Serialize)]
 pub struct Plan {
     title: String,
     /// It waits for the agent first.
     busy: Option<String>,
     bytes: u64,
-    folders: Vec<Folder>,
     /// What the user has to know, and to agree to.
     notes: Vec<Note>,
     /// The project is cloned to this folder.
@@ -274,6 +262,9 @@ pub struct Plan {
     host: String,
     #[serde(skip)]
     conversation: String,
+    /// The folders that go along.
+    #[serde(skip)]
+    folders: Vec<String>,
 }
 
 fn strings(list: &Value) -> Vec<String> {
@@ -322,6 +313,14 @@ async fn look(config: &Config, wanted: &Wanted) -> Result<Plan, String> {
         .map_err(|r| outdated(r, &wanted.to))?;
     let host = target["host"].as_str().unwrap_or_default().to_string();
     judge(&source, &target, &label(config, &wanted.to, &host), host)
+}
+
+fn size(bytes: u64) -> String {
+    let megabytes = bytes >> 20;
+    if megabytes < 1000 {
+        return format!("{megabytes} MB");
+    }
+    format!("{:.1} GB", megabytes as f64 / 1024.0)
 }
 
 fn sentence(text: &str) -> String {
@@ -413,24 +412,22 @@ fn judge(source: &Value, target: &Value, there: &str, host: String) -> Result<Pl
         note("tasks", "What runs in the background ends.".into(), tasks);
     }
     let folders = source["folders"].as_array().into_iter().flatten();
-    let folders: Vec<Folder> = folders
-        .map(|f| {
-            let bytes = f["bytes"].as_u64().unwrap_or(0);
-            Folder {
-                path: text(&f["path"]),
-                bytes,
-                large: bytes > LARGE,
-            }
-        })
+    let folders: Vec<(String, u64)> = folders
+        .map(|f| (text(&f["path"]), f["bytes"].as_u64().unwrap_or(0)))
         .collect();
-    if folders.iter().any(|f| f.large) {
-        note("folders", "It works with large folders.".into(), vec![]);
+    let large = folders.iter().filter(|(_, bytes)| *bytes > LARGE);
+    let large: Vec<String> = large
+        .map(|(path, bytes)| format!("{path}, {}", size(*bytes)))
+        .collect();
+    if !large.is_empty() {
+        let text = "Large folders go along, which can take a while.";
+        note("folders", text.into(), large);
     }
     Ok(Plan {
         title: text(&source["title"]),
         busy: source["busy"].as_str().map(str::to_owned),
         bytes: source["bytes"].as_u64().unwrap_or(0),
-        folders,
+        folders: folders.into_iter().map(|(path, _)| path).collect(),
         notes,
         clone,
         host,
@@ -613,14 +610,7 @@ async fn attempt(
 
     moves.enter(id, Phase::Copying)?;
     let to = Daemon::of(config, &wanted.to).await?;
-    let small = |f: &&Folder| !f.large || wanted.with.contains(&f.path);
-    let with: Vec<&str> = plan
-        .folders
-        .iter()
-        .filter(small)
-        .map(|f| &*f.path)
-        .collect();
-    let body = Body::from(json!({ "with": with }).to_string());
+    let body = Body::from(json!({ "with": plan.folders }).to_string());
     let archive = from
         .send(Method::POST, &format!("{path}/transfer/archive"), body)
         .await?;
@@ -801,7 +791,10 @@ mod tests {
             "/folders",
             json!([{"path": "/c", "bytes": LARGE + 1}, {"path": "/d", "bytes": 1}]),
         );
-        assert_eq!(codes(&s, &target()), ["folders"]);
+        let plan = judge(&s, &target(), "build", "there".into()).unwrap();
+        assert_eq!(plan.notes[0].items, ["/c, 256 MB"]);
+        assert_eq!(plan.folders, ["/c", "/d"]);
+        assert_eq!(size(3 << 30), "3.0 GB");
     }
 
     #[test]
