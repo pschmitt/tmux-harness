@@ -373,9 +373,9 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "claude-codes"
-version = "2.1.355"
+version = "2.1.357"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4d4dabeed4f8709ba425f6e9ba25c2b55fccc03acdb662d821dd7427cb41a65"
+checksum = "84dfa94b7757aa954ca783c53770125bdc5cb42f8f430dfa78201d32fda1382b"
 dependencies = [
  "chrono",
  "serde",
