@@ -168,6 +168,66 @@ pub async fn set_mode(pane_id: &str, mode: PermissionMode) -> Option<Result<(), 
         .map(|r| r.map_err(|e| e.to_string()))
 }
 
+/// Makes the shared app-server of `home` let go of a thread that no terminal
+/// shows any more. It keeps one loaded and locked for a while, and would go on
+/// from what it has in memory should the conversation come back from another
+/// host. Archiving unloads it at once; the rollout is put back right after.
+pub async fn release(home: &Path, thread: &str) -> Result<(), String> {
+    let sock = socket_path(home);
+    if !sock.exists() {
+        return Ok(());
+    }
+    let work = async {
+        let stream = UnixStream::connect(&sock)
+            .await
+            .map_err(|e| e.to_string())?;
+        let (mut ws, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
+            .await
+            .map_err(|e| e.to_string())?;
+        let client = serde_json::json!({"clientInfo":
+            {"name": "tmux-harness", "version": env!("CARGO_PKG_VERSION")}});
+        let thread = serde_json::json!({ "threadId": thread });
+        let calls = [
+            ("initialize", client),
+            ("thread/archive", thread.clone()),
+            ("thread/unarchive", thread),
+        ];
+        for (id, (method, params)) in calls.into_iter().enumerate() {
+            let request = serde_json::json!({"id": id, "method": method, "params": params});
+            ws.send(Message::text(request.to_string()))
+                .await
+                .map_err(|e| e.to_string())?;
+            loop {
+                let Some(message) = ws.next().await else {
+                    return Err(format!("no answer to {method}"));
+                };
+                let Message::Text(text) = message.map_err(|e| e.to_string())? else {
+                    continue;
+                };
+                let answer: Value = serde_json::from_str(&text).unwrap_or_default();
+                // (Requests of the server have a method, and ids of their own)
+                if answer.get("method").is_some() || answer["id"] != id {
+                    continue;
+                }
+                if let Some(error) = answer.get("error") {
+                    return Err(format!("{method}: {}", error["message"]));
+                }
+                break;
+            }
+            if id == 0 {
+                let ready = serde_json::json!({"method": "initialized"});
+                ws.send(Message::text(ready.to_string()))
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    };
+    tokio::time::timeout(RPC_TIMEOUT, work)
+        .await
+        .unwrap_or_else(|_| Err("no answer".into()))
+}
+
 /// Why an answer did not reach the thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AnswerError {
@@ -948,6 +1008,52 @@ mod tests {
         backend.unbind_lost(&mut inner, Duration::ZERO);
         assert!(!hub.overlay.is_foreign_hook("%1", &other));
         assert!(inner.lost.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_thread_that_left_is_unloaded() {
+        let home = tempfile::tempdir().unwrap();
+        // No server: nothing holds it
+        assert_eq!(release(home.path(), "t1").await, Ok(()));
+        let sock = socket_path(home.path());
+        std::fs::create_dir(sock.parent().unwrap()).unwrap();
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for refuse in [false, true] {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                while let Some(Ok(Message::Text(text))) = ws.next().await {
+                    let request: Value = serde_json::from_str(&text).unwrap();
+                    let method = request["method"].as_str().unwrap().to_owned();
+                    let answer = if refuse && method == "thread/archive" {
+                        json!({"id": request["id"], "error": {"message": "busy"}})
+                    } else {
+                        json!({"id": request["id"], "result": {}})
+                    };
+                    if request.get("id").is_some() {
+                        let event = json!({"method": "thread/archived", "params": {}});
+                        ws.send(Message::text(event.to_string())).await.unwrap();
+                        ws.send(Message::text(answer.to_string())).await.unwrap();
+                    }
+                    seen.push((method, request["params"]["threadId"].clone()));
+                }
+            }
+            seen
+        });
+        assert_eq!(release(home.path(), "t1").await, Ok(()));
+        let refused = release(home.path(), "t1").await.unwrap_err();
+        assert!(refused.contains("busy"), "{refused}");
+        let seen = server.await.unwrap();
+        let first: Vec<&str> = seen[..4].iter().map(|(m, _)| m.as_str()).collect();
+        let all = [
+            "initialize",
+            "initialized",
+            "thread/archive",
+            "thread/unarchive",
+        ];
+        assert_eq!(first, all);
+        assert_eq!((&seen[2].1, &seen[3].1), (&json!("t1"), &json!("t1")));
     }
 
     #[tokio::test]

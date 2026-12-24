@@ -119,6 +119,14 @@ fn fingerprint(row: &PaneRow) -> String {
     print
 }
 
+/// Whether the session could show a question that no hook told of. agy says
+/// that it is idle before it asks whether to trust the folder.
+fn may_ask(s: &SessionInfo) -> bool {
+    let state = s.state.as_deref();
+    matches!(state, None | Some("unknown" | "waiting"))
+        || (s.agent == AgentKind::Agy && state == Some("idle"))
+}
+
 /// The id of a session that has no real agent session id yet.
 fn is_fallback_id(session: &SessionInfo) -> bool {
     session
@@ -454,9 +462,7 @@ impl Syncer {
     /// wait for an answer without a hook telling so (see `scan_dialogs`).
     fn wants_screen(&self, hub: &Hub, s: &SessionInfo) -> bool {
         !hub.is_backend(&s.pane_id)
-            && (s.agent == AgentKind::Claude
-                || matches!(s.state.as_deref(), None | Some("unknown" | "waiting"))
-                || self.fallback.contains(&s.pane_id))
+            && (s.agent == AgentKind::Claude || may_ask(s) || self.fallback.contains(&s.pane_id))
     }
 
     /// Reads the screens that need it: the permission mode, the working
@@ -812,8 +818,7 @@ impl Syncer {
                 continue;
             }
             let state = session.state.as_deref();
-            let watch = matches!(state, None | Some("unknown" | "waiting"))
-                || self.fallback.contains(&session.pane_id);
+            let watch = may_ask(&session) || self.fallback.contains(&session.pane_id);
             let screen = if watch {
                 // (A pane that could not be captured shows no dialog.)
                 self.screens
@@ -868,8 +873,11 @@ impl Syncer {
                     self.fallback.remove(&session.pane_id);
                 }
             } else if self.from_dialog.remove(&session.pane_id) && state == Some("waiting") {
-                next.state = None;
-                next.since = None;
+                // Behind the question for the folder is an empty prompt
+                let asked = session.dialog.as_ref().and_then(|d| d.kind.as_deref());
+                let idle = asked == Some("trust-folder");
+                next.state = idle.then(|| State::Idle.as_str().into());
+                next.since = idle.then(unix_now);
             }
             next.dialog = dialog;
             let from_dialog = self.from_dialog.contains(&next.pane_id);
@@ -1902,6 +1910,25 @@ pub(crate) mod tests {
             look("• Working (2s • esc to interrupt)"),
             ("working".into(), false)
         );
+    }
+
+    #[test]
+    fn a_resumed_agy_that_asks_for_the_folder_waits() {
+        let hub = Hub::new();
+        let mut s = session(&row("%1", 1, "agy"), "a");
+        s.agent = AgentKind::Agy;
+        s.state = Some("idle".into());
+        hub.upsert_session(s);
+        let mut syncer = Syncer::default();
+        let mut look = |text: &str| {
+            syncer.screens.insert("%1".into(), Screen::of(text.into()));
+            syncer.scan_dialogs(&hub);
+            let s = hub.find("%1").unwrap();
+            (s.state.unwrap(), s.dialog.is_some())
+        };
+        let trust = include_str!("../../tmux-harness-core/tests/fixtures/agy/trust-1.6.1.txt");
+        assert_eq!(look(trust), ("waiting".into(), true));
+        assert_eq!(look(">\n\n? for shortcuts"), ("idle".into(), false));
     }
 
     #[test]

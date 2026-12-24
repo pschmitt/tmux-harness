@@ -578,6 +578,14 @@ The source leaves the note `moved/ID` ("to HOST at TIME") in
 again after a reboot, and `GET /v1/history` tells it as `movedTo`. Opening it
 here again, or its return, removes the note.
 
+Codex's shared app-server keeps a thread loaded and locked for a while after its
+window closed, so the conversation could not come back meanwhile. `done`
+therefore has it unload the thread: `thread/archive`, then `thread/unarchive`.
+
+An agent that does not know the folder yet asks whether to trust it before it
+shows the conversation. The move is done by then; the question shows as the
+session's dialog.
+
 ### Closing and resuming
 
 `POST /v1/sessions/{id}/close` closes an agent for a client's "swipe away,

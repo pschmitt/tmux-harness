@@ -939,7 +939,7 @@ async fn done(
         return Err(changed());
     }
     let shown = session.clone();
-    let marker = blocking(move || {
+    let (marker, codex) = blocking(move || {
         let it = conversation(&shown)?;
         if went_on(&it, request.length).map_err(broken)? {
             return Err(changed());
@@ -952,13 +952,24 @@ async fn done(
         if let Err(error) = written {
             tracing::warn!(%error, "could not note where the conversation went");
         }
-        Ok(it.id)
+        let codex = it.transcript.filter(|_| it.kind == AgentKind::Codex);
+        Ok((it.id, codex))
     })
     .await?;
     let target = Target::named(session, &id);
     let closed = order::complete(server::close(state, place, target)).await;
     match closed {
-        Some(Ok(answer)) => Ok(answer.into_response()),
+        Some(Ok(answer)) => {
+            let home = codex
+                .as_deref()
+                .and_then(tmux_harness_core::branch::codex_home);
+            if let Some(home) = home
+                && let Err(error) = crate::codex::release(home, &marker).await
+            {
+                tracing::warn!(%error, "Codex may keep a conversation that left for a while");
+            }
+            Ok(answer.into_response())
+        }
         other => {
             is_back(&marker);
             let why = other.and_then(Result::err).map(|(_, why)| why);
