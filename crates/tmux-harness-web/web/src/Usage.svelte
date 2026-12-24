@@ -7,6 +7,7 @@
   import { context } from './lib/menu.svelte'
   import { agentMenu } from './lib/menus'
   import { prefs } from './lib/prefs.svelte'
+  import { program } from './lib/programs'
   import { meters } from './lib/usage'
   import { usage } from './lib/usage.svelte'
 
@@ -15,14 +16,13 @@
 
   const kind = (id: string) => ['claude', 'codex', 'opencode', 'agy'].find((k) => id === k || id.startsWith(`${k}-`)) ?? id
   const names: Record<string, string> = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode', agy: 'Antigravity' }
-  // A running conversation knows what its account is called
   let cards = $derived(
     sessions.hosts.flatMap((host) =>
       (usage.byHost[host.name] ?? [])
         .filter((u) => meters(u).length && (!host.name || host.link === 'live'))
         .map((u) => {
-          const one = sessions.all.find((s) => s.host === host.name && account(s) === u.agentId)
-          return { key: `${host.name}/${u.agentId}`, host: host.name, usage: u, label: one?.label ?? names[u.agentId] ?? u.agentId, color: one?.color, on: sessions.several ? host.label : '' }
+          const one = usage.agent(host.name, u.agentId) ?? sessions.all.find((s) => s.host === host.name && account(s) === u.agentId)
+          return { key: `${host.name}/${u.agentId}`, host: host.name, usage: u, label: one?.label ?? names[u.agentId] ?? u.agentId, color: one?.color ?? program(kind(u.agentId)).color, on: sessions.several ? host.label : '' }
         }),
     ),
   )

@@ -56,6 +56,11 @@
   let tmuxSessions = $derived([...new Map(here.map((s) => [s.tmuxSession, s.tmuxSessionName || s.tmuxSession]))])
   let days = $derived(Map.groupBy(items, (i) => day(i.updatedAt)))
   const nameOf = (id: string) => agents.find((a) => a.id === id)?.label ?? id
+  /** The account's own colour, towards the text's so that it shows on any theme. */
+  const inkOf = (i: Recorded) => {
+    const color = agents.find((a) => a.id === i.agent)?.color
+    return color && `color-mix(in oklab, ${color} 70%, var(--text))`
+  }
   const kindOf = (i: Recorded) => i.kind ?? i.agent
 
   onMount(() => {
@@ -238,7 +243,7 @@
         <h3>{name}</h3>
         {#each those as i (keyOf(i))}
           <button class={['plain', 'row', { picked: keyOf(i) === key, missing: i.missing }]} aria-pressed={keyOf(i) === key} onclick={() => pick(i)} ondblclick={() => { if (!i.missing) void open(i) }}>
-            <ProgramIcon of={kindOf(i)} />
+            <span class="kind" style:--agent-ink={inkOf(i)}><ProgramIcon of={kindOf(i)} /></span>
             <span class="title">{@render marked(i.title || 'Untitled')}</span>
             <span class={['when', { open: i.session }]}>{i.session ? 'Open' : ago(i.updatedAt)}</span>
             <span class="where">{@render marked(shortPath(i.cwd ?? ''))}</span>
@@ -258,7 +263,7 @@
           {#if phone.current}<button class="plain icon" aria-label="Back to the list" onclick={() => (reading = false)}><ArrowLeft /></button>{/if}
           <div>
             <h3>{item.title || 'Untitled'}</h3>
-            <p><span><ProgramIcon of={kindOf(item)} />{nameOf(item.agent)}</span><span><Folder />{shortPath(item.cwd ?? '')}</span><span>{new Date(item.updatedAt * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span></p>
+            <p><span style:--agent-ink={inkOf(item)}><ProgramIcon of={kindOf(item)} />{nameOf(item.agent)}</span><span><Folder />{shortPath(item.cwd ?? '')}</span><span>{new Date(item.updatedAt * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span></p>
           </div>
         </header>
         {#if said?.key === key}
@@ -313,6 +318,7 @@
     display: grid; grid-template-columns: 1.35rem minmax(0, 1fr) auto; gap: 0.1rem 0.75rem; justify-content: stretch; align-items: center;
     width: 100%; padding: 0.55rem 0.85rem; border-radius: 12px; font-weight: 400; line-height: 1.35; text-align: left;
   }
+  .kind { display: contents; }
   .row :global(svg) { width: 1.35rem; height: 1.35rem; }
   .row.picked { background: color-mix(in oklab, var(--link) 18%, var(--solid)); }
   .title, .where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

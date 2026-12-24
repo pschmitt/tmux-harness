@@ -1261,6 +1261,27 @@ def hosts(url):
         g.screenshot(path="hosts-board.png")
         step("listed, and the one that does not answer")
 
+        # On a phone that is one line at the end of the list
+        phone = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
+        m = phone.new_page()
+        m.on("pageerror", lambda e: errs.append(str(e)))
+        m.goto(url)
+        line = m.locator("nav .asleep summary")
+        expect(line).to_have_text("Not connected: asleep")
+        expect(m.locator("nav a.row[href^='#/t/']")).to_have_count(3)
+        time.sleep(0.5)
+        m.screenshot(path="hosts-phone.png")
+        assert line.bounding_box()["height"] <= 48, line.bounding_box()
+        assert line.bounding_box()["y"] > m.locator("nav a.row").last.bounding_box()["y"]
+        expect(m.locator("nav .away")).to_be_hidden()
+        line.tap()
+        expect(m.locator("nav .away")).to_contain_text("No route to host")
+        m.locator("nav .away").scroll_into_view_if_needed()
+        m.screenshot(path="hosts-phone-open.png")
+        assert m.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        phone.close()
+        step("phone: the one that does not answer takes a line at the end")
+
         # A connection that ends: nothing is said of one that is back soon
         d = b.new_page(viewport={"width": 1280, "height": 860})
         d.on("pageerror", lambda e: errs.append(str(e)))
@@ -2123,9 +2144,24 @@ def phone_list(b, url, errs):
         {"agentId": "opencode", "primaryPercent": 74},
     ]
     m.route("**/v1/usage", lambda r: r.fulfill(json={"usage": usage}))
+    agents = [{"id": "claude", "kind": "claude", "label": "Claude", "color": "#f5a582"}, {"id": "codex", "kind": "codex", "label": "Codex", "color": "#48cdb9"},
+              {"id": "agy", "kind": "agy", "label": "Antigravity", "color": "#8bb5ff"}]
+    m.route("**/v1/agents", lambda r: r.fulfill(json={"agents": agents}))
     m.goto(url)
     lines = m.locator("nav details")
     expect(lines).to_have_count(4)
+
+    # In the configured colours, whether a conversation is open or not
+    def ink(label):
+        paint = """(e) => { const c = new OffscreenCanvas(1, 1).getContext('2d'); c.fillStyle = getComputedStyle(e).color; c.fillRect(0, 0, 1, 1); return [...c.getImageData(0, 0, 1, 1).data].slice(0, 3) }"""
+        return lines.filter(has_text=label).locator("summary svg").first.evaluate(paint)
+
+    red, _, blue = ink("Claude")
+    assert red > blue + 40, ("Claude is orange", ink("Claude"))
+    red, green, blue = ink("Codex")
+    assert green > red + 40, ("Codex is green", ink("Codex"))
+    red, _, blue = ink("Antigravity")
+    assert blue > red + 40, ("Antigravity is blue", ink("Antigravity"))
     # The pace until something else is chosen
     expect(lines.first).to_contain_text("+14")
     expect(m.locator("nav summary").get_by_role("meter")).to_have_count(4)

@@ -115,7 +115,6 @@
     {#if sessions.link === 'lost'}
       <p class="lost" role="status">Connection lost. Trying again. If it stays away, reload to sign in.</p>
     {/if}
-    {#if phone.current}{@render lost()}{/if}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="scroll" bind:this={scroll} onkeydown={rows}>
       <!-- One list, so that a row glides to its new group -->
@@ -166,6 +165,13 @@
       {:else}
         <!-- A phone has no board: the list is its start page -->
         <div class="limits"><Usage compact /></div>
+        {#if away.length}
+          <!-- One line at the end, as computers that sleep are nothing to act on -->
+          <details class="asleep">
+            <summary><Unplug /><span>Not connected: {away.map((h) => h.label).join(', ')}</span></summary>
+            {@render lost()}
+          </details>
+        {/if}
       {/if}
     </div>
     {#if phone.current}
@@ -207,6 +213,12 @@
   .glyph { display: grid; grid-row: 1 / 3; place-items: center; width: 2rem; height: 2rem; border-radius: 11px; background: var(--well); color: var(--link); }
   .away { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.4rem; padding: 0.25rem 0.7rem; color: var(--quiet); font-size: 0.875rem; overflow-wrap: anywhere; }
   .away :global(svg) { flex: none; }
+  .asleep { color: var(--quiet); font-size: 0.875rem; }
+  .asleep summary { display: flex; align-items: center; gap: 0.6rem; min-height: 2.75rem; padding: 0 0.7rem; border-radius: 12px; list-style: none; }
+  .asleep summary :global(svg) { flex: none; }
+  .asleep summary span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .asleep .away { margin-top: 0; }
+  .asleep .away :global(svg) { display: none; }
   .row {
     position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 0.65rem; align-items: center; isolation: isolate;
     padding: 0.35rem 0.6rem; border-radius: 13px; color: inherit; line-height: 1.3; text-decoration: none; transition: background 0.15s;
