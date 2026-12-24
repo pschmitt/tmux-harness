@@ -143,7 +143,8 @@ embeds a note instead of the page; the Nix package builds both.
   the list, in place (`lib/swipe.ts`). What scrolls to the side itself, and the
   edges, where the system's back gesture begins, are left out.
 - Prompts in the agent's own queue (`queue` of the `state` frame) are shown
-  below the messages in the agent's order, whichever client sent them.
+  below the messages in the agent's order, whichever client sent them, each
+  with a *Queued* mark; the working line counts them (`queueSize`).
 - The back arrow goes back in the history when the list is the entry before,
   and else takes the conversation's place.
 - With a mouse the page's base size is 15px, on touch 16px.

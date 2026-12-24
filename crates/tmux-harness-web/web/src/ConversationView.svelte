@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowDownToLine, ChevronLeft, ChevronRight, Folder, Layers, Server, SquareTerminal, X } from '@lucide/svelte'
+  import { ArrowDown, ArrowDownToLine, ChevronLeft, ChevronRight, Folder, Layers, Server, SquareTerminal, Timer, X } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import AgentMark from './AgentMark.svelte'
@@ -270,7 +270,9 @@
         {#if !talk.problem}<p class="quiet">{talk.loading ? 'Loading the conversation.' : 'Nothing said yet. Write the first prompt below.'}</p>{/if}
       {/each}
       {#each talk.pending as { key, text, out } (key)}
+        {const queued = $derived(!out || out.state === 'queued')}
         <div class="outgoing" in:rise>
+          <div class="bubble">
           {#if out?.files?.length}
             <div class="sent-files">
               {#each out.files as file (file.key)}
@@ -278,11 +280,13 @@
               {/each}
             </div>
           {/if}
-          <p>{text || (out ? '' : 'An image')}</p>
-          <small class={{ problem: out?.state === 'unsure' }}>
-            {!out || out.state === 'queued' ? 'Queued until the agent gets to it'
-              : out.state === 'sending' ? (out.note ?? 'Sending')
-              : out.state === 'unsure' ? `It may have arrived: ${out.note}` : 'Sent'}
+          {#if text || !out}<p>{text || 'An image'}</p>{/if}
+          </div>
+          <small class={{ queued, problem: out?.state === 'unsure' }} title={queued ? 'The agent gets to it when its turn ends' : undefined}>
+            {#if queued}<Timer />Queued
+            {:else if out?.state === 'sending'}{out.note ?? 'Sending'}
+            {:else if out?.state === 'unsure'}It may have arrived: {out.note}
+            {:else}Sent{/if}
           </small>
           {#if out?.state === 'unsure'}<button class="plain" onclick={() => talk.drop(out.id)}>Dismiss</button>{/if}
         </div>
@@ -291,6 +295,7 @@
         <div class="busy">
           <svg viewBox="0 0 44 24" aria-hidden="true"><path d="M2 4C22 4 22 12 42 12" /><path d="M2 12H42" /><path d="M2 20C22 20 22 12 42 12" /></svg>
           <span>{talk.pane?.compacting ? 'Compacting' : 'Working'}{since ? ` for ${lasting(now - since)}` : ''}</span>
+          {#if talk.pane?.queued}<span class="held">· {talk.pane.queued} queued</span>{/if}
           {#if talk.pane?.canBackground}<button class="plain icon" aria-label="Send to background" title="Send the running command to the background (Ctrl B)" disabled={leaving} onclick={background}><ArrowDownToLine /></button>{/if}
           {#if beside}{@render aside()}{/if}
         </div>
@@ -378,17 +383,22 @@
   .peek.ready { border-color: var(--link); opacity: 1; }
   .peek span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .peek :global(svg) { flex: none; width: 1.2rem; height: 1.2rem; }
-  .outgoing { justify-self: end; max-width: 85%; padding: 0.7rem 1.1rem; border: 1.5px dashed color-mix(in oklab, var(--link) 60%, transparent); border-radius: 20px 20px 6px 20px; }
+  /* As what was said, with its mark below: it only waits */
+  .outgoing { display: grid; justify-items: end; justify-self: end; gap: 0.25rem; max-width: 85%; }
+  .bubble { max-width: 100%; padding: 0.45rem 0.8rem; border: 1px solid var(--bubble-edge); border-radius: 20px 20px 6px 20px; background: var(--bubble); color: var(--bubble-text); }
   .sent-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.4rem; margin-block: 0.15rem 0.35rem; font-size: 0.875rem; }
   .sent-files img { width: 3.5rem; height: 3.5rem; border-radius: 10px; object-fit: cover; }
   .sent-files span { padding: 0.1rem 0.6rem; border: 1px solid var(--edge); border-radius: 8px; overflow-wrap: anywhere; }
   .outgoing p { white-space: pre-wrap; overflow-wrap: anywhere; }
-  .outgoing small { color: var(--quiet); font-size: 0.875rem; }
+  .outgoing small { display: flex; align-items: center; gap: 0.3rem; margin-right: 0.35rem; color: var(--quiet); font-size: 0.8rem; }
+  .outgoing small.queued { color: var(--link); }
+  .outgoing small :global(svg) { width: 0.95rem; height: 0.95rem; }
   .outgoing small.problem { color: var(--failed); }
 
   /* Signals on the wires of the logo while the agent works */
   .busy { display: flex; align-items: center; gap: 0.75rem; color: var(--quiet); font-variant-numeric: tabular-nums; }
   .busy > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .busy > .held { flex: none; margin-left: -0.2rem; }
   .busy > svg { flex: none; width: 2.75rem; height: 1.5rem; fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 10 14; }
   .busy > svg path { animation: run 0.9s linear infinite; }
   .busy > svg path:nth-child(1) { stroke: var(--blue); }
@@ -421,7 +431,7 @@
   article:has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child .chips)) .column:not(:has(> .busy)) { padding-bottom: 3.25rem; }
   /* The tab leaves 15rem. The header counts what is in the background as well */
   article:has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child .chips)) .busy { max-width: 13.5rem; }
-  article:has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child .chips)) .busy > .aside { display: none; }
+  article:has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child .chips)) .busy > :is(.aside, .held) { display: none; }
   .modal { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; color: var(--waiting); }
   @media (max-width: 50rem) {
     .back { display: grid; place-content: center; width: 2.5rem; height: 2.5rem; margin: 0 -0.5rem 0 -0.25rem; }

@@ -32,6 +32,8 @@ interface Pane {
   paneError: string | null
   compacting: boolean
   canBackground: boolean
+  /** How many prompts wait, also where the agent does not tell which. */
+  queued: number
 }
 
 /** One open conversation: its items, what its pane shows, and what we sent. */
@@ -178,6 +180,7 @@ export class Conversation {
           paneError: frame.paneError ?? null,
           compacting: frame.compacting === true,
           canBackground: frame.canBackground === true,
+          queued: frame.queueSize ?? frame.queue?.length ?? 0,
         }
         this.#queued(frame.queue ?? [], frame.state === 'working')
         break

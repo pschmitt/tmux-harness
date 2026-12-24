@@ -1720,12 +1720,35 @@ def resume(b, url, watch, step):
         subprocess.run(["tmux", "-S", sys.argv[3], "send-keys", "-t", "solo", "x"], check=True)
 
     record(type="queue-operation", operation="enqueue", content="And the jam?")
+    record(type="queue-operation", operation="enqueue", content="Then the shelves.")
     waits = g.locator(".outgoing", has_text="And the jam?")
+    expect(g.locator(".outgoing p")).to_have_text(["And the jam?", "Then the shelves."])
     expect(waits).to_contain_text("Queued")
     g.reload()
     expect(waits).to_contain_text("Queued")
     time.sleep(0.5)
     g.screenshot(path="queued.png")
+
+    # While it works, the line that says so counts them
+    def working(ws):
+        server = ws.connect_to_server()
+
+        def passed(text):
+            frame = json.loads(text)
+            if frame.get("type") == "state":
+                frame["state"] = "working"
+            ws.send(json.dumps(frame))
+
+        server.on_message(passed)
+
+    busy = b.new_page(viewport={"width": 390, "height": 780}, color_scheme="dark")
+    busy.route_web_socket(re.compile(r"/v1/sessions/.*/ws"), working)
+    busy.goto(g.url)
+    expect(busy.locator(".busy .held")).to_have_text("· 2 queued")
+    time.sleep(0.5)
+    busy.screenshot(path="queued-phone.png")
+    busy.close()
+    record(type="queue-operation", operation="remove", content="Then the shelves.")
     record(type="queue-operation", operation="remove", content="And the jam?")
     record(type="attachment", uuid="q1", attachment={"type": "queued_command", "prompt": "And the jam?", "commandMode": "prompt", "origin": {"kind": "human"}})
     expect(g.locator(".user", has_text="And the jam?")).to_have_count(1)
