@@ -54,7 +54,7 @@
 
 <style>
   .chips { display: flex; flex-wrap: wrap; gap: 0.35rem; min-width: 0; }
-  .chip { position: relative; flex: none; max-width: min(24rem, 85%); min-height: 2rem; padding: 0.15rem 0.75rem; overflow: hidden; border-radius: 999px; background: color-mix(in oklab, var(--raised) 70%, transparent); font-size: 0.92rem; white-space: nowrap; animation: arrive 0.4s var(--spring); }
+  .chip { position: relative; flex: none; max-width: min(24rem, 100%); min-height: 2rem; padding: 0.15rem 0.75rem; overflow: hidden; border-radius: 999px; background: color-mix(in oklab, var(--raised) 70%, transparent); font-size: 0.92rem; white-space: nowrap; animation: arrive 0.4s var(--spring); }
   .chip.running { --state: var(--working); }
   .chip.done { --state: var(--done); }
   .chip.failed { --state: var(--failed); }

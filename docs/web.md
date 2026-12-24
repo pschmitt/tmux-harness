@@ -327,6 +327,11 @@ an app* in the palette where the browser offers it. It needs HTTPS (or
 
 ## The composer
 
+It has the look and measures of TermuxPP's prompt: a flat pill, on its right end a
+tab with the panels and with what runs in the background, and the messages go on
+behind its round top. The microphone, while nothing is written, is the browser's
+speech recognition, where it has one (Chrome sends the sound to Google).
+
 **Completions.** `@` at the start of a word lists files of the conversation's
 working directory, a `/` at the start of the prompt its commands and skills, a
 `/` further in (and Codex's `$`) skills only. `↑` `↓` choose, `Tab` or `Enter`
@@ -335,8 +340,10 @@ when no list is open, and when the word is complete already.
 
 **Files** are attached with the paperclip, dropped onto the conversation or
 pasted. Dropped onto a row of the list or a card of the board, they are
-attached to that conversation, which opens. On a touch screen the `+` also has
-*Paste image*, as a phone's text field takes only text from the clipboard. A file dropped anywhere else is
+attached to that conversation, which opens. Chrome on Android offers the images
+of the keyboard (its clipboard, stickers) only to a `contenteditable` element, so
+there the prompt is one, read as plain text (`lib/rich.ts`). An iPhone's text
+field takes text only: there the `+` also has *Paste image*. A file dropped anywhere else is
 ignored. They are uploaded at once, three at a time, and go with the next
 prompt; up to 20, of 250 MiB each. They stay with their conversation while
 others are shown, but not over a reload, which the text of the prompt does.

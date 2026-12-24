@@ -5,6 +5,7 @@
   import type { MenuItem } from './lib/menu'
   import { attachmentMenu } from './lib/menus'
   import { canPaste, pastedImages } from './lib/paste'
+  import { rich } from './lib/rich'
   import type { Tray } from './lib/uploads.svelte'
 
   // Its parts are children of the composer's form: the chips on a line of their own, then the button
@@ -15,13 +16,14 @@
     tray.add(picker.files ?? [])
     picker.value = ''
   }
+  /** Elsewhere images are pasted into the prompt. */
+  const pastes = canPaste() && !rich && matchMedia('(pointer: coarse)').matches
   const ways = (): MenuItem[] => [
     { label: 'Photos and files', icon: Paperclip, run: () => picker.click() },
-    ...(canPaste() ? [{ label: 'Paste image', icon: ClipboardPaste, run: async () => tray.add(await pastedImages()) }] : []),
+    ...(pastes ? [{ label: 'Paste image', icon: ClipboardPaste, run: async () => tray.add(await pastedImages()) }] : []),
   ]
-  /** With a keyboard, files are pasted into the prompt. */
   function attach(event: MouseEvent) {
-    if (matchMedia('(pointer: fine)').matches || !canPaste()) return picker.click()
+    if (!pastes) return picker.click()
     const { left, top } = (event.currentTarget as Element).getBoundingClientRect()
     menu.open({ x: left, y: top }, ways())
   }
@@ -74,5 +76,6 @@
   }
   /* Filled, so that it reads as a button and not as text */
   .attach { background: var(--knob); }
+  .attach :global(svg) { width: 1.5rem; height: 1.5rem; stroke-width: 2.4; }
   .attach:hover { background: color-mix(in oklab, var(--text) 10%, var(--knob)); }
 </style>

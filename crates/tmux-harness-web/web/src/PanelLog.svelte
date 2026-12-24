@@ -84,6 +84,8 @@
           const patch = log.apply(frame)
           onstatus?.({ running: log.running, exitStatus: log.exitStatus })
           if (!patch) return
+          // The event of a scroll comes a frame later: do not take back what it started
+          scrolled()
           draw(patch)
           if (atEnd) toEnd()
         }, stop.signal)

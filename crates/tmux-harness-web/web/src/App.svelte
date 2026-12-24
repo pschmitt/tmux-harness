@@ -172,7 +172,7 @@
     ]
   }
 
-  const prompt = () => document.querySelector<HTMLElement>('footer textarea')
+  const prompt = () => document.querySelector<HTMLElement>('footer .prompt-field')
   /** What one does to the conversation that is open. */
   function actions(): Command[] {
     const s = sessions.find(current)

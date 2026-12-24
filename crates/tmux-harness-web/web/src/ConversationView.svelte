@@ -203,16 +203,12 @@
   }
   /** From the card back to the prompt, for what one says next. */
   function answer(action: string, more?: object) {
-    if (fine) foot?.querySelector('textarea')?.focus({ preventScroll: true })
+    if (fine) foot?.querySelector<HTMLElement>('.prompt-field')?.focus({ preventScroll: true })
     return respond(action, more)
   }
 </script>
 
 {#if viewed}<ImageViewer {images} first={viewed.url} onclose={() => (viewed = undefined)} />{/if}
-
-{#snippet aside()}
-  <button class="plain aside" aria-label="{beside} running in the background" title="Show what runs in the background" onclick={() => panels.show()}><Layers />{beside} in background</button>
-{/snippet}
 
 <article>
   {#if session}<DropTarget tray={tray(id)} />{/if}
@@ -297,10 +293,7 @@
           <span>{talk.pane?.compacting ? 'Compacting' : 'Working'}{since ? ` for ${lasting(now - since)}` : ''}</span>
           {#if talk.pane?.queued}<span class="held">· {talk.pane.queued} queued</span>{/if}
           {#if talk.pane?.canBackground}<button class="plain icon" aria-label="Send to background" title="Send the running command to the background (Ctrl B)" disabled={leaving} onclick={background}><ArrowDownToLine /></button>{/if}
-          {#if beside}{@render aside()}{/if}
         </div>
-      {:else if beside && !talk.loading}
-        {@render aside()}
       {/if}
       {#if talk.pane?.paneError}<p class="problem">{talk.pane.paneError}</p>{/if}
       {#if talk.problem}<p class="problem" role="alert">{talk.problem}</p>{/if}
@@ -332,6 +325,9 @@
       <div class="compose">
         <Composer {talk} {session} working={phase === 'working'} blocked={!!dialog || !!talk.pane?.modal} {answered} onrespond={respond} onsend={toEnd}>
           <PanelChips dock={panels} {session} />
+          {#if beside}
+            <button class="plain behind" aria-label="{beside} running in the background" title="Show what runs in the background" onclick={() => panels.show()}><span class="label">{beside} in background</span><span class="count"><Layers /><b>{beside}</b></span></button>
+          {/if}
         </Composer>
       </div>
       <Controls {session} {phase} />
@@ -359,7 +355,7 @@
   .tasks.live { color: var(--working); }
   .tasks[aria-expanded='true'] { background: color-mix(in oklab, var(--link) 16%, transparent); }
   .scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; mask: linear-gradient(transparent, #000 0.9rem calc(100% - 1rem), transparent); }
-  .column { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.85rem; max-width: 54rem; margin-inline: auto; padding: 0.9rem 1.25rem 1rem; line-height: 1.45; }
+  .column { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.85rem; max-width: 54rem; margin-inline: auto; padding: 0.9rem 1.25rem calc(var(--last, 1rem) + var(--under, 0rem)); line-height: 1.45; }
   .block { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.4rem; scroll-margin-top: 1rem; }
   .block.notes { gap: 0.3rem; }
   .notes details { color: var(--quiet); font-size: 0.85rem; }
@@ -404,7 +400,13 @@
   .busy > svg path:nth-child(1) { stroke: var(--blue); }
   .busy > svg path:nth-child(2) { stroke: var(--yellow); animation-duration: 1.3s; }
   .busy > svg path:nth-child(3) { stroke: var(--done); animation-duration: 1.1s; }
-  .aside { justify-self: start; min-height: 2.25rem; margin-block: -0.5rem; padding: 0 0.6rem; color: var(--quiet); font-size: 0.93rem; white-space: nowrap; }
+  /* In the prompt's tab, as in TermuxPP */
+  .behind { flex: none; gap: 0.5rem; min-height: 2.75rem; padding: 0; border: 0; color: var(--quiet); font-size: 0.9rem; font-weight: 400; white-space: nowrap; }
+  button.plain.behind:hover { background: none; color: var(--text); }
+  :global(.chips) + .behind .label { display: none; }
+  .count { display: inline-flex; align-items: center; gap: 0.5rem; height: 2.5rem; padding: 0 0.625rem 0 0.75rem; border-radius: 1.25rem; background: var(--tone); color: var(--link); }
+  .count :global(svg) { width: 1.25rem; height: 1.25rem; }
+  .count b { min-width: 1.25rem; padding: 0 0.375rem; border-radius: 0.625rem; background: var(--link); color: var(--on-link); font-size: 0.72rem; line-height: 1.25rem; text-align: center; }
   .busy button.icon { flex: none; width: 2.25rem; min-height: 2.25rem; margin-block: -0.5rem; padding: 0; color: var(--link); }
   @keyframes run { to { stroke-dashoffset: -24; } }
 
@@ -421,17 +423,19 @@
   footer { position: relative; display: grid; gap: 0.4rem; width: 100%; max-width: 54rem; max-height: 75%; margin-inline: auto; padding: 0.25rem 1.5rem 0.6rem; }
   .latest { position: absolute; z-index: 1; top: -3rem; right: 0.75rem; border-radius: 50%; box-shadow: var(--shadow); }
   .compose { display: contents; }
-  /* As in TermuxPP the panels' tab stands in the page: left of it the messages go on. Not under what else asks
-     above the prompt */
-  footer:not(.asking, .menu) > .compose > :global(.pill:first-child > .tab:has(> .chips)) { position: absolute; z-index: 1; right: 0; bottom: 100%; max-width: calc(100% - 15rem); }
+  /* As in TermuxPP the messages go on behind the prompt's round top, and beside the tab on it. Not under what
+     else asks above the prompt, nor under an open panel */
+  article:not(:has(> :global(.drawer))):has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child)) { --under: 1.75rem; }
+  .scroll { margin-bottom: calc(-1 * var(--under, 0rem)); }
+  footer:not(.asking, .menu) > .compose > :global(.pill:first-child > .tab:has(> *)) { position: absolute; z-index: 1; right: 0; bottom: 100%; }
   /* One row, or it would hide more than the last line */
   footer:not(.asking, .menu) > .compose > :global(.pill:first-child > .tab > .chips) { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-  footer:not(.asking, .menu):has(> .compose > :global(.pill:first-child .chips)) > .latest { top: -5.5rem; }
-  /* What the agent does is short and on the left; other last lines get out of its way */
-  article:has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child .chips)) .column:not(:has(> .busy)) { padding-bottom: 3.25rem; }
-  /* The tab leaves 15rem. The header counts what is in the background as well */
-  article:has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child .chips)) .busy { max-width: 13.5rem; }
-  article:has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child .chips)) .busy > :is(.aside, .held) { display: none; }
+  footer:not(.asking, .menu):has(> .compose > :global(.pill:first-child > .tab > *)) > .latest { top: -5.5rem; }
+  /* What the agent does is short and on the left: the tab leaves it 15rem. Other last lines get out of its way */
+  article:has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child > .tab > *)):not(:has(.busy)) { --last: 3.25rem; }
+  article:has(.busy) > footer:not(.asking, .menu) > .compose > :global(.pill:first-child > .tab:has(> *)) { max-width: calc(100% - 15rem); }
+  article:has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child > .tab > *)) .busy { max-width: 13.5rem; }
+  article:has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child > .tab > *)) .busy > .held { display: none; }
   .modal { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; color: var(--waiting); }
   @media (max-width: 50rem) {
     .back { display: grid; place-content: center; width: 2.5rem; height: 2.5rem; margin: 0 -0.5rem 0 -0.25rem; }
@@ -447,11 +451,12 @@
     .column { gap: 0.75rem; padding-inline: 0.9rem; }
     .busy { gap: 0.5rem; }
     .busy > svg { width: 2rem; }
-    footer { gap: 0.25rem; padding: 0.2rem 0.5rem 0.35rem; }
+    footer { gap: 0.25rem; padding: 0 0.75rem 0.35rem; }
+    article:has(.busy) .behind .label { display: none; }
     footer.asking { max-height: 85%; }
     /* A question has the room; what was being written comes back after it */
     footer.asking > .compose > :global(:not(.pill)), footer.asking > .compose :global(form), footer.asking > :global(.controls) { display: none; }
   }
   /* The keyboard leaves no room for it */
-  @media (max-width: 50rem) and (pointer: coarse) { :global(footer:has(textarea:focus) > .controls) { display: none; } }
+  @media (max-width: 50rem) and (pointer: coarse) { :global(footer:has(.prompt-field:focus) > .controls) { display: none; } footer:has(:global(.prompt-field:focus)) { padding-bottom: 0.5rem; } }
 </style>

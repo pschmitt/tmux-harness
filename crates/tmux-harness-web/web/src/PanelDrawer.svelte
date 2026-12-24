@@ -331,11 +331,11 @@
   }
   /* With the keyboard up, a panel shrinks to its header while one writes, or nothing is left to read */
   @media (max-width: 50rem) and (max-height: 35rem) {
-    :global(main article:has(> footer textarea:focus)) > .drawer { flex: none; min-height: 0; padding-bottom: 0.25rem; }
-    :global(main article:has(> footer textarea:focus)) .handle { display: none; }
-    :global(main article:has(> footer textarea:focus)) header { padding-block: 0; border-bottom: 1px solid var(--edge); border-radius: 12px; }
-    :global(main article:has(> footer textarea:focus)) .buttons button { position: relative; min-height: 2.1rem; }
-    :global(main article:has(> footer textarea:focus)) .buttons button::after { content: ''; position: absolute; inset: -0.2rem 0; }
-    :global(main article:has(> footer textarea:focus)) .body { flex: none; height: 0; visibility: hidden; border: 0; }
+    :global(main article:has(> footer .prompt-field:focus)) > .drawer { flex: none; min-height: 0; padding-bottom: 0.25rem; }
+    :global(main article:has(> footer .prompt-field:focus)) .handle { display: none; }
+    :global(main article:has(> footer .prompt-field:focus)) header { padding-block: 0; border-bottom: 1px solid var(--edge); border-radius: 12px; }
+    :global(main article:has(> footer .prompt-field:focus)) .buttons button { position: relative; min-height: 2.1rem; }
+    :global(main article:has(> footer .prompt-field:focus)) .buttons button::after { content: ''; position: absolute; inset: -0.2rem 0; }
+    :global(main article:has(> footer .prompt-field:focus)) .body { flex: none; height: 0; visibility: hidden; border: 0; }
   }
 </style>

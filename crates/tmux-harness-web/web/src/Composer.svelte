@@ -1,11 +1,13 @@
 <script lang="ts">
-  import { ArrowUp, Square } from '@lucide/svelte'
+  import { ArrowUp, Mic, Square } from '@lucide/svelte'
   import { onMount, tick, untrack, type Snippet } from 'svelte'
   import Attachments from './Attachments.svelte'
   import Completions from './Completions.svelte'
   import { complete, edit as insertion, type Choice } from './lib/completion'
   import { Completer } from './lib/completions.svelte'
   import type { Conversation } from './lib/conversation.svelte'
+  import { canDictate, Dictation } from './lib/dictation.svelte'
+  import Field from './Field.svelte'
   import { composer } from './lib/menus'
   import type { QuickOption, Session } from './lib/types'
   import { program } from './lib/programs'
@@ -39,7 +41,9 @@
   const tray = untrack(() => trayOf(talk.id))
   const completer = untrack(() => new Completer(talk.id, () => session.agent))
   const listId = `completions-${Math.random().toString(36).slice(2)}`
-  let field: HTMLTextAreaElement
+  let field: Field
+  const voice = new Dictation()
+  $effect(() => () => voice.drop())
 
   // Ready to write on a laptop; on a phone that would open the keyboard
   onMount(() => {
@@ -75,6 +79,7 @@
   async function send(prompt = text) {
     if ((!prompt.trim() && !tray.items.length) || !tray.ready || blocked) return
     completer.close()
+    voice.drop()
     const files = tray.take()
     const replaces = taken
     text = problem = ''
@@ -98,9 +103,10 @@
     return () => (composer.put = undefined)
   })
   function look() {
-    if (document.activeElement !== field) return
-    if (field.selectionStart !== field.selectionEnd) completer.close()
-    else completer.update(field.value, field.selectionStart)
+    if (!field.focused()) return
+    const [from, to] = field.caret()
+    if (from !== to) completer.close()
+    else completer.update(text, from)
   }
   function choose_completion(choice: Choice) {
     const at = completer.at
@@ -110,7 +116,7 @@
     if (choice.kind !== 'dir') completer.close()
     field.focus()
     void tick().then(() => {
-      field.setSelectionRange(done.caret, done.caret)
+      field.select(done.caret)
       look()
     })
   }
@@ -151,6 +157,12 @@
     if (option.action === 'send') void send(option.value)
     else void onrespond(option.value)
   }
+  function dictate() {
+    if (voice.on) return voice.stop()
+    problem = ''
+    const before = text && !/\s$/.test(text) ? `${text} ` : text
+    voice.start((words) => (text = before + words), (reason) => (problem = reason))
+  }
   function edit() {
     taken = text = talk.terminalDraft
   }
@@ -172,13 +184,16 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div class="pill">
 <div class="tab">{@render children?.()}</div>
-<form style:--agent={session.color ?? program(session.agent)?.color} onmousedown={(event) => { if (event.target !== field && document.activeElement === field) event.preventDefault() }} onsubmit={(event) => { event.preventDefault(); void send() }}>
+<form style:--agent={session.color ?? program(session.agent)?.color} onmousedown={(event) => { if (!field.contains(event.target) && field.focused()) event.preventDefault() }} onsubmit={(event) => { event.preventDefault(); void send() }}>
   <Completions {completer} id={listId} onchoose={choose_completion} />
   <Attachments {tray} />
-  <textarea bind:this={field} bind:value={text} {onkeydown} {onpaste} oninput={look} onselectionchange={look} onblur={() => completer.close()}
+  <Field bind:this={field} bind:value={text} {onkeydown} {onpaste} onlook={look} onblur={() => completer.close()}
     role="combobox" aria-autocomplete="list" aria-expanded={completer.open} aria-controls={completer.open ? listId : undefined}
     aria-activedescendant={completer.open ? `${listId}-${completer.active}` : undefined}
-    rows="1" aria-label="Prompt" placeholder={blocked ? 'Answer the question first' : `Message ${session.label ?? session.agent}…`}></textarea>
+    aria-label="Prompt" placeholder={voice.on ? 'Listening…' : blocked ? 'Answer the question first' : `Message ${session.label ?? session.agent}…`} />
+  {#if canDictate && (voice.on || (!filled && !armed && !stopping))}
+    <button type="button" class={['icon', 'mic', { hearing: voice.on }]} aria-label={voice.on ? 'Stop listening' : 'Voice input'} title={voice.on ? 'Stop listening' : 'Voice input'} aria-pressed={voice.on} disabled={blocked} onclick={dictate}><Mic /></button>
+  {/if}
   {#if working && !filled}
     <button type="button" class={['icon', 'stop', { armed, stopping }]} aria-label={stopping ? 'Stopping' : armed ? 'Stop: press again' : 'Stop'} title={armed ? 'Press again to stop the agent' : 'Stop the agent'} disabled={stopping} onclick={press}><Square fill="currentColor" />{#if stopping}Stopping{:else if armed}Stop{/if}</button>
   {:else}
@@ -188,25 +203,39 @@
 </div>
 
 <style>
-  /* TermuxPP's prompt: a flat pill, and on its right end a tab for the panels that runs into it with a small curve */
-  .pill { position: relative; --fill: light-dark(color-mix(in oklab, var(--text) 6%, var(--solid)), color-mix(in oklab, var(--text) 8%, var(--solid))); --knob: color-mix(in oklab, var(--text) 13%, var(--solid)); display: grid; min-width: 0; }
+  /* TermuxPP's prompt, with its measures: a flat pill, a tone above the page, and on its right end a tab for what
+     runs that goes over into it with a small curve */
+  .pill {
+    --page: oklch(from var(--pane) l c h / 1);
+    --fill: light-dark(color-mix(in srgb, var(--text) 5%, var(--page)), color-mix(in srgb, var(--text) 7%, var(--page)));
+    --knob: light-dark(color-mix(in srgb, var(--text) 12%, var(--page)), color-mix(in srgb, var(--text) 16%, var(--page)));
+    --tone: light-dark(color-mix(in srgb, var(--link) 14%, var(--page)), color-mix(in srgb, var(--link) 24%, var(--page)));
+    position: relative; display: grid; min-width: 0;
+  }
   .tab { display: none; }
-  .tab:has(> :global(.chips)) { position: relative; display: block; justify-self: end; max-width: calc(100% - 3rem); padding: 0.4rem 0.5rem 0.15rem; border-radius: 1.4rem 1.4rem 0 0; background: var(--fill); }
+  .tab:has(> :global(*)) { position: relative; display: flex; align-items: center; gap: 0.25rem; justify-self: end; max-width: calc(100% - 3rem); min-height: 2.75rem; padding: 0 0.5rem 0 0.875rem; border-radius: 1.375rem 1.375rem 0 0; background: var(--fill); }
   .tab::before { content: ''; position: absolute; bottom: 0; left: -0.85rem; width: 0.85rem; height: 0.85rem; background: radial-gradient(circle at 0 0, transparent 0.83rem, var(--fill) 0.87rem); }
-  .tab:has(> :global(.chips)) + form { border-top-right-radius: 0; }
-  form { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.15rem; padding: 4px; border-radius: 1.5rem; background: var(--fill); }
-  textarea { flex: 1 1 0; min-width: 0; max-height: min(14rem, 32dvh); min-height: 2.5rem; padding: 0.5rem 0.4rem; line-height: 1.5rem; border: 0; background: none; outline: none; resize: none; field-sizing: content; }
-  textarea::placeholder { overflow: hidden; color: var(--quiet); text-overflow: ellipsis; white-space: nowrap; opacity: 1; }
-  form > :global(button.icon) { width: 2.5rem; min-height: 2.5rem; padding: 0; border: 0; border-radius: 1.25rem; }
+  .tab:has(> :global(*)) + form { border-top-right-radius: 0; }
+  form { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; padding: 4px 4px 4px 6px; border-radius: 1.5rem; background: var(--fill); }
+  form > :global(button.icon) { position: relative; width: 2.5rem; min-height: 2.5rem; padding: 0; border: 0; border-radius: 1.25rem; }
+  form > :global(button.icon)::after { content: ''; position: absolute; inset: -0.25rem 0; }
+  /* Smaller than the others, as it is there all the time */
+  form > :global(button.attach) { width: 2.25rem; min-height: 2.25rem; margin: 0.125rem 0.375rem 0.125rem 0.125rem; }
+  form > .mic { background: none; color: var(--quiet); }
+  form > .mic:hover:not(:disabled) { color: var(--text); }
+  form > .mic.hearing { background: var(--tone); color: var(--link); animation: hear 1.4s ease-in-out infinite alternate; }
+  @keyframes hear { to { box-shadow: 0 0 0 0.3rem color-mix(in oklab, var(--link) 22%, transparent); } }
+  form > :is(.send, .stop) { margin-left: 2px; }
   form > .send { --on: var(--agent, var(--link)); background: var(--on); color: oklch(from var(--on) clamp(0, (0.72 - l) * 1000, 1) 0 h); }
+  form > :is(.send, .mic) :global(svg) { width: 1.3rem; height: 1.3rem; }
   form > .send:disabled { opacity: 0.4; }
   form > .stop { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; background: #d9534f; color: #fff; font-weight: 650; transition: width 0.16s ease-out; }
   form > .stop :global(svg) { width: 0.95rem; height: 0.95rem; }
   form > .stop.armed { width: 6.5rem; }
   form > .stop.stopping { width: 7.5rem; opacity: 0.6; }
   @media (pointer: coarse) {
-    form > :global(button.icon) { width: 2.75rem; min-height: 2.75rem; border-radius: 1.4rem; }
-    textarea { min-height: 2.75rem; padding-block: 0.625rem; }
+    form > :global(button.icon) { margin-bottom: 2px; }
+    form > :global(button.attach) { margin: 0.25rem 0.375rem 0.25rem 0.125rem; }
   }
   @media (forced-colors: active) { form { border: 1px solid; } }
   .quick { display: flex; flex-wrap: wrap; gap: 0.45rem; }

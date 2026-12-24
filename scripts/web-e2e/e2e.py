@@ -1184,6 +1184,11 @@ def composer(url):
         step("an image alone")
 
         touch = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
+        touch.add_init_script("""window.SpeechRecognition = window.webkitSpeechRecognition = class {
+            start() { window.ear = this }
+            stop() { this.onend() }
+            abort() { this.onend() }
+        }""")
         phone = touch.new_page()
         watch(phone)
         phone.goto(url)
@@ -1193,6 +1198,17 @@ def composer(url):
         expect(foot.locator(".controls")).to_be_visible()
         phone.wait_for_timeout(700)
         phone.screenshot(path="composer-phone-idle.png")
+        # TermuxPP's measures, and the messages behind the prompt's round top
+        # In one look: the agent's own draft may stand in the box for a moment, and then there is no microphone
+        sizes = """() => { const [plus, mic, send] = ['attach', 'mic', 'send'].map(c => document.querySelector(`.pill .${c}`)?.offsetWidth)
+            const seen = JSON.stringify([plus, mic, send, document.querySelector('.prompt-field').textContent])
+            if (window.seen !== seen) console.info('prompt', window.seen = seen)
+            return plus === 36 && mic === 40 && send === 40 }"""
+        phone.on("console", lambda m: print(m.text) if m.text.startswith("prompt") else None)
+        phone.wait_for_function(sizes, timeout=10000)
+        box_top = phone.locator(".pill form").bounding_box()["y"]
+        scroll = phone.locator("article .scroll").bounding_box()
+        assert scroll["y"] + scroll["height"] >= box_top + 20
         idle = foot.bounding_box()["height"]
         field.tap()
         expect(foot.locator(".controls")).to_be_hidden()
@@ -1208,27 +1224,45 @@ def composer(url):
         field.fill("short")
         phone.get_by_role("button", name="Send").tap()
         expect(phone.locator(".outgoing, .prompt").last).to_be_visible()
-        expect(field).to_have_value("")
+        expect(field).to_have_text("")
         expect(field).to_be_focused()
         expect(phone.locator(".answer").last).to_contain_text("short")
-        # The clipboard's image, which a phone's text field does not take
-        touch.grant_permissions(["clipboard-read", "clipboard-write"])
-        phone.evaluate("""async () => {
-            const c = new OffscreenCanvas(40, 30); c.getContext('2d').fillRect(0, 0, 40, 30)
-            await navigator.clipboard.write([new ClipboardItem({ 'image/png': await c.convertToBlob() })])
-        }""")
-        phone.get_by_role("button", name="Attach files").tap()
-        expect(phone.get_by_role("menuitem", name="Photos and files")).to_be_visible()
-        phone.wait_for_timeout(500)
+        # Lines, and what is pasted, are plain text
+        field.press_sequentially("one")
+        field.press("Enter")
+        field.press("Enter")
+        field.press_sequentially("two")
+        field.evaluate("""f => { const d = new DataTransfer(); d.setData('text/plain', ' <b>three</b>\\nfour'); d.setData('text/html', '<b>three</b>')
+            f.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })) }""")
+        assert field.evaluate("f => !f.querySelector('b')")
+        phone.wait_for_function("Object.entries(localStorage).some(([k, v]) => k.startsWith('draft:') && v === 'one\\n\\ntwo <b>three</b>\\nfour')")
+        field.fill("")
+        # An image of the keyboard's clipboard. Chrome offers it to this kind of field only
+        assert field.evaluate("f => f.contentEditable") == "true"
+        field.evaluate("""async f => { const c = new OffscreenCanvas(40, 30); c.getContext('2d').fillRect(0, 0, 40, 30)
+            const d = new DataTransfer(); d.items.add(new File([await c.convertToBlob()], 'image.png', { type: 'image/png' }))
+            f.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })) }""")
+        expect(phone.locator("li.done")).to_contain_text("image.png")
         phone.screenshot(path="composer-phone-attach.png")
-        phone.get_by_role("menuitem", name="Paste image").tap()
-        expect(phone.locator("li.done")).to_contain_text("pasted.png")
-        phone.get_by_role("button", name="Remove pasted.png").tap()
-        phone.evaluate("navigator.clipboard.writeText('words')")
-        phone.get_by_role("button", name="Attach files").tap()
-        phone.get_by_role("menuitem", name="Paste image").tap()
-        expect(phone.get_by_text("There is no image in the clipboard")).to_be_visible()
-        expect(phone.locator("li.done")).to_have_count(0)
+        phone.get_by_role("button", name="Remove image.png").tap()
+        # No menu, which would close the keyboard
+        with phone.expect_file_chooser():
+            phone.get_by_role("button", name="Attach files").tap()
+        expect(phone.get_by_role("menu")).to_have_count(0)
+        # What was said joins what was written
+        field.press_sequentially("please")
+        expect(phone.get_by_role("button", name="Voice input")).to_have_count(0)
+        field.fill("")
+        phone.get_by_role("button", name="Voice input").tap()
+        expect(phone.get_by_role("button", name="Stop listening")).to_be_visible()
+        phone.screenshot(path="composer-phone-voice.png")
+        phone.evaluate("ear.onresult({ results: [[{ transcript: 'run the tests' }]] })")
+        expect(field).to_have_text("run the tests")
+        phone.get_by_role("button", name="Stop listening").tap()
+        expect(phone.get_by_role("button", name="Send")).to_be_enabled()
+        phone.evaluate("ear.onerror({ error: 'not-allowed' })")
+        expect(phone.get_by_role("alert")).to_contain_text("Allow the microphone")
+        field.fill("")
         phone.locator("footer input[type=file]").set_input_files([image, log])
         expect(phone.locator("li.done")).to_have_count(2)
         field.tap()
@@ -1237,7 +1271,7 @@ def composer(url):
         expect(row).to_be_visible()
         phone.screenshot(path="composer-phone.png")
         row.tap()
-        expect(field).to_have_value("see @src/login.rs ")
+        assert field.evaluate("f => f.textContent") == "see @src/login.rs "
         expect(field).to_be_focused()
         assert phone.evaluate("document.documentElement.scrollWidth<=innerWidth")
         phone.emulate_media(color_scheme="light")
@@ -1246,6 +1280,30 @@ def composer(url):
         time.sleep(0.6)
         phone.screenshot(path="composer-phone-light.png")
         touch.close()
+        # An iPhone's field takes text only
+        apple = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark", user_agent="Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X)")
+        phone = apple.new_page()
+        watch(phone)
+        phone.goto(url)
+        phone.locator("nav a.row[href^='#/s/']").tap()
+        phone.get_by_label("Prompt", exact=True).tap()
+        apple.grant_permissions(["clipboard-read", "clipboard-write"])
+        phone.evaluate("""async () => {
+            const c = new OffscreenCanvas(40, 30); c.getContext('2d').fillRect(0, 0, 40, 30)
+            await navigator.clipboard.write([new ClipboardItem({ 'image/png': await c.convertToBlob() })])
+        }""")
+        phone.get_by_role("button", name="Attach files").tap()
+        expect(phone.get_by_role("menuitem", name="Photos and files")).to_be_visible()
+        phone.wait_for_timeout(500)
+        phone.get_by_role("menuitem", name="Paste image").tap()
+        expect(phone.locator("li.done")).to_contain_text("pasted.png")
+        phone.get_by_role("button", name="Remove pasted.png").tap()
+        phone.evaluate("navigator.clipboard.writeText('words')")
+        phone.get_by_role("button", name="Attach files").tap()
+        phone.get_by_role("menuitem", name="Paste image").tap()
+        expect(phone.get_by_text("There is no image in the clipboard")).to_be_visible()
+        expect(phone.locator("li.done")).to_have_count(0)
+        apple.close()
         g.emulate_media(color_scheme="light")
         g.locator("footer input[type=file]").set_input_files([image, log])
         expect(g.locator("li.done")).to_have_count(2)
@@ -3342,7 +3400,7 @@ def tasks(url):
         button = g.locator("header button.tasks")
         expect(button).to_have_text("2")
         expect(button).to_have_accessible_name("Background tasks: 2 running")
-        expect(g.locator(".busy")).to_contain_text("2 in background")
+        expect(g.locator(".pill .tab")).to_contain_text("2 in background")
         shot("tasks-indicator.png")
 
         # The panels' tab stands in the page: the last line stays clear of it
@@ -3368,11 +3426,13 @@ def tasks(url):
             expect(tab.get_by_role("button")).to_have_count(1)
             shot(f"tasks-tab-{width}.png", narrow)
             right = busy.evaluate("e => Math.max(...[...e.children].filter(c => c.offsetParent !== null || c.tagName === 'svg').map(c => c.getBoundingClientRect().right))")
-            assert right <= tab.bounding_box()["x"], (width, right, tab.bounding_box())
+            whole = narrow.locator(".pill .tab").bounding_box()
+            assert right <= whole["x"], (width, right, whole)
+            assert whole["x"] + whole["width"] <= width
             assert busy.bounding_box()["height"] < 40, ("one line", width, busy.bounding_box())
             narrow.close()
         step("the working line and the panels' tab side by side")
-        g.locator(".busy").get_by_role("button", name="in the background").first.click()
+        g.locator("footer").get_by_role("button", name="in the background").click()
         drawer = g.locator("section.drawer")
         lines = drawer.locator("li")
         expect(lines).to_have_count(2)

@@ -28,7 +28,7 @@ pub struct TranscriptFacts {
     /// Prompts of the user's that wait in Claude's queue (the length of `queue`).
     pub queued: u32,
     /// What waits in the queue, oldest first, as the `queue-operation` records leave it: the
-    /// user's prompts and background-task notices (only the prompts are counted).
+    /// user's prompts and what other senders put there (only the prompts are counted).
     queue: Vec<String>,
     /// The mode of the last `permission-mode` record.
     pub permission_mode: Option<PermissionMode>,
@@ -37,15 +37,23 @@ pub struct TranscriptFacts {
     pub mode_records: u64,
 }
 
-/// A queued background-task notice (Claude queues them like prompts), not the user's prompt.
-fn is_task_notice(content: &str) -> bool {
-    content.trim_start().starts_with("<task-notification>")
+/// Queued by something else than the user: Claude queues the notices of background tasks and the
+/// messages of its subagents and of other sessions like prompts. The record names no origin.
+fn is_injected(content: &str) -> bool {
+    let content = content.trim_start();
+    [
+        "<task-notification>",
+        "<agent-message ",
+        "<cross-session-message ",
+    ]
+    .iter()
+    .any(|tag| content.starts_with(tag))
 }
 
 impl TranscriptFacts {
     /// The user's prompts in the queue, oldest first.
     pub fn prompts(&self) -> Vec<String> {
-        let prompts = self.queue.iter().filter(|q| !is_task_notice(q));
+        let prompts = self.queue.iter().filter(|q| !is_injected(q));
         crate::facts::queue_texts(prompts.cloned())
     }
 
@@ -63,8 +71,8 @@ impl TranscriptFacts {
             return;
         };
         match v.get("type").and_then(Value::as_str) {
-            // The queue is kept by content: Claude also queues background-task notices (not
-            // prompts of the user's), `remove` takes out one entry by its content, `dequeue`
+            // The queue is kept by content: Claude also queues what is not the
+            // user's (`is_injected`), `remove` takes out one entry by its content, `dequeue`
             // the oldest and `popAll` sends everything at once.
             Some("queue-operation") => {
                 let content = v.get("content").and_then(Value::as_str).unwrap_or("");
@@ -83,7 +91,7 @@ impl TranscriptFacts {
                     Some("popAll") => self.queue.clear(),
                     _ => {}
                 }
-                let prompts = self.queue.iter().filter(|q| !is_task_notice(q)).count();
+                let prompts = self.queue.iter().filter(|q| !is_injected(q)).count();
                 self.queued = u32::try_from(prompts).unwrap_or(u32::MAX);
             }
             Some("permission-mode") => {
@@ -430,6 +438,14 @@ mod tests {
         for line in [
             op_with("enqueue", "first"),
             op_with("enqueue", "<task-notification>\n<task-id>x</task-id>"),
+            op_with(
+                "enqueue",
+                "<agent-message from=\"a1\">\nThe report\n</agent-message>",
+            ),
+            op_with(
+                "enqueue",
+                "<cross-session-message from=\"b2\">\nHello\n</cross-session-message>",
+            ),
             op_with("enqueue", "second"),
             // A task notice taken out does not touch the prompts
             op_with("remove", "<task-notification>\n<task-id>x</task-id>"),
@@ -438,7 +454,7 @@ mod tests {
         ] {
             f.fold_line(line.trim().as_bytes());
         }
-        assert_eq!(f.prompts().len(), 2);
+        assert_eq!(f.prompts(), ["first", "second"]);
         assert_eq!(f.queued, 2);
         f.fold_line(op_with("remove", "second").trim().as_bytes());
         assert_eq!(f.queued, 1);

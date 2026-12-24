@@ -46,6 +46,8 @@
 
   const take = (list: Item[]) => list.map((item) => adoptItem(hostOf(conversation), item))
   async function show(next: Item[]) {
+    // The event of a scroll comes a frame later: do not take back what it started
+    scrolled()
     // Earlier messages came in above: what one reads stays in place
     const below = atEnd ? undefined : scroller.scrollHeight - scroller.scrollTop
     const older = next.length && items.length && next[0]!.id !== items[0]!.id
