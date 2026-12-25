@@ -100,10 +100,13 @@ impl Moves {
         }
     }
 
+    /// Also when it is not in the list: another move of the conversation has
+    /// taken its place, which only one that is over leaves.
     fn cancelled(&self, id: u64) -> bool {
-        self.all()
+        !self
+            .all()
             .iter()
-            .any(|m| m.id == id && m.phase == Phase::Cancelled)
+            .any(|m| m.id == id && m.phase != Phase::Cancelled)
     }
 
     /// On to the next step, unless it was called off.
@@ -765,6 +768,31 @@ mod tests {
     fn with(mut value: Value, path: &str, to: Value) -> Value {
         *value.pointer_mut(path).unwrap() = to;
         value
+    }
+
+    #[test]
+    fn a_cancelled_move_stays_so_when_another_replaces_it() {
+        let moves = Moves::default();
+        let one = |id, phase| Move {
+            id,
+            from: String::new(),
+            to: "there".into(),
+            session: "claude:x".into(),
+            title: String::new(),
+            phase,
+            bytes: 0,
+            arrived: None,
+            message: None,
+            ended: None,
+        };
+        moves.all().push(one(1, Phase::Waiting));
+        assert!(!moves.cancelled(1));
+        moves.change(1, |m| m.phase = Phase::Cancelled);
+        assert!(moves.cancelled(1));
+        *moves.all() = vec![one(2, Phase::Waiting)];
+        assert!(moves.cancelled(1));
+        assert!(moves.enter(1, Phase::Copying).is_err());
+        assert!(!moves.cancelled(2));
     }
 
     #[test]
