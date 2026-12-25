@@ -345,7 +345,7 @@
   <PanelDrawer dock={panels} {session} />
 
   {#if session}
-    <footer bind:this={foot} class={{ asking: dialog, menu: !dialog && (talk.pane?.modal || (panels.open && innerWidth <= 800)) }}>
+    <footer bind:this={foot} class={{ asking: dialog, menu: !dialog && talk.pane?.modal }}>
       {#if !atEnd}<button class="latest icon" aria-label="Go to latest" title="Go to latest" onclick={toEnd}><ArrowDown /></button>{/if}
       {#if dialog}
         {#key dialog.id ?? dialog.question}
@@ -461,8 +461,8 @@
   .latest { position: absolute; z-index: 1; top: -3rem; right: 0.75rem; border-radius: 50%; box-shadow: var(--shadow); }
   .compose { display: contents; }
   /* As in TermuxPP the messages go on behind the prompt's round top, and beside the tab on it. Not under what
-     else asks above the prompt, nor under an open panel */
-  article:not(:has(> :global(.drawer))):has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child)) { --under: 1.75rem; }
+     else asks above the prompt, nor with a panel beside them */
+  article:not(:has(> :global(.drawer.beside))):has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child)) { --under: 1.75rem; }
   .scroll { margin-bottom: calc(-1 * var(--under, 0rem)); }
   footer:not(.asking, .menu) > .compose > :global(.pill:first-child > .tab:has(> *)) { position: absolute; z-index: 1; right: 0; bottom: 100%; }
   /* One row, or it would hide more than the last line */

@@ -280,7 +280,7 @@ coloured by that. What an account does not have gives way to what it has.
 What runs beside the agent is counted in the list, on the cards, in the
 conversation's header (the stack of layers) and next to *Working for…*
 (`lib/tasks.ts`). On a phone the header's button is there while something runs
-and for ten minutes after. It opens the panels' drawer with everything the
+and for ten minutes after. It opens where the panels do, with everything the
 session has started: running first, then the latest 20 that ended, each with
 how long it took and how it ended.
 
@@ -577,12 +577,18 @@ The panes an agent opens beside its own (see [design.md](design.md#panels))
 show as chips at the composer, one each: a log with a dot while it runs, a
 progress panel with its count, running step and a bar. A chip opens the panel,
 one at a time: beside the conversation when the view is wide enough (52 rem),
-else in a drawer above the input. The edge between them drags (or takes the
-arrow keys) and the size is kept; Escape hides the panel. By touch, the drawer
-is pulled down by its bar or title to close it.
-What runs or has failed comes first among the chips. On a narrow screen the
-system's back closes the panel first, and where the keyboard leaves no room
-(under 35rem high) the panel shrinks to its header while one writes.
+else as a bottom sheet over it. The edge between them drags (or takes the arrow
+keys) and the width is kept.
+
+The sheet opens at a bit more than half the height and dims what is behind it.
+Its bar or header pulls it up for the full height, and down to half or away;
+a tap on the bar switches between the two heights. What decides is where the
+swipe was heading (`lib/sheet.ts`; TermuxPP has the same rule). A tap beside
+it, Escape and on a phone the system's back hide it, too. With several panels
+its header has a tab for each. One cannot write while it is open, and when the
+agent asks something it hides by itself.
+
+What runs or has failed comes first among the chips.
 
 - **Log:** the live stream in its colours, dark in both schemes as the terminal.
   It follows its end until one scrolls up. The stream is open only while the
@@ -593,8 +599,8 @@ system's back closes the panel first, and where the keyboard leaves no room
   is highlighted in the page, with its named line marked. A
   diff's long lines wrap or scroll; they wrap on a phone until told otherwise.
 
-The header has two buttons. **X** hides the panel and ends nothing. The other
-is **Stop** while a log runs (Ctrl-C, asked again; its output stays), else
+The header has one button that ends something, and beside the conversation an
+**X** that only hides the panel. The first is **Stop** while a log runs (Ctrl-C, asked again; its output stays), else
 **Remove**, which closes the panel's pane. The context menu can also stop and
 remove a running one at once. The gateway passes `content`, `stream`, `stop` and `close` of
 `/v1/panels/{pane}`; for another host under `/h/HOST`, like all else.

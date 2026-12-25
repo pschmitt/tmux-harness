@@ -75,7 +75,7 @@
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   @media (max-width: 50rem) {
     .step { display: none; }
-    /* As in TermuxPP: what it is and how it goes. The name is in the drawer */
+    /* As in TermuxPP: what it is and how it goes. The name is in the sheet */
     .title { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
     .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   }

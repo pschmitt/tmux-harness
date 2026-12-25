@@ -1,18 +1,22 @@
-// A drawer at the bottom that a finger pulls down.
+// A sheet at the bottom that a finger moves: away, to its half height or to its full one.
 
 export interface Pull {
-  /** How far down, in px. */
+  /** How far down from where it was, in px; negative: up. */
   dy: number
-  /** When it was let go, in px per ms. */
+  /** Downwards when it was let go, in px per ms. */
   speed: number
-  /** Of the drawer, and the least it may have. */
+  /** Of the sheet before the pull, and what it may have. */
   height: number
-  least: number
+  half: number
+  full: number
 }
 
-/** What letting go means. The bar sizes the drawer as well; the title only closes it. */
-export function released({ dy, speed, height, least }: Pull, bar: boolean): 'close' | 'size' | 'back' {
-  if (dy >= 40 && speed >= 0.4) return 'close'
-  if (!bar) return dy >= Math.max(90, height * 0.33) ? 'close' : 'back'
-  return height - dy < least - 60 ? 'close' : 'size'
+/** The swipe goes on for this long in thought, ms. As in TermuxPP. */
+const COAST = 200
+
+/** Where the sheet goes when it is let go: to what is nearest to where the swipe was heading. */
+export function released({ dy, speed, height, half, full }: Pull): 'close' | 'half' | 'full' {
+  const end = height - dy - speed * COAST
+  if (end < half / 2) return 'close'
+  return end < (half + full) / 2 ? 'half' : 'full'
 }

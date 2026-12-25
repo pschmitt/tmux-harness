@@ -18,8 +18,7 @@ export class PanelDock {
   open = $state<string>()
   /** Of the background tasks, the one that is shown; none: their list. */
   task = $state<string>()
-  /** Share of the view, in percent, below the conversation or beside it. */
-  height = $state(stored('panel:height', 42))
+  /** Share of the view, in percent, where it is beside the conversation. */
   width = $state(stored('panel:width', 46))
   /** Closed here, though the session list may still name them. */
   gone = $state<string[]>([])
@@ -42,12 +41,13 @@ export class PanelDock {
   dismiss() {
     const pane = this.open
     this.open = undefined
-    if (pane) document.querySelector<HTMLElement>(`[data-panel="${CSS.escape(pane)}"]`)?.focus()
+    // Behind the sheet nothing takes the focus until it is gone
+    if (pane) void tick().then(() => document.querySelector<HTMLElement>(`[data-panel="${CSS.escape(pane)}"]`)?.focus())
   }
 
-  resize(side: 'width' | 'height', percent: number) {
-    this[side] = Math.round(Math.max(20, Math.min(75, percent)))
-    localStorage.setItem(`panel:${side}`, String(this[side]))
+  resize(percent: number) {
+    this.width = Math.round(Math.max(20, Math.min(75, percent)))
+    localStorage.setItem('panel:width', String(this.width))
   }
 
   async act(conversation: string, pane: string, what: 'stop' | 'close') {
