@@ -1,10 +1,12 @@
 <script lang="ts">
   import ProgramIcon from './ProgramIcon.svelte'
-  import { History } from '@lucide/svelte'
-  import { onMount, untrack } from 'svelte'
+  import { Folder, History } from '@lucide/svelte'
+  import { onMount, tick, untrack } from 'svelte'
+  import FolderPicker from './FolderPicker.svelte'
   import HostPicker from './HostPicker.svelte'
   import { call, reason } from './lib/api'
   import { daemon, split } from './lib/hosts'
+  import { nameOf } from './lib/folders'
   import { touch } from './lib/layout'
   import { sessions } from './lib/sessions.svelte'
   import { shortPath } from './lib/timeline'
@@ -13,8 +15,8 @@
   let { host: first, agent: wanted, onclose, onopen, onresume }: { host: string; agent: string; onclose: () => void; onopen: (id: string) => void; onresume: (host: string) => void } = $props()
 
   let box: HTMLDialogElement
-  let form: HTMLFormElement
-  let finder: HTMLInputElement
+  let form = $state<HTMLFormElement>()
+  let changer = $state<HTMLButtonElement>()
   let host = $state(untrack(() => first))
   const folderKey = () => (host ? `folder ${host}` : 'folder')
   let agents = $state.raw<Agent[]>([])
@@ -22,8 +24,12 @@
   let model = $state('')
   let tmux = $state('')
   let folder = $state(untrack(() => localStorage.getItem(folderKey())) ?? '~')
-  let filter = $state('')
-  let dirs = $state.raw<Dirs>()
+  /** The folder list is over the sheet. */
+  let choosing = $state(false)
+  /** Chosen here, so that they stay to choose from. */
+  let chosen = $state.raw<string[]>([])
+  /** The host has said that there is such a folder. */
+  let found = $state(false)
   let problem = $state('')
   let busy = $state(false)
 
@@ -31,18 +37,18 @@
   let here = $derived(sessions.all.filter((s) => s.host === host))
   let tmuxSessions = $derived([...new Map(here.map((s) => [s.tmuxSession, s.tmuxSessionName || s.tmuxSession]))])
   // Where work goes on already is where a new conversation most often belongs
-  let recent = $derived([...new Set(here.map((s) => s.cwd))].filter(Boolean).sort().slice(0, 8))
+  let recent = $derived([...new Set([...chosen, ...here.map((s) => s.cwd).filter(Boolean).sort((a, b) => nameOf(a).localeCompare(nameOf(b)))])].slice(0, 10))
 
   onMount(() => {
     box.showModal()
     // A keyboard would cover half of the sheet
     if (touch()) box.focus()
-    else finder.focus()
+    else changer?.focus()
   })
   function keys(event: KeyboardEvent) {
-    if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return
+    if (choosing || event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return
     event.preventDefault()
-    form.requestSubmit()
+    form?.requestSubmit()
   }
 
   $effect(() => {
@@ -63,40 +69,45 @@
   /** Agents, folders and tmux sessions are others there. */
   function moved() {
     agents = []
-    dirs = undefined
-    model = tmux = filter = problem = ''
+    chosen = []
+    model = tmux = problem = ''
     folder = localStorage.getItem(folderKey()) ?? '~'
   }
 
+  // What was kept may be gone by now: then it is the home
   $effect(() => {
-    const path = daemon(host, `dirs?${new URLSearchParams({ path: folder, q: filter })}`)
+    const path = daemon(host, `dirs?${new URLSearchParams({ path: folder, q: '\n' })}`)
     let current = true
-    const timer = setTimeout(async () => {
-      try {
-        const answer = await call<Dirs>('GET', path)
-        if (current) dirs = answer
-      } catch (error) {
-        if (current) problem = reason(error)
-      }
-    }, filter ? 150 : 0)
-    return () => { current = false; clearTimeout(timer) }
+    found = false
+    void call<Dirs>('GET', path).then((answer) => {
+      if (!current) return
+      found = true
+      folder = answer.current
+    }, (error) => { if (current) problem = reason(error) })
+    return () => { current = false }
   })
 
-  function go(path: string) {
+  function use(path: string) {
     folder = path
-    filter = ''
+    chosen = [path, ...chosen.filter((c) => c !== path)]
+    void leave()
+  }
+  async function leave() {
+    choosing = false
+    await tick()
+    changer?.focus()
   }
 
   async function start(event: SubmitEvent) {
     event.preventDefault()
-    if (!agent || !dirs) return
+    if (!agent || !found) return
     busy = true
     problem = ''
     try {
-      const body = { agent: agent.kind, agentId: agent.id, cwd: dirs.current, model: model || undefined, tmuxSession: split(tmux)[1] || undefined }
+      const body = { agent: agent.kind, agentId: agent.id, cwd: folder, model: model || undefined, tmuxSession: split(tmux)[1] || undefined }
       const session = sessions.put(host, await call<Session>('POST', daemon(host, 'sessions/new'), body))
       localStorage.setItem('agent', agent.id)
-      localStorage.setItem(folderKey(), dirs.current)
+      localStorage.setItem(folderKey(), folder)
       onopen(session.id)
     } catch (error) {
       problem = `Not started: ${reason(error)}`
@@ -106,7 +117,8 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<dialog bind:this={box} {onclose} onkeydown={keys} tabindex="-1" aria-labelledby="new-title">
+<dialog bind:this={box} {onclose} oncancel={(e) => { if (choosing && e.target === box) { e.preventDefault(); void leave() } }} onkeydown={keys} tabindex="-1" aria-labelledby={choosing ? 'folder-title' : 'new-title'}>
+  {#if choosing}<FolderPicker {host} {folder} onuse={use} onback={leave} />{:else}
   <div class="top"><h2 id="new-title">New conversation</h2><button type="button" class="plain" onclick={() => onresume(host)}><History />Resume one</button></div>
   <form bind:this={form} onsubmit={start}>
     <div class="fields">
@@ -139,32 +151,24 @@
       {/if}
     </div>
     <div class="folder">
-      <span>Folder: <code>{dirs?.displayPath ?? folder}</code></span>
-      {#if recent.length}
+      <span id="new-folder">Folder</span>
+      <button type="button" class="where" bind:this={changer} aria-label="Folder, {shortPath(folder)}" title="Choose another folder" onclick={() => (choosing = true)}>
+        <Folder /><span class="names"><b>{nameOf(folder)}</b><small>{shortPath(folder)}</small></span><span class="change">Change</span>
+      </button>
+      {#if recent.length > 1 || (recent[0] && recent[0] !== folder)}
         <div class="recent" role="group" aria-label="Folders in use">
-          {#each recent as path (path)}<button type="button" title={shortPath(path)} onclick={() => go(path)}>{shortPath(path).split('/').at(-1) || path}</button>{/each}
+          {#each recent as path (path)}<button type="button" title={shortPath(path)} aria-pressed={path === folder} onclick={() => (folder = path)}>{nameOf(path)}</button>{/each}
         </div>
       {/if}
-      <input bind:this={finder} bind:value={filter} placeholder="Filter the folders in it" aria-label="Filter folders" onkeydown={(e) => {
-        if (e.key !== 'Enter' || e.ctrlKey || e.metaKey) return
-        e.preventDefault()
-        const [only] = dirs?.entries ?? []
-        if (filter && only) go(only.path)
-      }} />
-      <div class="entries">
-        {#if dirs?.parent && !filter}<button type="button" class="plain" onclick={() => go(dirs!.parent!)}>Up one level</button>{/if}
-        {#each dirs?.entries ?? [] as d (d.path)}
-          <button type="button" class="plain" onclick={() => go(d.path)}>{d.name}{#if d.isGitRepo}<small>git</small>{/if}</button>
-        {:else}<p class="quiet">No folders here.</p>{/each}
-      </div>
     </div>
     </div>
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
     <div class="actions">
       <button type="button" onclick={() => box.close()}>Cancel</button>
-      <button class="primary" disabled={busy || !agent || !dirs}>{busy ? 'Starting' : 'Start'}</button>
+      <button class="primary" disabled={busy || !agent || !found}>{busy ? 'Starting' : 'Start'}</button>
     </div>
   </form>
+  {/if}
 </dialog>
 
 <style>
@@ -174,7 +178,7 @@
   h2 { margin: 0; }
   form { display: flex; flex-direction: column; gap: 0.6rem; min-height: 0; flex: 1; }
   /* Scrolls when the sheet is short, so that Start stays where it is */
-  .fields { display: flex; flex: 1; flex-direction: column; gap: 0.6rem; min-height: 0; overflow-y: auto; }
+  .fields { display: flex; flex: 1; flex-direction: column; gap: 0.6rem; min-height: 0; margin-inline: -1.5rem; padding-inline: 1.5rem; overflow-y: auto; }
   .fields > :global(*) { flex: none; }
   .actions { flex: none; margin-top: 0; }
   .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.6rem; }
@@ -186,21 +190,19 @@
   .agent:has(:checked) { border-color: var(--agent-ink); background: color-mix(in oklab, var(--agent, var(--link)) 20%, var(--solid)); }
   .agent:focus-within { outline: 2px solid var(--link); outline-offset: 2px; }
   .agent input { position: absolute; width: 1px; height: 1px; min-height: 0; margin: 0; opacity: 0; }
-  .fields > .folder { display: flex; flex: 1 0 auto; flex-direction: column; gap: 0.4rem; overflow-wrap: anywhere; }
-  .recent { display: flex; flex-wrap: wrap; gap: 0.35rem; }
-  .recent button { max-width: 100%; min-height: 2rem; padding: 0 0.7rem; overflow: hidden; border-radius: 999px; font-size: 0.9rem; text-overflow: ellipsis; white-space: nowrap; }
-  .entries { flex: 1 0 auto; height: 12rem; overflow-y: auto; border: 1px solid var(--edge); border-radius: 14px; padding: 0.25rem; background: var(--well); }
-  .entries button { display: block; width: 100%; min-height: 30px; padding-block: 0.1rem; border-radius: 8px; text-align: left; overflow-wrap: anywhere; }
-  @media (pointer: coarse) {
-    .recent button, .entries button { min-height: 42px; }
-  }
-  .entries p { padding: 0.5rem; }
-  small { margin-left: 0.5rem; color: var(--done); }
+  .folder { display: grid; gap: 0.25rem; }
+  .where { justify-content: flex-start; gap: 0.8rem; width: 100%; min-height: 3.6rem; padding: 0.4rem 0.9rem; border-radius: 16px; background: var(--well); text-align: left; }
+  .where > :global(svg) { width: 1.35rem; height: 1.35rem; color: var(--link); }
+  .names { display: grid; flex: 1; min-width: 0; line-height: 1.35; }
+  .names > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  b { font-weight: 600; }
+  small { color: var(--quiet); font-size: 0.85rem; }
+  .change { color: var(--link); font-weight: 600; }
+  /* To the edge of the sheet */
+  .recent { display: flex; gap: 0.4rem; margin: 0.35rem -1.5rem 0; padding: 2px 1.5rem; overflow-x: auto; scrollbar-width: none; }
+  .recent button { flex: none; max-width: 14rem; min-height: 2.2rem; padding: 0 0.9rem; border-radius: 999px; font-size: 0.92rem; }
+  .recent [aria-pressed='true'] { border-color: transparent; background: color-mix(in oklab, var(--link) 24%, var(--solid)); color: var(--link); font-weight: 600; }
+  @media (pointer: coarse) { .recent button { min-height: 2.6rem; } }
   :global(:root[data-phone]) dialog { width: 100%; max-width: 100%; height: 100dvh; max-height: 100dvh; margin: 0; padding: max(0.9rem, env(safe-area-inset-top)) 0.9rem max(0.75rem, env(safe-area-inset-bottom)); border: 0; border-radius: 0; }
-  /* The folders take what is left, so what is above them stays low */
-  :global(:root[data-phone]) .recent { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-  :global(:root[data-phone]) .recent button { flex: none; }
-  :global(:root[data-phone]) .fields > .folder { flex: 1 0 13rem; }
-  :global(:root[data-phone]) .entries { flex: 1 1 0; height: auto; min-height: 6rem; }
   :global(:root[data-phone]) .actions button { flex: 1; min-height: 44px; }
 </style>

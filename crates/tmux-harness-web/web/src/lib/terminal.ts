@@ -8,7 +8,7 @@ import { account } from './account.svelte'
 import { split, term } from './hosts'
 import { backoff, pause } from './api'
 import { Graphics, withoutTiles } from './graphics'
-import { keyBytes, prefixBytes, typed, type Held, type Key } from './keys'
+import { FREE, macroBytes, prefixBytes, typed, type Held } from './keys'
 
 export type Link = 'connecting' | 'live' | 'lost' | 'ended'
 
@@ -77,9 +77,10 @@ export class WindowTerminal {
   /** The size the gateway knows. */
   #told?: { cols: number; rows: number; width: number; height: number }
   #resized: ResizeObserver
-  /** The Ctrl and Alt keys of the row below the terminal hold for one key. */
-  held: Held = { ctrl: false, alt: false }
-  onReleased: () => void = () => {}
+  /** The modifiers of the keys below the terminal: they hold for one key, locked ones until released. */
+  held = FREE
+  locked = FREE
+  onHeld: () => void = () => {}
   onPrefix: (key: string) => void = () => {}
   onView: (view: View) => void = () => {}
   /** A finger stayed where it was. */
@@ -171,8 +172,9 @@ export class WindowTerminal {
   }
 
   /** Shows the keyboard of a phone, or puts it away. */
-  keyboard() {
+  keyboard(wanted?: boolean) {
     const field = this.#term.textarea!
+    if (wanted !== undefined) return wanted ? this.focus() : field.blur()
     if (document.activeElement !== field) return this.focus()
     const covered = this.#covered()
     field.blur()
@@ -231,6 +233,8 @@ export class WindowTerminal {
 
   /** Leaves tmux's history. */
   bottom() { this.#tell({ bottom: true }) }
+  /** The next window of the tmux session, or the one before: `onTurned` tells which. */
+  next(next: boolean) { this.#tell({ next }) }
 
   set fontSize(size: number) {
     this.#term.options.fontSize = size
@@ -252,10 +256,24 @@ export class WindowTerminal {
   }
 
   /** A key of the row below the terminal. The focus stays where it is, or a phone's keyboard would pop up. */
-  press(key: Key | 'prefix') {
-    if (key === 'prefix') this.#send(prefixBytes(this.#prefix) ?? '')
-    else this.#send(keyBytes(key, this.held, this.#term.modes.applicationCursorKeysMode))
+  press(keys: string[]) {
+    this.#send(macroBytes(keys, this.held, this.#term.modes.applicationCursorKeysMode))
     this.#release()
+  }
+  prefix() {
+    this.#send(prefixBytes(this.#prefix) ?? '')
+    this.#release()
+  }
+
+  #heldAt = 0
+  /** Once: for the next key. Twice, or a long press: locked. Again: released. */
+  hold(which: keyof Held, how: 'tap' | 'lock') {
+    const again = this.held[which] && Date.now() - this.#heldAt < 350
+    const lock = !this.locked[which] && (how === 'lock' || again)
+    this.held = { ...this.held, [which]: lock || !this.held[which] }
+    this.locked = { ...this.locked, [which]: lock }
+    this.#heldAt = Date.now()
+    this.onHeld()
   }
 
   dispose() {
@@ -267,10 +285,9 @@ export class WindowTerminal {
   }
 
   #release() {
-    if (this.held.ctrl || this.held.alt) {
-      this.held = { ctrl: false, alt: false }
-      this.onReleased()
-    }
+    if (this.held === this.locked) return
+    this.held = this.locked
+    this.onHeld()
   }
 
   #type(data: string) {

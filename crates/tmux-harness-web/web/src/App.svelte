@@ -359,7 +359,7 @@
     transition: --glow 1.2s;
   }
   main { min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--edge); border-radius: 22px; background: var(--pane); box-shadow: var(--shadow); view-transition-name: talk; }
-  .toasts { position: fixed; bottom: 1.5rem; left: 50%; z-index: 2; display: grid; gap: 0.5rem; width: max-content; max-width: calc(100vw - 2rem); translate: -50% 0; }
+  .toasts { position: fixed; bottom: var(--below, 1.5rem); left: 50%; z-index: 2; display: grid; gap: 0.5rem; width: max-content; max-width: calc(100vw - 2rem); translate: -50% 0; }
   .toast { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.4rem 0.5rem 0.4rem 1.25rem; min-height: 3.25rem; border: 1px solid var(--edge); border-radius: 999px; background: var(--raised); box-shadow: var(--shadow); overflow-wrap: anywhere; }
   .toast span { padding-right: 0.75rem; }
   .toast small { display: block; color: var(--quiet); font-size: 0.86rem; }
@@ -375,7 +375,7 @@
   :global(:root[data-phone]) .app:not(.reading) main, :global(:root[data-phone]) .app.reading > :global(nav) { display: none; }
   /* The list's bar takes the safe area itself */
   :global(:root[data-phone]) .app:not(.reading) { padding-bottom: 0; }
-  :global(:root[data-phone]) .toasts:not(.hops) { bottom: calc(6rem + env(safe-area-inset-bottom)); }
+  :global(:root[data-phone]) .toasts:not(.hops) { bottom: var(--below, calc(6rem + env(safe-area-inset-bottom))); }
   /* Above the bar, which is all there is below the list */
   :global(:root[data-phone]) .app:not(.reading) ~ .toasts:not(.hops) { bottom: calc(4rem + env(safe-area-inset-bottom)); }
 </style>

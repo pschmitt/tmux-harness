@@ -1,5 +1,5 @@
 import { ApiError, Unreachable, backoff, call, listen, newId, pause, reason, session } from './api'
-import { inOrder } from './queue'
+import { inOrder, Taken } from './queue'
 import { sameUpload } from './attachment'
 import { adoptItem, at, daemon, hostOf } from './hosts'
 import { sessions } from './sessions.svelte'
@@ -51,6 +51,7 @@ export class Conversation {
   outgoing = $state<Outgoing[]>([])
   /** The prompts that wait in the agent's own queue, whoever sent them. */
   #queue = $state.raw<string[]>([])
+  #taken = new Taken(samePrompt)
   /** What the agent has not got to yet, in the order it will. */
   pending = $derived(inOrder(this.#queue, this.outgoing, isSent))
 
@@ -162,7 +163,9 @@ export class Conversation {
           this.#flush = 0
           const items = this.#incoming
           this.#incoming = []
+          const known = new Set(this.items.map((i) => i.id))
           this.items = merge(this.items, items)
+          this.#takenUp(items.filter((i) => !known.has(i.id)))
           this.#settle(items)
         }, 30) as unknown as number
         break
@@ -182,7 +185,7 @@ export class Conversation {
           canBackground: frame.canBackground === true,
           queued: frame.queueSize ?? frame.queue?.length ?? 0,
         }
-        this.#queued(frame.queue ?? [], frame.state === 'working')
+        this.#queued(this.#taken.without(frame.queue ?? [], true), frame.state === 'working')
         break
     }
   }
@@ -202,6 +205,15 @@ export class Conversation {
         o.state = 'sent'
         this.#fade(o.id)
       }
+    }
+  }
+
+  /** What the conversation shows now no longer waits, though the news of the queue comes later. */
+  #takenUp(items: Item[]) {
+    for (const item of items) {
+      if (item.kind !== 'user' || !this.#taken.add(item.text, this.#queue)) continue
+      this.#queue = this.#taken.without(this.#queue)
+      setTimeout(() => this.#taken.forget(item.text), 10_000)
     }
   }
 

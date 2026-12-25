@@ -56,9 +56,20 @@ env -u TMUX tmux -S "$dir/tmux.sock" set-option -g allow-passthrough on
 env -u TMUX tmux -S "$dir/tmux.sock" new-window -d -n shell -c "$dir/work/docs" "PS1='$ ' sh"
 TMUX=$dir/tmux.sock,0,0 "$target/debug/tmux-harnessd" --socket "$dir/d.sock" 2>"$out/daemon.log" &
 pids+=($!)
+# As one has them in TermuxPP, and a row with the keys that only do something here
+cat >"$dir/keys.json" <<'EOF'
+{"keys": [
+  [{"key": "ESC", "popup": "DEL", "fling-down": {"action": "hide-extra-keys"}}, "ALT", {"key": "HOME", "hold": {"action": "open-palette"}}, "UP", "END",
+   {"key": "|", "double-tap": "/", "menu": ["~", "/", "\\", "-", "$", "<", ">"]}],
+  ["TAB", {"key": "CTRL", "hold": "SHIFT"}, {"key": "LEFT", "fling-left": "HOME"}, "DOWN", "RIGHT",
+   {"key": "-", "menu": ["~", {"key": "/", "default": true}, "\\", "|", "$", "<", ">"]}],
+  ["PREFIX", "PASTE", "KEYBOARD", {"macro": "CTRL c", "display": "^C"}]
+ ],
+ "swipe": {"left": {"action": "next-tmux-window"}, "right": {"action": "previous-tmux-window"}}}
+EOF
 fonts=("$repo"/crates/tmux-harness-web/web/node_modules/@fontsource-variable/atkinson-hyperlegible-mono/files/*-latin-wght-normal.woff2)
 "$target/debug/tmux-harness-web" --daemon "$dir/d.sock" --tmux "$dir/tmux.sock" --socket "$dir/w.sock" \
-  --terminal-font "regular=${fonts[0]}" 2>"$out/web.log" &
+  --terminal-font "regular=${fonts[0]}" --terminal-keys "$dir/keys.json" 2>"$out/web.log" &
 pids+=($!)
 socat "TCP-LISTEN:$port,bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$dir/w.sock" &
 pids+=($!)

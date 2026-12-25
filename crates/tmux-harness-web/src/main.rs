@@ -58,6 +58,10 @@ struct Args {
     /// italic or bold-italic; woff2, woff, otf and ttf work
     #[arg(long = "terminal-font", value_name = "STYLE=PATH")]
     font: Vec<Face>,
+    /// A JSON file with the keys below a terminal on a touch screen: TermuxPP's
+    /// `extra-keys.keys`, or an object with `keys` and `swipe`
+    #[arg(long, value_name = "PATH")]
+    terminal_keys: Option<PathBuf>,
     /// The ssh program for them, with arguments, split at spaces
     #[arg(long, value_name = "COMMAND", default_value = "ssh")]
     ssh: String,
@@ -124,6 +128,14 @@ async fn run() -> Result<(), Box<dyn Error>> {
             return Err(format!("--mosh {name}: there is no such --remote").into());
         }
     }
+    let keys = match &args.terminal_keys {
+        Some(path) => {
+            let read = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let keys = serde_json::from_slice(&read);
+            Some(keys.map_err(|e| format!("{}: {e}", path.display()))?)
+        }
+        None => None,
+    };
     let config = Config {
         daemon: match args.daemon {
             Some(path) => path,
@@ -136,6 +148,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         apps,
         remotes,
         font: args.font,
+        keys,
     };
     let listener = match listen::from_systemd()? {
         Some(listener) => listener,

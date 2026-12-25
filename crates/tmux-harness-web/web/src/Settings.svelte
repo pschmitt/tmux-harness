@@ -1,5 +1,6 @@
 <script lang="ts">
   import Apps from './Apps.svelte'
+  import KeysEditor from './KeysEditor.svelte'
   import UsageBars from './UsageBars.svelte'
   import { usageNames, usageStyles } from './lib/usage'
   import { LogOut, Monitor, Moon, Sun } from '@lucide/svelte'
@@ -54,6 +55,8 @@
       </div>
       <label class="check"><input type="checkbox" checked={prefs.usageNumbers} disabled={prefs.usage === 'text'} onchange={(e) => setUsage(prefs.usage, e.currentTarget.checked)} />Numbers beside the bars</label>
     </fieldset>
+    <h3>Terminal keys on a touch screen</h3>
+    <KeysEditor />
     <h3>Notifications</h3>
     <label class="check"><input type="checkbox" checked={prefs.bell} onchange={async (e) => { const box = e.currentTarget; await app.bell(); box.checked = prefs.bell }} />Ring when an agent needs you or is done</label>
     {#if account.user}

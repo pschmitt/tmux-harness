@@ -116,6 +116,8 @@ fn font(dir: &Path) -> PathBuf {
 async fn serves_the_font_given_and_no_other_file() {
     let g = Gateway::start(false);
     let get = |path: &str| format!("GET {path} HTTP/1.1{ALICE}");
+    let keys = g.ask(&get("/keys"), "").await;
+    assert!(keys.contains(r#"[["ESC"]]"#), "{keys}");
     let list = g.ask(&get("/fonts"), "").await;
     let url = list.split('"').find(|s| s.starts_with("/fonts/")).unwrap();
     assert!(url.starts_with("/fonts/bold?v="), "{list}");
@@ -164,6 +166,7 @@ impl Gateway {
                 .then(|| Apps::new(dir.path().join("apps.json")).unwrap()),
             login,
             remotes: remotes(dir.path()),
+            keys: Some(serde_json::json!([["ESC"]])),
             font: vec![
                 format!("bold={}", font(dir.path()).display())
                     .parse()
@@ -422,6 +425,14 @@ async fn a_terminal_is_a_client_of_the_users_session() {
     wait(&|| !flags().contains("ignore-size") && flags().contains("50x15")).await;
     wait(&|| cell().trim() == "10x22").await;
 
+    // On to the next window and back, over the same connection
+    for (next, shown) in [("true", "@1"), ("false", "@0")] {
+        let message = format!(r#"{{"next":{next}}}"#);
+        ws.send(tungstenite::Message::text(message)).await.unwrap();
+        let told = said(&mut ws, "window").await;
+        assert_eq!(told, format!(r#"{{"window":"{shown}"}}"#));
+    }
+
     // In its history the pane says so, and the page can leave it
     let mode = || tmux.run(&["display-message", "-p", "-t", "@0", "#{pane_in_mode}"]);
     tmux.run(&["copy-mode", "-t", "@0"]);
@@ -649,6 +660,7 @@ async fn signs_in_with_openid_connect() {
         "/index.html",
         "/auth/session",
         "/fonts",
+        "/keys",
         "/fonts/bold",
     ] {
         let answer = get(path, "").await;

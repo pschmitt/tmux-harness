@@ -18,3 +18,37 @@ export function inOrder<O extends { id: string; text: string; state: string }>(q
   })
   return [...list, ...left.map((out) => ({ key: out.id, text: out.text, out }))]
 }
+
+/**
+ * Prompts the conversation shows before the news of the queue says that they
+ * left it: those would show twice.
+ */
+export class Taken {
+  #seen: { text: string; count: number }[] = []
+
+  constructor(readonly same: (a: string, b: string) => boolean) {}
+
+  /** The conversation shows this prompt. True when the queue, as last told, still has it. */
+  add(text: string, queue: string[]): boolean {
+    const before = this.#seen.filter((s) => this.same(s.text, text)).length
+    const count = queue.filter((q) => this.same(q, text)).length - before
+    if (count <= 0) return false
+    this.#seen.push({ text, count })
+    return true
+  }
+  /** The queue without them; `told` when this is news, which may have caught up. */
+  without(queue: string[], told = false): string[] {
+    if (told) this.#seen = this.#seen.filter((s) => queue.filter((q) => this.same(q, s.text)).length >= s.count)
+    const left = [...queue]
+    for (const { text } of this.#seen) {
+      const at = left.findIndex((q) => this.same(q, text))
+      if (at >= 0) left.splice(at, 1)
+    }
+    return left
+  }
+  /** Then the same text in the queue is another prompt. */
+  forget(text: string) {
+    const at = this.#seen.findIndex((s) => s.text === text)
+    if (at >= 0) this.#seen.splice(at, 1)
+  }
+}

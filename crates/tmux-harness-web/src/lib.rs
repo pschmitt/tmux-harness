@@ -23,9 +23,10 @@ mod world;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use axum::extract::State;
 use axum::middleware::from_fn_with_state;
 use axum::routing::{any, get, post};
-use axum::{Extension, Router};
+use axum::{Extension, Json, Router};
 
 #[derive(Clone)]
 pub struct Config {
@@ -45,6 +46,9 @@ pub struct Config {
     pub remotes: Vec<Arc<remote::Remote>>,
     /// The font of the terminals; empty: the page's own.
     pub font: Vec<font::Face>,
+    /// The keys below a terminal on a touch screen, as TermuxPP's
+    /// `extra-keys`; `None`: the page's own.
+    pub keys: Option<serde_json::Value>,
 }
 
 pub fn router(config: Config) -> Router {
@@ -59,6 +63,7 @@ pub fn router(config: Config) -> Router {
         .route("/moves/{id}/cancel", post(transfer::cancel))
         .route("/fonts", get(font::list))
         .route("/fonts/{name}", get(font::file))
+        .route("/keys", get(keys))
         .route("/auth/login", get(auth::login))
         .route("/auth/callback", get(auth::callback))
         .route("/auth/session", get(auth::who))
@@ -81,4 +86,8 @@ pub fn router(config: Config) -> Router {
     Router::new()
         .fallback_service(routes)
         .layer(from_fn_with_state(config, remote::route))
+}
+
+async fn keys(State(config): State<Arc<Config>>) -> Json<Option<serde_json::Value>> {
+    Json(config.keys.clone())
 }

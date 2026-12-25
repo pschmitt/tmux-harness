@@ -36,6 +36,7 @@ could open:
 | `--remote NAME[=DESTINATION]` | another host to show, reached with `ssh DESTINATION`; repeatable ([below](#other-hosts)) |
 | `--mosh NAME` | open the terminals of this remote host with mosh; repeatable |
 | `--terminal-font STYLE=PATH` | a file of the font for [terminals](#terminals): `regular`, `bold`, `italic` or `bold-italic`; repeatable |
+| `--terminal-keys PATH` | a JSON file with the [keys below a terminal](#keys-on-a-touch-screen) on a touch screen |
 | `--ssh COMMAND` | the ssh command, split at spaces (default `ssh`) |
 | `--host NAME` | a host name the page is opened under; repeatable. Loopback names always work |
 | `--user NAME` | let in only this user; repeatable |
@@ -156,6 +157,11 @@ embeds a note instead of the page; the Nix package builds both.
 - A prompt has an `operationId`. When the answer to a send is lost, the page
   asks `/v1/operations/{id}` rather than sending again. A prompt that failed
   goes back into the composer, except when it may have arrived.
+- **New conversation** (`NewSession.svelte`) has the folder in one row, with the
+  folders in use below it. *Change* opens the folder list (`FolderPicker.svelte`)
+  over the sheet; back leaves it without a change. The field filters, or takes a
+  path (`~/src/ap`). By keyboard: the arrows and `Enter` go into a folder,
+  `Backspace` goes up, `Ctrl` `Enter` uses the one that is shown.
 - **Resume** (`Resume.svelte`, also from New conversation) lists what the agents
   recorded, open or not, and shows the end of the picked one before it is
   resumed. A search looks at titles and folders first and then goes through the
@@ -190,7 +196,7 @@ Agents and the programs in terminals have the icons TermuxPP gives them
 
 *Settings* (the gear above the list, the menu of an empty spot, or `Ctrl`/`⌘`
 `K`) has the themes with a sample of each, and light or dark, besides how usage
-limits are shown, the bell and the account. This browser keeps them. A
+limits are shown, the keys below a terminal, the bell and the account. This browser keeps them. A
 theme is a block of variables in `app.css`: Slate, Violet, Moss and Ember only
 turn the hue; *TermuxPP* has the app's own palette (its `colors_ui.xml`), its
 accent for what the user wrote, and Tokyo Night in terminals and logs, in light
@@ -449,17 +455,41 @@ On a touch screen:
 
 - A drag scrolls, two fingers change the size of the text, and a long press
   opens *Select text*: the visible screen as text, to select from or copy whole.
-- Two rows of keys have what the keyboard lacks: `Esc`, `Tab`, `Ctrl` and
-  `Alt` (for one key), `Prefix` (tmux's, hidden when it is no key that can be
-  sent), paste, show or hide the keyboard, the arrows and `PgUp` (again while
-  held), `^C`, `/`, `|`. A key brings up no keyboard. Where the height is under
-  32rem it is one row that scrolls.
+- Rows of keys have what the keyboard lacks. They look and work as TermuxPP's
+  and stay as they are while the keyboard is up. A key brings up no keyboard.
+  *Terminal options* has Paste, and a way to change the keys.
+
+### Keys on a touch screen
+
+They are described as TermuxPP's `extra-keys.keys`, a list of rows. What
+*Settings* keeps in a browser goes before the file of `--terminal-keys`, and
+that before TermuxPP's usual two rows. The file has that list, or an object:
+
+```json
+{"keys": [["ESC", {"key": "CTRL", "hold": "SHIFT"}, {"key": "|", "double-tap": "/", "menu": ["~", {"key": "-", "default": true}]}],
+          ["TAB", {"macro": "CTRL c", "display": "^C"}, {"key": "HOME", "hold": {"action": "open-palette"}}]],
+ "swipe": {"left": {"action": "next-tmux-window"}, "right": {"action": "previous-tmux-window"}}}
+```
+
+- A key is its name or an object with `key`, `macro` or `action`, and
+  `display` for its label. `""` is a gap. Besides, a key can have `hold`,
+  `popup` (swipe up), `double-tap`, `triple-tap`, `fling-left`, `fling-right`,
+  `fling-down`, `menu` (long press, slide, lift; `default` is the item above the
+  key), `hint`, `hint-mode`, `text-color` and `background-color`.
+- `CTRL`, `ALT` and `SHIFT` hold for the next key; tapped twice or long they
+  are locked until the next tap. Arrows, `PGUP`, `PGDN`, `BKSP` and `DEL` go on
+  while they are held, unless a long press has another use.
+- `PREFIX` (here only) is tmux's prefix, and hidden when that is no key that can
+  be sent. `PASTE`, `KEYBOARD` and `DRAWER` (the list) work as in TermuxPP.
+- `swipe` is a swipe along the rows.
+- The actions are those in `lib/extrakeys.ts`. Others of TermuxPP, `command` and
+  `FN` are left out, and *Settings* names them.
 
 | Route | |
 | --- | --- |
 | `GET /term/windows` | all windows. tmux tells of no changes without a client, so the page asks when it has a reason to |
 | `POST /term/windows` | `{"session": "$0"}`: a new window with a shell |
-| `GET /term/{window}/ws?cols=&rows=&width=&height=` | binary messages are keys and output; `{"resize": {"cols", "rows", "width", "height"}}` (the last two in pixels, for images; may be left out), `{"fit": true}` and `{"bottom": true}` (leave the history) are text. From the gateway: `{"window": "@3"}`, what is shown now; `{"view": {"cols", "shown", "mode"}}`, the columns of window and client and whether the pane is in its history; `{"prefix": "C-b"}`, the session's, once. `fit=true`: the size counts from the start; `again=true`: leave the session at the window it shows |
+| `GET /term/{window}/ws?cols=&rows=&width=&height=` | binary messages are keys and output; `{"resize": {"cols", "rows", "width", "height"}}` (the last two in pixels, for images; may be left out), `{"fit": true}`, `{"bottom": true}` (leave the history) and `{"next": true}` (the session's next window, `false`: the one before) are text. From the gateway: `{"window": "@3"}`, what is shown now; `{"view": {"cols", "shown", "mode"}}`, the columns of window and client and whether the pane is in its history; `{"prefix": "C-b"}`, the session's, once. `fit=true`: the size counts from the start; `again=true`: leave the session at the window it shows |
 
 ## Tests
 

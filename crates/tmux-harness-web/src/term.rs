@@ -256,6 +256,8 @@ enum Control {
     Fit(bool),
     /// Back from the history, which is a mode of the pane.
     Bottom(bool),
+    /// On to the next window of the session, or back to the one before.
+    Next(bool),
 }
 
 pub async fn attach(
@@ -408,6 +410,18 @@ async fn to_bottom(config: &Config, at: &At, mark: &str) -> Result<(), String> {
     run(tmux(config, at, false, &args)).await.map(drop)
 }
 
+/// The next window, or the one before. Over the connection there is: a second
+/// client would turn the session when it attaches, which can be too late.
+async fn step(config: &Config, at: &At, session: &str, next: bool) -> Result<(), String> {
+    let command = if next {
+        "next-window"
+    } else {
+        "previous-window"
+    };
+    let args = [command, "-t", session];
+    run(tmux(config, at, false, &args)).await.map(drop)
+}
+
 /// Whether the viewer's size counts for the size of the window.
 async fn set_fit(config: &Config, at: &At, mark: &str, fit: bool) -> Result<(), String> {
     let client = client(config, at, mark).await?.ok_or("no such client")?;
@@ -513,6 +527,12 @@ async fn serve(
                     Ok(Control::Bottom(asked)) => {
                         if asked && let Err(error) = to_bottom(config, at, mark).await {
                             tracing::warn!(error, "send-keys");
+                        }
+                    }
+                    // Also refused when there is no other window
+                    Ok(Control::Next(next)) => {
+                        if let Err(error) = step(config, at, &window.session, next).await {
+                            tracing::debug!(error, "next-window");
                         }
                     }
                     Err(error) => tracing::debug!(%error, "control message"),

@@ -1,0 +1,25 @@
+import { shortPath } from './timeline'
+
+/** The last part of a path; `~` for a home. */
+export function nameOf(path: string): string {
+  const short = shortPath(path)
+  return short.split('/').filter(Boolean).at(-1) ?? '/'
+}
+
+/** The folders on the way to a path, from the home or the root. */
+export function crumbs(path: string): { name: string; path: string }[] {
+  const short = shortPath(path)
+  const home = short.startsWith('~') ? (short === '~' ? path : path.slice(0, path.length - short.length + 1)) : ''
+  let at = home
+  const rest = path.slice(home.length).split('/').filter(Boolean)
+  return [{ name: home ? '~' : '/', path: home || '/' }, ...rest.map((name) => ({ name, path: (at += `/${name}`) }))]
+}
+
+/** What to list for what is typed: a filter of the folder, or a path of its own, whose last part filters. */
+export function wanted(folder: string, typed: string): { path: string; filter: string } {
+  const text = typed.trim()
+  if (!/^[~/]/.test(text)) return { path: folder, filter: text }
+  const cut = text.lastIndexOf('/')
+  if (cut < 0) return { path: '~', filter: '' }
+  return { path: text.slice(0, cut) || '/', filter: text.slice(cut + 1) }
+}

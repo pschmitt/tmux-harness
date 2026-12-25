@@ -1,14 +1,17 @@
 <script lang="ts">
-  import { AArrowDown, AArrowUp, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUp, ChevronLeft, ClipboardPaste, EllipsisVertical, Folder, Keyboard, Scaling, Server, X } from '@lucide/svelte'
+  import { AArrowDown, AArrowUp, ArrowDownToLine, ChevronLeft, ClipboardPaste, EllipsisVertical, Folder, Keyboard, Scaling, Server, X } from '@lucide/svelte'
   import { onMount, untrack } from 'svelte'
+  import TerminalKeys from './TerminalKeys.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import ViewSwitch from './ViewSwitch.svelte'
   import { at, hostOf, windowId, windowKey } from './lib/hosts'
   import { context } from './lib/menu.svelte'
   import { copyText } from './lib/copy'
-  import type { Key } from './lib/keys'
+  import type { Act } from './lib/extrakeys'
+  import { extraKeys } from './lib/extrakeys.svelte'
+  import { FREE } from './lib/keys'
   import { toast } from './lib/toasts.svelte'
-  import { selectionMenu } from './lib/menus'
+  import { app, selectionMenu } from './lib/menus'
   import { pause } from './lib/api'
   import { ownFont } from './lib/font'
   import type { Link, View, WindowTerminal } from './lib/terminal'
@@ -29,7 +32,9 @@
   let problem = $state('')
   // A phone would make the window small for everyone, so there it has to be asked for
   let fit = $state((localStorage.getItem('terminal-fit') ?? String(matchMedia('(pointer: fine)').matches)) === 'true')
-  let held = $state.raw({ ctrl: false, alt: false })
+  let held = $state.raw(FREE)
+  let locked = $state.raw(FREE)
+  let keysHidden = $state(false)
   /** tmux's prefix, when its key can be sent. */
   let prefix = $state('')
   let view = $state.raw<View>()
@@ -60,7 +65,7 @@
     let gone = false
     untrack(() => {
       link = 'connecting'
-      held = { ctrl: false, alt: false }
+      held = locked = FREE
       prefix = ''
       view = undefined
       dismissed = false
@@ -73,7 +78,7 @@
         link = now
         if (now !== 'live') view = undefined
       })
-      terminal.onReleased = () => (held = { ctrl: false, alt: false })
+      terminal.onHeld = () => { if (terminal) ({ held, locked } = terminal) }
       terminal.onPrefix = (key) => (prefix = key)
       terminal.onView = (now) => (view = now)
       terminal.onZoom = sized
@@ -91,7 +96,7 @@
       terminal = undefined
     }
   })
-  onMount(() => void windows.refresh())
+  onMount(() => { void windows.refresh(); void extraKeys.load() })
 
   const fine = () => matchMedia('(pointer: fine)').matches
   function sized(to: number) {
@@ -109,9 +114,21 @@
     if (terminal) terminal.fit = fit
     if (fine()) terminal?.focus()
   }
-  function hold(which: 'ctrl' | 'alt') {
-    if (!terminal) return
-    held = terminal.held = { ...terminal.held, [which]: !terminal.held[which] }
+  /** The keys, without tmux's prefix when it is none that can be sent. */
+  let layout = $derived({ ...extraKeys.layout, rows: extraKeys.layout.rows.map((row) => row.filter((k) => k?.action !== 'prefix' || prefix)) })
+  function act({ keys, action }: Act) {
+    if (keys) return terminal?.press(keys)
+    if (action === 'prefix') terminal?.prefix()
+    else if (action === 'paste') void paste()
+    else if (action === 'toggle-keyboard') terminal?.keyboard()
+    else if (action === 'show-keyboard' || action === 'hide-keyboard') terminal?.keyboard(action === 'show-keyboard')
+    else if (action === 'hide-extra-keys') keysHidden = true
+    else if (action === 'open-palette' || action === 'open-tmux-switcher') onpalette()
+    else if (action === 'toggle-chat-view') onswitch()
+    else if (action === 'open-left-sidebar') location.hash = '#/'
+    else if (action === 'new-tmux-window') app.newTerminal(hostOf(key))
+    else if (action === 'font-size-up' || action === 'font-size-down') sized(size + (action === 'font-size-up' ? 1 : -1))
+    else terminal?.next(action === 'next-tmux-window')
   }
   async function paste() {
     try {
@@ -125,28 +142,6 @@
     terminal?.bottom()
     view = view && { ...view, mode: false }
   }
-
-  let timer = 0
-  let repeated = false
-  const release = () => clearTimeout(timer)
-  onMount(() => release)
-  /** A key that goes on while it is held. */
-  const repeating = (key: Key) => ({
-    onpointerdown: () => {
-      repeated = false
-      release()
-      timer = window.setTimeout(() => {
-        repeated = true
-        terminal?.press(key)
-        timer = window.setInterval(() => terminal?.press(key), 60)
-      }, 400)
-    },
-    onpointerup: release,
-    onpointercancel: release,
-    onpointerleave: release,
-    // By the keyboard there is a click only
-    onclick: () => { if (!repeated) terminal?.press(key); repeated = false },
-  })
 
   /** Keeps the keyboard of a phone open. */
   const stay = (event: Event) => { if ((event.target as Element).closest('button, a')) event.preventDefault() }
@@ -173,6 +168,8 @@
       <button class="plain icon" aria-label="Smaller text" title="Smaller text" onclick={() => sized(size - 1)}><AArrowDown /><span>Smaller text</span></button>
       <button class="plain icon" aria-label="Larger text" title="Larger text" onclick={() => sized(size + 1)}><AArrowUp /><span>Larger text</span></button>
       <button class="plain" aria-pressed={fit} title={fit ? 'The tmux window takes the size of this terminal while you use it' : 'The tmux window keeps the size its other viewers give it'} onclick={() => { more = false; resize() }}><Scaling /><span>Fit window</span></button>
+      <button class="plain paste" onclick={() => { more = false; void paste() }}><ClipboardPaste /><span>Paste</span></button>
+      <button class="plain paste" onclick={() => { more = false; app.start('settings') }}><Keyboard /><span>Change the keys</span></button>
     </div>
     {#if talk}<ViewSwitch session={talk} view="terminal" />{/if}
     <button class="plain icon more" aria-label="Terminal options" aria-expanded={more} onclick={() => (more = !more)}><EllipsisVertical /></button>
@@ -190,6 +187,9 @@
     {#if view?.mode}
       <button class="bottom" aria-label="To the bottom" title="Leave tmux's history" onpointerdown={stay} onclick={toBottom}><ArrowDownToLine /></button>
     {/if}
+    {#if keysHidden}
+      <button class="bring" aria-label="Show the keys" title="Show the keys" onpointerdown={stay} onclick={() => (keysHidden = false)}><Keyboard /></button>
+    {/if}
     {#if problem || link === 'lost' || link === 'ended'}
       <div class="over" role="status">
         <p>{problem || (link === 'lost' ? 'Connection lost. Trying again. If it stays away, reload to sign in.' : 'This terminal has ended or was detached.')}</p>
@@ -198,27 +198,9 @@
     {/if}
   </div>
 
-  <div class="keys" role="toolbar" tabindex="-1" aria-label="Keys" onpointerdown={stay} oncontextmenu={(e) => e.preventDefault()}>
-    <div class="row">
-      <button class="esc" onclick={() => terminal?.press('esc')}>Esc</button>
-      <button class="tab" onclick={() => terminal?.press('tab')}>Tab</button>
-      <button class="ctrl" aria-pressed={held.ctrl} onclick={() => hold('ctrl')}>Ctrl</button>
-      <button aria-pressed={held.alt} onclick={() => hold('alt')}>Alt</button>
-      {#if prefix}<button title="tmux's prefix, {prefix}" onclick={() => terminal?.press('prefix')}>Prefix</button>{/if}
-      <button aria-label="Paste" title="Paste" onclick={paste}><ClipboardPaste /></button>
-      <button aria-label="Keyboard" title="Show or hide the keyboard" onclick={() => terminal?.keyboard()}><Keyboard /></button>
-    </div>
-    <div class="row">
-      <button class="arrow" aria-label="Left" {...repeating('left')}><ArrowLeft /></button>
-      <button class="arrow" aria-label="Up" {...repeating('up')}><ArrowUp /></button>
-      <button class="arrow" aria-label="Down" {...repeating('down')}><ArrowDown /></button>
-      <button class="arrow" aria-label="Right" {...repeating('right')}><ArrowRight /></button>
-      <button {...repeating('pgup')}>PgUp</button>
-      <button class="interrupt" onclick={() => terminal?.press('interrupt')}>^C</button>
-      <button onclick={() => terminal?.press('/')}>/</button>
-      <button onclick={() => terminal?.press('|')}>|</button>
-    </div>
-  </div>
+  {#if !keysHidden}
+    <div class="below"><TerminalKeys {layout} {held} {locked} onact={act} onhold={(which, how) => terminal?.hold(which, how)} /></div>
+  {/if}
 </article>
 
 {#if picking !== undefined}
@@ -256,23 +238,16 @@
   .wide button.icon { width: 2rem; padding: 0; }
   .wide button::after, .bottom::after { content: ''; position: absolute; inset: -0.3rem 0; }
   .bottom { position: absolute; z-index: 5; right: 0.75rem; bottom: 0.75rem; width: 2.75rem; height: 2.75rem; padding: 0; border-radius: 50%; box-shadow: var(--shadow); }
-  .keys { display: none; flex-direction: column; gap: 0.25rem; padding: 0.25rem 0.25rem max(0.25rem, env(safe-area-inset-bottom)); }
-  .row { display: flex; gap: 0.25rem; }
-  .keys button { flex: 1; min-width: 0; min-height: 2.65rem; padding: 0; border-radius: 10px; font-size: 0.85rem; touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-  .keys button[aria-pressed='true'] { border-color: var(--yellow); }
+  .bring { position: absolute; z-index: 5; right: 0.75rem; bottom: 0.75rem; display: none; width: 2.75rem; height: 2.75rem; padding: 0; border-radius: 50%; box-shadow: var(--shadow); }
+  .bottom:has(~ .bring) { right: 4.25rem; }
+  .below, .paste { display: none; }
   .pick { width: min(60rem, calc(100vw - 1rem)); padding: 0.9rem; }
   .pick h2 { margin-bottom: 0.6rem; }
   .pick pre { max-height: 60dvh; margin: 0; padding: 0.6rem; overflow: auto; border-radius: 12px; background: var(--well); font-size: 0.78rem; line-height: 1.4; -webkit-user-select: text; user-select: text; }
   .pick .actions { margin-top: 0.75rem; }
-  @media (pointer: coarse) { .keys { display: flex; } }
-  /* With the keyboard up there is room for one row: it scrolls, the keys used most first */
-  @media (pointer: coarse) and (max-height: 32rem) {
-    .keys { flex-direction: row; overflow-x: auto; scrollbar-width: none; }
-    .row { display: contents; }
-    .keys button { flex: 1 0 2.65rem; order: 3; }
-    .keys .esc, .keys .tab, .keys .ctrl { order: 0; }
-    .keys .arrow { order: 1; }
-    .keys .interrupt { order: 2; margin-left: 0.5rem; }
+  @media (pointer: coarse) {
+    .below { display: block; }
+    .bring, .paste { display: inline-flex; }
   }
   @media (max-width: 50rem) {
     .back { display: grid; flex: none; place-content: center; width: 2.5rem; height: 2.5rem; margin-right: -0.25rem; }

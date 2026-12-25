@@ -191,16 +191,28 @@ def layouts(b, url, errs):
     g.keyboard.press("Escape")
     g.get_by_role("button", name="New", exact=True).tap()
     start = g.get_by_role("button", name="Start", exact=True)
-    expect(g.locator(".entries button").first).to_be_visible()
+    expect(start).to_be_enabled()
     assert g.evaluate("document.activeElement.tagName") == "DIALOG"
     for width, height in [(390, 844), (360, 640)]:
         g.set_viewport_size({"width": width, "height": height})
         shot(g, f"new-{width}.png")
-        # The folder list is there without scrolling
-        assert g.locator(".entries button").first.bounding_box()["y"] < start.bounding_box()["y"] - 40
+        # The folder is there without scrolling
+        where = g.get_by_role("button", name="Folder, ")
+        assert where.bounding_box()["y"] + where.bounding_box()["height"] < start.bounding_box()["y"]
+        where.tap()
+        use = g.get_by_role("button", name=re.compile("^Use "))
+        expect(g.locator(".entries button").nth(1)).to_be_visible()
+        assert g.locator(".entries button").first.bounding_box()["height"] >= 42
+        g.wait_for_timeout(300)
+        shot(g, f"folder-{width}.png")
+        assert use.bounding_box()["y"] + use.bounding_box()["height"] <= height
+        assert g.locator(".entries").bounding_box()["height"] > height * 0.5
+        assert g.evaluate("document.activeElement.tagName") != "INPUT", "the keyboard came up"
+        # What the back gesture sends
+        g.keyboard.press("Escape")
+        expect(start).to_be_visible()
         box = start.bounding_box()
         assert box["y"] + box["height"] <= height and box["height"] >= 44, box
-    assert g.locator(".entries button").first.bounding_box()["height"] >= 42
     g.get_by_role("button", name="Cancel").tap()
     done(g)
 
@@ -227,9 +239,35 @@ def layouts(b, url, errs):
     shot(g, "palette-1280.png")
     g.keyboard.press("Escape")
     g.keyboard.press("Alt+n")
-    expect(g.get_by_role("textbox", name="Filter folders")).to_be_focused()
+    where = g.get_by_role("button", name="Folder, ")
+    expect(where).to_be_focused()
     shot(g, "new-1280.png")
+    before = where.inner_text()
+    g.keyboard.press("Enter")
+    chooser = g.get_by_role("dialog", name="Choose a folder")
+    finder = chooser.get_by_role("textbox", name="Filter folders")
+    expect(finder).to_be_focused()
+    # A typed path is one; its last part filters
+    finder.fill("/us")
+    entry = chooser.locator(".entries button", has_text="usr")
+    expect(entry).to_have_class(re.compile(r"\bat\b"))
+    finder.press("Enter")
+    expect(chooser.locator("nav [aria-current]")).to_have_text("usr")
+    expect(finder).to_have_value("")
+    shot(g, "folder-1280.png")
+    finder.press("Backspace")
+    expect(chooser.locator("nav [aria-current]")).to_have_text("/")
     g.keyboard.press("Escape")
+    expect(g.get_by_role("dialog", name="New conversation")).to_be_visible()
+    expect(where).to_have_text(before, use_inner_text=True)
+    where.click()
+    finder.fill("/usr/")
+    expect(chooser.get_by_role("button", name="Use usr")).to_be_visible()
+    finder.press("Control+Enter")
+    expect(where).to_contain_text("/usr")
+    expect(g.get_by_role("group", name="Folders in use").get_by_role("button", name="usr", exact=True)).to_have_attribute("aria-pressed", "true")
+    g.keyboard.press("Escape")
+    expect(g.locator("dialog[open]")).to_have_count(0)
     done(g)
 
     for width, height, scheme in [(1440, 900, "dark"), (1440, 900, "light"), (1280, 720, "light")]:
@@ -417,7 +455,7 @@ def test(url):
         g.locator("nav .row").first.click()
         g.set_viewport_size({"width": 1280, "height": 860})
         g.get_by_role("button", name="New", exact=True).click()
-        expect(g.locator(".entries button").first).to_be_visible()
+        expect(g.get_by_role("button", name="Start", exact=True)).to_be_enabled()
         shot("new.png")
         g.get_by_role("button", name="Cancel").click()
         expect(g.locator("dialog[open]")).to_have_count(0)
@@ -496,7 +534,7 @@ def test(url):
         look.get_by_text("TermuxPP", exact=True).click()
         time.sleep(0.3)
         shot("theme-picker.png")
-        assert look.get_by_role("heading").all_inner_texts() == ["Settings", "Appearance", "Usage limits", "Notifications"]
+        assert look.get_by_role("heading").all_inner_texts() == ["Settings", "Appearance", "Usage limits", "Terminal keys on a touch screen", "Notifications"]
         look.get_by_text("Light", exact=True).click()
         shot("theme-picker-light.png")
         look.get_by_text("Dark", exact=True).click()
@@ -659,8 +697,7 @@ def test(url):
         assert not focused(), "a key of the bar brought up the keyboard"
         assert high("article > header") <= 47, high("article > header")
         boxes = phone.eval_on_selector_all(".keys button", "all => all.map(e => e.getBoundingClientRect().toJSON())")
-        assert len(boxes) == 15 and len({round(r["y"]) for r in boxes}) == 2 and min(r["height"] for r in boxes) >= 42, boxes
-        assert key("^C").bounding_box()["x"] - sum(key("Right").bounding_box()[k] for k in ("x", "width")) >= 12
+        assert len(boxes) == 16 and len({round(r["y"]) for r in boxes}) == 3 and min(r["height"] for r in boxes) >= 40, boxes
         expect(phone.locator(".wide")).to_contain_text(re.compile(r"\d+ columns, \d+ shown"))
         phone.screenshot(path="phone-terminal.png")
         key("Alt").tap()
@@ -675,8 +712,14 @@ def test(url):
         assert phone.evaluate("localStorage.getItem('terminal-size')") == "15"
         phone.screenshot(path="phone-terminal-menu.png")
         phone.get_by_role("button", name="Terminal options").tap()
+        # With the keyboard up the keys stay where they are
+        phone.set_viewport_size({"width": 390, "height": 460})
+        assert len({round(b["y"]) for b in phone.eval_on_selector_all(".keys button", "all => all.map(e => e.getBoundingClientRect().toJSON())")}) == 3
+        phone.wait_for_timeout(300)
+        phone.screenshot(path="phone-terminal-short.png")
         key("Keyboard").tap()
         assert not focused()
+        phone.set_viewport_size({"width": 390, "height": 844})
         step("terminal on a phone: keys, header, keyboard")
         docs = pathlib.Path(sys.argv[3]) / "work/docs"
         pane = lambda what: tmux("display-message", "-p", "-t", "main:1", "#{" + what + "}").strip()
@@ -706,14 +749,20 @@ def test(url):
         assert 3 <= held <= 14, held
         key("Prefix").tap()
         key("Keyboard").tap()
+        phone.set_viewport_size({"width": 390, "height": 460})
         phone.keyboard.type("t")
         soon(lambda: pane("pane_mode") == "clock-mode", lambda: pane("pane_mode"))
         key("Esc").tap()
         soon(lambda: pane("pane_in_mode") == "0", lambda: pane("pane_mode"))
         key("Keyboard").tap()
+        phone.set_viewport_size({"width": 390, "height": 844})
         phone.evaluate("() => { navigator.clipboard.readText = () => Promise.reject(new Error('no')) }")
         key("Paste").tap()
-        expect(phone.locator(".toast")).to_contain_text("did not let the clipboard be read")
+        note = phone.locator(".toast")
+        expect(note).to_contain_text("did not let the clipboard be read")
+        phone.wait_for_timeout(400)
+        low = note.bounding_box()
+        assert low["y"] + low["height"] <= phone.locator(".keys[role=toolbar]").bounding_box()["y"], "a note covers the keys"
         step("paste, held keys, prefix")
         tmux("copy-mode", "-t", "main:1")
         down = phone.get_by_role("button", name="To the bottom")
@@ -742,9 +791,12 @@ def test(url):
         finger("touchEnd")
         soon(lambda: int(phone.evaluate("localStorage.getItem('terminal-size')")) < was, lambda: "no pinch")
         step("history, select text, pinch")
+        terminal_keys(phone, touch, tmux, soon, pane, docs)
+        assert not errs, errs
+        step("keys: menu, double tap, swipes, locks, their editor")
         phone.set_viewport_size({"width": 390, "height": 480})
         phone.wait_for_timeout(500)
-        assert high(".keys") <= 60, high(".keys")
+        assert high(".keys") <= 160, high(".keys")
         phone.screenshot(path="phone-terminal-short.png")
         phone.set_viewport_size({"width": 360, "height": 640})
         phone.emulate_media(color_scheme="light")
@@ -797,6 +849,114 @@ def test(url):
         print("console errors:", errs)
         b.close()
         sys.exit(bool(errs))
+
+
+def terminal_keys(phone, touch, tmux, soon, pane, docs):
+    """What the keys below a terminal do besides a tap, and changing them."""
+    from playwright.sync_api import expect
+
+    key = lambda name: phone.get_by_role("toolbar", name="Keys").get_by_role("button", name=name, exact=True)
+    cdp = touch.new_cdp_session(phone)
+    finger = lambda kind, *at: cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [{"x": x, "y": y} for x, y in at]})
+
+    def middle(name):
+        b = key(name).bounding_box()
+        return b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
+
+    def drag(name, dx, dy, wait=0, lift=True):
+        x, y = middle(name)
+        finger("touchStart", (x, y))
+        phone.wait_for_timeout(wait)
+        for part in (0.3, 0.7, 1):
+            finger("touchMove", (x + dx * part, y + dy * part))
+        if lift:
+            finger("touchEnd")
+
+    out = docs / "typed"
+    tmux("send-keys", "-t", "main:1", "clear; cat > typed", "Enter")
+    soon(lambda: pane("pane_current_command") == "cat", lambda: pane("pane_current_command"))
+    # A tap types |, two type /, the menu has the rest
+    key("|").tap()
+    phone.wait_for_timeout(400)
+    key("|").tap()
+    key("|").tap()
+    phone.wait_for_timeout(400)
+    x, y = middle("|")
+    finger("touchStart", (x, y))
+    menu = phone.locator(".keys .menu")
+    expect(menu).to_be_visible()
+    expect(menu.locator(".picked")).to_have_count(1)
+    phone.wait_for_timeout(250)
+    phone.screenshot(path="phone-terminal-keymenu.png")
+    box = menu.bounding_box()
+    assert box["x"] >= 0 and box["x"] + box["width"] <= 390, box
+    to = menu.locator("span", has_text="$").bounding_box()
+    finger("touchMove", (to["x"] + to["width"] / 2, y - 20))
+    expect(menu.locator(".picked")).to_have_text("$")
+    finger("touchEnd")
+    expect(menu).to_have_count(0)
+    # The menu whose first item is above the key: lifting takes it
+    finger("touchStart", middle("-"))
+    expect(menu.locator(".picked")).to_have_text("/")
+    finger("touchEnd")
+    # Shift by a long press on Ctrl holds for one key
+    finger("touchStart", middle("Ctrl"))
+    phone.wait_for_timeout(600)
+    finger("touchEnd")
+    phone.locator(".xterm-helper-textarea").focus()
+    phone.keyboard.type("ab")
+    tmux("send-keys", "-t", "main:1", "Enter")
+    soon(lambda: out.exists() and out.read_text().endswith("\n"), lambda: "nothing typed")
+    assert out.read_text() == "|/$/Ab\n", out.read_text()
+    # Twice is locked: two times Ctrl-C, then released
+    key("Ctrl").tap()
+    key("Ctrl").tap()
+    expect(key("Ctrl")).to_have_class(re.compile("locked"))
+    phone.keyboard.type("c")
+    expect(key("Ctrl")).to_have_attribute("aria-pressed", "true")
+    soon(lambda: pane("pane_current_command") != "cat", lambda: "cat still runs")
+    key("Ctrl").tap()
+    expect(key("Ctrl")).to_have_attribute("aria-pressed", "false")
+    # Down on Esc puts them away
+    drag("Esc", 0, 40)
+    expect(phone.get_by_role("toolbar", name="Keys")).to_have_count(0)
+    phone.get_by_role("button", name="Show the keys").tap()
+    # Along the row: the next window and back
+    here = phone.url
+    drag("Home", -120, 4)
+    expect(phone).not_to_have_url(here)
+    expect(phone.locator(".xterm-screen")).to_be_visible()
+    drag("Home", 120, 4)
+    expect(phone).to_have_url(here)
+    # Their editor
+    phone.get_by_role("button", name="Terminal options").tap()
+    phone.get_by_role("button", name="Change the keys").tap()
+    sheet = phone.get_by_role("dialog", name="Settings")
+    row = sheet.get_by_role("group", name="Row 1")
+    row.scroll_into_view_if_needed()
+    row.get_by_role("button", name="End", exact=True).tap()
+    one = sheet.get_by_role("group", name="The chosen key")
+    one.get_by_label("Key", exact=True).fill("F5")
+    one.get_by_label("Label").fill("Run")
+    one.get_by_label("Label").press("Enter")
+    one.get_by_label("Label").blur()
+    expect(row.get_by_role("button", name="Run", exact=True)).to_be_visible()
+    phone.screenshot(path="phone-terminal-editor.png")
+    sheet.get_by_text("As text").tap()
+    text = sheet.get_by_label("The keys as JSON")
+    assert '"F5"' in text.input_value()
+    text.fill("[[")
+    expect(sheet.get_by_role("alert")).to_contain_text("Not JSON")
+    text.fill('[["ESC", {"display": "x"}]]')
+    expect(sheet.get_by_role("alert")).to_contain_text("Row 1, key 2")
+    sheet.get_by_role("button", name="Done").tap()
+    expect(key("Run")).to_be_visible()
+    phone.get_by_role("button", name="Terminal options").tap()
+    phone.get_by_role("button", name="Change the keys").tap()
+    sheet.get_by_role("button", name="Back to the usual keys").tap()
+    sheet.get_by_role("button", name="Done").tap()
+    expect(key("Run")).to_have_count(0)
+    expect(key("End")).to_be_visible()
 
 
 def zoom_by_finger(b, url, errs):
@@ -1550,7 +1710,7 @@ def hosts(url):
         g.get_by_role("button", name="New", exact=True).click()
         expect(g.get_by_role("radio", name="far", exact=True)).to_be_checked()
         expect(g.get_by_role("radio", name="asleep")).to_be_disabled()
-        expect(g.locator(".entries button").first).to_be_visible()
+        expect(g.get_by_role("button", name="Start", exact=True)).to_be_enabled()
         g.screenshot(path="hosts-new.png")
         g.get_by_role("button", name="Cancel").click()
         g.get_by_role("button", name="Resume", exact=True).click()
@@ -1864,11 +2024,35 @@ def resume(b, url, watch, step):
     time.sleep(0.5)
     busy.screenshot(path="queued-phone.png")
     busy.close()
+    # The conversation has a prompt before the news of the queue comes: never both
+    late = b.new_page(viewport={"width": 390, "height": 780}, color_scheme="dark")
+    old = []
+
+    def slow(ws):
+        server = ws.connect_to_server()
+
+        def passed(text):
+            frame = json.loads(text)
+            if frame.get("type") == "state":
+                if frame.get("queue") and not old:
+                    old.append(frame["queue"])
+                # Says for ever what waited at first
+                frame["queue"] = old[0] if old else []
+            ws.send(json.dumps(frame))
+
+        server.on_message(passed)
+
+    late.route_web_socket(re.compile(r"/v1/sessions/.*/ws"), slow)
+    late.goto(g.url)
+    expect(late.locator(".outgoing p")).to_have_text(["And the jam?", "Then the shelves."])
     record(type="queue-operation", operation="remove", content="Then the shelves.")
     record(type="queue-operation", operation="remove", content="And the jam?")
     record(type="attachment", uuid="q1", attachment={"type": "queued_command", "prompt": "And the jam?", "commandMode": "prompt", "origin": {"kind": "human"}})
     expect(g.locator(".user", has_text="And the jam?")).to_have_count(1)
     expect(waits).to_have_count(0)
+    expect(late.locator(".user", has_text="And the jam?")).to_have_count(1)
+    expect(late.locator(".outgoing p")).to_have_text(["Then the shelves."])
+    late.close()
     g.close()
     step("a queued prompt is shown until the agent takes it up")
 
@@ -3289,7 +3473,7 @@ def menus(url):
         gone()
         right(g.locator(".plug"))
         item("New conversation").click()
-        expect(g.locator(".entries button").first).to_be_visible()
+        expect(g.get_by_role("button", name="Start", exact=True)).to_be_enabled()
         g.get_by_role("button", name="Cancel").click()
         shell = g.locator("nav a.row[href^='#/t/']")
         right(shell)
