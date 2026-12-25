@@ -36,8 +36,8 @@ pub struct Options {
     /// The longest to wait, in seconds: a bit under the hook's configured
     /// `timeout`, so that this command ends, not the agent's kill.
     pub timeout: u64,
-    /// See [`tmux_harness_core::bypass_rm`].
-    pub allow_rm_in_bypass: bool,
+    /// See [`tmux_harness_core::bypass_bash`].
+    pub allow_bash_in_bypass: bool,
 }
 
 pub fn run(opts: Options) {
@@ -45,15 +45,15 @@ pub fn run(opts: Options) {
         exit_quietly_on_term();
     }
     let pane = env::var("TMUX_PANE").ok().filter(|p| !p.is_empty());
-    if pane.is_none() && !opts.allow_rm_in_bypass {
+    if pane.is_none() && !opts.allow_bash_in_bypass {
         return;
     }
     let mut input = String::new();
     let _ = std::io::stdin().take(MAX_INPUT).read_to_string(&mut input);
     let event: Value = serde_json::from_str(&input).unwrap_or_default();
     // Nobody is asked, so the daemon has nothing to show
-    if opts.allow_rm_in_bypass
-        && tmux_harness_core::bypass_rm::allows(&event, &env::var("HOME").unwrap_or_default())
+    if opts.allow_bash_in_bypass
+        && tmux_harness_core::bypass_bash::allows(&event, &env::var("HOME").unwrap_or_default())
     {
         println!(
             "{}",

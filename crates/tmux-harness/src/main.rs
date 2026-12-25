@@ -37,11 +37,11 @@ enum Command {
         /// hook's configured `timeout`.
         #[arg(long, default_value_t = 540)]
         timeout: u64,
-        /// Answer Claude's question about an `rm` with yes while the session is in
-        /// bypass-permissions mode, unless the command names an obvious wipe (`/`, `/etc`,
-        /// the home or something right in it).
+        /// Answer Claude's question about a Bash command (one it cannot parse, or an `rm`)
+        /// with yes while the session is in bypass-permissions mode, unless an `rm` in it
+        /// names an obvious wipe (`/`, `/etc`, the home or something right in it).
         #[arg(long)]
-        allow_rm_in_bypass: bool,
+        allow_bash_in_bypass: bool,
     },
     /// Claude Code's status-line command: hands the JSON on stdin (model, context window, rate
     /// limits, cost) to the daemon, then runs your own status-line command on the same input and
@@ -107,11 +107,11 @@ fn main() {
         Command::Hook {
             wait,
             timeout,
-            allow_rm_in_bypass,
+            allow_bash_in_bypass,
         } => hook::run(hook::Options {
             wait,
             timeout,
-            allow_rm_in_bypass,
+            allow_bash_in_bypass,
         }),
         Command::Statusline { command } => std::process::exit(statusline::run(command)),
         Command::OscTap { pane, socket } => osc_tap::run(&pane, socket),

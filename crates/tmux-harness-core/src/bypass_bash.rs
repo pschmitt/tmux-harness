@@ -1,10 +1,11 @@
-//! Claude's question about an `rm` in bypass mode, answered without the user.
+//! Claude's question about a Bash command in bypass mode, answered without the user.
 //!
-//! In `bypassPermissions` Claude still asks before removals it takes for critical or cannot
-//! analyze (`rm -f build/*`, `rm -rf "$(…)"`). With `hook --allow-rm-in-bypass` these run, except
-//! when the command itself names an obvious wipe: `/`, a directory right below it, the home, one
-//! of its parents, or something right in the home. What a variable or a substitution expands to is
-//! not known here and is not asked about.
+//! In `bypassPermissions` Claude still asks before commands it cannot parse (zsh's `${(f)x}`) and
+//! removals it takes for critical or cannot analyze (`rm -f build/*`, `rm -rf "$(…)"`). With
+//! `hook --allow-bash-in-bypass` these run, except when the command itself names an obvious wipe
+//! with `rm`: `/`, a directory right below it, the home, one of its parents, or something right in
+//! the home. What a variable or a substitution expands to is not known here and is not asked about.
+//! The event does not say why Claude asks, so a Bash `ask` rule is answered as well.
 
 use serde_json::Value;
 
@@ -18,30 +19,24 @@ pub fn allows(event: &Value, home: &str) -> bool {
         return false;
     }
     let command = text(&event["tool_input"]["command"]);
-    let mut seen = Seen::default();
-    scan(&command, &text(&event["cwd"]), home, 0, &mut seen);
-    // A question about anything else than an `rm` (an ask rule) stays the user's
-    seen.rm && !seen.wipe
+    !command.is_empty() && !wipes(&command, &text(&event["cwd"]), home, 0)
 }
 
-#[derive(Default)]
-struct Seen {
-    rm: bool,
-    wipe: bool,
-}
-
-fn scan(command: &str, cwd: &str, home: &str, depth: usize, seen: &mut Seen) {
+/// Whether an `rm` in `command` names an obvious wipe.
+fn wipes(command: &str, cwd: &str, home: &str, depth: usize) -> bool {
     if depth > 8 {
-        seen.wipe = true;
-        return;
+        return true;
     }
     // Where a relative path starts; unknown after a `cd` to something not known here
     let mut dir = Some(cwd.to_string()).filter(|d| d.starts_with('/'));
     for words in simple_commands(command) {
         for word in &words {
             // `sh -c 'rm …'`, `ssh host "rm …"`, "$(rm …)"
-            if word.contains(char::is_whitespace) && word.contains("rm") {
-                scan(word, dir.as_deref().unwrap_or(""), home, depth + 1, seen);
+            if word.contains(char::is_whitespace)
+                && word.contains("rm")
+                && wipes(word, dir.as_deref().unwrap_or(""), home, depth + 1)
+            {
+                return true;
             }
         }
         if words[0] == "cd" {
@@ -58,17 +53,20 @@ fn scan(command: &str, cwd: &str, home: &str, depth: usize, seen: &mut Seen) {
         else {
             continue;
         };
-        seen.rm = true;
         let args = &words[at + 1..];
         let recursive = args.iter().any(|a| {
             a == "--recursive"
                 || (a.starts_with('-') && !a.starts_with("--") && a.contains(['r', 'R']))
         });
-        seen.wipe |= args
+        if args
             .iter()
             .filter(|a| !a.starts_with('-'))
-            .any(|a| is_wipe(a, dir.as_deref(), home, recursive));
+            .any(|a| is_wipe(a, dir.as_deref(), home, recursive))
+        {
+            return true;
+        }
     }
+    false
 }
 
 fn is_wipe(target: &str, dir: Option<&str>, home: &str, recursive: bool) -> bool {
@@ -212,8 +210,22 @@ mod tests {
     }
 
     #[test]
+    fn commands_claude_cannot_parse_run() {
+        for c in [
+            "L=$(grep -n x f); for l in ${(f)L}; do sed -n \"$l\" f; done",
+            "for x in ${(s: :)r}; do echo \"--- $x\"; done",
+            "ls *(.om[1,3])",
+            "for h in a b; do (echo $h) & done; wait",
+            "git push --force",
+        ] {
+            assert!(runs(c), "{c}");
+        }
+    }
+
+    #[test]
     fn obvious_wipes_still_ask() {
         for c in [
+            "for x in ${(f)L}; do echo $x; done; rm -rf ~",
             "rm -rf /",
             "rm -rf /*",
             "rm -rf / --no-preserve-root",
@@ -251,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_rm_in_bypass_mode_is_answered() {
+    fn only_bash_in_bypass_mode_is_answered() {
         let ok = event("rm -f a/*");
         assert!(allows(&ok, "/home/me"));
         for (key, value) in [
@@ -264,7 +276,7 @@ mod tests {
             e[key] = json!(value);
             assert!(!allows(&e, "/home/me"), "{key} {value}");
         }
-        assert!(!runs("git push --force"));
+        assert!(!runs(""));
         assert!(!allows(&json!({}), "/home/me"));
     }
 }

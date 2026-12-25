@@ -191,17 +191,20 @@ fn wait_prints_the_decision() {
 }
 
 #[test]
-fn an_rm_in_bypass_mode_is_allowed_when_asked_to() {
+fn bash_in_bypass_mode_is_allowed_when_asked_to() {
     let request = |command: &str| {
         format!(
             r#"{{"hook_event_name":"PermissionRequest","permission_mode":"bypassPermissions","tool_name":"Bash","cwd":"/srv/app","tool_input":{{"command":"{command}"}}}}"#
         )
     };
-    let args = ["--wait", "--allow-rm-in-bypass"];
+    let args = ["--wait", "--allow-bash-in-bypass"];
     let envs = [("HOME", "/home/me")];
     let out = run_hook_args(&args, &envs, &request("rm -f repro/*"));
     assert!(out.status.success());
     let json = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).unwrap();
+    assert_eq!(json(&out.stdout), json(ALLOW.as_bytes()));
+    let out = run_hook_args(&args, &envs, &request("for l in ${(f)L}; do echo $l; done"));
+    assert!(out.status.success());
     assert_eq!(json(&out.stdout), json(ALLOW.as_bytes()));
     // An obvious wipe, and any rm without the flag, are left to the user
     let out = run_hook_args(&args, &envs, &request("rm -rf ~"));
