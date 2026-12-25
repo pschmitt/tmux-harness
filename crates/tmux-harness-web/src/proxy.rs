@@ -339,6 +339,7 @@ mod tests {
             users: Vec::new(),
             login: None,
             apps: None,
+            push: None,
             remotes: Vec::new(),
             font: Vec::new(),
             keys: None,

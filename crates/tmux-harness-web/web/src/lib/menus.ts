@@ -2,13 +2,14 @@
 import {
   ArrowLeftRight, Ban, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, GitBranch, History,
   Link, Maximize, MessageSquare, OctagonX, Square, Palette, Settings, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
-  PanelLeft, Pin, PinOff, TextCursorInput, TextSelect, Trash2, X,
+  PanelLeft, Pin, PinOff, Search, TextCursorInput, TextSelect, Trash2, X,
 } from '@lucide/svelte'
 import { call, reason, session as path } from './api'
 import { closing } from './closing.svelte'
 import { choices } from './controls'
 import { controls } from './controls.svelte'
 import { copyImage, copyText } from './copy'
+import { finding } from './finding.svelte'
 import { windowKey } from './hosts'
 import { phone, touch as coarse } from './layout'
 import { label, renaming } from './label.svelte'
@@ -77,6 +78,7 @@ export function conversationMenu(s: Session, { phase = s.state as string | undef
       !coarse() && location.hash !== chat(s.id) && { label: 'Open', icon: MessageSquare, run: () => go(chat(s.id)) },
       !coarse() && { label: 'Open in a new tab', icon: ExternalLink, run: () => tab(chat(s.id)) },
       !!s.windowId && { label: 'Open terminal', icon: SquareTerminal, run: () => go(shell(s.windowId!)) },
+      location.hash === chat(s.id) && { label: 'Find in it', icon: Search, keys: 'Ctrl F', run: () => (finding.asked = { id: s.id, text: '' }) },
     ],
     // Only what has a tmux window can be moved
     [

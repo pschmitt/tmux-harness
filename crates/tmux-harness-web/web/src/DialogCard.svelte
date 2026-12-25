@@ -24,7 +24,8 @@
   let written = $state<Record<number, string>>({})
 
   let questions = $derived(dialog.questions ?? [])
-  let complete = $derived(questions.every((_, i) => chosen[i]?.length || written[i]?.trim()))
+  let done = $derived(questions.filter((_, i) => chosen[i]?.length || written[i]?.trim()).length)
+  let complete = $derived(done === questions.length)
 
   async function answer(action: string, more: object = {}) {
     if (busy || moving) return
@@ -94,7 +95,8 @@
       <div class="buttons">
         <button class="primary" disabled={busy || moving || !complete}>Answer</button>
         <button type="button" disabled={busy || moving} onclick={() => answer('deny')}>Decline to answer</button>
-        {#if busy}<span class="sending" role="status">Sending answer</span>{/if}
+        {#if busy}<span class="sending" role="status">Sending answer</span>
+        {:else if questions.length > 1 && !complete}<span class="sending" role="status">{done} of {questions.length} answered</span>{/if}
       </div>
     </form>
   {:else}

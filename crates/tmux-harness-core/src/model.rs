@@ -349,6 +349,24 @@ pub struct Live {
     /// The title is a name the user gave, not the agent's own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub renamed: bool,
+    /// The tool call that runs right now, while the agent works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<Step>,
+    /// How the last answer ends, once the turn is over and when `last_snippet` does not say all
+    /// of it already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_words: Option<String>,
+}
+
+/// A running tool call, with the name and summary its chat item has.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Step {
+    pub name: String,
+    pub summary: String,
+    /// Unix milliseconds, when the agent records it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
 }
 
 /// A usage limit Claude hit.
@@ -819,6 +837,9 @@ pub struct SendRequest {
     /// The draft the client showed and replaces (see `SendOptions::replaces`).
     #[serde(default)]
     pub replaces: Option<String>,
+    /// Refuse with `not_ready` while the agent still starts (see `SendOptions::when_ready`).
+    #[serde(default)]
+    pub when_ready: bool,
     /// The client's id of this prompt: with the same id it is sent only once.
     #[serde(default)]
     pub operation_id: Option<String>,

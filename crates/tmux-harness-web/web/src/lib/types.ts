@@ -78,6 +78,10 @@ export interface Session {
   renamed?: boolean
   pinned?: boolean
   lastSnippet?: string
+  /** How the last answer ends, when the snippet does not say it all. */
+  lastWords?: string
+  /** The tool call that runs now; `startedAt` in Unix milliseconds. */
+  step?: { name: string; summary: string; startedAt?: number }
   options?: QuickOption[]
   dialog?: Dialog
   model?: string
@@ -171,4 +175,4 @@ export interface Recorded {
   match?: { role: 'user' | 'assistant'; text: string }
 }
 
-export interface Delivery { delivered: boolean; queued: boolean }
+export interface Delivery { delivered: boolean; queued: boolean; verified: boolean }

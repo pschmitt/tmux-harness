@@ -12,6 +12,7 @@ use axum::routing::{any, get, post};
 use futures_util::{SinkExt, StreamExt};
 use tmux_harness_web::apps::Apps;
 use tmux_harness_web::auth::Login;
+use tmux_harness_web::push::Push;
 use tmux_harness_web::remote::Remote;
 use tmux_harness_web::{Config, listen, router};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -47,6 +48,15 @@ async fn events(mut socket: WebSocket) {
 }
 
 fn daemon() -> Router {
+    daemon_with(|ws: WebSocketUpgrade| async { ws.on_upgrade(events) })
+}
+
+/// `events` answers those that follow what changes.
+fn daemon_with<F, R>(events: F) -> Router
+where
+    F: Fn(WebSocketUpgrade) -> R + Clone + Send + Sync + 'static,
+    R: Future<Output = axum::response::Response> + Send,
+{
     Router::new()
         .route(
             "/v1/health",
@@ -61,9 +71,9 @@ fn daemon() -> Router {
         .route(
             "/v1/events",
             any(
-                |RawQuery(query): RawQuery, ws: WebSocketUpgrade| async move {
+                move |RawQuery(query): RawQuery, ws: WebSocketUpgrade| async move {
                     match query {
-                        Some(_) => ws.on_upgrade(events),
+                        Some(_) => events(ws).await,
                         None => ws.on_upgrade(echo),
                     }
                 },
@@ -150,11 +160,16 @@ impl Gateway {
     }
 
     fn start_with(with_daemon: bool, login: Option<Arc<Login>>) -> Self {
+        Self::build(with_daemon.then(daemon), login, None)
+    }
+
+    /// `push`: where a push service of the test listens.
+    fn build(daemon: Option<Router>, login: Option<Arc<Login>>, push: Option<String>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("daemon.sock");
-        if with_daemon {
+        if let Some(daemon) = daemon {
             let listener = listen::bind(&socket).unwrap();
-            tokio::spawn(async { axum::serve(listener, daemon()).await });
+            tokio::spawn(async { axum::serve(listener, daemon).await });
         }
         let config = Config {
             daemon: socket,
@@ -165,6 +180,9 @@ impl Gateway {
                 .is_some()
                 .then(|| Apps::new(dir.path().join("apps.json")).unwrap()),
             login,
+            push: push
+                .is_some()
+                .then(|| Push::new(dir.path().join("push.json"), push).unwrap()),
             remotes: remotes(dir.path()),
             keys: Some(serde_json::json!([["ESC"]])),
             font: vec![
@@ -848,6 +866,11 @@ async fn session(g: &Gateway, provider: &provider::Provider) -> String {
 }
 
 async fn with_login() -> (Gateway, Arc<provider::Provider>, tempfile::TempDir) {
+    let (login, provider, keys) = login().await;
+    (Gateway::start_with(true, Some(login)), provider, keys)
+}
+
+async fn login() -> (Arc<Login>, Arc<provider::Provider>, tempfile::TempDir) {
     let provider = provider::start().await;
     let keys = tempfile::tempdir().unwrap();
     let text = |s: &str| s.to_string();
@@ -859,11 +882,7 @@ async fn with_login() -> (Gateway, Arc<provider::Provider>, tempfile::TempDir) {
         text("groups"),
         &key,
     );
-    (
-        Gateway::start_with(true, Some(login.unwrap())),
-        provider,
-        keys,
-    )
+    (login.unwrap(), provider, keys)
 }
 
 fn body(answer: &str) -> serde_json::Value {
@@ -1161,4 +1180,218 @@ async fn one_stream_carries_all_hosts_and_goes_on_where_it_was() {
     );
     assert!(g.ask(&head, "").await.starts_with("HTTP/1.1 204"));
     while app.next().await.is_some() {}
+}
+
+/// A push service and the browser behind it.
+mod browser {
+    use super::*;
+    use aes_gcm::aead::Aead;
+    use aes_gcm::{Aes128Gcm, KeyInit, Nonce};
+    use axum::extract::State;
+    use axum::http::StatusCode;
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use hkdf::Hkdf;
+    use p256::elliptic_curve::sec1::ToSec1Point;
+    use p256::{PublicKey, SecretKey};
+    use sha2::Sha256;
+    use tokio::sync::mpsc;
+
+    const SECRET: [u8; 16] = [7; 16];
+
+    pub struct Browser {
+        pub url: String,
+        key: SecretKey,
+        arrived: mpsc::UnboundedReceiver<(HeaderMap, Bytes)>,
+    }
+
+    pub async fn start() -> Browser {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let (tell, arrived) = mpsc::unbounded_channel();
+        let take = |State(tell): State<mpsc::UnboundedSender<_>>,
+                    headers: HeaderMap,
+                    body: Bytes| async move {
+            tell.send((headers, body)).unwrap();
+            StatusCode::CREATED
+        };
+        let service = Router::new()
+            .route("/ours", post(take))
+            .route("/given-up", post(|| async { StatusCode::GONE }))
+            .with_state(tell);
+        tokio::spawn(async { axum::serve(listener, service).await });
+        let key = SecretKey::from_slice(&[9; 32]).unwrap();
+        Browser { url, key, arrived }
+    }
+
+    impl Browser {
+        fn public(&self) -> Vec<u8> {
+            self.key
+                .public_key()
+                .to_sec1_point(false)
+                .as_bytes()
+                .to_vec()
+        }
+
+        /// As a browser writes its subscription.
+        pub fn subscription(&self, endpoint: &str) -> String {
+            let keys = serde_json::json!({
+                "p256dh": URL_SAFE_NO_PAD.encode(self.public()),
+                "auth": URL_SAFE_NO_PAD.encode(SECRET),
+            });
+            serde_json::json!({ "endpoint": endpoint, "expirationTime": null, "keys": keys })
+                .to_string()
+        }
+
+        /// The next message, and what it was sent with.
+        pub async fn next(&mut self) -> Option<(HeaderMap, serde_json::Value)> {
+            let wait = std::time::Duration::from_secs(3);
+            let (headers, body) = tokio::time::timeout(wait, self.arrived.recv())
+                .await
+                .ok()??;
+            let (salt, rest) = body.split_at(16);
+            assert_eq!(rest[..5], [0, 0, 16, 0, 65]);
+            let (sender, sealed) = rest[5..].split_at(65);
+            let shared = self
+                .key
+                .diffie_hellman(&PublicKey::from_sec1_bytes(sender).unwrap());
+            let (mut both, mut key, mut nonce) = ([0; 32], [0; 16], [0; 12]);
+            let info = [b"WebPush: info\0".as_slice(), &self.public(), sender].concat();
+            Hkdf::<Sha256>::new(Some(&SECRET), shared.raw_secret_bytes())
+                .expand(&info, &mut both)
+                .unwrap();
+            let hkdf = Hkdf::<Sha256>::new(Some(salt), &both);
+            hkdf.expand(b"Content-Encoding: aes128gcm\0", &mut key)
+                .unwrap();
+            hkdf.expand(b"Content-Encoding: nonce\0", &mut nonce)
+                .unwrap();
+            let open = Aes128Gcm::new_from_slice(&key)
+                .unwrap()
+                .decrypt(&Nonce::from(nonce), sealed)
+                .unwrap();
+            assert_eq!(open.len() % 256, 0, "its length says little");
+            let end = open.iter().rposition(|byte| *byte == 2).unwrap();
+            Some((headers, serde_json::from_slice(&open[..end]).unwrap()))
+        }
+    }
+}
+
+/// A daemon whose agent asks when `ask` says so.
+fn asking(ask: tokio::sync::watch::Receiver<&'static str>) -> Router {
+    daemon_with(move |ws: WebSocketUpgrade| {
+        let mut ask = ask.clone();
+        async move {
+            ws.on_upgrade(|mut socket| async move {
+                let session = |state: &str| {
+                    let since = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+                    serde_json::json!({
+                        "id": "claude:a", "paneId": "%1", "state": state, "title": "Fix it", "since": since,
+                        "dialog": (state == "waiting").then(|| serde_json::json!({
+                            "id": "d1", "title": "Bash command", "question": "Do you want to proceed?", "detail": ["git push"],
+                            "options": [{ "key": "1", "label": "Yes" }, { "key": "2", "label": "No" }],
+                        })),
+                    })
+                };
+                let first = session(*ask.borrow_and_update());
+                let mut frame = serde_json::json!({ "type": "snapshot", "host": "box", "sessions": [first] });
+                loop {
+                    let sent = socket.send(Message::Text(frame.to_string().into())).await;
+                    if sent.is_err() || ask.changed().await.is_err() {
+                        return;
+                    }
+                    frame = serde_json::json!({ "type": "session.updated", "session": session(*ask.borrow_and_update()) });
+                }
+            })
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_browser_that_is_closed_is_told() {
+    let (login, provider, _keys) = login().await;
+    let mut browser = browser::start().await;
+    let (state, states) = tokio::sync::watch::channel("waiting");
+    let g = Gateway::build(Some(asking(states)), Some(login), Some(browser.url.clone()));
+    let cookie = session(&g, &provider).await;
+    let post = async |path: &str, body: &str| {
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nX-Forwarded-Proto: https\r\nCookie: {cookie}{OURS}\r\nContent-Type: application/json"
+        );
+        g.ask(&head, body).await
+    };
+    let ours = browser.subscription(&format!("{}ours", browser.url));
+
+    // Signed in and from our page only
+    let head = format!("POST /push/subscribe HTTP/1.1{OURS}\r\nContent-Type: application/json");
+    assert!(g.ask(&head, &ours).await.starts_with("HTTP/1.1 401"));
+    assert!(
+        g.ask("GET /push HTTP/1.1", "")
+            .await
+            .starts_with("HTTP/1.1 401")
+    );
+    let foreign = format!(
+        "POST /push/subscribe HTTP/1.1\r\nX-Forwarded-Proto: https\r\nCookie: {cookie}\r\nOrigin: https://evil.example\r\nContent-Type: application/json"
+    );
+    assert!(g.ask(&foreign, &ours).await.starts_with("HTTP/1.1 403"));
+    for elsewhere in ["http://127.0.0.1:1/x", "https://intranet.example/x"] {
+        let answer = post("/push/subscribe", &browser.subscription(elsewhere)).await;
+        assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+    }
+
+    let head = format!("GET /push HTTP/1.1\r\nX-Forwarded-Proto: https\r\nCookie: {cookie}");
+    let key = body(&g.ask(&head, "").await)["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(key.len(), 87, "an uncompressed point: {key}");
+    let answer = post("/push/subscribe", &ours).await;
+    assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+    let on_disk = || std::fs::read_to_string(g.dir.path().join("push.json")).unwrap();
+    assert!(on_disk().contains("/ours"));
+
+    // What asked before is no news
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let which = serde_json::json!({ "endpoint": format!("{}ours", browser.url) }).to_string();
+    let answer = post("/push/test", &which).await;
+    assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+    let (headers, said) = browser.next().await.unwrap();
+    assert_eq!(said["test"], true, "{said}");
+    assert_eq!(headers["content-encoding"], "aes128gcm");
+    let signed = headers["authorization"].to_str().unwrap();
+    assert!(signed.starts_with("vapid t=") && signed.ends_with(&format!("k={key}")));
+
+    state.send_replace("working");
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    state.send_replace("waiting");
+    // The other host is this very daemon, so its agent asks too
+    let mut both = [browser.next().await.unwrap(), browser.next().await.unwrap()];
+    both.sort_by_key(|(_, said)| said["id"].to_string());
+    let [(headers, said), (_, there)] = both;
+    assert_eq!(there["id"], "other/claude:a", "{there}");
+    assert_eq!(there["title"], "Fix it on other");
+    assert_eq!(said["id"], "claude:a", "{said}");
+    assert_eq!(said["title"], "Fix it");
+    assert_eq!(said["dialog"], "d1");
+    assert_eq!(said["verdicts"][0]["action"], "option:1");
+    assert_eq!(
+        (&headers["urgency"], &headers["ttl"]),
+        (&"high".parse().unwrap(), &"86400".parse().unwrap())
+    );
+    assert_eq!(headers["topic"].len(), 32);
+
+    // One the browser has given up is forgotten
+    let gone = format!("{}given-up", browser.url);
+    post("/push/subscribe", &browser.subscription(&gone)).await;
+    let which = serde_json::json!({ "endpoint": gone }).to_string();
+    let answer = post("/push/test", &which).await;
+    assert!(answer.starts_with("HTTP/1.1 409"), "{answer}");
+    assert!(!on_disk().contains("given-up"));
+
+    // And all of a sign-in end with it
+    post("/auth/logout", "").await;
+    assert!(!on_disk().contains("/ours"));
+    state.send_replace("working");
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    state.send_replace("done");
+    assert!(browser.next().await.is_none(), "signed out");
 }

@@ -8,7 +8,9 @@ use serde_json::Value;
 
 use crate::activity::{Activity, ActivityFold};
 use crate::images::ImageStore;
-use crate::model::{AgentKind, ChatItem, Dialog, ImageRef, QuickOption, SessionInfo, ToolStatus};
+use crate::model::{
+    AgentKind, ChatItem, Dialog, ImageRef, QuickOption, SessionInfo, Step, ToolStatus,
+};
 use crate::run::Tool;
 use crate::send::message_chips;
 
@@ -2090,6 +2092,8 @@ pub struct TranscriptSummary {
     pub last_user: Option<String>,
     /// The agent's last API or provider error, while no newer text followed it.
     pub last_error: Option<String>,
+    /// The latest tool call that still runs.
+    pub step: Option<Step>,
     /// The session's model and tasks.
     pub activity: Activity,
 }
@@ -2111,7 +2115,7 @@ pub struct SummaryFold {
     last_error: Option<String>,
     /// Tool calls still running after the last text, in order, with their
     /// snippets; the last one is the snippet while it runs.
-    running: Vec<(String, String)>,
+    running: Vec<(String, String, Step)>,
     activity: Activity,
 }
 
@@ -2185,12 +2189,13 @@ impl SummaryFold {
             }
             ChatItem::ToolCall {
                 id,
+                timestamp,
                 name,
                 summary,
                 status,
                 ..
             } => {
-                let pos = self.running.iter().position(|(rid, _)| rid == id);
+                let pos = self.running.iter().position(|(rid, ..)| rid == id);
                 if *status == ToolStatus::Running {
                     let display = short_tool_name(name);
                     let excerpt = single_line_excerpt(summary, 120);
@@ -2202,9 +2207,16 @@ impl SummaryFold {
                     } else {
                         format!("{display}: {excerpt}")
                     };
+                    let step = Step {
+                        name: name.clone(),
+                        summary: single_line_excerpt(summary, 160),
+                        started_at: timestamp
+                            .as_deref()
+                            .and_then(crate::activity::parse_rfc3339_ms),
+                    };
                     match pos {
-                        Some(i) => self.running[i].1 = snippet,
-                        None => self.running.push((id.clone(), snippet)),
+                        Some(i) => self.running[i] = (id.clone(), snippet, step),
+                        None => self.running.push((id.clone(), snippet, step)),
                     }
                 } else if let Some(i) = pos {
                     self.running.remove(i);
@@ -2231,11 +2243,12 @@ impl SummaryFold {
             snippet: self
                 .running
                 .last()
-                .map(|(_, s)| s.clone())
+                .map(|(_, s, _)| s.clone())
                 .or_else(|| self.text_snippet.clone()),
             last_assistant: self.last_assistant.clone(),
             last_user: self.last_user.clone(),
             last_error: self.last_error.clone(),
+            step: self.running.last().map(|(.., step)| step.clone()),
             activity: self.activity.clone(),
         }
     }
@@ -2295,6 +2308,14 @@ pub fn apply_summary(session: &mut SessionInfo, summary: Option<&TranscriptSumma
     session.artifacts = summary
         .map(|s| s.activity.artifacts.clone())
         .unwrap_or_default();
+    let over = matches!(session.state.as_deref(), Some("done" | "idle"));
+    session.live.step = summary
+        .and_then(|s| s.step.clone())
+        .filter(|_| session.state.as_deref() == Some("working"));
+    session.live.last_words = last_assistant
+        .filter(|_| over)
+        .map(|text| closing_words(text, 320))
+        .filter(|words| !words.is_empty() && Some(words) != snippet.as_ref());
     session.last_snippet = snippet;
     session.options = match &session.dialog {
         Some(dialog) => dialog_quick_options(dialog),
@@ -2348,6 +2369,32 @@ fn single_line_excerpt(text: &str, max_chars: usize) -> String {
     }
     let joined = parts.join(" ").replace("**", "").replace('`', "");
     truncate_chars(joined.trim(), max_chars)
+}
+
+/// How a message ends: its last lines, as many as fit, or the end of the last one.
+fn closing_words(text: &str, max_chars: usize) -> String {
+    let mut kept: Vec<String> = Vec::new();
+    let mut size = 0;
+    for line in text.lines().rev() {
+        let line = single_line_excerpt(line, usize::MAX);
+        // Table rules and the like say nothing
+        if !line.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        let length = line.chars().count() + 1;
+        if size + length > max_chars {
+            if kept.is_empty() {
+                let end: String = line.chars().skip(length - max_chars).collect();
+                let from = end.find(' ').map_or(0, |i| i + 1);
+                kept.push(format!("…{}", &end[from..]));
+            }
+            break;
+        }
+        size += length;
+        kept.push(line);
+    }
+    kept.reverse();
+    kept.join(" ")
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -3178,6 +3225,53 @@ mod summary_tests {
         assert_eq!(fold.summary().snippet.as_deref(), Some("Starting."));
         fold.ingest(&[tool("t2", ToolStatus::Running), assistant("a2", "Done.")]);
         assert_eq!(fold.summary().snippet.as_deref(), Some("Done."));
+    }
+
+    #[test]
+    fn the_step_is_there_while_the_agent_works_and_the_last_words_after() {
+        let mut fold = SummaryFold::default();
+        let mut running = tool("t1", ToolStatus::Running);
+        if let ChatItem::ToolCall { timestamp, .. } = &mut running {
+            *timestamp = Some("2026-12-25T10:00:00.500Z".into());
+        }
+        let answer = format!(
+            "# Result\n\n{}\n\n| a |\n|---|\n\nAll **green**.",
+            "word ".repeat(80)
+        );
+        fold.ingest(&[user("u1", "Go"), assistant("a1", &answer), running]);
+        let mut session = SessionInfo::bare(AgentKind::Codex, "codex:s", "%1");
+        session.state = Some("working".into());
+        apply_summary(&mut session, Some(&fold.summary()));
+        let step = session.live.step.clone().unwrap();
+        assert_eq!(
+            (step.name.as_str(), step.summary.as_str()),
+            ("Bash", "ls -l")
+        );
+        assert_eq!(step.started_at, Some(1_798_192_800_500));
+        assert_eq!(session.live.last_words, None);
+        // Interrupted: the call never ended, but nothing runs
+        session.state = Some("idle".into());
+        apply_summary(&mut session, Some(&fold.summary()));
+        assert_eq!(session.live.step, None);
+        assert_eq!(session.live.last_words.as_deref(), Some("| a | All green."));
+        // What the snippet says already is not sent twice
+        fold.ingest(&[assistant("a2", "Done.")]);
+        session.state = Some("done".into());
+        apply_summary(&mut session, Some(&fold.summary()));
+        assert_eq!(session.last_snippet.as_deref(), Some("Done."));
+        assert_eq!(session.live.last_words, None);
+    }
+
+    #[test]
+    fn a_long_last_line_keeps_its_end() {
+        let text = format!("{}the end", "many words ".repeat(20));
+        let words = closing_words(&text, 40);
+        assert!(
+            words.starts_with('…') && words.ends_with("words the end"),
+            "{words}"
+        );
+        assert!(words.chars().count() <= 41, "{words}");
+        assert_eq!(closing_words("```\n---\n", 40), "");
     }
 
     #[test]

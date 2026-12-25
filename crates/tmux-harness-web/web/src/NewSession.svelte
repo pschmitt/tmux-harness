@@ -6,7 +6,8 @@
   import HostPicker from './HostPicker.svelte'
   import { call, reason } from './lib/api'
   import { daemon, split } from './lib/hosts'
-  import { nameOf } from './lib/folders'
+  import { sendFirst } from './lib/first.svelte'
+  import { nameOf, recentFolders } from './lib/folders'
   import { touch } from './lib/layout'
   import { sessions } from './lib/sessions.svelte'
   import { shortPath } from './lib/timeline'
@@ -14,6 +15,7 @@
 
   let { host: first, agent: wanted, onclose, onopen, onresume }: { host: string; agent: string; onclose: () => void; onopen: (id: string) => void; onresume: (host: string) => void } = $props()
 
+  const MESSAGE = 'new message'
   let box: HTMLDialogElement
   let form = $state<HTMLFormElement>()
   let changer = $state<HTMLButtonElement>()
@@ -28,8 +30,16 @@
   let choosing = $state(false)
   /** Chosen here, so that they stay to choose from. */
   let chosen = $state.raw<string[]>([])
+  /** Where the last one was started, if that folder is still there. */
+  let started = $state('')
   /** The host has said that there is such a folder. */
   let found = $state(false)
+  /** Goes out once the agent has started. Kept while the sheet is closed. */
+  let message = $state(localStorage.getItem(MESSAGE) ?? '')
+  $effect(() => {
+    if (message.trim()) localStorage.setItem(MESSAGE, message)
+    else localStorage.removeItem(MESSAGE)
+  })
   let problem = $state('')
   let busy = $state(false)
 
@@ -37,7 +47,7 @@
   let here = $derived(sessions.all.filter((s) => s.host === host))
   let tmuxSessions = $derived([...new Map(here.map((s) => [s.tmuxSession, s.tmuxSessionName || s.tmuxSession]))])
   // Where work goes on already is where a new conversation most often belongs
-  let recent = $derived([...new Set([...chosen, ...here.map((s) => s.cwd).filter(Boolean).sort((a, b) => nameOf(a).localeCompare(nameOf(b)))])].slice(0, 10))
+  let recent = $derived(recentFolders(started ? [...chosen, started] : chosen, here))
 
   onMount(() => {
     box.showModal()
@@ -70,7 +80,7 @@
   function moved() {
     agents = []
     chosen = []
-    model = tmux = problem = ''
+    model = tmux = problem = started = ''
     folder = localStorage.getItem(folderKey()) ?? '~'
   }
 
@@ -83,6 +93,7 @@
       if (!current) return
       found = true
       folder = answer.current
+      if (folder === localStorage.getItem(folderKey())) started = folder
     }, (error) => { if (current) problem = reason(error) })
     return () => { current = false }
   })
@@ -108,6 +119,9 @@
       const session = sessions.put(host, await call<Session>('POST', daemon(host, 'sessions/new'), body))
       localStorage.setItem('agent', agent.id)
       localStorage.setItem(folderKey(), folder)
+      if (message.trim()) void sendFirst(session, message.trim())
+      message = ''
+      localStorage.removeItem(MESSAGE)
       onopen(session.id)
     } catch (error) {
       problem = `Not started: ${reason(error)}`
@@ -136,7 +150,7 @@
       {#if agent?.models?.length}
         <label>Model
           <select bind:value={model}>
-            <option value="">The agent's default</option>
+            <option value="">Default</option>
             {#each agent.models as m (m.id)}<option value={m.id}>{m.label}</option>{/each}
           </select>
         </label>
@@ -144,7 +158,7 @@
       {#if tmuxSessions.length > 1}
         <label>tmux session
           <select bind:value={tmux}>
-            <option value="">Let tmux choose</option>
+            <option value="">Automatic</option>
             {#each tmuxSessions as [id, name] (id)}<option value={id}>{name}</option>{/each}
           </select>
         </label>
@@ -161,6 +175,9 @@
         </div>
       {/if}
     </div>
+    <label>First message
+      <textarea bind:value={message} rows="2" placeholder="Optional. What should it do?" autocapitalize="sentences"></textarea>
+    </label>
     </div>
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
     <div class="actions">
@@ -175,16 +192,20 @@
   dialog { outline: none; }
   dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
   .top { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.6rem; }
-  h2 { margin: 0; }
+  h2 { margin: 0; font-size: min(1.4rem, 5.6vw); white-space: nowrap; }
+  .top button { padding-inline: 0.5rem; white-space: nowrap; }
   form { display: flex; flex-direction: column; gap: 0.6rem; min-height: 0; flex: 1; }
   /* Scrolls when the sheet is short, so that Start stays where it is */
   .fields { display: flex; flex: 1; flex-direction: column; gap: 0.6rem; min-height: 0; margin-inline: -1.5rem; padding-inline: 1.5rem; overflow-y: auto; }
+  /* Room for the ring around the last field */
+  .fields > :last-child { margin-bottom: 4px; }
   .fields > :global(*) { flex: none; }
   .actions { flex: none; margin-top: 0; }
   .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.6rem; }
   .pair:empty { display: none; }
   label { display: grid; gap: 0.25rem; }
   fieldset { display: flex; flex-wrap: wrap; gap: 0.45rem; margin: 0; padding: 0; border: 0; }
+  textarea { width: 100%; max-height: 14rem; padding: 0.6rem 0.9rem; border-radius: 16px; line-height: 1.45; resize: none; field-sizing: content; }
   legend { margin-bottom: 0.25rem; padding: 0; }
   .agent { --agent-ink: color-mix(in oklab, var(--agent, var(--link)) 70%, var(--text)); display: flex; align-items: center; gap: 0.5rem; min-height: 2.6rem; padding: 0 0.9rem 0 0.7rem; border: 1px solid var(--edge); border-radius: 12px; background: var(--well); cursor: pointer; }
   .agent:has(:checked) { border-color: var(--agent-ink); background: color-mix(in oklab, var(--agent, var(--link)) 20%, var(--solid)); }

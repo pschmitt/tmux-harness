@@ -8,6 +8,7 @@
   import type { Conversation } from './lib/conversation.svelte'
   import { canDictate, Dictation } from './lib/dictation.svelte'
   import Field from './Field.svelte'
+  import { callOff, firstOf, taken as firstTaken } from './lib/first.svelte'
   import { composer } from './lib/menus'
   import type { QuickOption, Session } from './lib/types'
   import { program } from './lib/programs'
@@ -73,11 +74,23 @@
     else stopping = false
   }
 
-  let ready = $derived(!blocked && filled && tray.ready)
-  let quick = $derived(!working && !blocked && !answered && !text && !tray.items.length ? (session.options ?? []) : [])
+  /** What the conversation was started with, while the agent does not take it yet. */
+  let first = $derived(firstOf(session.paneId))
+  $effect(() => {
+    if (!first || first.waiting) return
+    const { text: back, note } = first
+    untrack(() => {
+      text = text ? `${back}\n${text}` : back
+      problem = note
+      firstTaken(session.paneId)
+    })
+  })
+
+  let ready = $derived(!first && !blocked && filled && tray.ready)
+  let quick = $derived(!first && !working && !blocked && !answered && !text && !tray.items.length ? (session.options ?? []) : [])
 
   async function send(prompt = text) {
-    if ((!prompt.trim() && !tray.items.length) || !tray.ready || blocked) return
+    if ((!prompt.trim() && !tray.items.length) || !tray.ready || blocked || first) return
     completer.close()
     voice.drop()
     const files = tray.take()
@@ -172,6 +185,12 @@
   <div class="draft">
     <span>Unsent in the terminal: {talk.terminalDraft}</span>
     <button class="plain" onclick={edit}>Edit here</button>
+  </div>
+{/if}
+{#if first?.waiting}
+  <div class="draft" role="status">
+    <span>{first.note ? 'Taking it back' : `Sent once ${session.label ?? 'the agent'} is ready`}: {first.text}</span>
+    {#if !first.note}<button class="plain" onclick={() => callOff(session.paneId)}>Edit</button>{/if}
   </div>
 {/if}
 {#if quick.length}

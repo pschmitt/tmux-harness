@@ -125,7 +125,7 @@ Svelte and TypeScript in `crates/tmux-harness-web/web`, built by Vite and
 embedded in the binary (`build.rs`). `cargo build` works without Node and then
 embeds a note instead of the page; the Nix package builds both.
 
-- The list is sorted by state: needs you, working, done, failed, idle, with the
+- The list is sorted by state: needs you, failed, working, done, idle, with the
   symbols and colours of TermuxPP. Allow and Deny stand in the list only for a
   plain yes or no whose command is there in full (`verdicts` in
   `lib/sessions.svelte.ts`), name the question they answer (`dialogId`), and
@@ -159,9 +159,19 @@ embeds a note instead of the page; the Nix package builds both.
   goes back into the composer, except when it may have arrived.
 - **New conversation** (`NewSession.svelte`) has the folder in one row, with the
   folders in use below it. *Change* opens the folder list (`FolderPicker.svelte`)
-  over the sheet; back leaves it without a change. The field filters, or takes a
+  over the sheet; back leaves it without a change. The folders in use are those
+  just chosen, that of the last start, and then where an agent did something last. The field filters, or takes a
   path (`~/src/ap`). By keyboard: the arrows and `Enter` go into a folder,
   `Backspace` goes up, `Ctrl` `Enter` uses the one that is shown.
+- Its **first message** is optional. The conversation opens at once and says above
+  the prompt what waits; `lib/first.svelte.ts` sends it with `whenReady`, over and
+  over until the agent takes input (90 s at most), whatever is shown meanwhile. It
+  goes into the prompt instead, with the reason, when the agent asks something
+  first (whether to trust the folder), does not get ready, or refuses it, or by
+  *Edit*. One that may have arrived is never sent again. The text is kept in the
+  browser until then, so neither a closed sheet nor a reload loses it. A daemon
+  that does not know `whenReady` types without looking; what it cannot confirm
+  comes back into the prompt as well.
 - **Resume** (`Resume.svelte`, also from New conversation) lists what the agents
   recorded, open or not, and shows the end of the picked one before it is
   resumed. A search looks at titles and folders first and then goes through the
@@ -169,14 +179,35 @@ embeds a note instead of the page; the Nix package builds both.
   ones. One whose folder is gone can only be read; one that is open outside
   tmux asks again.
 - An answer to a dialog names its `dialogId`, so it cannot reach a later one.
+- **The palette** also finds what was said (`lib/said.svelte.ts`): from three
+  letters on, 300 ms after the last one, it asks `/v1/history?messages=true` of
+  every connected host, three rounds at most. Each host's matches come below the
+  titles when it answers. An open conversation opens at the place, a closed one
+  is picked in Resume. Typing on or closing the palette ends the requests.
 
 The start page is the board: every window with a wire to the host, in the
-colour of its state, and signals on the wires of those that work or wait.
+colour of its state, and signals on the wires of those that work or wait. A
+card says what the list does not:
+
+| State | The card |
+| --- | --- |
+| working | the step that runs now, as it reads in the conversation, and how long it has run |
+| needs you | the question and its command |
+| done, idle | how the last answer ends |
+| failed | the error |
+
+*New* marks what was done or failed since this browser last showed that
+conversation or its terminal; it goes once it is opened. All cards are as high
+as the window has room for, so none moves when another one's text changes. All
+of it comes with the sessions (`step`, `lastWords`); a host with an older
+daemon shows the last thing said instead.
 
 | Key | |
 | --- | --- |
 | `Ctrl`/`⌘` `K` | the palette: go to a conversation (what needs you first), stop or close the open one, change the theme, turn the bell on |
 | `Alt` `↑` / `↓` | the conversation above or below |
+| `Alt` `J` | the next conversation that waits for an answer |
+| `Ctrl`/`⌘` `F` | find in the open conversation; again in its field, the browser's own search |
 | `Alt` `T` | the terminal of the open conversation, and back |
 | `Alt` `N`, `Alt` `H` | a new conversation, resume one |
 | `/` | the prompt; `Esc` leaves it while it is empty |
@@ -186,8 +217,8 @@ colour of its state, and signals on the wires of those that work or wait.
 | `Ctrl` `Enter` | start, in the new conversation sheet |
 
 The bell rings when an agent needs an answer or is done, with a notification
-while the page is hidden. Theme, light or dark, and the bell are kept per
-browser. Nothing moves for those who ask their system for less motion.
+while the page is hidden or closed (see [Notifications](#notifications)).
+Theme, light or dark, and the bell are kept per browser. Nothing moves for those who ask their system for less motion.
 
 Agents and the programs in terminals have the icons TermuxPP gives them
 (`lib/programs.ts`), an agent's in its colour from the daemon's configuration.
@@ -212,6 +243,16 @@ coloured by that. What an account does not have gives way to what it has.
 
 - With a mouse the prompt has the focus when a conversation opens, and again
   after an answer.
+- **Find** (`Ctrl`/`⌘` `F`, the header's menu, the palette) looks through what is
+  loaded, the steps that are folded included, and starts at the latest match;
+  `Enter` goes to the one before, `Shift` `Enter` to the one after. Older
+  messages are loaded while nothing is found, or past the oldest match: ten
+  pages of 300 items, then one has to ask for more. The bodies of steps arrive
+  shortened, so of a long output only the first 600 characters are searched.
+  The marks are CSS highlights (`lib/found.ts`); without them it only scrolls.
+- While others wait for an answer, a small button below the prompt says how many
+  and goes to the next, the longest waiting first (`lib/next.ts`). Failed ones do
+  not count. Nothing moves by itself after an answer.
 - An image opens in the viewer. Wheel, pinch, `+` and `-` zoom; a double click
   or double tap shows that spot at the image's real size (on a touch screen at
   least 2.5 times as large as before), and another one all of it. A finger that
@@ -352,6 +393,38 @@ The start page (on a phone, the list) shows the limits of each host's
 accounts. They are asked once when a host's events connect and then follow
 `usage.updated`; the page polls nothing.
 
+## Notifications
+
+With the bell on, a browser is told when an agent asks, fails or is done, also
+while the page is closed or the system has put the app to sleep. Turning the
+bell on subscribes the browser at its maker's push service (Google, Mozilla,
+Apple or Microsoft) and tells the gateway; turning it off ends both. *Settings*
+says whether that works here and sends a test. On an iPhone or iPad the page
+has to be on the home screen first.
+
+- **Who learns what.** The gateway encrypts each notice for the browser (RFC
+  8291), so the push service sees that and when one is sent, and about how long
+  it is. The notice names the conversation and says what it asks or said last;
+  a system may show that on a locked screen.
+- **When.** The rules are the bell's. A state that is over within a moment is
+  not told, nor what happened before the gateway started to listen or more than
+  an hour ago. A newer notice of a conversation replaces an older one, also one
+  the push service still holds, for up to a day. A page that is looked at rings
+  by itself, so nothing is shown then.
+- **Allow and Deny** are in the notice where the list has them, with the whole
+  command. They answer that very question: if it was answered meanwhile, or
+  the sign-in has ended, nothing is sent and the conversation opens. Some
+  systems let one press them while the screen is locked.
+- **Until when.** A subscription belongs to the sign-in that made it. It ends
+  with *Sign out*, and with a last notice when the sign-in runs out; the page
+  subscribes anew once one has signed in again.
+
+While a browser is subscribed the gateway follows all hosts, as it does for an
+open page; with none it does nothing. The key that signs the notices and the
+subscriptions are in `push.json` beside the session key (0600). Without a state
+directory there is no push, and the bell works only while the page runs. The
+gateway calls no address but those of the four push services, over HTTPS.
+
 ## Installing
 
 The page is an installable app (PWA): from the browser's menu, or *Install as
@@ -363,8 +436,8 @@ an app* in the palette where the browser offers it. It needs HTTPS (or
   touch requests to the daemon, so no conversation is stored. The page itself
   comes from the network first, for updates and for the sign-in.
 - **Notifications** go through the service worker, the only way on Android, and
-  a click opens the conversation. They need the bell on and the page running,
-  if hidden: there is no push, so an app the system has put to sleep is silent.
+  a click opens the conversation. They need the bell on, and also come while
+  the page is closed: see [Notifications](#notifications).
 - **From other apps**: on Android the installed app is in the share menu, for
   files (a screenshot, say) and text. The page asks for the conversation and
   puts it into its prompt; nothing is sent. The service worker keeps it until

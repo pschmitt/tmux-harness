@@ -230,6 +230,14 @@ impl Confirmer {
     }
 }
 
+/// What a client may ask of a send besides the text (see [`SendOptions`]).
+#[derive(Clone, Debug, Default)]
+pub struct Wishes {
+    pub clear_first: bool,
+    pub replaces: Option<String>,
+    pub when_ready: bool,
+}
+
 /// Sends `text` to the session's pane: through the agent's API when it has one attached,
 /// else typed into the composer and verified. With `submit` false the text is typed as a
 /// draft. It waits for its turn (see [`crate::order`]), which ends when the prompt left the
@@ -240,9 +248,13 @@ pub async fn deliver(
     target: &Target,
     text: &str,
     submit: bool,
-    clear_first: bool,
-    replaces: Option<String>,
+    wishes: Wishes,
 ) -> Result<Delivery, SendError> {
+    let Wishes {
+        clear_first,
+        replaces,
+        when_ready,
+    } = wishes;
     let text = send::normalize_prompt(text);
     send::validate_prompt(&text)?;
     let (turn, session) = order::admit(&state.hub, place, target).await?;
@@ -289,6 +301,7 @@ pub async fn deliver(
 
     let opts = SendOptions {
         replaces,
+        when_ready,
         ..SendOptions::new(session.agent, submit, clear_first)
     };
     let report = {
@@ -360,8 +373,7 @@ pub async fn submit(
     place: Place,
     target: Target,
     text: String,
-    clear_first: bool,
-    replaces: Option<String>,
+    wishes: Wishes,
     id: Option<String>,
 ) -> Result<Delivery, SendError> {
     if id.as_deref().is_some_and(|id| !operations::valid(id)) {
@@ -371,7 +383,7 @@ pub async fn submit(
         ));
     }
     let send = async move {
-        deliver(&state, place, &target, &text, true, clear_first, replaces)
+        deliver(&state, place, &target, &text, true, wishes)
             .await
             .inspect_err(|e| crate::server::log_failed_send(&target.session, e))
     };

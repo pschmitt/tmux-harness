@@ -1342,6 +1342,18 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   `watch` channel, because the record that ends a task is no chat item. The
   tracker hands it to the hub with the summary (same debounce).
 
+  *Step and last words.* While its state is `working`, a session carries
+  `step` (`{name, summary, startedAt?}`): the latest tool call that still runs
+  and has no text after it, with the name and summary of its chat item and the
+  time the agent recorded for it (Unix milliseconds). Once it is `done` or
+  `idle` it carries `lastWords` instead: the end of the last answer, whole
+  lines up to 320 characters, left out when `lastSnippet` (which has the start)
+  says it all. Both are folded from the chat items, so they work the same for
+  all four agents, cost no read of their own and travel with the same
+  debounced summary. `GET /v1/sessions` has them with `?summary=1` only, and
+  `/v1/events` with `?steps=1`: they change with every tool call, so a phone
+  that does not show them does not get them.
+
   | Agent | `model` from | `tasks` and what of them can be followed |
   | --- | --- | --- |
   | Claude Code | `message.model` of the latest assistant record (not `<synthetic>`, no sidechain records) | subagents (their transcript), background commands (the output file their result names, `backgroundOutputPath`), monitors |
@@ -2960,6 +2972,19 @@ it fails. Ideas borrowed from the verified-delivery code of
    paths the daemon pasted); a chip of an image pasted in the terminal has no
    path, and the send fails with `image_unknown`.
 
+7. **An agent that starts.** What is typed before the TUI reads its input is
+   lost or misread, and a composer that is not there cannot be verified. With
+   `whenReady` (HTTP only) the send fails with `not_ready` then, nothing typed,
+   and the client tries again; the web page sends the first message of a new
+   conversation this way. Ready is when the composer shows (Claude, Codex, agy).
+   OpenCode's composer cannot be read from the screen; there it is that the pane
+   has bracketed paste on and its cursor shown (`#{bracket_paste_flag}`,
+   `#{cursor_flag}`), which OpenCode does once its input has the focus. A tmux
+   without that format never says ready. Prompts through an agent's API do not
+   need it. Measured with Claude 2.1.358, Codex 0.180.0, OpenCode 2.6.7 and agy
+   1.6.3: all turn bracketed paste on up to several seconds before the input is
+   there, and also behind the question whether to trust the folder.
+
 **Failures.** Every failed send (HTTP and WebSocket `send` or `draft`) is
 `{"code":S,"message":S,"phase":P,"duplicateRisk":B}`, over HTTP with the status
 below, over the WebSocket in an `error` frame. `phase` says how far the send
@@ -2984,6 +3009,7 @@ true.
 | `session_changed`, `session_busy` | before_write | 409 | see [Order and identity](#order-and-identity) |
 | `registry_unavailable` | before_write | 503 | The registry could not complete a lookup rescan |
 | `modal_open` | before_write | 409 | a menu or dialog is open |
+| `not_ready` | before_write | 409 | the prompt was sent with `whenReady` and the agent still starts |
 | `foreign_draft` | before_write, or after_write_before_enter when it appeared during the paste | 409 | the composer holds text the daemon did not paste |
 | `clear_failed` | before_write | 409 | the daemon's own leftover would not clear |
 | `pane_unavailable`, `write_failed` | before_write (`during_write` for a failed paste) | 500 | tmux failed |

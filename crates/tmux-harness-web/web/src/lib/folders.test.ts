@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { crumbs, nameOf, wanted } from './folders'
+import { crumbs, nameOf, recentFolders, wanted } from './folders'
 
 describe('folders', () => {
   it('names them', () => {
     expect(['/home/me', '/home/me/src/app', '/srv/www', '/'].map(nameOf)).toEqual(['~', 'app', 'www', '/'])
+  })
+  it('offers those last used first, after those just chosen', () => {
+    const at = (cwd: string, since?: number) => ({ cwd, since })
+    expect(recentFolders(['/new', '/b'], [at('/a', 1), at('/z', 9), at('/never'), at('/b', 5), at('/a', 7), at('', 8)])).toEqual(['/new', '/b', '/z', '/a', '/never'])
+    expect(recentFolders([], Array.from({ length: 14 }, (_, i) => at(`/${i}`, i)))).toHaveLength(10)
   })
   it('knows the way to them', () => {
     expect(crumbs('/home/me/src/app')).toEqual([{ name: '~', path: '/home/me' }, { name: 'src', path: '/home/me/src' }, { name: 'app', path: '/home/me/src/app' }])

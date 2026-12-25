@@ -57,6 +57,7 @@ export class Conversation {
 
   #host: string
   #stop = new AbortController()
+  #paging?: Promise<void>
   #gone = false
   #incoming: Item[] = []
   #flush = 0
@@ -133,12 +134,17 @@ export class Conversation {
     this.#settle(page.items)
   }
 
-  async loadOlder() {
+  /** The page before; a page that is on its way already is the one. */
+  loadOlder(limit = 60) {
+    return (this.#paging ??= this.#page(limit).finally(() => (this.#paging = undefined)))
+  }
+
+  async #page(limit: number) {
     const [first] = this.items
-    if (this.older === undefined || this.loadingOlder || !first) return
+    if (this.older === undefined || !first) return
     this.loadingOlder = true
     try {
-      const path = `${session(this.id)}/messages?limit=60&before=${this.older}&beforeId=${encodeURIComponent(first.id)}`
+      const path = `${session(this.id)}/messages?limit=${limit}&before=${this.older}&beforeId=${encodeURIComponent(first.id)}`
       const page = await call<Page>('GET', `${path}&${COMPACT}`)
       const known = new Set(this.items.map((i) => i.id))
       this.items = [...page.items.filter((i) => !known.has(i.id)).map((i) => adoptItem(this.#host, i)), ...this.items]

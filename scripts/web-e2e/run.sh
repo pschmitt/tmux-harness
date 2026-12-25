@@ -36,8 +36,10 @@ cleanup() {
   tmux -S "$dir/move/tmux.sock" kill-server 2>/dev/null
   tmux -S "$dir/menus/tmux.sock" kill-server 2>/dev/null
   tmux -S "$dir/tasks/tmux.sock" kill-server 2>/dev/null
+  tmux -S "$dir/push/tmux.sock" kill-server 2>/dev/null
   tmux -S "$dir/hop/here/tmux.sock" kill-server 2>/dev/null
   tmux -S "$dir/hop/there/tmux.sock" kill-server 2>/dev/null
+  tmux -S "$dir/start/tmux.sock" kill-server 2>/dev/null
   rm -rf "$dir"
 }
 trap cleanup EXIT
@@ -249,8 +251,37 @@ pids+=($!)
 socat "TCP-LISTEN:$((port + 9)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$hop/w.sock" &
 pids+=($!)
 
+# Notifications of a closed page. Its gateway may keep a key, so it offers them
+ps=$dir/push
+mkdir -p "$ps"/{run,keep,work/app}
+cp "$dir/seed.jsonl" "$ps/"
+psenv=(env -u TMUX HOME="$ps" XDG_RUNTIME_DIR="$ps/run" XDG_STATE_HOME="$ps/state" XDG_DATA_HOME="$ps/data" XDG_CACHE_HOME="$ps/cache")
+"${psenv[@]}" tmux -S "$ps/tmux.sock" -f /dev/null new-session -d -s main -x 120 -y 40 -c "$ps/work/app" claude
+"${psenv[@]}" TMUX="$ps/tmux.sock,0,0" "$target/debug/tmux-harnessd" --socket "$ps/d.sock" 2>"$out/push-daemon.log" &
+pids+=($!)
+STATE_DIRECTORY=$ps/keep "$target/debug/tmux-harness-web" --daemon "$ps/d.sock" --tmux "$ps/tmux.sock" --socket "$ps/w.sock" 2>"$out/push-web.log" &
+pids+=($!)
+socat "TCP-LISTEN:$((port + 10)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$ps/w.sock" &
+pids+=($!)
+# New conversations: an agent that takes a moment to start
+start=$dir/start
+mkdir -p "$start"/{run,work/app,work/asks}
+touch "$start/starts"
+startenv=(env -u TMUX HOME="$start" XDG_RUNTIME_DIR="$start/run" XDG_STATE_HOME="$start/state" XDG_DATA_HOME="$start/data" XDG_CACHE_HOME="$start/cache")
+"${startenv[@]}" tmux -S "$start/tmux.sock" -f /dev/null new-session -d -s main -n shell -x 120 -y 40 -c "$start/work" "PS1='$ ' sh"
+"${startenv[@]}" TMUX="$start/tmux.sock,0,0" "$target/debug/tmux-harnessd" --socket "$start/d.sock" 2>"$out/start-daemon.log" &
+pids+=($!)
+"$target/debug/tmux-harness-web" --daemon "$start/d.sock" --tmux "$start/tmux.sock" --socket "$start/w.sock" 2>"$out/start-web.log" &
+pids+=($!)
+socat "TCP-LISTEN:$((port + 11)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$start/w.sock" &
+pids+=($!)
+
 cd "$out"
 status=0
+run 90 push "http://127.0.0.1:$((port + 10))/" "$ps" &
+pushed=$!
+run 100 start "http://127.0.0.1:$((port + 11))/" "$start" &
+started=$!
 run 120 hop "http://127.0.0.1:$((port + 9))/" "$hop" &
 hopped=$!
 run 120 tasks "http://127.0.0.1:$((port + 8))/" "$tasks" &
@@ -267,7 +298,10 @@ controls=$!
 shown=$!
 run 200 hosts "http://127.0.0.1:$((port + 1))/" "$far" &
 hosts=$!
+run 150 board "http://127.0.0.1:$port/" &
+boarded=$!
 run 280 test "http://127.0.0.1:$port/" "$dir" || status=1
+wait "$boarded" || status=1
 wait "$hosts" || status=1
 wait "$shown" || status=1
 wait "$controls" || status=1
@@ -275,5 +309,7 @@ wait "$composer" || status=1
 wait "$moves" || status=1
 wait "$menued" || status=1
 wait "$tasked" || status=1
+wait "$pushed" || status=1
 wait "$hopped" || status=1
+wait "$started" || status=1
 exit $status

@@ -54,10 +54,47 @@ async function keep(files) {
   }
 }
 
+// From the gateway, for a page that is closed or asleep (src/push.rs)
+self.addEventListener('push', (event) => event.waitUntil(told(event.data?.json() ?? {})))
+
+async function told(notice) {
+  const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+  // One that is looked at rings by itself
+  if (!notice.test && pages.some((page) => page.visibilityState === 'visible')) return
+  await self.registration.showNotification(notice.title ?? 'tmux-harness', {
+    body: notice.body, icon: '/icon-192.png', data: notice,
+    // The next one of the conversation takes its place, and is heard again
+    tag: notice.id ?? 'gateway', renotify: true,
+    actions: (notice.dialog && notice.verdicts) || [],
+  })
+}
+
+self.addEventListener('pushsubscriptionchange', (event) => event.waitUntil(renew()))
+
+/** The browser gave the push service up for another address. */
+async function renew() {
+  const { key } = await (await fetch('/push')).json()
+  if (!key) return
+  const subscription = await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
+  await post('/push/subscribe', subscription)
+}
+
+const post = (path, body) => fetch(path, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
-  event.waitUntil(show(event.notification.data?.id))
+  const notice = event.notification.data ?? {}
+  event.waitUntil(event.action && notice.dialog ? answer(notice, event.action) : show(notice.id))
 })
+
+/** Allow or Deny. The daemon takes it for this very question only; if that is over, or one is signed out, the page tells. */
+async function answer({ id, dialog }, action) {
+  const slash = id.indexOf('/')
+  const host = slash < 0 ? '' : `/h/${encodeURIComponent(id.slice(0, slash))}`
+  const path = `${host}/v1/sessions/${encodeURIComponent(id.slice(slash + 1))}/respond`
+  const taken = await post(path, { action, dialogId: dialog }).then((response) => response.ok, () => false)
+  if (!taken) await show(id)
+}
 
 async function show(id) {
   const [page] = await self.clients.matchAll({ type: 'window' })

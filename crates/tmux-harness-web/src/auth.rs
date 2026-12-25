@@ -24,7 +24,7 @@ use openidconnect::{
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 use crate::Config;
@@ -51,6 +51,21 @@ pub struct Login {
 pub struct Session {
     pub user: String,
     expires: u64,
+    /// Tells two sign-ins of a user apart; older sessions have none.
+    #[serde(default)]
+    id: String,
+}
+
+impl Session {
+    /// A name for this sign-in that does not let anyone in.
+    pub fn sign_in(&self) -> String {
+        let all = format!("{}\0{}\0{}", self.user, self.expires, self.id);
+        URL_SAFE_NO_PAD.encode(Sha256::digest(all.as_bytes()))
+    }
+
+    pub fn expires(&self) -> u64 {
+        self.expires
+    }
 }
 
 /// A sign-in in progress.
@@ -358,7 +373,8 @@ pub async fn callback(
     }
     tracing::info!(user, "signed in");
     let expires = now() + SESSION_AGE;
-    let sealed = login.seal(SESSION, &Session { user, expires });
+    let id = crate::apps::random::<9>().unwrap_or_default();
+    let sealed = login.seal(SESSION, &Session { user, expires, id });
     go(
         "/",
         [
@@ -380,7 +396,10 @@ pub async fn who(State(config): State<Arc<Config>>, headers: HeaderMap) -> Respo
 }
 
 /// Ends the session of this browser; the provider's own goes on.
-pub async fn logout(headers: HeaderMap) -> Response {
+pub async fn logout(State(config): State<Arc<Config>>, headers: HeaderMap) -> Response {
+    if let (Some(push), Some(session)) = (&config.push, session(&config, &headers)) {
+        push.end(&session.sign_in());
+    }
     let cookie = set_cookie(SESSION, "", 0, &headers);
     (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
 }
@@ -540,6 +559,7 @@ mod tests {
         let session = |expires| Session {
             user: "alice".into(),
             expires,
+            id: String::new(),
         };
         let sealed = ours.seal(SESSION, &session(now() + 60));
         let user = |login: &Login, name, sealed: &str| {

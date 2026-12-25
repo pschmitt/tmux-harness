@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { ArrowDown, ArrowLeftRight, ArrowUp, Bell, BellOff, Cog, Cpu, Download, History as Clock, Keyboard, LogOut, Network, Palette as Paint, PanelLeft, PencilLine, Plus, Shield, Square, SquareTerminal, SunMoon, X } from '@lucide/svelte'
-  import { onMount, tick } from 'svelte'
+  import { ArrowDown, ArrowLeftRight, ArrowUp, Bell, BellOff, BellRing, Cog, Cpu, Download, History as Clock, Keyboard, LogOut, Network, Palette as Paint, PanelLeft, PencilLine, Plus, Search, Shield, Square, SquareTerminal, SunMoon, X } from '@lucide/svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import { fly } from 'svelte/transition'
   import CloseDialog from './CloseDialog.svelte'
   import RenameDialog from './RenameDialog.svelte'
@@ -19,13 +19,18 @@
   import { account } from './lib/account.svelte'
   import { call, reason } from './lib/api'
   import { ring, toggleBell } from './lib/bell'
+  import { push } from './lib/push.svelte'
   import { choices, modelName } from './lib/controls'
   import { controls } from './lib/controls.svelte'
+  import { keepDraft } from './lib/drafts'
+  import { finding } from './lib/finding.svelte'
+  import { nextAsking, othersAsking } from './lib/next'
   import { at, hostOf, split, term, windowId, windowKey } from './lib/hosts'
   import { moving } from './lib/move.svelte'
   import { phone, touch } from './lib/layout'
   import { folded, motion, prefs, schemes, setScheme, setSlim, setTheme, themeNames, themes } from './lib/prefs.svelte'
   import { grouped, needsYou, sessions } from './lib/sessions.svelte'
+  import { seen } from './lib/seen.svelte'
   import { remember, shared } from './lib/shared.svelte'
   import { shortPath } from './lib/timeline'
   import { installing, watchClicks } from './lib/pwa.svelte'
@@ -34,6 +39,7 @@
   import { dismiss, toast, toasts } from './lib/toasts.svelte'
   import { hops, says } from './lib/hop.svelte'
   import { windows } from './lib/windows.svelte'
+  import type { Recorded } from './lib/types'
 
   const fromHash = () => (location.hash.startsWith('#/s/') ? decodeURIComponent(location.hash.slice(4)) : '')
   const link = (id: string) => (id ? `#/s/${encodeURIComponent(id)}` : '#/')
@@ -53,7 +59,20 @@
   function start(what: 'new' | 'history' | 'settings', on = here, agent = '') {
     place = on
     withAgent = agent
+    said = undefined
     sheet = what
+  }
+  /** The recorded conversation that Resume starts with, and the search that found it. */
+  let said = $state.raw<{ query: string; item: Recorded }>()
+  /** Where a search through the messages found something: in an open conversation, or in one to resume. */
+  function openSaid(host: string, query: string, item: Recorded) {
+    if (item.session) {
+      const id = at(host, item.session)
+      finding.asked = { id, text: query }
+      return open(id)
+    }
+    start('history', host)
+    said = { query, item }
   }
   function open(id: string) {
     sheet = undefined
@@ -79,6 +98,7 @@
     }
   }
   function replaced(old: string, now: string) {
+    keepDraft(old, now)
     if (current !== old) return
     history.replaceState(history.state, '', link(now))
     current = headed.current = now
@@ -144,6 +164,9 @@
     const to = all.length ? all[(at + by + all.length + (current ? 0 : by < 0 ? 1 : 0)) % all.length] : undefined
     return to?.id === current ? undefined : to
   }
+  /** The conversation that is open, also as its terminal. */
+  let reading = $derived(current || sessions.all.find((s) => terminal && s.windowId === windowId(terminal))?.id || '')
+  let nextOne = $derived(nextAsking(sessions.all, reading))
   /** The side the open conversation came in from. */
   let turn = $state(0)
   /** By a swipe: in place, so that Back is still the way to the list. */
@@ -183,6 +206,7 @@
     if (!s) return []
     return [
       ...(s.state === 'working' ? [{ name: 'Stop the agent', hint: 'Interrupt what it does', icon: Square, run: () => void stopAgent(s) }] : []),
+      { name: 'Find in this conversation', keys: 'Ctrl F', icon: Search, run: () => (finding.asked = { id: s.id, text: '' }) },
       { name: 'Write a prompt', keys: '/', icon: PencilLine, run: () => prompt()?.focus() },
       { name: 'Close conversation', hint: 'End it and its pane', icon: X, run: () => (closing.asked = { id: s.id, phase: s.state }) },
     ]
@@ -191,6 +215,7 @@
   const keyed = (commands: Command[]) => (touch() ? [] : commands)
 
   let commands = $derived<Command[]>([
+    ...(nextOne ? [{ name: 'Next one that needs you', hint: `${othersAsking(sessions.all, reading).length} waiting, first ${nextOne.title || nextOne.windowName}`, keys: 'Alt J', icon: BellRing, run: () => open(nextOne!.id) }] : []),
     ...actions(),
     ...settings(),
     ...move(),
@@ -225,7 +250,7 @@
     }
     if (document.querySelector('dialog[open]')) return
     if (event.altKey && !event.ctrlKey && !event.metaKey) {
-      const run = { ArrowDown: () => step(1), ArrowUp: () => step(-1), KeyN: () => start('new'), KeyH: () => start('history'), KeyB: () => void setSlim(!prefs.slim), KeyT: flip }[event.code]
+      const run = { ArrowDown: () => step(1), ArrowUp: () => step(-1), KeyN: () => start('new'), KeyH: () => start('history'), KeyB: () => void setSlim(!prefs.slim), KeyT: flip, KeyJ: () => nextOne && open(nextOne.id) }[event.code]
       if (!run) return
       event.preventDefault()
       run()
@@ -240,7 +265,7 @@
     }
   }
   const shortcuts = [
-    ['Ctrl K', 'Go to or do'], ['Ctrl Shift Space', 'The same from a terminal'], ['Alt ↑ ↓', 'The conversation above or below'], ['↑ ↓', 'From row to row in the list'], ['Alt T', 'Terminal and chat'],
+    ['Ctrl K', 'Go to or do'], ['Ctrl Shift Space', 'The same from a terminal'], ['Alt ↑ ↓', 'The conversation above or below'], ['↑ ↓', 'From row to row in the list'], ['Alt J', 'The next one that needs you'], ['Alt T', 'Terminal and chat'], ['Ctrl F', 'Find in the conversation'],
     ['Alt N', 'New conversation'], ['Alt H', 'Resume a conversation'], ['Alt B', 'Fold the sidebar'], ['/', 'The prompt'], ['Esc', 'Leave the empty prompt'], ['1 to 9', 'Answer an open dialog'], ['M', 'Move a focused card or row'],
     ['Ctrl Enter', 'Start, in the new conversation sheet'], ['?', 'This sheet'],
   ]
@@ -258,12 +283,21 @@
     return () => stop.abort()
   })
   void account.check()
+  if (prefs.bell) void push.join()
 
   // Windows come and go with conversations, and while one looks elsewhere
   let held = $derived([...sessions.all.map((s) => `${s.windowId} ${s.tmuxSession} ${s.windowIndex}`), ...sessions.hosts.map((h) => h.link)].join())
   $effect(() => { void [held, terminal, sheet === 'palette']; void windows.refresh() })
 
   $effect(() => { if (current) remember(current) })
+  // Its terminal shows as well what is new in it
+  $effect(() => {
+    const s = current ? sessions.find(current) : terminal ? sessions.all.find((s) => s.windowId === windowId(terminal)) : undefined
+    const look = () => { if (s && !document.hidden) seen.look(s) }
+    untrack(look)
+    document.addEventListener('visibilitychange', look)
+    return () => document.removeEventListener('visibilitychange', look)
+  })
   $effect(() => ring(sessions.all, current, open))
   $effect(() => void document.documentElement.toggleAttribute('data-phone', phone.current))
   // A tablet's default follows its width
@@ -297,11 +331,11 @@
 {#if sheet === 'new'}
   <NewSession host={place} agent={withAgent} onclose={() => (sheet = undefined)} onopen={open} onresume={(host) => start('history', host)} />
 {:else if sheet === 'history'}
-  <Resume host={place} onclose={() => (sheet = undefined)} onopen={open} />
+  <Resume host={place} {said} onclose={() => (sheet = undefined)} onopen={open} />
 {:else if sheet === 'settings'}
   <Settings onclose={() => { if (sheet === 'settings') sheet = undefined }} />
 {:else if sheet === 'palette'}
-  <Palette {commands} onclose={() => { if (sheet === 'palette') sheet = undefined }} onopen={open} />
+  <Palette {commands} onclose={() => { if (sheet === 'palette') sheet = undefined }} onopen={open} onsaid={openSaid} />
 {:else if sheet === 'keys'}
   <dialog class="keys" aria-label="Keyboard shortcuts" {@attach (box) => box.showModal()} onclose={() => { if (sheet === 'keys') sheet = undefined }} onclick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close() }}>
     <div>

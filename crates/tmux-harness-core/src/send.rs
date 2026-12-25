@@ -80,7 +80,7 @@ impl SendError {
             "invalid_prompt" | "empty_message" | "invalid_operation" => 400,
             "session_not_found" => 404,
             "modal_open" | "foreign_draft" | "clear_failed" | "session_busy"
-            | "session_changed" => 409,
+            | "session_changed" | "not_ready" => 409,
             "registry_unavailable" => 503,
             "delivery_unconfirmed" | "submit_unconfirmed" | "outcome_unknown" => 502,
             _ => 500,
@@ -147,6 +147,8 @@ pub struct SendOptions {
     /// the composer shows exactly that, it may be cleared although the daemon did not type
     /// all of it (part was typed in the terminal): the user saw it and chose to replace it.
     pub replaces: Option<String>,
+    /// Fail with `not_ready` instead of typing blindly while the agent still starts.
+    pub when_ready: bool,
     pub timing: Timing,
 }
 
@@ -157,6 +159,7 @@ impl SendOptions {
             submit,
             clear_first,
             replaces: None,
+            when_ready: false,
             timing: Timing::default(),
         }
     }
@@ -699,6 +702,25 @@ fn expand_image_markers(text: &str, shown: &str, own: &str) -> Result<String, Se
     Ok(out)
 }
 
+/// Whether the agent takes input by now. A program that starts drops or misreads what is typed
+/// too early. The composer says it for Claude, Codex and agy. OpenCode's cannot be read: there it
+/// is that the program asked for bracketed paste and shows its cursor, which it does once the
+/// input has the focus.
+fn takes_input(pane: &str, agent: AgentKind, screen: &Screen) -> bool {
+    screen.composer.is_some()
+        || (agent == AgentKind::Opencode
+            && Tmux::query([
+                "display-message",
+                "-p",
+                "-t",
+                pane,
+                "#{bracket_paste_flag}#{cursor_flag}",
+            ])
+            .interactive()
+            .run()
+            .is_ok_and(|out| out.stdout.trim() == "11"))
+}
+
 fn foreign() -> SendError {
     SendError::before_write(
         "foreign_draft",
@@ -723,6 +745,13 @@ pub fn send_prompt(pane: &str, text: &str, opts: &SendOptions) -> Result<SendRep
         return Err(SendError::before_write(
             "modal_open",
             format!("Interactive menu open in terminal ({label})"),
+        ));
+    }
+
+    if opts.when_ready && !takes_input(pane, opts.agent, &screen) {
+        return Err(SendError::before_write(
+            "not_ready",
+            "the agent is still starting",
         ));
     }
 

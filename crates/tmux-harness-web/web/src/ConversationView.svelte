@@ -8,14 +8,17 @@
   import Controls from './Controls.svelte'
   import DialogCard from './DialogCard.svelte'
   import DropTarget from './DropTarget.svelte'
+  import FindBar from './FindBar.svelte'
   import ImageViewer, { setViewer } from './ImageViewer.svelte'
   import Message from './Message.svelte'
+  import NextAsking from './NextAsking.svelte'
   import PanelChips from './PanelChips.svelte'
   import PanelDrawer from './PanelDrawer.svelte'
   import ViewSwitch from './ViewSwitch.svelte'
   import Work from './Work.svelte'
   import { reason } from './lib/api'
   import { closing } from './lib/closing.svelte'
+  import { finding } from './lib/finding.svelte'
   import { hostOf } from './lib/hosts'
   import { context } from './lib/menu.svelte'
   import { conversationMenu } from './lib/menus'
@@ -96,7 +99,7 @@
   let host = $derived(sessions.on(hostOf(id)))
   let ended = $derived(host?.link === 'live' && !session)
 
-  let scroller: HTMLElement
+  let scroller = $state() as HTMLElement
   let foot = $state<HTMLElement>()
   const fine = matchMedia('(pointer: fine)').matches
   let atEnd = $state.raw(true)
@@ -168,15 +171,43 @@
     ticks[to]?.focus()
   }
 
-  async function older() {
+  async function older(limit?: number) {
     const before = scroller.scrollHeight - scroller.scrollTop
     try {
-      await talk.loadOlder()
+      await talk.loadOlder(limit)
       await tick()
-      scroller.scrollTop = scroller.scrollHeight - before
+      // The view may be gone by now
+      if (scroller) scroller.scrollTop = scroller.scrollHeight - before
+      return true
     } catch (error) {
       toast(reason(error))
+      return false
     }
+  }
+
+  /** The find bar, once asked for, and what it begins with. */
+  let find = $state.raw<{ text: string }>()
+  let bar = $state<FindBar>()
+  $effect(() => {
+    const asked = finding.asked
+    if (asked?.id !== id) return
+    untrack(() => {
+      finding.asked = undefined
+      if (find && asked.text) bar?.look(asked.text)
+      else if (find) bar?.focus()
+      else find = { text: asked.text }
+    })
+  })
+  function onkeydown(event: KeyboardEvent) {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'f') return
+    // The second time, from our field, it is the browser's
+    if (document.querySelector('dialog[open]') || (event.target as Element).closest?.('.findbar')) return
+    event.preventDefault()
+    finding.asked = { id, text: '' }
+  }
+  function endFind() {
+    find = undefined
+    if (fine) foot?.querySelector<HTMLElement>('.prompt-field')?.focus({ preventScroll: true })
   }
 
   async function respond(action: string, more?: object) {
@@ -208,6 +239,8 @@
   }
 </script>
 
+<svelte:window {onkeydown} />
+
 {#if viewed}<ImageViewer {images} first={viewed.url} onclose={() => (viewed = undefined)} />{/if}
 
 <article>
@@ -237,16 +270,18 @@
     {#if session}<button class="plain close" title="Close this conversation" onclick={() => (closing.asked = { id, phase })}><X /><span>Close</span></button>{/if}
   </header>
 
+  {#if find}<FindBar bind:this={bar} {talk} {scroller} text={find.text} onolder={() => older(300)} onshow={() => (atEnd = false)} onclose={endFind} />{/if}
+
   {#if slide?.to}
     <div class={['peek', { left: slide.dx > 0, ready: slide.by }]} aria-hidden="true"><StateIcon state={slide.to.state} /><span>{slide.to.title || slide.to.windowName}</span></div>
   {/if}
   <div class={['scroll', { slide, next: arrived > 0, before: arrived < 0 }]} style:translate={slide ? `${slide.to ? slide.dx * 0.6 : slide.dx * 0.12}px` : undefined} {@attach sliding} bind:this={scroller} onscroll={scrolled} ontogglecapture={measure} onloadcapture={() => { if (atEnd) toEnd() }}>
     <div class="column">
       {#if talk.older !== undefined}
-        <button class="plain older" disabled={talk.loadingOlder} onclick={older}>{talk.loadingOlder ? 'Loading' : 'Show earlier messages'}</button>
+        <button class="plain older" disabled={talk.loadingOlder} onclick={() => older()}>{talk.loadingOlder ? 'Loading' : 'Show earlier messages'}</button>
       {/if}
       {#each list as block, n (block.id)}
-        <div class={['block', block.type]} data-block={block.id} in:rise>
+        <div class={['block', block.type]} data-block={block.id} data-items={block.type === 'item' ? block.id : block.items.map((i) => i.id).join(' ')} in:rise>
           {#if block.type === 'work'}
             <Work items={block.items} conversation={id} />
           {:else if block.type === 'notes'}
@@ -330,7 +365,7 @@
           {/if}
         </Composer>
       </div>
-      <Controls {session} {phase} />
+      <div class="under"><Controls {session} {phase} /><NextAsking current={id} /></div>
     </footer>
   {/if}
 </article>
@@ -421,6 +456,8 @@
   @media (min-width: 75rem) { .rail { display: grid; align-content: center; } }
 
   footer { position: relative; display: grid; gap: 0.4rem; width: 100%; max-width: 54rem; max-height: 75%; margin-inline: auto; padding: 0.25rem 1.5rem 0.6rem; }
+  .under { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+  .under > :global(.controls) { flex: 1; }
   .latest { position: absolute; z-index: 1; top: -3rem; right: 0.75rem; border-radius: 50%; box-shadow: var(--shadow); }
   .compose { display: contents; }
   /* As in TermuxPP the messages go on behind the prompt's round top, and beside the tab on it. Not under what
@@ -455,8 +492,8 @@
     article:has(.busy) .behind .label { display: none; }
     footer.asking { max-height: 85%; }
     /* A question has the room; what was being written comes back after it */
-    footer.asking > .compose > :global(:not(.pill)), footer.asking > .compose :global(form), footer.asking > :global(.controls) { display: none; }
+    footer.asking > .compose > :global(:not(.pill)), footer.asking > .compose :global(form), footer.asking > .under > :global(.controls), footer.asking > .under:not(:has(> :global(a))) { display: none; }
   }
   /* The keyboard leaves no room for it */
-  @media (max-width: 50rem) and (pointer: coarse) { :global(footer:has(.prompt-field:focus) > .controls) { display: none; } footer:has(:global(.prompt-field:focus)) { padding-bottom: 0.5rem; } }
+  @media (max-width: 50rem) and (pointer: coarse) { footer:has(:global(.prompt-field:focus)) > .under { display: none; } footer:has(:global(.prompt-field:focus)) { padding-bottom: 0.5rem; } }
 </style>

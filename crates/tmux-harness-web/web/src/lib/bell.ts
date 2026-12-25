@@ -1,4 +1,5 @@
 import { prefs } from './prefs.svelte'
+import { push } from './push.svelte'
 import { notify } from './pwa.svelte'
 import type { Session, State } from './types'
 
@@ -29,9 +30,14 @@ function chime(rising: boolean) {
 export async function toggleBell(): Promise<string> {
   prefs.bell = !prefs.bell
   localStorage.setItem('bell', prefs.bell ? 'on' : 'off')
-  if (!prefs.bell) return 'Bell off'
+  if (!prefs.bell) {
+    void push.leave()
+    return 'Bell off'
+  }
   chime(true)
   const allowed = 'Notification' in window && (await Notification.requestPermission()) === 'granted'
+  if (allowed) await push.join()
+  if (push.on) return 'Bell on: a sound, and a notification while the page is hidden or closed'
   return allowed ? 'Bell on: a sound, and a notification while the page is hidden' : 'Bell on: a sound only, this browser blocks notifications'
 }
 
@@ -48,6 +54,8 @@ export function ring(all: Session[], looking: string, open: (id: string) => void
     if (!asks && !(s.state === 'done' && was === 'working')) continue
     if (!document.hidden && s.id === looking) continue
     chime(asks)
+    // The gateway sends it, with more to it
+    if (push.on) continue
     if (!document.hidden || !('Notification' in window) || Notification.permission !== 'granted') continue
     void notify(s.id, s.title || s.windowName, asks ? (s.dialog?.question ?? 'Needs you') : (s.lastSnippet ?? 'Done'), open)
   }

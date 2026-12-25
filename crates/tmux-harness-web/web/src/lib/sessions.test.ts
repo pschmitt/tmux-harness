@@ -21,7 +21,7 @@ const dialog = (more: Partial<Dialog> = {}): Dialog => ({
 
 test('groups by state, what needs the user first', () => {
   const all = [session('a', 'idle'), session('b', 'error'), session('c'), session('d', 'done'), session('e', 'working'), session('f', 'waiting')]
-  expect(grouped(all).map((g) => [g.state, g.sessions.map((s) => s.id).join('')])).toEqual([['waiting', 'f'], ['working', 'e'], ['done', 'd'], ['error', 'b'], ['idle', 'ac']])
+  expect(grouped(all).map((g) => [g.state, g.sessions.map((s) => s.id).join('')])).toEqual([['waiting', 'f'], ['error', 'b'], ['working', 'e'], ['done', 'd'], ['idle', 'ac']])
 })
 test('a new question goes below those that wait already, a finished one on top', () => {
   expect(grouped([session('new', 'waiting', 9), session('old', 'waiting', 5)])[0]!.sessions.map((s) => s.id)).toEqual(['old', 'new'])

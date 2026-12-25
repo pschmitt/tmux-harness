@@ -101,17 +101,22 @@
   {:else}
     <header>
       <a class="home" href="#/"><img src="/logo.svg" alt="" width="36" height="36" /><h1>{sessions.host || 'tmux-harness'}</h1></a>
-      {#if !phone.current}<button class="plain icon" data-fold aria-label="Collapse the sidebar" title="Collapse the sidebar (Alt B)" onclick={() => setSlim(true, true)}><PanelLeftClose /></button>{/if}
       <button class="plain icon" aria-label="Settings" title="Settings" onclick={() => app.start('settings')}><Settings /></button>
       <button class="plain icon" aria-label="Bell" aria-pressed={prefs.bell} title={prefs.bell ? 'The bell is on' : 'The bell is off'} onclick={onbell}>
         {#if prefs.bell}<Bell />{:else}<BellOff />{/if}
       </button>
       {#if !phone.current}
-        <button class="plain icon" aria-label="Resume" title="Resume a conversation (Alt H)" onclick={onhistory}><History /></button>
         <button class="primary icon" aria-label="New" title="New conversation" onclick={onnew}><Plus /></button>
       {/if}
     </header>
-    {#if !phone.current}<button class="find" onclick={onpalette}><Search /><span>Go to or do</span><kbd>{command}</kbd></button>{/if}
+    {#if !phone.current}
+      <!-- Not in the header, where the name of the computer needs the room -->
+      <div class="tools">
+        <button class="find" onclick={onpalette}><Search /><span>Go to or do</span><kbd>{command}</kbd></button>
+        <button class="plain icon" aria-label="Resume" title="Resume a conversation (Alt H)" onclick={onhistory}><History /></button>
+        <button class="plain icon" data-fold aria-label="Collapse the sidebar" title="Collapse the sidebar (Alt B)" onclick={() => setSlim(true, true)}><PanelLeftClose /></button>
+      </div>
+    {/if}
     {#if sessions.link === 'lost'}
       <p class="lost" role="status">Connection lost. Trying again. If it stays away, reload to sign in.</p>
     {/if}
@@ -203,8 +208,9 @@
   .home:hover img { rotate: -8deg; }
   h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 1.15rem; }
   button[aria-pressed='true'] { color: var(--yellow); }
-  .find { justify-content: flex-start; margin: 0 0.6rem 0.25rem; padding-right: 0.5rem; background: var(--well); color: var(--quiet); }
-  .find span { flex: 1; text-align: left; }
+  .tools { display: flex; align-items: center; gap: 0.25rem; margin: 0 0.6rem 0.25rem; }
+  .find { flex: 1; justify-content: flex-start; min-width: 0; padding-right: 0.5rem; background: var(--well); color: var(--quiet); }
+  .find span { flex: 1; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
   .lost { margin: 0 0.6rem 0.4rem; padding: 0.5rem 0.8rem; border-radius: 12px; background: color-mix(in oklab, var(--failed) 20%, transparent); font-size: 0.9rem; }
   .scroll { flex: 1; min-height: 0; overflow: hidden auto; padding: 0 0.6rem 0.75rem; }
   .none { padding: 0.75rem; color: var(--quiet); }

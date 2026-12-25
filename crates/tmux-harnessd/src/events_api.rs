@@ -36,6 +36,10 @@ struct EventsQuery {
     /// instead of full `session.updated` objects.
     #[serde(default)]
     deltas: Option<String>,
+    /// Opt-in: sessions with their `step` and `lastWords`. They change with every
+    /// tool call, which is a lot for a phone that does not show them.
+    #[serde(default)]
+    steps: Option<String>,
 }
 
 fn truthy(raw: Option<&str>) -> bool {
@@ -48,8 +52,11 @@ async fn events(
     ws: WebSocketUpgrade,
 ) -> Response {
     let want_hooks = truthy(query.hooks.as_deref());
-    let want_deltas = truthy(query.deltas.as_deref());
-    ws.on_upgrade(move |socket| stream(socket, state, want_hooks, want_deltas))
+    let tracker = SessionTracker {
+        steps: truthy(query.steps.as_deref()),
+        ..SessionTracker::new(truthy(query.deltas.as_deref()))
+    };
+    ws.on_upgrade(move |socket| stream(socket, state, want_hooks, tracker))
 }
 
 fn session_map(session: &SessionInfo) -> Option<Map<String, Value>> {
@@ -82,6 +89,8 @@ fn diff_session(
 #[derive(Default)]
 struct SessionTracker {
     enabled: bool,
+    /// Whether `step` and `lastWords` are wanted.
+    steps: bool,
     sent: HashMap<String, Map<String, Value>>,
 }
 
@@ -89,7 +98,14 @@ impl SessionTracker {
     fn new(enabled: bool) -> Self {
         Self {
             enabled,
-            sent: HashMap::new(),
+            ..Self::default()
+        }
+    }
+
+    /// Takes away what was not asked for.
+    fn strip(&self, session: &mut SessionInfo) {
+        if !self.steps {
+            (session.live.step, session.live.last_words) = (None, None);
         }
     }
 
@@ -107,7 +123,13 @@ impl SessionTracker {
 
     /// Encodes a [`HubEvent`] into a wire frame; returns `None` if an unchanged
     /// update was elided.
-    fn encode(&mut self, event: &HubEvent) -> Option<String> {
+    fn encode(&mut self, mut event: HubEvent) -> Option<String> {
+        if let HubEvent::SessionAdded { session } | HubEvent::SessionUpdated { session } =
+            &mut event
+        {
+            self.strip(session);
+        }
+        let event = &event;
         if !self.enabled {
             return serde_json::to_string(event).ok();
         }
@@ -145,7 +167,10 @@ impl SessionTracker {
 }
 
 fn snapshot(state: &AppState, tracker: &mut SessionTracker) -> Message {
-    let sessions = state.hub.sessions();
+    let mut sessions = state.hub.sessions();
+    for session in &mut sessions {
+        tracker.strip(session);
+    }
     tracker.reset_from(&sessions);
     Message::Text(
         json!({
@@ -164,11 +189,15 @@ fn snapshot(state: &AppState, tracker: &mut SessionTracker) -> Message {
 /// Subscribes before taking the snapshot, so no event is lost; an event that
 /// is already in the snapshot may arrive again, and clients treat
 /// `session.added` and `session.updated` as upserts.
-async fn stream(mut socket: WebSocket, state: AppState, want_hooks: bool, want_deltas: bool) {
+async fn stream(
+    mut socket: WebSocket,
+    state: AppState,
+    want_hooks: bool,
+    mut tracker: SessionTracker,
+) {
     let mut events = state.hub.subscribe();
     // While this connection lives, usage changes are watched and sent
     let _usage = crate::usage_pace::client_connected(&state);
-    let mut tracker = SessionTracker::new(want_deltas);
     if socket.send(snapshot(&state, &mut tracker)).await.is_err() {
         return;
     }
@@ -179,7 +208,7 @@ async fn stream(mut socket: WebSocket, state: AppState, want_hooks: bool, want_d
         let frame = tokio::select! {
             event = events.recv() => match event {
                 Ok(HubEvent::Hook { .. }) if !want_hooks => continue,
-                Ok(event) => match tracker.encode(&event) {
+                Ok(event) => match tracker.encode(event) {
                     Some(text) => Message::Text(text.into()),
                     None => continue,
                 },
@@ -371,7 +400,7 @@ mod tests {
         // Identical update is elided
         assert!(
             tracker
-                .encode(&HubEvent::SessionUpdated { session: s.clone() })
+                .encode(HubEvent::SessionUpdated { session: s.clone() })
                 .is_none()
         );
 
@@ -381,7 +410,7 @@ mod tests {
         next.prompt = None;
         next.state = Some("working".into());
         let raw = tracker
-            .encode(&HubEvent::SessionUpdated { session: next })
+            .encode(HubEvent::SessionUpdated { session: next })
             .expect("patched frame");
         let v: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(v["type"], "session.patched");
@@ -395,5 +424,35 @@ mod tests {
                 "state": "working",
             })
         );
+    }
+
+    #[test]
+    fn steps_are_only_for_those_who_ask() {
+        let before = SessionInfo::bare(AgentKind::Claude, "claude:s1", "%1");
+        let mut session = before.clone();
+        session.live.last_words = Some("All green.".into());
+        let update = || HubEvent::SessionUpdated {
+            session: session.clone(),
+        };
+        let mut tracker = SessionTracker::new(true);
+        tracker.reset_from(std::slice::from_ref(&before));
+        assert_eq!(tracker.encode(update()), None, "nothing else has changed");
+        for deltas in [false, true] {
+            let mut tracker = SessionTracker::new(deltas);
+            tracker.reset_from(std::slice::from_ref(&before));
+            assert!(
+                !tracker
+                    .encode(update())
+                    .unwrap_or_default()
+                    .contains("lastWords")
+            );
+            tracker.steps = true;
+            assert!(
+                tracker
+                    .encode(update())
+                    .unwrap_or_default()
+                    .contains("lastWords")
+            );
+        }
     }
 }

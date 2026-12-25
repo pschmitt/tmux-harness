@@ -51,7 +51,7 @@
   })
 </script>
 
-<details class={{ alone }} bind:open {@attach menu}>
+<details class={{ alone }} data-item={item.id} bind:open {@attach menu}>
   <summary class={item.kind === 'thinking' ? '' : item.status}>
     <StepIcon sort={sort(item)} />
     <span class="what">

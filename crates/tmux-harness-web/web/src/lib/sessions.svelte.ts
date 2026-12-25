@@ -53,7 +53,7 @@ class Sessions {
     let failures = 0
     let known = false
     while (!signal.aborted) {
-      const { opened } = await listen(daemon(name, 'events'), (frame) => {
+      const { opened } = await listen(daemon(name, 'events?steps=1'), (frame) => {
         failures = 0
         known = true
         this.#take(host, frame)
@@ -156,9 +156,9 @@ export const stateLabel: Record<State, string> = {
 
 export interface Group { state: State; sessions: Session[] }
 
-const states: State[] = ['waiting', 'working', 'done', 'error', 'idle']
+const states: State[] = ['waiting', 'error', 'working', 'done', 'idle']
 
-/** By state, what needs the user first. A row that joins the first two groups goes to their end, so that none above it moves. */
+/** By state, what needs the user first. A row that joins those that wait or work goes to their end, so that none above it moves. */
 export function grouped(all: Session[]): Group[] {
   const by = Map.groupBy(all, (s) => s.state ?? 'idle')
   return states.flatMap((state) => {

@@ -14,6 +14,32 @@ model=claude-test-1
 rec() { n=$((n+1)); jq -nc --arg t "$1" --arg x "$2" --arg m "$model" --arg u "r-$$-$n" --arg d "$(date -u +%FT%T.000Z)" \
  'if $t=="user" then {type:$t,uuid:$u,timestamp:$d,message:{role:$t,content:$x}} else {type:$t,uuid:$u,timestamp:$d,message:{role:$t,model:$m,content:[{type:"text",text:$x}]}} end' >> "$f"; }
 
+# With $HOME/starts it takes its time, asks about a folder named "asks" first, and has a composer
+# as wide as a real one. Each is a conversation of its own
+if [ -e "$HOME/starts" ]; then
+  id=$(</proc/sys/kernel/random/uuid) f=$c/projects/p/$id.jsonl
+  printf '{"sessionId":"%s"}' "$id" > "$c/sessions/$$.json"
+  rule=$(printf '─%.0s' {1..60})
+  stty -echo -icanon
+  sleep 3
+  # What was typed too early is gone, as with a real one
+  while IFS= read -rsn1 -t 0.05 -d '' _; do :; done
+  if [ "${PWD##*/}" = asks ]; then
+    clear; printf '%s\n Trust this folder?\n\n %s\n\n Files here can run code without asking. Learn more\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel\n' "$rule" "$PWD"
+    IFS= read -rsn1 _
+  fi
+  composer() { clear; printf '%s\n❯ \n%s\n  ? for shortcuts\e[2A\r\e[2C' "$rule" "$rule"; }
+  line=; composer
+  while IFS= read -rsn1 -d '' c; do
+    case $c in
+      $'\n' | $'\r') composer; [ -z "$line" ] || { rec user "$line"; sleep 1; rec assistant "Echo: **$line**"; }; line= ;;
+      [[:cntrl:]]) line=; composer ;;
+      *) line+=$c; printf %s "$c" ;;
+    esac
+  done
+  exit
+fi
+
 # With $HOME/modes it has a status line and takes Shift-Tab and /model, as the switches need
 if [ -e "$HOME/modes" ]; then
   modes=(default acceptEdits plan)

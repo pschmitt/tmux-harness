@@ -360,12 +360,14 @@ async fn list_sessions(
     let want_summary = parse_bool_flag(query.summary.as_deref());
     // The hub keeps titles, snippets and options current (see `summaries`),
     // so this is a copy of the registry. `title` is always included so clients
-    // can show the conversation topic without `?summary=1`; only `lastSnippet`
-    // and `options` are gated on `summary=1`.
+    // can show the conversation topic without `?summary=1`; only `lastSnippet`,
+    // `lastWords`, `step` and `options` are gated on `summary=1`.
     let mut sessions = state.hub.sessions();
     if !want_summary {
         for session in &mut sessions {
             session.last_snippet = None;
+            session.live.last_words = None;
+            session.live.step = None;
             session.options.clear();
         }
     }
@@ -2224,7 +2226,8 @@ async fn handle_ws(
                                     let (st, target) = (state.clone(), Target::shown(session.clone()));
                                     let typed = order::complete(async move {
                                         crate::sending::deliver(
-                                            &st, place, &target, &text, false, clear_first, replaces,
+                                            &st, place, &target, &text, false,
+                                            crate::sending::Wishes { clear_first, replaces, when_ready: false },
                                         )
                                         .await
                                     })
@@ -2271,8 +2274,7 @@ async fn handle_ws(
                                             order::queue(&pane_id),
                                             Target::shown(session.clone()),
                                             combined,
-                                            clear_first,
-                                            replaces,
+                                            crate::sending::Wishes { clear_first, replaces, when_ready: false },
                                             id.clone(),
                                         );
                                         let tx = frames_tx.clone();
@@ -2461,36 +2463,22 @@ async fn send_message(
     let combined = parts.join("\n");
     let place = order::queue(&session.pane_id);
     let target = Target::named(session, &id);
-    let (clear_first, replaces) = (req.clear_first, req.replaces);
+    let wishes = crate::sending::Wishes {
+        clear_first: req.clear_first,
+        replaces: req.replaces,
+        when_ready: req.when_ready,
+    };
     if req.submit {
         let id = req.operation_id;
-        return match crate::sending::submit(
-            state,
-            place,
-            target,
-            combined,
-            clear_first,
-            replaces,
-            id,
-        )
-        .await
-        {
+        return match crate::sending::submit(state, place, target, combined, wishes, id).await {
             Ok(delivery) => Json(delivery).into_response(),
             Err(e) => send_error_response(&e),
         };
     }
     let typed = order::complete(async move {
-        crate::sending::deliver(
-            &state,
-            place,
-            &target,
-            &combined,
-            false,
-            clear_first,
-            replaces,
-        )
-        .await
-        .inspect_err(|e| log_failed_send(&target.session, e))
+        crate::sending::deliver(&state, place, &target, &combined, false, wishes)
+            .await
+            .inspect_err(|e| log_failed_send(&target.session, e))
     });
     match typed.await {
         // A draft has nothing to report.
@@ -2503,6 +2491,10 @@ async fn send_message(
 /// The phone only shows the message; the log keeps which pane it was, to find the cause. Never
 /// the text of the prompt.
 pub(crate) fn log_failed_send(session: &SessionInfo, e: &SendError) {
+    // The client asks again until the agent has started
+    if e.code == "not_ready" {
+        return;
+    }
     tracing::warn!(
         session = %session.id,
         pane = %session.pane_id,

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { ArrowLeft, Folder, Search } from '@lucide/svelte'
-  import { onMount, untrack } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import HostPicker from './HostPicker.svelte'
   import { setViewer } from './ImageViewer.svelte'
   import { setTasks } from './lib/tasks'
@@ -14,7 +14,13 @@
   import { ago, shortPath } from './lib/timeline'
   import type { Agent, Item, Recorded, Session } from './lib/types'
 
-  let { host: first, onclose, onopen }: { host: string; onclose: () => void; onopen: (id: string) => void } = $props()
+  let { host: first, said: from, onclose, onopen }: {
+    host: string
+    /** What a search elsewhere found, and with which words. */
+    said?: { query: string; item: Recorded }
+    onclose: () => void
+    onopen: (id: string) => void
+  } = $props()
 
   type Said = NonNullable<Recorded['match']>
   type Page = { items: Recorded[]; next?: number }
@@ -30,19 +36,21 @@
   let search: HTMLInputElement
   let list: HTMLElement
   let host = $state(untrack(() => first))
-  let query = $state('')
+  let query = $state(untrack(() => from?.query ?? ''))
   let agents = $state.raw<Agent[]>([])
   let agent = $state('')
   let folder = $state('')
   let folders = $state.raw<string[]>([])
-  let items = $state.raw<Recorded[]>([])
+  let items = $state.raw<Recorded[]>(untrack(() => (from ? [from.item] : [])))
   let next = $state.raw<number>()
   let loading = $state(true)
   let problem = $state('')
 
-  let picked = $state('')
+  /** It stays while the search it is from does: that may take a while to come to it again. */
+  let kept = $derived(from && host === first && query === from.query && !agent && !folder ? [from.item] : [])
+  let picked = $state(untrack(() => (from ? keyOf(from.item) : '')))
   /** On a phone the conversation takes the place of the list. */
-  let reading = $state(false)
+  let reading = $state(untrack(() => !!from))
   let item = $derived(items.find((i) => keyOf(i) === picked) ?? (phone.current ? undefined : items[0]))
   let key = $derived(item && keyOf(item))
   let said = $state.raw<{ key: string; messages: Said[]; problem?: string }>()
@@ -106,10 +114,11 @@
       // Titles and folders at once, then what was said
       const titles = await page(signal, { q })
       if (signal.aborted) return
-      items = titles.items
+      items = merge(kept, titles.items)
       next = q ? undefined : titles.next
       learn(titles.items)
-      list.scrollTop = 0
+      if (kept.length) void tick().then(() => list?.querySelector('.row.picked')?.scrollIntoView({ block: 'nearest' }))
+      else list.scrollTop = 0
       if (q) await messages(q, signal)
     })
   }

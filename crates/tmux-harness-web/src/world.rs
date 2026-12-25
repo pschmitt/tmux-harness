@@ -129,6 +129,38 @@ impl World {
             .collect()
     }
 
+    /// All conversations, with what a notification says of them; an id has its
+    /// host in front, as on the page.
+    pub fn sessions(&self) -> Vec<Value> {
+        const SAID: [&str; 6] = [
+            "state",
+            "since",
+            "title",
+            "windowName",
+            "lastSnippet",
+            "dialog",
+        ];
+        let one = |host: &Host, pane: &Pane| {
+            let id = pane.fields.get("id")?.0.as_str()?;
+            let mut session = Map::new();
+            for key in SAID {
+                if let Some((value, _)) = pane.fields.get(key) {
+                    session.insert(key.into(), value.clone());
+                }
+            }
+            let id = match host.name.as_str() {
+                "" => id.to_string(),
+                host => format!("{host}/{id}"),
+            };
+            session.insert("id".into(), id.into());
+            Some(session.into())
+        };
+        let hosts = self.hosts.iter();
+        hosts
+            .flat_map(|h| h.panes.values().filter_map(move |p| one(h, p)))
+            .collect()
+    }
+
     pub fn problem(&self, host: usize) -> Option<String> {
         self.hosts[host].problem.clone()
     }

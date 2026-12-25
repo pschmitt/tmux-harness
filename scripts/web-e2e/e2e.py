@@ -131,6 +131,121 @@ def asking():
     return snapshot
 
 
+def busy(count):
+    """`asking()` with what a current daemon says of each, `count` conversations long."""
+    snapshot = asking()
+    first = snapshot["sessions"]
+    first[0]["step"] = {"name": "Bash", "summary": "Bash: Run the whole test suite of the workspace", "startedAt": (time.time() - 75) * 1000}
+    first[4]["step"] = {"name": "Read", "summary": "Read: /home/me/project-4/crates/core/src/transcript.rs", "startedAt": (time.time() - 3) * 1000}
+    first[0]["since"] = time.time() - 200
+    first[2]["lastWords"] = "All 412 tests pass. The login keeps its session over a restart now, and the old cookies end after a day. Shall I deploy it?"
+    first[2]["since"] = first[6]["since"] = time.time() + 5
+    first[6]["lastSnippet"] = "API Error: 529 The service is overloaded. Try again in a moment."
+    more = [dict(s, id=f"x:{i}", windowIndex=i % 6, windowName=f"window-{i}", paneId=f"%{i}", title=f"Conversation number {i}") for i, s in enumerate(first * 3)]
+    return snapshot | {"sessions": more[:count]}
+
+
+def finding(b, url, errs):
+    """The find bar in the seeded conversation, and the way to the next one that asks."""
+    from playwright.sync_api import expect
+
+    for width, height, touch in [(1280, 800, False), (390, 844, True)]:
+        c = b.new_context(viewport={"width": width, "height": height}, has_touch=touch, is_mobile=touch, color_scheme="dark")
+        g = c.new_page()
+        g.on("pageerror", lambda e: errs.append(str(e)))
+        pages = []
+
+        def small(route):
+            pages.append(route.request.url)
+            route.continue_(url=re.sub(r"limit=300", "limit=20", route.request.url))
+
+        g.route(re.compile(r"/messages\?.*limit=300"), small)
+        g.goto(url)
+        g.locator("nav a.row[href^='#/s/']").first.click()
+        expect(g.locator(".answer").last).to_be_visible()
+        bar = g.get_by_role("search", name="In this conversation")
+        field = bar.get_by_role("searchbox")
+        count = bar.locator(".count")
+        # Whether the match that is looked at is on the screen
+        seen = """() => { const [r] = CSS.highlights.get('found-at') ?? []; if (!r) return false
+            const m = r.getBoundingClientRect(), s = document.querySelector('article > .scroll').getBoundingClientRect()
+            return m.height > 0 && m.top >= s.top && m.bottom <= s.bottom && m.left >= 0 && m.right <= innerWidth && r.toString() }"""
+
+        def sees(what):
+            """Waits for that match, and says what there is instead."""
+            for _ in range(100):
+                if (now := g.evaluate(seen)) == what:
+                    return
+                g.wait_for_timeout(100)
+            g.screenshot(path="find-failed.png")
+            raise AssertionError((what, now, count.inner_text()))
+
+        if touch:
+            g.locator("article header .about").click(button="right")
+            g.get_by_role("menuitem", name="Find in it").tap()
+        else:
+            g.keyboard.press("Control+f")
+        expect(field).to_be_focused()
+        # In a step that is folded
+        field.fill("line of output")
+        sees("line of output")
+        expect(g.locator(".steps details[open], details.alone[open]").first).to_be_visible()
+        assert not pages, pages
+        # Only in messages that are not loaded yet, page by page
+        field.fill("older answer 3.")
+        sees("Older answer 3.")
+        expect(count).to_contain_text("1 of 1")
+        assert len(pages) > 1, pages
+        field.fill("older question")
+        expect(count).to_contain_text(re.compile(r"\b1 of \d\d"))
+        sees("Older question")
+        first = g.evaluate("[...CSS.highlights.get('found-at')][0].startContainer.data")
+        assert first == "Older question 69", first
+        field.press("Enter")
+        expect(count).to_contain_text(re.compile(r"\b2 of \d\d"))
+        bar.get_by_role("button", name="Later match").click()
+        expect(count).to_contain_text(re.compile(r"\b1 of \d\d"))
+        g.wait_for_timeout(400)
+        g.screenshot(path=f"find-{width}.png")
+        field.fill("no such text at all")
+        expect(count).to_have_text("Not found")
+        assert g.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        # The second time it is the browser's
+        assert g.evaluate("""() => document.querySelector('.findbar input').dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }))""")
+        field.press("Escape")
+        expect(bar).to_have_count(0)
+        assert not g.evaluate("CSS.highlights.has('found')")
+        c.close()
+
+    for width, height, touch in [(1280, 800, False), (360, 640, True)]:
+        c = b.new_context(viewport={"width": width, "height": height}, has_touch=touch, is_mobile=touch, color_scheme="dark")
+        g = c.new_page()
+        g.on("pageerror", lambda e: errs.append(str(e)))
+        g.route_web_socket(re.compile("/v1/events"), lambda ws: ws.send(json.dumps(asking())))
+        g.route(re.compile(r"/messages\?"), lambda r: r.fulfill(json={"items": [{"kind": "user", "id": "u", "text": "Hello"}], "byteOffset": 0, "session": {}}))
+        g.route_web_socket(re.compile(r"/sessions/.*/ws"), lambda ws: ws.send(json.dumps({"type": "ready", "byteOffset": 0})))
+        at = lambda: g.evaluate("decodeURIComponent(location.hash)")
+        g.goto(url + "#/s/x%3A0")
+        more = g.locator("footer .under > a")
+        expect(more).to_have_accessible_name("2 others need you. Next: Conversation number 3")
+        g.wait_for_timeout(500)
+        g.screenshot(path=f"next-{width}.png")
+        box, pill = more.bounding_box(), g.locator("footer form").bounding_box()
+        assert box["y"] >= pill["y"] + pill["height"] - 1 and box["x"] + box["width"] <= width and box["y"] + box["height"] <= height, (box, pill)
+        more.click()
+        expect(g.locator("article h2")).to_have_text("Conversation number 3")
+        # It asks itself, and one other does
+        expect(more).to_have_accessible_name("1 other needs you. Next: Conversation number 1")
+        if touch:
+            more.tap()
+        else:
+            g.keyboard.press("Alt+j")
+        expect(g.locator("article h2")).to_have_text("Conversation number 1")
+        assert at() == "#/s/x:1", at()
+        c.close()
+
+
 def layouts(b, url, errs):
     """Density, the phone's bar, the sheets and the keys, with a long mocked list."""
     from playwright.sync_api import expect
@@ -213,6 +328,14 @@ def layouts(b, url, errs):
         expect(start).to_be_visible()
         box = start.bounding_box()
         assert box["y"] + box["height"] <= height and box["height"] >= 44, box
+        # What the menus say fits them, beside their arrow
+        for menu in g.locator("dialog .pair select").all():
+            room = menu.evaluate("""e => {
+              const c = document.createElement('canvas').getContext('2d'), s = getComputedStyle(e)
+              c.font = s.font
+              return e.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) - 16 - c.measureText(e.selectedOptions[0].text).width
+            }""")
+            assert room >= 0, (menu.evaluate("e => e.selectedOptions[0].text"), room)
     g.get_by_role("button", name="Cancel").tap()
     done(g)
 
@@ -221,6 +344,11 @@ def layouts(b, url, errs):
     expect(rows).not_to_have_count(0)
     shot(g, "list-1280.png")
     assert g.evaluate("getComputedStyle(document.documentElement).fontSize") == "15px"
+    # The name of the computer has room beside the buttons
+    host = g.locator("nav h1")
+    host.evaluate("e => (e.textContent = 'build-server-01')")
+    assert host.evaluate("e => e.scrollWidth <= e.clientWidth"), host.bounding_box()
+    expect(g.get_by_role("button", name="Bell", exact=True)).to_be_visible()
     assert g.locator("nav .slot.idle a.row").first.bounding_box()["height"] < 36
     expect(g.locator("main h2")).to_have_text("2 need you, 1 failed.")
     rows.first.focus()
@@ -813,13 +941,15 @@ def test(url):
         crowd.goto(url)
         expect(crowd.locator("[data-window]")).to_have_count(11)
         expect(crowd.locator("svg g path:first-child")).to_have_count(11 + crowd.locator("svg.lucide g path:first-child").count())
-        assert crowd.locator("nav .slot h2").all_inner_texts() == ["Needs you\n1", "Working\n3", "Done\n3", "Failed\n1", "Idle\n3"]
+        assert crowd.locator("nav .slot h2").all_inner_texts() == ["Needs you\n1", "Failed\n1", "Working\n3", "Done\n3", "Idle\n3"]
         time.sleep(0.6)
         crowd.screenshot(path="crowd.png")
         crowd.close()
         step("board with many windows")
         talk(b, url, errs)
         layouts(b, url, errs)
+        finding(b, url, errs)
+        step("text is found in the open conversation, and the next that asks is a tap away")
         step("dense list, bar, sheets, keys, tablet and landscape")
         c2 = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True)
         back = c2.new_page()
@@ -1119,6 +1249,11 @@ def talk(b, url, errs):
             for part in (line.get_by_text("(1 failed)"), line.get_by_text("+37"), line.get_by_text("−4")):
                 expect(part).to_be_visible()
             assert line.bounding_box()["x"] + line.bounding_box()["width"] <= size[0]
+            # Whole on a phone too, in a second line; one line where there is room
+            text = line.locator(".line")
+            assert text.evaluate("e => e.scrollWidth <= e.clientWidth")
+            rows = round(text.bounding_box()["height"] / text.evaluate("e => parseFloat(getComputedStyle(e).lineHeight)"))
+            assert rows == 1 if not touch else rows in (2, 3), rows
             line.click()
             steps = many.locator("details > summary")
             expect(steps).to_have_count(6)
@@ -1159,6 +1294,7 @@ def talk(b, url, errs):
             if touch:
                 expect(g.get_by_label("Prompt", exact=True)).to_be_hidden()
                 expect(g.locator(".controls")).to_be_hidden()
+            expect(card.get_by_role("status")).to_have_text("0 of 2 answered")
             shot("form")
             if not touch:
                 g.locator("article h2").click()
@@ -1588,7 +1724,7 @@ def hosts(url):
             streams.append(ws)
             ws.connect_to_server()
 
-        d.route_web_socket("**/h/far/v1/events", stream)
+        d.route_web_socket(re.compile("/h/far/v1/events"), stream)
         d.goto(url)
         rows = d.locator("nav a.row[href^='#/s/far%2F']")
         lost = d.locator("nav .away", has_text=re.compile(r"Lost far\."))
@@ -1984,6 +2120,47 @@ def resume(b, url, watch, step):
     expect(g).to_have_url(re.compile("00000006"))
     expect(g.locator("header .window")).to_contain_text("solo:")
     step("recorded conversations are searched, filtered and resumed in a tmux session")
+
+    # The palette finds what was said: one that is open opens at the place, and a host that is slow holds nothing up
+    f = b.new_page(viewport={"width": 1280, "height": 800}, color_scheme="dark")
+    watch(f)
+    asked = []
+
+    def slowly(route):
+        asked.append(route.request.url)
+        time.sleep(0.8)
+        route.continue_()
+
+    f.route(re.compile(r"/v1/history\?"), slowly)
+    f.goto(url)
+    expect(f.locator("nav a.row").first).to_be_visible()
+    f.keyboard.press("Control+k")
+    box = f.get_by_role("combobox", name="Go to or do")
+    box.fill("lo")
+    time.sleep(0.6)
+    assert not asked, asked
+    box.fill("")
+    box.press_sequentially("marmalade", delay=30)
+    said = f.locator("#entries .match mark")
+    expect(said).to_have_text("marmalade")
+    assert len(asked) <= 2, asked
+    f.screenshot(path="palette-messages.png")
+    box.press("Enter")
+    expect(f).to_have_url(re.compile("00000006"))
+    bar = f.get_by_role("search", name="In this conversation")
+    expect(bar.get_by_role("searchbox")).to_have_value("marmalade")
+    expect(bar.locator(".count")).to_contain_text("1 of 1")
+    # One that is closed is picked in Resume, with the search that found it
+    f.keyboard.press("Control+k")
+    box.fill("looking into lost")
+    expect(said).to_have_text("Looking into lost")
+    box.press("Enter")
+    sheet = f.get_by_role("dialog", name="Resume a conversation")
+    expect(sheet.locator(".row.picked")).to_contain_text("lost")
+    expect(sheet.locator(".said")).to_contain_text("Looking into lost")
+    expect(sheet.get_by_role("searchbox")).to_have_value("looking into lost")
+    f.close()
+    step("the palette finds what was said, in open and in recorded conversations")
 
     # What waits in the agent's queue is shown, also to a page that did not send it
     home = pathlib.Path(sys.argv[3]).parent
@@ -3895,6 +4072,355 @@ def tasks(url):
         b.close()
         sys.exit(bool(errs))
 
+def board(url):
+    """The start page of a laptop: what the cards say, their room, and what is new."""
+    from playwright.sync_api import expect, sync_playwright
+
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        errs = []
+        look_at_board(b, url, errs, expect)
+        print("board page errors:", errs)
+        b.close()
+        sys.exit(bool(errs))
+
+
+def look_at_board(b, url, errs, expect):
+
+    def page(width, height, count, scheme="dark", theme="", hosts=()):
+        c = b.new_context(viewport={"width": width, "height": height}, color_scheme=scheme)
+        g = c.new_page()
+        g.on("pageerror", lambda e: errs.append(str(e)))
+        if theme:
+            g.add_init_script(f"localStorage.setItem('theme', '{theme}')")
+        sockets = []
+        snapshot = busy(count)
+
+        def events(ws):
+            sockets.append(ws)
+            if "/h/asleep/" in ws.url:
+                return ws.close()
+            there = snapshot if "/h/" not in ws.url else snapshot | {"host": "far", "sessions": busy(2)["sessions"]}
+            ws.send(json.dumps(there))
+
+        g.route_web_socket(re.compile("/v1/events"), events)
+        if hosts:
+            g.route("**/hosts", lambda r: r.fulfill(json=list(hosts)))
+            g.route("**/h/asleep/**", lambda r: r.fulfill(status=502, body="No route to host"))
+        g.goto(url)
+        expect(g.locator("[data-window]").first).to_be_visible()
+        g.wait_for_timeout(700)
+        return g, sockets, snapshot
+
+    def places(g):
+        return g.locator("[data-window]").evaluate_all("all => all.map(e => [e.offsetLeft, e.offsetTop, e.offsetWidth, e.offsetHeight].join())")
+
+    for width, height in [(1280, 720), (1440, 900), (900, 700)]:
+        for count in [1, 3, 11, 25]:
+            g, _, _ = page(width, height, count)
+            assert len({p.split(",")[3] for p in places(g)}) == 1, "cards of different heights"
+            cable = g.evaluate("document.querySelector('.plugs').offsetTop - Math.max(...[...document.querySelectorAll('[data-window]')].map(e => e.offsetTop + e.offsetHeight))")
+            assert 40 <= cable <= 110, (width, count, cable)
+            scrolls = g.evaluate("(e => e.scrollHeight - e.clientHeight)(document.querySelector('main .scroll'))")
+            print("board", width, height, count, "card", places(g)[0], "cable", cable, "scrolls", scrolls, flush=True)
+            # Text that does not fit ends in whole lines
+            cut = g.locator("[data-window] .says").evaluate_all("""all => all.filter(e => {
+                e.firstElementChild.style.maxHeight = 'none'
+                const over = e.firstElementChild.offsetHeight > e.clientHeight + 1
+                e.firstElementChild.style.maxHeight = ''
+                return over }).length""")
+            assert not cut, (width, height, count, cut)
+            g.screenshot(path=f"start-{width}-{count}.png")
+            g.context.close()
+    for name, scheme, theme in [("light", "light", ""), ("termuxpp", "dark", "termuxpp"), ("termuxpp-light", "light", "termuxpp")]:
+        g, _, _ = page(1440, 900, 11, scheme, theme)
+        g.screenshot(path=f"start-{name}.png")
+        g.context.close()
+    g, _, _ = page(1440, 900, 11, hosts=["far", "asleep"])
+    expect(g.locator("[data-plug]")).to_have_count(3)
+    expect(g.locator("[data-window]")).to_have_count(13)
+    g.wait_for_timeout(500)
+    g.screenshot(path="start-hosts.png")
+    g.context.close()
+
+    g, sockets, snapshot = page(1440, 900, 11)
+    card = lambda i: g.locator(f'[data-window="x:{i}"]')
+    expect(card(0)).to_contain_text("Run the whole test suite")
+    expect(card(0)).to_contain_text(re.compile(r"1 min 1\d s"))
+    expect(card(4)).to_contain_text("Read transcript.rs")
+    expect(card(1)).to_contain_text("Do you want to proceed?")
+    expect(card(1)).to_contain_text("cargo test --workspace")
+    expect(card(2)).to_contain_text("Shall I deploy it?")
+    expect(card(6)).to_contain_text("API Error")
+    expect(g.locator("[data-window] mark")).to_have_count(2)
+    # Whatever is said, the cards stay where they are
+    before = places(g)
+    g.evaluate("() => { window.shift = 0; new PerformanceObserver(l => { for (const e of l.getEntries()) window.shift += e.value }).observe({ type: 'layout-shift' }) }")
+    for text in ["x", "a longer text " * 20]:
+        s = snapshot["sessions"][4] | {"step": None, "lastSnippet": text}
+        sockets[0].send(json.dumps({"type": "session.updated", "session": s}))
+        expect(card(4)).to_contain_text(text.strip()[:20])
+        assert places(g) == before
+    # A clock that gets a digit more is all that moves
+    assert g.evaluate("window.shift") < 0.001, g.evaluate("window.shift")
+    # Opened, it is no longer new; not after a reload either
+    card(2).click()
+    expect(g).to_have_url(re.compile("#/s/x"))
+    g.wait_for_timeout(300)
+    g.goto(url + "#/")
+    expect(g.locator("[data-window] mark")).to_have_count(1)
+    g.reload()
+    expect(card(6).locator("mark")).to_have_count(1)
+    expect(card(2).locator("mark")).to_have_count(0)
+    g.context.close()
+
+
+def push(url):
+    """What the service worker makes of the gateway's notices, against a real question of an agent."""
+    from playwright.sync_api import expect, sync_playwright
+
+    home = sys.argv[3]
+    socket_path = f"{home}/d.sock"
+    errs = []
+
+    def step(name):
+        print("ok push:", name, flush=True)
+
+    def session():
+        for _ in range(100):
+            try:
+                if found := daemon(socket_path, "GET", "/v1/sessions")["sessions"]:
+                    return found[0]
+            except OSError:
+                pass
+            time.sleep(0.2)
+        raise AssertionError("no session")
+
+    # No push service answers a headless browser, so its part and the way to the gateway are stood in for
+    browser = """
+        Object.defineProperty(Notification, 'permission', { get: () => 'granted' })
+        Notification.requestPermission = async () => 'granted'
+        let held = null
+        PushManager.prototype.getSubscription = async () => held
+        PushManager.prototype.subscribe = async ({ userVisibleOnly, applicationServerKey }) => {
+            const raw = Uint8Array.from(atob(applicationServerKey.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
+            return held = { endpoint: 'https://push.example/1', options: { applicationServerKey: raw.buffer }, toJSON: () => ({ userVisibleOnly, size: raw.length }), unsubscribe: async () => { held = null; return true } }
+        }
+        window.posts = []
+        const real = window.fetch
+        window.fetch = (path, init) => String(path).startsWith('/push/') ? (posts.push([path, JSON.parse(init.body)]), Promise.resolve(new Response(null, { status: 204 }))) : real(path, init)
+    """
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        c = b.new_context(viewport={"width": 1100, "height": 800})
+        c.add_init_script(browser)
+        g = c.new_page()
+        g.on("pageerror", lambda e: errs.append(str(e)))
+        g.goto(url)
+        g.wait_for_function("navigator.serviceWorker.ready.then(() => true)")
+        g.get_by_role("button", name="Bell").click()
+        expect(g.locator(".toasts:not(.hops)")).to_contain_text("hidden or closed")
+        assert g.evaluate("posts") == [["/push/subscribe", {"userVisibleOnly": True, "size": 65}]], g.evaluate("posts")
+        g.get_by_role("button", name="Settings").click()
+        look = g.get_by_role("dialog", name="Settings")
+        look.get_by_role("button", name="Send a test").click()
+        expect(look.get_by_role("status")).to_contain_text("Sent")
+        look.get_by_role("status").scroll_into_view_if_needed()
+        g.screenshot(path="push-settings.png")
+        g.set_viewport_size({"width": 390, "height": 780})
+        look.get_by_role("status").scroll_into_view_if_needed()
+        g.screenshot(path="push-settings-phone.png")
+        assert g.evaluate("posts.at(-1)") == ["/push/test", {"endpoint": "https://push.example/1"}]
+        g.reload()
+        # A page that comes back says again that it wants them
+        g.wait_for_function("posts.length === 1 && posts[0][0] === '/push/subscribe'")
+        g.set_viewport_size({"width": 1100, "height": 800})
+        g.get_by_role("button", name="Bell").click()
+        g.wait_for_function("posts.at(-1)[0] === '/push/unsubscribe'")
+        step("the bell subscribes and unsubscribes")
+
+        worker = c.service_workers[0]
+        worker.evaluate("""() => {
+            self.shown = []
+            self.opened = []
+            ServiceWorkerRegistration.prototype.showNotification = async (title, more) => void shown.push({ title, ...more })
+            Clients.prototype.openWindow = async (url) => void opened.push(url)
+            self.press = (action) => {
+                let done
+                const event = Object.assign(new ExtendableEvent('notificationclick'), { action, notification: { close() {}, data: shown.at(-1).data }, waitUntil: (p) => (done = p) })
+                dispatchEvent(event)
+                return done
+            }
+        }""")
+        cdp = c.new_cdp_session(g)
+        known = []
+        cdp.on("ServiceWorker.workerRegistrationUpdated", lambda e: known.extend(r["registrationId"] for r in e["registrations"]))
+        cdp.send("ServiceWorker.enable")
+        for _ in range(50):
+            if known:
+                break
+            g.wait_for_timeout(100)
+
+        def deliver(**notice):
+            cdp.send("ServiceWorker.deliverPushMessage", {"origin": url.rstrip("/"), "registrationId": known[0], "data": json.dumps(notice)})
+            g.wait_for_timeout(500)
+            return worker.evaluate("shown")
+
+        assert deliver(id="claude:x", title="A", body="B") == [], "a page that is looked at rings by itself"
+        assert deliver(title="Notifications work", body="B", test=True)[0]["title"] == "Notifications work"
+        # Its connection stays, but it is no page of ours any more
+        g.goto("about:blank")
+        shown = deliver(id="claude:x", title="A", body="B")
+        assert (shown[-1]["tag"], shown[-1]["renotify"], shown[-1]["actions"]) == ("claude:x", True, []), shown
+        worker.evaluate("press('')")
+        assert worker.evaluate("opened") == ["/#/s/claude%3Ax"], worker.evaluate("opened")
+        step("shown while no page is looked at, and opens the conversation")
+
+        subprocess.run(["tmux", "-S", f"{home}/tmux.sock", "send-keys", "-t", "main", "ask", "Enter"], check=True)
+        for _ in range(100):
+            asks = session()
+            if asks.get("dialog"):
+                break
+            time.sleep(0.1)
+        verdicts = [{"title": "Allow", "action": "option:1"}, {"title": "Deny", "action": "option:2"}]
+        shown = deliver(id=asks["id"], title="A", body="touch hello.txt", dialog="another", verdicts=verdicts)
+        assert [a["title"] for a in shown[-1]["actions"]] == ["Allow", "Deny"], shown
+        worker.evaluate("press('option:1')")
+        assert len(worker.evaluate("opened")) == 2, "it opens the conversation instead"
+        time.sleep(1)
+        assert session()["dialog"]["id"] == asks["dialog"]["id"], "the question is still open"
+        step("Allow does not answer another question")
+        deliver(id=asks["id"], title="A", body="touch hello.txt", dialog=asks["dialog"]["id"], verdicts=verdicts)
+        worker.evaluate("press('option:1')")
+        said = lambda: "".join(f.read_text() for f in pathlib.Path(home, ".claude/projects/p").glob("*.jsonl"))
+        for _ in range(50):
+            if "You pressed" in said():
+                break
+            time.sleep(0.2)
+        assert "You pressed 1." in said(), session()
+        assert len(worker.evaluate("opened")) == 2, "nothing opens"
+        step("Allow answers the question that was shown")
+        print("console errors:", errs)
+        b.close()
+        sys.exit(bool(errs))
+
+
+
+def start(url):
+    """A new conversation with its first message, sent once the agent takes it."""
+    import subprocess
+
+    from playwright.sync_api import expect, sync_playwright
+
+    expect.set_options(timeout=20000)
+    home = pathlib.Path(sys.argv[3])
+    errs = []
+
+    def step(name):
+        print("ok start:", name, flush=True)
+
+    def arrived(text):
+        """How often the agents got that prompt."""
+        lines = [json.loads(l) for f in home.glob(".claude/projects/p/*.jsonl") for l in f.read_text().splitlines()]
+        return sum(l["type"] == "user" and l["message"]["content"] == text for l in lines)
+
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+
+        def page(width, height, touch=False):
+            c = b.new_context(viewport={"width": width, "height": height}, has_touch=touch, is_mobile=touch, color_scheme="dark")
+            g = c.new_page()
+            g.on("pageerror", lambda e: errs.append(str(e)))
+            g.goto(url)
+            return g
+
+        def begin(g, folder, text):
+            g.evaluate("f => localStorage.setItem('folder', f)", str(home / "work" / folder))
+            g.get_by_role("button", name="New", exact=True).click()
+            sheet = g.get_by_role("dialog", name="New conversation")
+            expect(sheet.get_by_role("button", name="Start", exact=True)).to_be_enabled()
+            expect(sheet.locator(".where b")).to_have_text(folder)
+            sheet.get_by_label("First message").fill(text)
+            return sheet
+
+        g = page(1280, 860)
+        begin(g, "app", "tidy up the login")
+        g.screenshot(path="start-new.png")
+        g.keyboard.press("Control+Enter")
+        waits = g.locator(".draft", has_text="Sent once")
+        expect(waits).to_contain_text("tidy up the login")
+        expect(g.get_by_label("Prompt", exact=True)).to_have_value("")
+        g.wait_for_timeout(700)
+        g.screenshot(path="start-waits.png")
+        expect(g.locator(".answer").last).to_contain_text("Echo: tidy up the login")
+        expect(waits).to_have_count(0)
+        expect(g.locator(".user", has_text="tidy up the login")).to_have_count(1)
+        assert arrived("tidy up the login") == 1, arrived("tidy up the login")
+        assert g.evaluate("Object.keys(localStorage).filter(k => /^first:|^new message/.test(k))") == []
+        step("the first message goes out once")
+
+        begin(g, "asks", "what is in here")
+        g.get_by_role("button", name="Start", exact=True).click()
+        expect(g.locator("section[aria-label='The agent asks']")).to_contain_text("Trust this folder?")
+        prompt = g.get_by_label("Prompt", exact=True)
+        expect(prompt).to_have_value("what is in here")
+        expect(g.get_by_role("alert")).to_contain_text("the agent asks something first")
+        g.wait_for_timeout(1500)
+        assert arrived("what is in here") == 0
+        g.screenshot(path="start-asks.png")
+        # The message is still there after a reload, and goes when one says so
+        g.reload()
+        expect(prompt).to_have_value("what is in here")
+        subprocess.run(["tmux", "-S", str(home / "tmux.sock"), "send-keys", "-t", "main:$", "Enter"], check=True)
+        send = g.get_by_role("button", name="Send", exact=True)
+        expect(send).to_be_enabled()
+        send.click()
+        expect(g.locator(".answer").last).to_contain_text("Echo: what is in here")
+        assert arrived("what is in here") == 1
+        step("it waits in the prompt while the agent asks")
+
+        begin(g, "app", "not like this")
+        g.get_by_role("button", name="Start", exact=True).click()
+        g.get_by_role("button", name="Edit", exact=True).click()
+        expect(prompt).to_have_value("not like this")
+        g.wait_for_timeout(5000)
+        assert arrived("not like this") == 0
+        step("it can be taken back")
+
+        # The folder of the newest conversation leads
+        g.get_by_role("button", name="New", exact=True).click()
+        folders = g.get_by_role("group", name="Folders in use").get_by_role("button")
+        expect(folders).to_have_text(["app", "asks"])
+        g.get_by_label("First message").fill("kept for later")
+        g.keyboard.press("Escape")
+        g.get_by_role("button", name="New", exact=True).click()
+        expect(g.get_by_label("First message")).to_have_value("kept for later")
+        g.get_by_role("button", name="Cancel").click()
+        step("folders by last use, the text stays")
+
+        for width, height in [(390, 844), (360, 640)]:
+            m = page(width, height, True)
+            m.get_by_role("button", name="New", exact=True).tap()
+            go = m.get_by_role("button", name="Start", exact=True)
+            expect(go).to_be_enabled()
+            assert m.evaluate("document.activeElement.tagName") == "DIALOG", "the keyboard came up"
+            title = m.get_by_role("heading", name="New conversation").bounding_box()
+            assert title["height"] < 40 and m.get_by_role("button", name="Resume one").bounding_box()["height"] <= 48, title
+            words = m.get_by_label("First message")
+            words.scroll_into_view_if_needed()
+            assert float(words.evaluate("e => parseFloat(getComputedStyle(e).fontSize)")) >= 16
+            words.fill("line\n" * 12)
+            box, field = go.bounding_box(), words.bounding_box()
+            assert box["y"] + box["height"] <= height and field["y"] + field["height"] <= box["y"] + 1, (box, field)
+            assert m.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            m.wait_for_timeout(400)
+            m.screenshot(path=f"start-phone-{width}.png")
+            m.context.close()
+        step("on a phone")
+        print("start page errors:", errs)
+        b.close()
+        sys.exit(bool(errs))
+
 
 if __name__ == "__main__":
-    {"seed": seed, "test": test, "hosts": hosts, "controls": controls, "panels": panels, "composer": composer, "move-seed": move_seed, "move": move, "hop": hop, "menus": menus, "tasks": tasks}[sys.argv[1]](sys.argv[2])
+    {"seed": seed, "test": test, "board": board, "hosts": hosts, "controls": controls, "panels": panels, "composer": composer, "move-seed": move_seed, "move": move, "hop": hop, "menus": menus, "tasks": tasks, "push": push, "start": start}[sys.argv[1]](sys.argv[2])

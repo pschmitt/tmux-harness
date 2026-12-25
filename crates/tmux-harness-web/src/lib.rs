@@ -14,6 +14,7 @@ pub mod font;
 mod guard;
 pub mod listen;
 mod proxy;
+pub mod push;
 pub mod remote;
 mod stream;
 mod term;
@@ -42,6 +43,8 @@ pub struct Config {
     pub login: Option<Arc<auth::Login>>,
     /// Apps that signed in with a code; none without `login`.
     pub apps: Option<Arc<apps::Apps>>,
+    /// Notifications for browsers whose page is closed; `None`: there are none.
+    pub push: Option<Arc<push::Push>>,
     /// Other hosts whose agents and terminals the page shows too.
     pub remotes: Vec<Arc<remote::Remote>>,
     /// The font of the terminals; empty: the page's own.
@@ -53,6 +56,10 @@ pub struct Config {
 
 pub fn router(config: Config) -> Router {
     let config = Arc::new(config);
+    let feed = feed::Feed::new(config.clone());
+    if let Some(push) = &config.push {
+        tokio::spawn(push::watch(config.clone(), push.clone(), feed.clone()));
+    }
     let routes = Router::new()
         .route("/hosts", get(remote::list))
         .route("/v1/{*rest}", any(proxy::forward))
@@ -64,6 +71,10 @@ pub fn router(config: Config) -> Router {
         .route("/fonts", get(font::list))
         .route("/fonts/{name}", get(font::file))
         .route("/keys", get(keys))
+        .route("/push", get(push::about))
+        .route("/push/subscribe", post(push::subscribe))
+        .route("/push/unsubscribe", post(push::unsubscribe))
+        .route("/push/test", post(push::test))
         .route("/auth/login", get(auth::login))
         .route("/auth/callback", get(auth::callback))
         .route("/auth/session", get(auth::who))
@@ -79,7 +90,7 @@ pub fn router(config: Config) -> Router {
         .route("/app/v1/stream", any(stream::open))
         .fallback(get(assets::serve))
         .layer(Extension(transfer::Moves::default()))
-        .layer(Extension(feed::Feed::new(config.clone())))
+        .layer(Extension(feed))
         .layer(from_fn_with_state(config.clone(), guard::check))
         .with_state(config.clone());
     // Around the routes, which are chosen by what this leaves of the path

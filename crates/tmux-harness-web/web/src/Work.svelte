@@ -18,10 +18,12 @@
 <details bind:open>
   <summary class={{ live: running }}>
     <StepIcon sort={running ? sort(running) : sum.sort} />
-    <span class="text">{running ? label(running).title : sum.text}</span>
-    {#if sum.failed}<span class="failed">({sum.failed} failed)</span>{/if}
-    {#if sum.added}<span class="added">+{sum.added}</span>{/if}
-    {#if sum.removed}<span class="removed">−{sum.removed}</span>{/if}
+    <span class="line">
+      <span class="text">{running ? label(running).title : sum.text}</span>
+      {#if sum.failed}<span class="failed">({sum.failed} failed)</span>{/if}
+      {#if sum.added}<span class="added">+{sum.added}</span>{/if}
+      {#if sum.removed}<span class="removed">−{sum.removed}</span>{/if}
+    </span>
     <span class="turn"><ChevronRight /></span>
   </summary>
   {#if open}
@@ -34,9 +36,15 @@
 
 <style>
   details { color: var(--quiet); }
-  summary { position: relative; display: inline-flex; align-items: center; gap: 0.5rem; max-width: 100%; padding: 0.15rem 0; border-radius: 6px; cursor: pointer; white-space: nowrap; list-style: none; transition: color 0.15s; }
+  summary { position: relative; display: inline-flex; gap: 0.5rem; max-width: 100%; padding: 0.15rem 0; border-radius: 6px; cursor: pointer; list-style: none; transition: color 0.15s; }
   summary:hover { color: var(--text); }
-  .text { overflow: hidden; text-overflow: ellipsis; }
+  /* The symbols stay beside the first line when it takes a second one */
+  summary > :global(svg), .turn { flex: none; height: 1lh; }
+  .turn { align-items: center; }
+  .line { min-width: 0; overflow-wrap: anywhere; }
+  .line > :not(.text) { margin-left: 0.3rem; white-space: nowrap; }
+  /* What runs now may be a long command */
+  .live .line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .added, .removed { font-variant-numeric: tabular-nums; }
   .added { color: var(--done); }
   .removed, .failed { color: var(--failed); }

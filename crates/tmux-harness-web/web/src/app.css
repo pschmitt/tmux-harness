@@ -163,6 +163,10 @@ dialog h2 { margin-bottom: 1rem; font-size: 1.4rem; }
 .hljs-title, .hljs-section, .hljs-attr, .hljs-attribute, .hljs-property { color: var(--link); }
 .hljs-deletion, .hljs-meta { color: var(--failed); }
 
+/* What the find bar found (lib/found.ts) */
+::highlight(found) { background-color: color-mix(in oklab, var(--yellow) 35%, transparent); }
+::highlight(found-at) { background-color: var(--yellow); color: #111; }
+
 /* Moving to another conversation: the page stays, its panel changes */
 ::view-transition { pointer-events: none; }
 ::view-transition-old(root), ::view-transition-new(root) { animation: none; }

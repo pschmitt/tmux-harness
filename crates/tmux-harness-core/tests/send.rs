@@ -192,6 +192,68 @@ fn verified_send_scenarios() {
     );
     assert_eq!(submitted(&s).len(), 3);
 
+    // An agent that still starts is not typed at when the client says so; one that is up is.
+    let ready = |agent| SendOptions {
+        when_ready: true,
+        agent,
+        ..opts(true, true)
+    };
+    let starting = srv
+        .tmux(&[
+            "new-window",
+            "-d",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "stty -echo; exec cat >/dev/null",
+        ])
+        .trim()
+        .to_string();
+    for agent in [AgentKind::Claude, AgentKind::Opencode] {
+        expect_err(
+            send_prompt(&starting, "too early", &ready(agent)),
+            "not_ready",
+            Phase::BeforeWrite,
+            false,
+        );
+    }
+    assert!(!srv.capture(&starting).contains("too early"));
+    send_prompt(&s.pane, "just in time", &ready(AgentKind::Claude)).unwrap();
+    assert_eq!(submitted(&s)[3], "just in time");
+    // OpenCode's composer cannot be read, but it asks for bracketed paste
+    let up = srv
+        .tmux(&[
+            "new-window",
+            "-d",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "printf '\\033[?2004h'; exec cat",
+        ])
+        .trim()
+        .to_string();
+    let end = Instant::now() + Duration::from_secs(10);
+    while srv
+        .tmux(&["display-message", "-p", "-t", &up, "#{bracket_paste_flag}"])
+        .trim()
+        == "0"
+    {
+        assert!(Instant::now() < end, "no bracketed paste");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let sent = send_prompt(&up, "hello opencode", &ready(AgentKind::Opencode));
+    // Only a tmux that tells about bracketed paste can say so; else it is the client's to keep
+    if srv
+        .tmux(&["display-message", "-p", "-t", &up, "#{bracket_paste_flag}"])
+        .trim()
+        == "1"
+    {
+        sent.unwrap();
+        assert!(srv.capture(&up).contains("hello opencode"));
+    } else {
+        expect_err(sent, "not_ready", Phase::BeforeWrite, false);
+    }
+
     // A draft a person typed is left alone, also with clearFirst.
     let h = srv.stub(&[], false);
     srv.type_text(&h, "my own draft");

@@ -115,6 +115,14 @@ fn composer_screens_match_goldens() {
     assert_no_failures(failures);
 }
 
+/// The question whether to trust the folder has a `›` of its own: a first message must not be
+/// taken for something that can be typed there.
+#[test]
+fn a_question_at_the_start_is_no_composer() {
+    let path = fixtures_dir().join("screens/codex/dialog_trust_folder_0_180.txt");
+    assert!(read_composer(&load_capture(&path), None, 40).is_none());
+}
+
 /// Cases for `detect_quick_options`: the numbered, yes/no and approve/deny fallbacks.
 #[test]
 fn quick_options_match_goldens() {

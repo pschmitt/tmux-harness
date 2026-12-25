@@ -36,11 +36,11 @@
 
 {#if item.kind === 'user'}
   <!-- A prompt of images only has no words to show -->
-  {#if item.text}<div class="user" {@attach menu}><div class={['text', { all }]} {@attach fits}>{item.text}</div></div>{/if}
+  {#if item.text}<div class="user" data-item={item.id} {@attach menu}><div class={['text', { all }]} {@attach fits}>{item.text}</div></div>{/if}
   {#if long}<button class="plain more" aria-expanded={all} onclick={() => (all = !all)}>{all ? 'Show less' : 'Show more'}</button>{/if}
 {:else if item.kind === 'assistant'}
   <!-- Sanitized in lib/markdown.ts -->
-  <div class="answer" {@attach menu} {@attach (node) => {
+  <div class="answer" data-item={item.id} {@attach menu} {@attach (node) => {
     void html
     for (const block of node.querySelectorAll('.code')) block.append(copyButton('Copy code', () => block.querySelector('code')!.textContent))
     // A cell cannot be capped, a box in it can
@@ -52,7 +52,7 @@
   }}>{@html html}</div>
   <button class={["copy", { copied, closing }]} aria-label={copied ? 'Copied' : 'Copy answer'} title="Copy answer" onclick={copy}>{#if copied}<Check />{:else}<Copy />{/if}</button>
 {:else}
-  <p class={["system", { problem: failed(item) }]} {@attach menu}>{item.text}{item.status === 'retrying' ? ' (trying again)' : ''}</p>
+  <p class={["system", { problem: failed(item) }]} data-item={item.id} {@attach menu}>{item.text}{item.status === 'retrying' ? ' (trying again)' : ''}</p>
 {/if}
 {#if item.kind !== 'system' && item.images?.length}
   <div class={['images', { mine: item.kind === 'user' }]}>

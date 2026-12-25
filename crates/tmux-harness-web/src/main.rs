@@ -7,6 +7,7 @@ use clap::Parser;
 use tmux_harness_web::apps::Apps;
 use tmux_harness_web::auth::Login;
 use tmux_harness_web::font::Face;
+use tmux_harness_web::push::Push;
 use tmux_harness_web::remote::Remote;
 use tmux_harness_web::{Config, listen, router};
 use tokio::signal::unix::{SignalKind, signal};
@@ -89,6 +90,19 @@ async fn run() -> Result<(), Box<dyn Error>> {
         .with_writer(std::io::stderr)
         .init();
     let args = Args::parse();
+    // Beside the key of the sessions; without a place to keep them there are none
+    let kept = match (&args.session_key, std::env::var_os("STATE_DIRECTORY")) {
+        (Some(key), _) => Some(key.with_file_name("push.json")),
+        (None, Some(dir)) => Some(PathBuf::from(dir).join("push.json")),
+        (None, None) => None,
+    };
+    let push = match kept {
+        Some(path) => {
+            let made = Push::new(path.clone(), None);
+            Some(made.map_err(|e| format!("{}: {e}", path.display()))?)
+        }
+        None => None,
+    };
     let mut apps = None;
     let login = match (args.oidc_issuer, args.oidc_client, args.oidc_group) {
         (Some(issuer), Some(client), Some(group)) => {
@@ -146,6 +160,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         users: args.users,
         login,
         apps,
+        push,
         remotes,
         font: args.font,
         keys,

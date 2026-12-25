@@ -6,10 +6,13 @@
   import { LogOut, Monitor, Moon, Sun } from '@lucide/svelte'
   import { account } from './lib/account.svelte'
   import { app } from './lib/menus'
+  import { push } from './lib/push.svelte'
   import { prefs, schemes, setScheme, setTheme, setUsage, themeNames, themes } from './lib/prefs.svelte'
 
   let { onclose }: { onclose: () => void } = $props()
 
+  /** What came of a test notification. */
+  let tested = $state('')
   /** An account a bit ahead of an even week. */
   const sample = { agentId: 'claude', primaryPercent: 40, weeklyPercent: 68, pace: 8 }
   const light = { system: { icon: Monitor, name: 'System' }, dark: { icon: Moon, name: 'Dark' }, light: { icon: Sun, name: 'Light' } }
@@ -59,6 +62,10 @@
     <KeysEditor />
     <h3>Notifications</h3>
     <label class="check"><input type="checkbox" checked={prefs.bell} onchange={async (e) => { const box = e.currentTarget; await app.bell(); box.checked = prefs.bell }} />Ring when an agent needs you or is done</label>
+    {#if prefs.bell && push.on}
+      <div class="account"><span>They also come while this page is closed.</span><button class="plain" onclick={async (e) => { const button = e.currentTarget; button.disabled = true; tested = await push.test(); button.disabled = false }}>Send a test</button></div>
+      {#if tested}<p class="note" role="status">{tested}</p>{/if}
+    {:else if prefs.bell && push.problem}<p class="note">{push.problem}</p>{/if}
     {#if account.user}
       <h3>Connected apps</h3>
       <Apps />
@@ -80,7 +87,9 @@
   .schemes label:has(:checked) { background: var(--raised); color: var(--text); font-weight: 650; }
   h3 { margin: 1.5rem 0 0.6rem; color: var(--quiet); font-size: 0.93rem; font-weight: 600; }
   h2 + h3 { margin-top: 0.75rem; }
+  .note { margin: 0; color: var(--quiet); font-size: 0.93rem; }
   .account { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 2.75rem; }
+  .account button { flex: none; }
   .styles { display: grid; grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr)); gap: 0.5rem; }
   .styles label { display: grid; gap: 0.2rem; padding: 0.5rem 0.75rem; border: 2px solid var(--edge); border-radius: 14px; }
   .styles label:has(:checked) { border-color: var(--link); font-weight: 650; }
