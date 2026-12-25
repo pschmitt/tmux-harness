@@ -78,8 +78,8 @@ test('ending a panel that runs is asked twice', () => {
   const panel = { paneId: '%1', title: 'tests', kind: 'log' as const, running: true, exitStatus: null }
   const how = { shown: false, toggle: () => {}, act: () => {} }
   const asks = (running: boolean) => panelMenu(panel, { ...how, running }).filter(isAction).map((a) => [a.label, a.confirm])
-  expect(asks(true)).toEqual([['Open', undefined], ['Stop', 'Stop it?'], ['Close panel', 'Close it?']])
-  expect(asks(false)).toEqual([['Open', undefined], ['Close panel', undefined]])
+  expect(asks(true)).toEqual([['Open', undefined], ['Stop', 'Stop it?'], ['Remove', 'Stop and remove it?']])
+  expect(asks(false)).toEqual([['Open', undefined], ['Remove', undefined]])
 })
 
 test('a failed upload can be tried again, and a terminal has a menu with a selection only', () => {

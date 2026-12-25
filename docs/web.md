@@ -134,7 +134,9 @@ embeds a note instead of the page; the Nix package builds both.
   needs the user. On a tablet (50 to 64 rem) the rail is the default until one
   chooses otherwise.
 - A narrow screen, or a phone on its side, has one column and the list whole,
-  with a bar at its bottom: Search, Terminals, Resume, New. A host that is away
+  with a bar at its bottom: Search, Terminals, Resume, New. Its header says what
+  matters most now (*2 need you*, *3 working*, *All quiet*) and below it the
+  rest; a tap goes to the top of the list. The bell is in the settings. A host that is away
   is told at the top, and each account's usage limits are a line that opens on a
   tap (`lib/layout.ts` has the breakpoints).
 - A row of the list, or a card of the board, swiped away to either side closes
@@ -358,7 +360,7 @@ Right click, the Menu key or `Shift` `F10`, or a long press on a touch screen
 | the room around them, a host's connector | new conversation or terminal, resume one; bell, settings |
 | a message, a code block, a tool step, a link | copy it (an answer as Markdown or plain text), put a prompt into the composer again, expand or collapse |
 | an account's usage limits | new conversation with that agent, resume one, how usage is shown |
-| an image, a panel, an attachment | viewer, copy, download; open, stop, close (asked twice while it runs); remove, retry |
+| an image, a panel, an attachment | viewer, copy, download; open, stop, remove (asked twice while it runs); remove, retry |
 | a terminal with a selection (`Shift` drag where tmux takes the mouse) | copy, paste |
 
 The browser's own menu stays in text fields, on a selection ours has nothing
@@ -591,6 +593,8 @@ system's back closes the panel first, and where the keyboard leaves no room
   is highlighted in the page, with its named line marked. A
   diff's long lines wrap or scroll; they wrap on a phone until told otherwise.
 
-**Stop** (Ctrl-C to a running log) and **Close** ask again while a command
-runs. The gateway passes `content`, `stream`, `stop` and `close` of
+The header has two buttons. **X** hides the panel and ends nothing. The other
+is **Stop** while a log runs (Ctrl-C, asked again; its output stays), else
+**Remove**, which closes the panel's pane. The context menu can also stop and
+remove a running one at once. The gateway passes `content`, `stream`, `stop` and `close` of
 `/v1/panels/{pane}`; for another host under `/h/HOST`, like all else.

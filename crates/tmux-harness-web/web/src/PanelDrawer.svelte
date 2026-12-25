@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronLeft, Layers, OctagonX, Trash2, WrapText, X } from '@lucide/svelte'
+  import { ChevronLeft, Layers, Square, Trash2, WrapText, X } from '@lucide/svelte'
   import PanelContent from './PanelContent.svelte'
   import PanelIcon from './PanelIcon.svelte'
   import PanelLog from './PanelLog.svelte'
@@ -12,7 +12,7 @@
   import { released } from './lib/sheet'
   import { panelPath, type PanelDock } from './lib/panels.svelte'
   import { ACTIVITY, outcome as endings, taskPath } from './lib/tasks'
-  import type { Panel, Session } from './lib/types'
+  import type { Session } from './lib/types'
 
   let { dock, session }: { dock: PanelDock; session: Session | undefined } = $props()
   let panel = $derived(dock.list(session).find((p) => p.paneId === dock.open))
@@ -86,7 +86,7 @@
     void shown
     note = link = ''
     live = undefined
-    armed = undefined
+    armed = false
   })
 
   let running = $derived(panel?.kind === 'log' && (live ?? panel).running)
@@ -96,17 +96,33 @@
     return running ? 'Running' : exitStatus === 0 ? 'Done' : exitStatus === null ? 'Ended' : `Exit ${exitStatus}`
   })
 
-  let armed = $state<'stop' | 'close'>()
+  let armed = $state(false)
   $effect(() => {
     if (!armed) return
-    const timer = setTimeout(() => (armed = undefined), 4000)
+    const timer = setTimeout(() => (armed = false), 4000)
     return () => clearTimeout(timer)
   })
+  /** Stop has just become Remove in the same place: a tap meant for Stop must not throw the output away. */
+  let turned = $state(false)
+  let pane = $derived(panel?.paneId)
+  let was: string | undefined
+  $effect(() => {
+    if (running) return void (was = pane)
+    armed = false
+    if (!was || was !== pane) return void (was = undefined)
+    was = undefined
+    turned = true
+    const timer = setTimeout(() => (turned = false), 1000)
+    return () => {
+      clearTimeout(timer)
+      turned = false
+    }
+  })
   /** Ending what still runs is asked twice. */
-  function act(what: 'stop' | 'close', target: Panel) {
-    if (armed !== what && (what === 'stop' || running)) return void (armed = what)
-    armed = undefined
-    void dock.act(session!.id, target.paneId, what)
+  function stop() {
+    if (!armed) return void (armed = true)
+    armed = false
+    void dock.act(session!.id, panel!.paneId, 'stop')
   }
 
   let side = $derived(beside ? ('width' as const) : ('height' as const))
@@ -229,14 +245,16 @@
         {#if panel.kind === 'diff'}
           <button class="plain icon wrap" aria-label="Wrap lines" title="Wrap long lines" aria-pressed={wrap} onclick={fold}><WrapText /></button>
         {/if}
+        <!-- One button that ends something: the command while it runs, then what is left of it. The other only hides -->
         {#if running}
-          <button class={['plain', 'danger', { armed: armed === 'stop' }]} title="Send Ctrl-C to the command" onclick={() => act('stop', panel)}>
-            <OctagonX /><span>{armed === 'stop' ? 'Stop it?' : 'Stop'}</span>
+          <button class={['plain', 'end', 'danger', { armed }]} title="Send Ctrl-C to the command; its output stays" onclick={stop}>
+            <Square fill="currentColor" /><span>{armed ? 'Stop it?' : 'Stop'}</span>
+          </button>
+        {:else}
+          <button class="plain end" title="Remove this panel and its pane" disabled={turned} onclick={() => void dock.act(session!.id, panel!.paneId, 'close')}>
+            <Trash2 /><span>Remove</span>
           </button>
         {/if}
-        <button class={['plain', { armed: armed === 'close' }]} title="Close this panel and its pane" onclick={() => act('close', panel)}>
-          <Trash2 /><span class={{ sr: armed !== 'close' }}>{armed === 'close' ? 'Close it?' : 'Close panel'}</span>
-        </button>
         <button class="plain icon" title="Hide (Esc)" aria-label="Hide the panel" onclick={() => dock.dismiss()}><X /></button>
       </span>
     </header>
@@ -311,7 +329,6 @@
   .buttons button.icon { width: 2.25rem; padding: 0; }
   .buttons button.armed { border-color: var(--failed); background: color-mix(in oklab, var(--failed) 18%, transparent); color: var(--failed); font-weight: 650; }
   .buttons button.wrap[aria-pressed='true'] { color: var(--link); }
-  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .body { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; border: 1px solid var(--edge); border-radius: 0 0 16px 16px; background: var(--well); box-shadow: var(--shadow); }
 
   /* The view it sits in: two columns when there is room */
@@ -327,7 +344,7 @@
     .drawer { padding-inline: 0.5rem; }
     header { gap: 0.45rem; padding-left: 0.65rem; }
     .note.detail { display: none; }
-    .buttons button.danger:not(.armed) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .buttons button.end:not(.armed) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   }
   /* With the keyboard up, a panel shrinks to its header while one writes, or nothing is left to read */
   @media (max-width: 50rem) and (max-height: 35rem) {

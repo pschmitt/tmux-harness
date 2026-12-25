@@ -168,6 +168,18 @@ export function grouped(all: Session[]): Group[] {
   })
 }
 
+/** The state of everything for the header of a phone: what matters most now, and below it the rest. */
+export function headline(all: Session[]): { state: State; title: string; rest: string } {
+  const groups = grouped(all).map((g) => ({ state: g.state, count: g.sessions.length }))
+  const says = ({ state, count }: { state: State; count: number }) =>
+    `${count} ${state === 'waiting' ? (count === 1 ? 'needs you' : 'need you') : stateLabel[state].toLowerCase()}`
+  const [first, ...others] = groups
+  if (!first) return { state: 'idle', title: 'No agents', rest: '' }
+  // What is done or idle is no news
+  if (first.state === 'done' || first.state === 'idle') return { state: first.state, title: 'All quiet', rest: groups.map(says).join(', ') }
+  return { state: first.state, title: says(first), rest: others.map(says).join(', ') }
+}
+
 /**
  * Allow and Deny for the list. Only for a plain yes or no that can be read there in full;
  * the rest is answered in the conversation.

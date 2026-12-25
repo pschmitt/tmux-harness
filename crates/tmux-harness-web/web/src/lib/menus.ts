@@ -1,7 +1,7 @@
 // What the context menu holds for each kind of thing.
 import {
   ArrowLeftRight, Ban, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, GitBranch, History,
-  Link, Maximize, MessageSquare, OctagonX, Square, Palette, Settings, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
+  Link, Maximize, MessageSquare, Square, Palette, Settings, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
   PanelLeft, Pin, PinOff, Search, TextCursorInput, TextSelect, Trash2, X,
 } from '@lucide/svelte'
 import { call, reason, session as path } from './api'
@@ -256,9 +256,9 @@ export function panelMenu(
     [{ label: shown ? 'Hide' : 'Open', icon: shown ? PanelBottomClose : PanelBottomOpen, run: toggle }],
     [panel.src !== undefined && copying('Copy path', () => panel.src!, Folder)],
     [
-      running && { label: 'Stop', icon: OctagonX, danger: true, confirm: 'Stop it?', run: () => act('stop') },
-      // Ending what still runs is asked twice, as in the drawer
-      { label: 'Close panel', icon: Trash2, confirm: running ? 'Close it?' : undefined, run: () => act('close') },
+      running && { label: 'Stop', icon: Square, danger: true, confirm: 'Stop it?', run: () => act('stop') },
+      // The only way to end and remove at once: the drawer has Stop first, then Remove
+      { label: 'Remove', icon: Trash2, confirm: running ? 'Stop and remove it?' : undefined, run: () => act('close') },
     ],
   )
 }

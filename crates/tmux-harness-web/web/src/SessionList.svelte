@@ -18,7 +18,7 @@
   import { context } from './lib/menu.svelte'
   import { app, conversationMenu, pageMenu, terminalMenu } from './lib/menus'
   import { swipeAway } from './lib/swipeaway'
-  import { grouped, sessions, stateLabel, verdicts } from './lib/sessions.svelte'
+  import { grouped, headline, sessions, stateLabel, verdicts } from './lib/sessions.svelte'
   import { ago, shortPath } from './lib/timeline'
   import { toast } from './lib/toasts.svelte'
   import type { Session, State } from './lib/types'
@@ -39,6 +39,7 @@
     const timer = setInterval(() => (now = Date.now() / 1000), 30_000)
     return () => clearInterval(timer)
   })
+  let news = $derived(headline(sessions.all))
   let shells = $derived(windows.plain(sessions.all))
   interface Entry { key: string; state: State; count?: number; s?: Session }
   let entries = $derived(grouped(sessions.all).flatMap(({ state, sessions: list }): Entry[] => [
@@ -99,17 +100,31 @@
   {#if folded()}
     <Rail {current} {terminal} {shells} {onnew} {onpalette} />
   {:else}
+    {#if phone.current}
+      <!-- The list is the start page: its header says how things stand, not which computer serves it -->
+      <header class={news.state}>
+        <button class="plain news" title="To the top of the list" onclick={() => scroll?.scrollTo({ top: 0, behavior: motion(1) ? 'smooth' : 'auto' })}>
+          <img src="/logo.svg" alt="" width="36" height="36" />
+          <span role="status">
+            {#if !sessions.all.length && sessions.link !== 'live'}
+              <strong>Connecting</strong>
+            {:else}
+              <strong>{news.title}</strong>
+              {#if news.rest || !sessions.several}<small>{news.rest}{sessions.several ? '' : `${news.rest ? ' on' : 'On'} ${sessions.host || 'this computer'}`}</small>{/if}
+            {/if}
+          </span>
+        </button>
+        <button class="plain icon" aria-label="Settings" title="Settings" onclick={() => app.start('settings')}><Settings /></button>
+      </header>
+    {:else}
     <header>
       <a class="home" href="#/"><img src="/logo.svg" alt="" width="36" height="36" /><h1>{sessions.host || 'tmux-harness'}</h1></a>
       <button class="plain icon" aria-label="Settings" title="Settings" onclick={() => app.start('settings')}><Settings /></button>
       <button class="plain icon" aria-label="Bell" aria-pressed={prefs.bell} title={prefs.bell ? 'The bell is on' : 'The bell is off'} onclick={onbell}>
         {#if prefs.bell}<Bell />{:else}<BellOff />{/if}
       </button>
-      {#if !phone.current}
-        <button class="primary icon" aria-label="New" title="New conversation" onclick={onnew}><Plus /></button>
-      {/if}
+      <button class="primary icon" aria-label="New" title="New conversation" onclick={onnew}><Plus /></button>
     </header>
-    {#if !phone.current}
       <!-- Not in the header, where the name of the computer needs the room -->
       <div class="tools">
         <button class="find" onclick={onpalette}><Search /><span>Go to or do</span><kbd>{command}</kbd></button>
@@ -266,7 +281,14 @@
     .slot.idle .row { min-height: 42px; }
   }
   :global(:root[data-phone]) nav { border: 0; border-radius: 0; }
-  :global(:root[data-phone]) header { padding-block: 0.1rem; }
+  :global(:root[data-phone]) header { padding: 0.35rem 0.6rem 0.35rem 0.5rem; }
+  .news { flex: 1; justify-content: flex-start; gap: 0.7rem; min-width: 0; min-height: 3.25rem; padding: 0.2rem 0.5rem; text-align: left; }
+  .news img { flex: none; width: 2.25rem; height: 2.25rem; }
+  .news span { display: grid; min-width: 0; line-height: 1.25; }
+  .news strong, .news small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .news strong { font-size: 1.3rem; font-weight: 750; letter-spacing: -0.01em; }
+  header:is(.waiting, .error) strong { color: var(--state); }
+  .news small { color: var(--quiet); font-size: 0.9rem; font-weight: 400; font-variant-numeric: tabular-nums; }
   .limits { padding-block: 0.75rem; }
   .bar { display: flex; flex: none; padding: 0.15rem 0.35rem env(safe-area-inset-bottom); border-top: 1px solid var(--edge); }
   .bar button { flex: 1; flex-direction: column; gap: 0.1rem; min-width: 0; min-height: 3rem; padding: 0.2rem; font-size: 0.75rem; line-height: 1.2; }
