@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowDownToLine, ChevronLeft, ChevronRight, Folder, Layers, Server, SquareTerminal, Timer, X } from '@lucide/svelte'
+  import { ArrowDown, ArrowDownToLine, ChevronLeft, ChevronRight, CloudOff, Folder, Layers, Server, SquareTerminal, Timer, X } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import AgentMark from './AgentMark.svelte'
@@ -17,11 +17,13 @@
   import ViewSwitch from './ViewSwitch.svelte'
   import Work from './Work.svelte'
   import { reason } from './lib/api'
+  import { LOST } from './lib/deliver'
   import { closing } from './lib/closing.svelte'
   import { finding } from './lib/finding.svelte'
   import { hostOf, windowPlace } from './lib/hosts'
   import { context } from './lib/menu.svelte'
-  import { conversationMenu } from './lib/menus'
+  import { composer, conversationMenu } from './lib/menus'
+  import { outbox } from './lib/outbox.svelte'
   import { Conversation } from './lib/conversation.svelte'
   import { moving } from './lib/move.svelte'
   import { PanelDock } from './lib/panels.svelte'
@@ -221,6 +223,13 @@
       return false
     }
   }
+  /** One that is not sent yet goes back into the prompt. */
+  async function takeBack(entry: string) {
+    const back = composer.put && (await outbox.take(entry))
+    if (!back) return
+    if (back.text) composer.put!(back.text)
+    tray(id).putBack(back.files)
+  }
   /** The running command goes on in the background, and the agent with something else. */
   let leaving = $state(false)
   async function background() {
@@ -256,7 +265,7 @@
       <p>
         {#if sessions.several}<span class="host"><Server /><i>{host?.label}</i></span>{/if}
         {#if session}
-          <button class="window" title="Move this window" onclick={() => moving.start(session!)}><SquareTerminal /><i>{windowPlace(session.tmuxSessionName || session.tmuxSession, session.windowIndex)} {session.windowName}</i></button>
+          <button class="window" title="{session.windowName}. Move this window" onclick={() => moving.start(session!)}><SquareTerminal /><i>{windowPlace(session.tmuxSessionName || session.tmuxSession, session.windowIndex)}</i></button>
           <span><Folder /><i>{shortPath(session.cwd)}</i></span>
         {:else if ended}<span>No longer in tmux</span>{:else if host?.problem}<span>{host.problem}</span>{/if}
       </p>
@@ -308,20 +317,26 @@
           <div class="bubble">
           {#if out?.files?.length}
             <div class="sent-files">
-              {#each out.files as file (file.key)}
+              {#each out.files as file, n (n)}
                 {#if file.thumb}<img src={file.thumb} alt={file.name} />{:else}<span>{file.name}</span>{/if}
               {/each}
             </div>
           {/if}
           {#if text || !out}<p>{text || 'An image'}</p>{/if}
           </div>
-          <small class={{ queued, problem: out?.state === 'unsure' }} title={queued ? 'The agent gets to it when its turn ends' : undefined}>
+          <div class="fate">
+          <small class={{ queued, problem: out?.state === 'unsure' || out?.state === 'failed' }} title={queued ? 'The agent gets to it when its turn ends' : undefined}>
             {#if queued}<Timer />Queued
-            {:else if out?.state === 'sending'}{out.note ?? 'Sending'}
-            {:else if out?.state === 'unsure'}It may have arrived: {out.note}
+            {:else if out?.state === 'sending'}Sending
+            {:else if out?.state === 'waiting'}<CloudOff />{host?.link === 'live' && session?.dialog ? 'Goes out once the question is answered' : host?.link === 'live' && out.note && out.note !== LOST ? `Trying again. ${out.note}` : 'Goes out once there is a connection'}
+            {:else if out?.state === 'unsure'}It may have arrived. {out.note}
+            {:else if out?.state === 'failed'}Not sent. {out.note}
             {:else}Sent{/if}
           </small>
-          {#if out?.state === 'unsure'}<button class="plain" onclick={() => talk.drop(out.id)}>Dismiss</button>{/if}
+          {#if out?.state === 'unsure' || out?.state === 'failed'}<button class="plain" onclick={() => void outbox.again(out.id)}>Send again</button>{/if}
+          {#if out?.state === 'unsure'}<button class="plain" onclick={() => void outbox.take(out.id)}>Dismiss</button>{/if}
+          {#if out?.state === 'waiting' || out?.state === 'failed'}<button class="plain" onclick={() => void takeBack(out.id)}>Edit</button>{/if}
+          </div>
         </div>
       {/each}
       {#if phase === 'working' && !talk.loading}
@@ -333,7 +348,7 @@
         </div>
       {/if}
       {#if talk.pane?.paneError}<p class="problem">{talk.pane.paneError}</p>{/if}
-      {#if talk.problem}<p class="problem" role="alert">{talk.problem}</p>{/if}
+      {#if talk.problem}<p class={talk.asOf ? 'quiet' : 'problem'} role="alert">{talk.problem}</p>{/if}
     </div>
   </div>
   {#if prompts.length > 2}
@@ -426,6 +441,8 @@
   .sent-files img { width: 3.5rem; height: 3.5rem; border-radius: 10px; object-fit: cover; }
   .sent-files span { padding: 0.1rem 0.6rem; border: 1px solid var(--edge); border-radius: 8px; overflow-wrap: anywhere; }
   .outgoing p { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .fate { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
+  .fate button { min-height: 2.25rem; padding: 0 0.5rem; color: var(--link); font-size: 0.86rem; }
   .outgoing small { display: flex; align-items: center; gap: 0.3rem; margin-right: 0.35rem; color: var(--quiet); font-size: 0.8rem; }
   .outgoing small.queued { color: var(--link); }
   .outgoing small :global(svg) { width: 0.95rem; height: 0.95rem; }

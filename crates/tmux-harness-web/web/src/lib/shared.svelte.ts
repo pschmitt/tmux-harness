@@ -1,4 +1,4 @@
-/** What another app shared with the installed page. The service worker (public/sw.js) put it aside. */
+/** What another app shared with the installed page. The service worker (src/sw.js) put it aside. */
 
 const CACHE = 'shared'
 const LAST = 'last-open'

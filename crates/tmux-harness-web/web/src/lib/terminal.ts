@@ -107,6 +107,14 @@ export class WindowTerminal {
     this.#term.loadAddon(this.#size)
     this.#term.loadAddon(new WebLinksAddon((_, uri) => openLink(uri)))
     this.#term.open(box)
+    // xterm.js asks for no correction, but Android's keyboards suggest other words all the same, "no suggestions" or
+    // not. For an address Gboard offers only what was typed. The hint keeps Enter, which would be "next field"
+    const field = this.#term.textarea!
+    field.setAttribute('autocomplete', 'off')
+    if (/Android/.test(navigator.userAgent)) {
+      field.setAttribute('inputmode', 'email')
+      field.setAttribute('enterkeyhint', 'enter')
+    }
     try {
       const gpu = new WebglAddon()
       gpu.onContextLoss(() => { this.#gpu = false; gpu.dispose(); this.#fill() })

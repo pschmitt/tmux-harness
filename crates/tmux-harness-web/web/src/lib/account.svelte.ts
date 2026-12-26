@@ -1,3 +1,5 @@
+import { all, wipe } from './store'
+
 /** Who is signed in. Kept out of `api.ts`'s way: that one only reports a 401 here. */
 class Account {
   /** Unset where the gateway has no sign-in of its own. */
@@ -12,6 +14,10 @@ class Account {
       else if (response.ok) {
         this.out = false
         this.user = response.status === 204 ? '' : (await response.json()).user
+        // What is kept here is one's own
+        const before = localStorage.getItem('owner')
+        if (this.user && before && before !== this.user) await wipe()
+        if (this.user) localStorage.setItem('owner', this.user)
       }
     } catch {
       // Offline is no answer
@@ -25,7 +31,10 @@ class Account {
   }
 
   async signOut() {
+    const unsent = (await all('outbox')).length
+    if (unsent && !confirm(`${unsent === 1 ? 'A prompt is' : `${unsent} prompts are`} not sent yet. Sign out and delete ${unsent === 1 ? 'it' : 'them'}?`)) return
     const { ok } = await fetch('/auth/logout', { method: 'POST' })
+    if (ok) await wipe()
     if (ok) location.assign('/auth/signed-out')
   }
 }

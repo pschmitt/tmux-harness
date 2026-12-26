@@ -23,6 +23,8 @@
   import { choices, modelName } from './lib/controls'
   import { controls } from './lib/controls.svelte'
   import { keepDraft } from './lib/drafts'
+  import { offline } from './lib/offline.svelte'
+  import { outbox } from './lib/outbox.svelte'
   import { finding } from './lib/finding.svelte'
   import { nextAsking, othersAsking } from './lib/next'
   import { at, hostOf, split, term, windowId, windowKey } from './lib/hosts'
@@ -99,6 +101,7 @@
   }
   function replaced(old: string, now: string) {
     keepDraft(old, now)
+    outbox.moved(old, now)
     if (current !== old) return
     history.replaceState(history.state, '', link(now))
     current = headed.current = now
@@ -274,12 +277,16 @@
     const stop = new AbortController()
     sessions.onReplaced = replaced
     sessions.follow(stop.signal)
-    hops.onArrived = (old, now) => { if (current === old) replaced(old, now) }
+    hops.onArrived = (old, now) => { if (current === old) replaced(old, now); else outbox.moved(old, now) }
     void hops.follow()
     watchClicks(open)
     mark(null)
     shortcut()
     void shared.look()
+    const wake = () => { if (!document.hidden) void outbox.load().then(() => outbox.wake()) }
+    wake()
+    addEventListener('online', wake, { signal: stop.signal })
+    document.addEventListener('visibilitychange', wake, { signal: stop.signal })
     return () => stop.abort()
   })
   void account.check()
@@ -298,7 +305,10 @@
     document.addEventListener('visibilitychange', look)
     return () => document.removeEventListener('visibilitychange', look)
   })
-  $effect(() => ring(sessions.all, current, open))
+  // What was kept from the last time is no news, and neither is what differs from it
+  $effect(() => ring(sessions.all.filter((s) => sessions.on(s.host)?.link === 'live'), current, open))
+  $effect(() => { void outbox.due; untrack(() => outbox.wake()) })
+  $effect(() => { void [sessions.all, sessions.hosts.map((h) => h.link)]; offline.look() })
   $effect(() => void document.documentElement.toggleAttribute('data-phone', phone.current))
   // A tablet's default follows its width
   $effect(() => void document.documentElement.toggleAttribute('data-slim', prefs.slim))
@@ -415,8 +425,8 @@
   :global(:root[data-phone]) .app { grid-template-columns: minmax(0, 1fr); gap: 0; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
   :global(:root[data-phone]) main { border: 0; border-radius: 0; }
   :global(:root[data-phone]) .app:not(.reading) main, :global(:root[data-phone]) .app.reading > :global(nav) { display: none; }
-  /* The start page's bar takes the safe area itself */
-  :global(:root[data-phone]) .app:not(.reading) { padding-bottom: 0; }
+  /* The start page's header and bar take the safe area themselves */
+  :global(:root[data-phone]) .app:not(.reading) { padding-block: 0; }
   :global(:root[data-phone]) .toasts:not(.hops) { bottom: var(--below, calc(6rem + env(safe-area-inset-bottom))); }
   /* Above the bar, which is all there is below the start page */
   :global(:root[data-phone]) .app:not(.reading) ~ .toasts:not(.hops) { bottom: calc(5rem + env(safe-area-inset-bottom)); }

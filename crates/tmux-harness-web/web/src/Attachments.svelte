@@ -39,7 +39,7 @@
           {#if a.state === 'failed'}
             <span class="error" role="alert" title={a.error}>{a.error}</span>
           {:else}
-            <span class="size">{size(a.file.size)}{a.state === 'done' ? '' : a.state === 'queued' ? ', waiting' : `, ${Math.floor(a.progress * 100)}%`}</span>
+            <span class="size">{size(a.file.size)}{a.state === 'done' ? '' : a.state === 'queued' ? ', waiting' : a.state === 'held' ? ', goes with the prompt' : `, ${Math.floor(a.progress * 100)}%`}</span>
           {/if}
         </span>
         {#if a.state === 'failed'}<button type="button" class="plain icon" aria-label="Try {a.name} again" onclick={() => tray.retry(a)}><RotateCw /></button>{/if}

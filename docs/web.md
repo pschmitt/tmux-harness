@@ -436,10 +436,10 @@ The page is an installable app (PWA): from the browser's menu, or *Install as
 an app* in the palette where the browser offers it. It needs HTTPS (or
 `localhost`).
 
-- **Without a network** it still starts. The service worker (`public/sw.js`)
-  keeps the page and the files its last load used, and nothing else: it does not
-  touch requests to the daemon, so no conversation is stored. The page itself
-  comes from the network first, for updates and for the sign-in.
+- **Without a network** it still starts, shows what it kept and takes prompts:
+  see [Without a network](#without-a-network). The service worker (`src/sw.js`)
+  keeps the page and the files its last load used. The page itself comes from
+  the network first, for updates and for the sign-in.
 - **Notifications** go through the service worker, the only way on Android, and
   a click opens the conversation. They need the bell on, and also come while
   the page is closed: see [Notifications](#notifications).
@@ -451,6 +451,28 @@ an app* in the palette where the browser offers it. It needs HTTPS (or
 - **The icon** carries the number of conversations that need the user, where
   the system shows badges, and has shortcuts to a new conversation and the
   history.
+
+## Without a network
+
+- **Prompts wait in the browser.** Each prompt is stored (IndexedDB, with its
+  files) before it is sent, and removed once the daemon has it. Without a
+  connection it says *Goes out once there is a connection* and can be edited;
+  the prompts of a conversation go out in order, also after a reload. While the
+  agent asks something they wait for the answer. With the page closed the
+  service worker sends them where the browser has Background Sync (Chromium,
+  so Chrome on Android); elsewhere they go out when the page is opened.
+- **Once only.** A send carries an id that the daemon knows for an hour
+  ([design.md](design.md), "Sending twice"). When the answer got lost, the page
+  asks about the id before it sends again. When too much time has passed to
+  know, it says so and leaves *Send again* or *Dismiss* to the user.
+- **Conversations and images to read.** The browser keeps the list, and the end
+  of the 40 conversations opened or finished last, with their images (up to
+  10 MB each, 200 MB together). Those that finish while the page is visible are
+  fetched without being opened. The page says from when the kept state is.
+- *Keep recent conversations and their images in this browser* in the settings
+  turns the second part off and deletes what was kept. Signing out, or signing
+  in as somebody else, deletes everything, unsent prompts too; the page asks
+  first if there are any.
 
 ## The composer
 
@@ -523,6 +545,9 @@ pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
   exits with 255). A client that was detached is not brought back unasked.
 - What is copied in tmux (OSC 52) lands in the browser's clipboard. Programs
   cannot read the clipboard. `Ctrl` `Shift` `C` copies the selection.
+- On Android the field says it is for an e-mail address: the only kind for which
+  Gboard neither corrects nor suggests other words and still has all keys. So
+  there is an `@` where the comma was; the comma is on the page with symbols.
 - The page's shortcuts are off while a terminal has the keyboard, but for
   `Alt` `T` (the chat) and `Ctrl` `Shift` `Space` (the palette).
 - A window wider than the terminal shows its left part only. The page says how

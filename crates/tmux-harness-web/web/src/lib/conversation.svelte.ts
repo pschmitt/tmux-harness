@@ -1,7 +1,10 @@
-import { ApiError, Unreachable, backoff, call, listen, newId, pause, reason, session } from './api'
-import { inOrder, Taken } from './queue'
+import { ApiError, backoff, call, listen, pause, reason, session } from './api'
+import type { Entry, Kept } from './deliver'
+import { inOrder, Taken, type Pending } from './queue'
 import { sameUpload } from './attachment'
-import { adoptItem, at, daemon, hostOf } from './hosts'
+import { adoptItem, at, hostOf } from './hosts'
+import { clock, offline } from './offline.svelte'
+import { outbox } from './outbox.svelte'
 import { sessions } from './sessions.svelte'
 import { merge, samePrompt } from './timeline'
 import type { Delivery, Dialog, Item, Page, State } from './types'
@@ -14,9 +17,10 @@ const UNKNOWN = 6
 export interface Outgoing {
   id: string
   text: string
-  state: 'sending' | 'sent' | 'queued' | 'unsure'
+  /** Until `sent` or `queued` it is in the outbox. */
+  state: 'waiting' | 'sending' | 'sent' | 'queued' | 'unsure' | 'failed'
   note?: string
-  files?: Attachment[]
+  files?: Kept[]
   /** The agent's queue had it. */
   held?: boolean
 }
@@ -53,7 +57,15 @@ export class Conversation {
   #queue = $state.raw<string[]>([])
   #taken = new Taken(samePrompt)
   /** What the agent has not got to yet, in the order it will. */
-  pending = $derived(inOrder(this.#queue, this.outgoing, isSent))
+  pending: Pending<Outgoing>[] = $derived.by(() => [
+    ...inOrder(this.#queue, this.outgoing, isSent),
+    ...outbox.of(this.id).map(({ id, text, state, note, files }) => {
+      const out: Outgoing = { id, text, files, note, state: outbox.busy.includes(id) ? 'sending' : state }
+      return { key: id, text, out }
+    }),
+  ])
+  /** What is shown was kept in this browser: there is no connection yet. */
+  asOf = $state<number>()
 
   #host: string
   #stop = new AbortController()
@@ -65,11 +77,16 @@ export class Conversation {
   /** Offset of the batch that is arriving; it is complete once a later one starts. */
   #arriving = 0
 
+  readonly id: string
+
   constructor(
-    readonly id: string,
+    id: string,
     readonly onReplaced: (now: string) => void,
   ) {
+    this.id = id
     this.#host = hostOf(id)
+    outbox.views.set(id, this.#shows)
+    if (sessions.on(this.#host)?.link !== 'live') void this.#recall()
     void this.#follow()
   }
 
@@ -80,7 +97,31 @@ export class Conversation {
     void this.#follow()
   }
 
+  #shows = (entry: Entry, delivery: Delivery) => this.#sent(entry, delivery)
+
+  /** As it was last seen here, until the daemon answers. */
+  async #recall() {
+    const kept = await offline.talk(this.id)
+    if (!kept || this.items.length || !this.loading || this.#stop.signal.aborted) return
+    this.items = kept.items
+    this.asOf = kept.at
+    this.loading = false
+  }
+
+  #keeping: ReturnType<typeof setTimeout> | undefined
+  #keep(soon = 3000) {
+    this.#keeping ??= setTimeout(() => {
+      this.#keeping = undefined
+      if (!this.asOf) void offline.keep(this.id, this.items)
+    }, soon)
+  }
+
   close() {
+    if (outbox.views.get(this.id) === this.#shows) outbox.views.delete(this.id)
+    if (this.#keeping) {
+      clearTimeout(this.#keeping)
+      if (!this.asOf) void offline.keep(this.id, this.items)
+    }
     this.#stop.abort()
     clearTimeout(this.#flush)
   }
@@ -111,7 +152,8 @@ export class Conversation {
         const missing = error instanceof ApiError && error.status === 404
         // Just reopened, it is listed a moment before the daemon knows it, and nothing tells when that is over
         if (!missing || !sessions.find(this.id) || ++unknown > UNKNOWN) {
-          this.problem = reason(error)
+          if (!missing) await this.#recall()
+          this.problem = this.asOf ? `No connection. This is from ${clock(this.asOf)}.` : reason(error)
           this.loading = false
           if (missing) {
             this.#gone = true
@@ -131,7 +173,9 @@ export class Conversation {
     this.older = page.nextCursor
     this.#offset = this.#arriving = page.byteOffset
     this.loading = false
+    this.asOf = undefined
     this.#settle(page.items)
+    this.#keep()
   }
 
   /** The page before; a page that is on its way already is the one. */
@@ -172,7 +216,8 @@ export class Conversation {
           const known = new Set(this.items.map((i) => i.id))
           this.items = merge(this.items, items)
           this.#takenUp(items.filter((i) => !known.has(i.id)))
-          this.#settle(items)
+          this.#settle(items, true)
+          this.#keep()
         }, 30) as unknown as number
         break
       case 'ready':
@@ -201,7 +246,6 @@ export class Conversation {
     this.#queue = queue
     const left = [...queue]
     for (const o of this.outgoing) {
-      if (o.state === 'sending') continue
       const at = left.findIndex((q) => isSent(o, q))
       if (at >= 0) {
         left.splice(at, 1)
@@ -229,63 +273,33 @@ export class Conversation {
   }
 
   /** A prompt of ours that the transcript shows needs no stand-in. */
-  #settle(items: Item[]) {
+  #settle(items: Item[], live = false) {
+    const ours = outbox.of(this.id)
     for (const item of items) {
-      if (item.kind !== 'user' || !this.outgoing.length) continue
+      if (item.kind !== 'user') continue
+      const when = item.timestamp ? Date.parse(item.timestamp) : live ? Date.now() : 0
+      if (ours.some((e) => isSent(e, item.text) && outbox.seen(e, when))) continue
       const i = this.outgoing.findIndex((o) => isSent(o, item.text))
       if (i >= 0) this.outgoing.splice(i, 1)
     }
   }
 
-  /** Resolves to a problem when nothing was sent, so that the text can go back into the composer. */
+  /** Resolves to a problem when the agent did not take it, so that the text can go back into the composer. */
   async send(text: string, replaces?: string, files: Attachment[] = []): Promise<string | undefined> {
-    const id = newId()
-    this.outgoing.push({ id, text, state: 'sending', files })
-    try {
-      const images = files.map((f) => f.id!)
-      const body = { text, images, operationId: id, clearFirst: true, replaces }
-      this.#sent(id, await call<Delivery>('POST', `${session(this.id)}/send`, body))
-    } catch (error) {
-      return error instanceof Unreachable ? this.#lookUp(id) : this.#failed(id, error)
+    const kept: Kept[] = []
+    for (const { name, file, thumb, id, path } of files) {
+      const data = await file.arrayBuffer().catch(() => undefined)
+      if (!data) return `Not sent: ${name} cannot be read any more. Attach it again.`
+      kept.push({ name, type: file.type, data, thumb, id, path, up: id ? Date.now() : undefined })
     }
+    return outbox.add(this.id, text, replaces, kept)
   }
 
-  /** The answer to a send got lost: the daemon remembers what became of it. */
-  async #lookUp(id: string): Promise<string | undefined> {
-    const { signal } = this.#stop
-    this.#mark(id, 'sending', 'Connection lost. Checking whether it arrived.')
-    for (let tries = 0; !signal.aborted; tries++) {
-      await pause(backoff(tries), signal)
-      try {
-        const found = await call<any>('GET', daemon(this.#host, `operations/${id}`))
-        if (found.state === 'sent') return void this.#sent(id, found.result)
-        if (found.state === 'failed') {
-          const { message, code, duplicateRisk } = found.error
-          return this.#failed(id, new ApiError(502, message, code, duplicateRisk))
-        }
-      } catch (error) {
-        // Never arrived, unless the daemon says nothing about sends at all
-        if (error instanceof ApiError && error.code === 'operation_unknown') return this.#failed(id, error)
-      }
-    }
-  }
-
-  #sent(id: string, delivery: Delivery) {
-    this.#mark(id, delivery.queued ? 'queued' : 'sent')
+  /** It is out of the outbox; until the transcript shows it, it stands here. */
+  #sent({ id, text, files }: Entry, delivery: Delivery) {
+    this.outgoing.push({ id, text, files, state: delivery.queued ? 'queued' : 'sent' })
     this.#queued(this.#queue, delivery.queued || this.pane?.state === 'working')
     this.#fade(id)
-  }
-
-  #failed(id: string, error: unknown): string | undefined {
-    if (error instanceof ApiError && error.duplicateRisk) return void this.#mark(id, 'unsure', reason(error))
-    this.drop(id)
-    if (error instanceof ApiError && error.code === 'operation_unknown') return 'Not sent: the connection was lost.'
-    return `Not sent: ${reason(error)}`
-  }
-
-  #mark(id: string, state: Outgoing['state'], note?: string) {
-    const entry = this.outgoing.find((o) => o.id === id)
-    if (entry) Object.assign(entry, { state, note })
   }
 
   drop(id: string) {

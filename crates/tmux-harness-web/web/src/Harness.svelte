@@ -12,6 +12,7 @@
   import { Asking } from './lib/asking.svelte'
   import { windowKey, windowPlace } from './lib/hosts'
   import { phone } from './lib/layout'
+  import { offline } from './lib/offline.svelte'
   import { context } from './lib/menu.svelte'
   import { app, hostMenu, pageMenu, terminalMenu } from './lib/menus'
   import { motion } from './lib/prefs.svelte'
@@ -59,6 +60,8 @@
   })
 
   let scroll = $state<HTMLElement>()
+  /** The height of what floats over the list. */
+  let top = $state(60)
   let terminals = $state<HTMLElement>()
   const toGroup = (state: State) => scroll?.querySelector(`[data-group="${state}"]`)?.scrollIntoView({ block: 'start', behavior: motion(1) ? 'smooth' : 'auto' })
   /** To the terminals; with none to jump to, a new one. */
@@ -77,7 +80,7 @@
 {#snippet group(state: State, list: Session[], title = stateLabel[state])}
   {#if list.length}
     <section data-group={state} class={state} aria-label={title}>
-      <h2 class={{ loud: state === 'waiting' || state === 'error' }}>{title}</h2>
+      <h2>{title}</h2>
       {@render rows(list)}
     </section>
   {/if}
@@ -85,7 +88,7 @@
 {#snippet asks()}
   {#if waiting.length}
     <section data-group="waiting" class="waiting" aria-label={stateLabel.waiting}>
-      {#if !phone.current}<h2 class="loud">{stateLabel.waiting}</h2>{/if}
+      {#if !phone.current}<h2>{stateLabel.waiting}</h2>{/if}
       <div class="asks">
         {#each waiting as s (s.id)}<div animate:flip={{ duration: motion(350) }} in:fade={{ duration: motion(250) }}><Ask {s} {asking} {now} touch={!phone.current} /></div>{/each}
       </div>
@@ -95,6 +98,7 @@
 
 {#if phone.current}
   <nav class="phone" aria-label="Conversations" {@attach context(pageMenu)}>
+    <div class="top" bind:clientHeight={top}>
     <header>
       <div class="chips" role="status">
         {#each groups.filter((g) => counted[g.state]) as g (g.state)}
@@ -106,8 +110,9 @@
       </div>
       <button class="plain icon" aria-label="Settings" title="Settings" onclick={() => app.start('settings')}><Settings /></button>
     </header>
-    {#if sessions.link === 'lost'}<p class="lost" role="status">Connection lost. Trying again. If it stays away, reload to sign in.</p>{/if}
-    <div class="scroll" bind:this={scroll}>
+    {#if sessions.link === 'lost'}<p class="lost" role="status">{offline.says}</p>{/if}
+    </div>
+    <div class="scroll" bind:this={scroll} style:--top="{top}px">
       {@render asks()}
       {@render group('error', failed)}
       {@render group('working', working)}
@@ -186,7 +191,8 @@
   .scroll { overflow: hidden auto; }
   section { margin-top: 1.6rem; scroll-margin-top: 0.25rem; }
   h2 { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.35rem; color: var(--quiet); font-size: 0.93rem; font-weight: 650; letter-spacing: 0; }
-  .loud { color: var(--state); }
+  /* In the colour of what it lists */
+  :is(.waiting, .error, .working, .done) > h2 { color: var(--state); }
   .item + .item { border-top: 1px solid var(--edge); }
   .asks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(21rem, 100%), 1fr)); gap: 0.8rem; align-items: start; }
   .none { padding: 1.5rem 0.2rem; color: var(--quiet); }
@@ -205,15 +211,19 @@
   .host span { color: var(--quiet); font-size: 0.875rem; }
   .host.off { color: var(--quiet); }
 
-  .phone { display: flex; flex-direction: column; min-height: 0; overflow: hidden; background: var(--page); }
+  .phone { position: relative; display: flex; flex-direction: column; min-height: 0; overflow: hidden; background: var(--page); }
   header { display: flex; align-items: center; gap: 0.5rem; min-height: 3.75rem; padding: 0.4rem 0.6rem 0.4rem 0.9rem; }
+  /* The list goes on behind it, up to the edge of the screen */
+  .top { position: absolute; inset: 0 0 auto; z-index: 1; padding-top: env(safe-area-inset-top); pointer-events: none; }
+  .top :is(button, .lost, strong) { pointer-events: auto; backdrop-filter: blur(14px); }
+  header > button { border-radius: 50%; background: color-mix(in srgb, var(--page) 60%, transparent); }
   .chips { display: flex; flex: 1; gap: 0.45rem; min-width: 0; }
-  .chips button { min-height: 2.75rem; padding: 0 0.85rem; border-color: transparent; border-radius: 999px; background: color-mix(in oklab, var(--state) 12%, transparent); color: var(--state); font-size: 1.05rem; font-weight: 700; font-variant-numeric: tabular-nums; }
-  .chips :is(.waiting, .error) { background: color-mix(in oklab, var(--state) 24%, transparent); }
-  .chips strong { font-size: 1.3rem; letter-spacing: -0.01em; }
-  .lost { margin: 0 0.9rem 0.5rem; padding: 0.5rem 0.8rem; border-radius: 12px; background: color-mix(in oklab, var(--failed) 20%, transparent); font-size: 0.9rem; }
-  .phone .scroll { flex: 1; min-height: 0; padding: 0.25rem 0.9rem 1rem; }
-  .phone section { margin-top: 1.1rem; }
+  .chips button { min-height: 2.75rem; padding: 0 0.85rem; border-color: transparent; border-radius: 999px; background: color-mix(in srgb, color-mix(in oklab, var(--state) 14%, var(--page)) 78%, transparent); color: var(--state); font-size: 1.05rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .chips :is(.waiting, .error) { background: color-mix(in srgb, color-mix(in oklab, var(--state) 28%, var(--page)) 84%, transparent); }
+  .chips strong { padding: 0.35rem 0.9rem; margin-left: -0.5rem; border-radius: 999px; background: color-mix(in srgb, var(--page) 60%, transparent); font-size: 1.3rem; letter-spacing: -0.01em; }
+  .lost { margin: 0 0.9rem 0.5rem; padding: 0.5rem 0.8rem; border-radius: 12px; background: color-mix(in srgb, color-mix(in oklab, var(--failed) 22%, var(--page)) 88%, transparent); font-size: 0.9rem; }
+  .phone .scroll { flex: 1; min-height: 0; padding: calc(var(--top) + 0.25rem) 0.9rem 1rem; mask: linear-gradient(transparent, #000 calc(var(--top) + 0.25rem)); }
+  .phone section { margin-top: 1.1rem; scroll-margin-top: calc(var(--top) + 0.25rem); }
   .phone .scroll > :global(section:first-child) { margin-top: 0; }
   .fold { margin-top: 0.8rem; }
   summary { display: flex; align-items: center; gap: 0.6rem; min-height: 2.75rem; color: var(--quiet); list-style: none; cursor: pointer; }

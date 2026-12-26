@@ -22,6 +22,8 @@ class Prefs {
   /** Numbers beside the bars. */
   usageNumbers = $state(localStorage.getItem('usage-numbers') !== 'off')
   bell = $state(localStorage.getItem('bell') === 'on')
+  /** Conversations are kept in this browser, to read without a network. */
+  offline = $state(localStorage.getItem('offline') !== 'off')
 }
 export const prefs = new Prefs()
 

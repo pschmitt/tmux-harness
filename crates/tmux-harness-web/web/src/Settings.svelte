@@ -5,6 +5,7 @@
   import { usageNames, usageStyles } from './lib/usage'
   import { LogOut, Monitor, Moon, Sun } from '@lucide/svelte'
   import { account } from './lib/account.svelte'
+  import { offline } from './lib/offline.svelte'
   import { app } from './lib/menus'
   import { push } from './lib/push.svelte'
   import { prefs, schemes, setScheme, setTheme, setUsage, themeNames, themes } from './lib/prefs.svelte'
@@ -66,6 +67,9 @@
       <div class="account"><span>They also come while this page is closed.</span><button class="plain" onclick={async (e) => { const button = e.currentTarget; button.disabled = true; tested = await push.test(); button.disabled = false }}>Send a test</button></div>
       {#if tested}<p class="note" role="status">{tested}</p>{/if}
     {:else if prefs.bell && push.problem}<p class="note">{push.problem}</p>{/if}
+    <h3>Without a network</h3>
+    <label class="check"><input type="checkbox" checked={prefs.offline} onchange={(e) => void offline.set(e.currentTarget.checked)} />Keep recent conversations and their images in this browser</label>
+    <p class="note">Prompts you write meanwhile are always kept, and go out once there is a connection. Signing out deletes all of it.</p>
     {#if account.user}
       <h3>Connected apps</h3>
       <Apps />

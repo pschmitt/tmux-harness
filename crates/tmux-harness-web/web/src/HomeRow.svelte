@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Pin } from '@lucide/svelte'
+  import { CloudOff, Pin } from '@lucide/svelte'
   import AgentMark from './AgentMark.svelte'
   import TaskCount from './TaskCount.svelte'
   import { says } from './lib/board'
@@ -7,6 +7,7 @@
   import { context } from './lib/menu.svelte'
   import { conversationMenu } from './lib/menus'
   import { movable } from './lib/move.svelte'
+  import { outbox } from './lib/outbox.svelte'
   import { seen } from './lib/seen.svelte'
   import { sessions } from './lib/sessions.svelte'
   import { swipeAway } from './lib/swipeaway'
@@ -29,6 +30,7 @@
       {#if s.pinned}<Pin aria-label="Pinned" />{/if}
       {#if s.host}<b>{sessions.on(s.host)?.label}</b>{/if}
       <TaskCount session={s} />
+      {#if outbox.entries.some((e) => e.to === s.id && !outbox.busy.includes(e.id))}<CloudOff role="img" aria-label="A prompt is not sent yet" />{/if}
       {#if seen.isNew(s)}<i role="img" aria-label="New" title="New since you looked"></i>{/if}
       {#if what.since}<time title="How long this step has run">{lasting((now - what.since) / 1000)}</time>{:else if s.since}<time>{ago(s.since, now / 1000)}</time>{/if}
     </span>

@@ -1,5 +1,8 @@
-// Keeps the page itself, so that the installed app starts without a network.
-// What the daemon says is never kept: requests to it are not touched here.
+// Keeps the page itself, so that the installed app starts without a network, and serves the images that
+// the page has put aside (lib/offline.svelte.ts). Other requests to the daemon are not touched here.
+import { alone, deliver, settle } from './lib/deliver'
+import { IMAGES, all, get, put } from './lib/store'
+
 const SHELL = 'shell'
 
 self.addEventListener('install', () => self.skipWaiting())
@@ -12,6 +15,8 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET' || url.origin !== location.origin) return
   // The network first: it has the newest page, and the sign-in
   if (url.pathname === '/' && request.mode === 'navigate') event.respondWith(fetch(request).catch(() => kept('/')))
+  // Named by their content
+  else if (/^(\/h\/[^/]+)?\/v1\/images\//.test(url.pathname)) event.respondWith(caches.match(request, { cacheName: IMAGES, ignoreVary: true }).then((hit) => hit ?? fetch(request)))
   // Their names change with their content
   else if (url.pathname.startsWith('/assets/')) event.respondWith(caches.match(url.pathname).then((hit) => hit ?? fetch(request)))
   else if (url.pathname === '/logo.svg') event.respondWith(fetch(request).catch(() => kept('/logo.svg')))
@@ -52,6 +57,28 @@ async function keep(files) {
     const { pathname } = new URL(url)
     if (pathname !== '/' && !files.includes(pathname)) await cache.delete(url)
   }
+}
+
+// There is a network again, and prompts wait. Browsers without Background Sync send them once the page is open.
+self.addEventListener('sync', (event) => { if (event.tag === 'outbox') event.waitUntil(sendWaiting()) })
+
+async function sendWaiting() {
+  const pages = await self.clients.matchAll({ type: 'window' })
+  // One that is looked at does it itself
+  if (pages.some((page) => page.visibilityState === 'visible')) return
+  const entries = (await all('outbox')).filter((e) => e.state === 'waiting').sort((a, b) => a.at - b.at)
+  const left = await Promise.all([...new Set(entries.map((e) => e.to))].map((to) => alone(to, async () => {
+    for (const { id } of entries.filter((e) => e.to === to)) {
+      const entry = await get('outbox', id)
+      if (entry?.state !== 'waiting') continue
+      const result = await deliver(entry, (e) => put('outbox', e))
+      const now = await settle(entry, result)
+      if ('later' in result || 'moved' in result) return true
+      if (now) await self.registration.showNotification('A prompt was not sent', { body: now.text, icon: '/icon-192.png', data: { id: now.to }, tag: now.id }).catch(() => {})
+    }
+  }, true)))
+  // Then the browser tries again later
+  if (left.some(Boolean)) throw new Error('Some prompts still wait')
 }
 
 // From the gateway, for a page that is closed or asleep (src/push.rs)

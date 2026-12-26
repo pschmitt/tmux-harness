@@ -4,6 +4,7 @@
 import { account } from './account.svelte'
 import { session } from './api'
 import { MAX_UPLOAD, failure, headerName, refusal, size } from './attachment'
+import type { Kept } from './deliver'
 import { toast } from './toasts.svelte'
 
 const AT_A_TIME = 3
@@ -17,7 +18,8 @@ export interface Attachment {
   /** A data: URL of an image, which the page's policy lets through. */
   thumb: string
   progress: number
-  state: 'queued' | 'uploading' | 'done' | 'failed'
+  /** `held`: without a connection; it goes up with the prompt. */
+  state: 'queued' | 'uploading' | 'held' | 'done' | 'failed'
   error: string
   /** Once uploaded: what the daemon calls it, and where it put it. */
   id?: string
@@ -35,7 +37,7 @@ export class Tray {
 
   /** All there is can go out. */
   get ready() {
-    return this.items.every((a) => a.state === 'done')
+    return this.items.every((a) => a.state === 'done' || a.state === 'held')
   }
   get failed() {
     return this.items.some((a) => a.state === 'failed')
@@ -75,6 +77,10 @@ export class Tray {
   restore(taken: Attachment[]) {
     this.items = [...taken, ...this.items]
   }
+  /** Those of a prompt that was not sent. */
+  putBack(kept: Kept[]) {
+    this.add(kept.map((k) => new File([k.data], k.name, { type: k.type })))
+  }
 }
 
 export function tray(conversation: string): Tray {
@@ -82,6 +88,11 @@ export function tray(conversation: string): Tray {
   if (!found) trays.set(conversation, (found = new Tray(conversation)))
   return found
 }
+
+addEventListener('online', () => {
+  for (const t of trays.values()) for (const a of t.items) if (a.state === 'held') a.state = 'queued'
+  pump()
+})
 
 function pump() {
   for (const t of trays.values()) {
@@ -105,6 +116,10 @@ function upload(conversation: string, a: Attachment) {
   }
   xhr.onloadend = () => {
     requests.delete(a.key)
+    if (!xhr.status) {
+      a.state = 'held'
+      return pump()
+    }
     let done: { id?: string; path?: string } = {}
     try {
       if (xhr.status === 200) done = JSON.parse(xhr.responseText)

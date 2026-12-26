@@ -1,6 +1,8 @@
 import { ApiError, backoff, call, listen, pause } from './api'
 import { grace } from './grace'
 import { adoptSession, at, daemon } from './hosts'
+import { all } from './store'
+import type { List } from './offline.svelte'
 import type { Dialog, Session, State } from './types'
 import { usage } from './usage.svelte'
 
@@ -16,6 +18,8 @@ export interface Host {
 
 /** A connection that comes back within this was never gone. A phone drops it whenever the page is left. */
 const GRACE = 10_000
+/** After this long without a word what was kept is shown. */
+const PATIENCE = 3000
 
 /** The sessions of all hosts, kept current by their event streams. */
 class Sessions {
@@ -23,6 +27,8 @@ class Sessions {
   hosts = $state<Host[]>([{ name: '', label: '', link: 'connecting' }])
   /** Whether it needs saying which host something is on. */
   several = $derived(this.hosts.length > 1)
+  /** When what is shown was kept (Unix milliseconds), as no host has answered yet. */
+  asOf = $state<number>()
   onReplaced: (old: string, now: string) => void = () => {}
   /** Calls off saying that a host is lost. */
   #doubts = new Map<string, () => void>()
@@ -33,13 +39,35 @@ class Sessions {
   follow(signal: AbortSignal) {
     void this.#follow(this.hosts[0]!, signal)
     void this.#others(signal)
+    const late = setTimeout(() => void this.#recall(), PATIENCE)
+    signal.addEventListener('abort', () => clearTimeout(late))
+  }
+
+  #recalled = false
+  /** Without an answer of the first host: the lists as they were last seen. */
+  async #recall() {
+    if (this.#recalled || this.link === 'live') return
+    this.#recalled = true
+    for (const kept of (await all<List>('lists')).sort((a, b) => a.id.localeCompare(b.id))) {
+      // It may have come meanwhile
+      if (this.on('')?.link === 'live') return
+      if (!this.on(kept.id)) this.hosts.push({ name: kept.id, label: kept.label, link: 'connecting' })
+      const host = this.on(kept.id)!
+      host.label ||= kept.label
+      if (host.link === 'live' || this.all.some((s) => s.host === kept.id)) continue
+      this.all = [...this.all, ...kept.sessions]
+      this.asOf = Math.max(this.asOf ?? 0, kept.at)
+    }
   }
 
   async #others(signal: AbortSignal) {
     for (let failures = 0; !signal.aborted; await pause(backoff(failures++), signal)) {
       try {
         const names = await call<string[]>('GET', '/hosts')
-        this.hosts.push(...names.map((name) => ({ name, label: name, link: 'connecting' as const })))
+        // Some may be there from what was kept
+        this.hosts = this.hosts.filter((h) => !h.name || names.includes(h.name))
+        this.all = this.all.filter((s) => this.on(s.host))
+        this.hosts.push(...names.filter((name) => !this.on(name)).map((name) => ({ name, label: name, link: 'connecting' as const })))
         for (const host of this.hosts.slice(1)) void this.#follow(host, signal)
         return
       } catch {
@@ -60,6 +88,7 @@ class Sessions {
       }, signal)
       if (signal.aborted) return
       this.#doubt(host)
+      if (!name && !known) void this.#recall()
       let off = false
       if (name && !opened) {
         // A refused socket does not say why
@@ -117,7 +146,10 @@ class Sessions {
     const { name } = host
     switch (frame.type) {
       case 'snapshot':
-        if (!name) host.label = frame.host
+        if (!name) {
+          host.label = frame.host
+          this.asOf = undefined
+        }
         this.all = [...this.all.filter((s) => s.host !== name), ...frame.sessions.map((s: Session) => adoptSession(name, s))]
         this.#doubts.get(name)?.()
         this.#doubts.delete(name)

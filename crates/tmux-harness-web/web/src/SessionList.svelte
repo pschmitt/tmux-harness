@@ -10,6 +10,7 @@
   import { Asking } from './lib/asking.svelte'
   import { takesFiles } from './lib/filedrop'
   import { windowKey, windowPlace } from './lib/hosts'
+  import { offline } from './lib/offline.svelte'
   import { movable } from './lib/move.svelte'
   import { folded, motion, prefs, setSlim } from './lib/prefs.svelte'
   import { context } from './lib/menu.svelte'
@@ -71,7 +72,7 @@
       <button class="primary icon" aria-label="New" title="New conversation (Alt N)" onclick={onnew}><Plus /></button>
     </header>
     {#if sessions.link === 'lost'}
-      <p class="lost" role="status">Connection lost. Trying again. If it stays away, reload to sign in.</p>
+      <p class="lost" role="status">{offline.says}</p>
     {/if}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="scroll" bind:this={scroll} onkeydown={rows}>
