@@ -34,6 +34,40 @@ export function meters(u: AgentUsage, now = Date.now()): Meter[] {
   return all
 }
 
+const HOUR = 3600_000
+const WEEK = 168 * HOUR
+
+/** The same account on two computers: its week ends at the same time. Where one does not tell that, by how much is used. */
+function sameAccount(a: AgentUsage, b: AgentUsage) {
+  if (a.agentId !== b.agentId) return false
+  const apart = Math.abs(Date.parse(a.weeklyResetAt ?? '') - Date.parse(b.weeklyResetAt ?? '')) % WEEK
+  // One may have been read before the week began anew
+  if (!Number.isNaN(apart)) return Math.min(apart, WEEK - apart) < HOUR
+  return Math.abs((a.weeklyPercent ?? a.primaryPercent ?? 0) - (b.weeklyPercent ?? b.primaryPercent ?? 0)) < 10
+}
+/** Told more, or later: within a week the use only grows. */
+function newer(a: AgentUsage, b: AgentUsage) {
+  const more = meters(a).length - meters(b).length
+  if (more) return more > 0
+  const later = Date.parse(a.weeklyResetAt ?? '') - Date.parse(b.weeklyResetAt ?? '')
+  if (Math.abs(later) > HOUR) return later > 0
+  return (a.weeklyPercent ?? 0) > (b.weeklyPercent ?? 0)
+}
+
+/** Each account once, with all computers that use it. */
+export function accounts<T extends { usage: AgentUsage }>(all: T[]): { best: T; all: T[] }[] {
+  const found: { best: T; all: T[] }[] = []
+  for (const one of all) {
+    const same = found.find((f) => sameAccount(f.best.usage, one.usage))
+    if (!same) found.push({ best: one, all: [one] })
+    else {
+      same.all.push(one)
+      if (newer(one.usage, same.best.usage)) same.best = one
+    }
+  }
+  return found
+}
+
 export const level = (percent: number) => (percent >= 90 ? 'error' : percent >= 70 ? 'working' : 'done')
 
 export function paceText(pace: number | null | undefined): string | undefined {

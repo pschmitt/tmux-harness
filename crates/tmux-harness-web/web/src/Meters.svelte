@@ -7,7 +7,7 @@
 </script>
 
 {#each meters(usage) as m (m.label)}
-  <div class={["meter", level(m.percent)]}>
+  <div class={["meter", level(m.percent)]} title={m.reset && `Resets ${m.reset}`}>
     <span>{m.label}</span>
     <b>{m.percent}%</b>
     <div class="track" role="meter" aria-label="{m.label} used" aria-valuenow={m.percent} aria-valuemin="0" aria-valuemax="100">

@@ -203,10 +203,12 @@ in its place:
   questions moved (`lib/asking.svelte.ts`).
 - **What failed**, with the error, and **what works**, with the step that runs
   now, as it reads in the conversation, and how long it has run.
-- **Done since you looked**: what was done since this browser last showed that
-  conversation or its terminal, and how the answer ends. On a phone all that are
-  done, those with a dot.
-- **Limits** of the accounts and, with several, the **computers**.
+- **Latest answers**, and how each ends: all since this browser last showed that
+  conversation or its terminal, with a dot, then others up to four, or six with
+  nothing to answer and nothing at work. On a phone all that are done.
+- **Limits** of the accounts and, with several, the **computers**. An account that
+  several computers use is there once (`accounts` in `lib/usage.ts`): the same
+  agent, with a week that ends at the same time.
 
 All of it comes with the sessions (`step`, `lastWords`); a host with an older
 daemon shows the last thing said instead.

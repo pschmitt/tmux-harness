@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowDownToLine, ChevronLeft, ChevronRight, CloudOff, Folder, Layers, Server, SquareTerminal, Timer, X } from '@lucide/svelte'
+  import { ArrowDown, ArrowDownToLine, ChevronLeft, ChevronRight, CloudOff, Folder, Layers, Server, SquareTerminal, Timer } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import AgentMark from './AgentMark.svelte'
@@ -19,7 +19,6 @@
   import { reason } from './lib/api'
   import { dataUrl, words } from './lib/attachment'
   import { LOST, type Kept } from './lib/deliver'
-  import { closing } from './lib/closing.svelte'
   import { finding } from './lib/finding.svelte'
   import { hostOf, windowPlace } from './lib/hosts'
   import { context } from './lib/menu.svelte'
@@ -291,7 +290,6 @@
       ><Layers />{#if beside}<b>{beside}</b>{/if}</button>
     {/if}
     {#if session}<ViewSwitch {session} view="chat" />{/if}
-    {#if session}<button class="plain close" title="Close this conversation" onclick={() => (closing.asked = { id, phase })}><X /><span>Close</span></button>{/if}
   </header>
 
   {#if find}<FindBar bind:this={bar} {talk} {scroller} text={find.text} onolder={() => older(300)} onshow={() => (atEnd = false)} onclose={endFind} />{/if}
@@ -420,7 +418,6 @@
   .window:hover { color: var(--link); }
   .state { display: inline-flex; flex: none; align-items: center; gap: 0.4rem; color: var(--state); font-size: 0.85rem; font-weight: 650; white-space: nowrap; }
   .state :global(svg) { width: 1.15rem; height: 1.15rem; }
-  .close { min-height: 2.25rem; }
   .tasks { flex: none; gap: 0.3rem; min-width: 2.25rem; min-height: 2.25rem; padding: 0 0.5rem; color: var(--quiet); font-variant-numeric: tabular-nums; }
   .tasks.live { color: var(--working); }
   .tasks[aria-expanded='true'] { background: color-mix(in oklab, var(--link) 16%, transparent); }
@@ -519,7 +516,6 @@
     h2 { font-size: 1rem; }
     .about p span:nth-child(n + 2) { display: none; }
     /* In the menu of a long press on the header */
-    .close { display: none; }
     .tasks { min-width: 2.5rem; min-height: 2.5rem; padding: 0 0.3rem; }
     .tasks.old { display: none; }
     .column { gap: 0.75rem; padding-inline: 0.9rem; }

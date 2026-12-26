@@ -8,28 +8,33 @@
   import { agentMenu } from './lib/menus'
   import { prefs } from './lib/prefs.svelte'
   import { program } from './lib/programs'
-  import { meters } from './lib/usage'
+  import { accounts, meters } from './lib/usage'
   import { usage } from './lib/usage.svelte'
 
-  /** `compact`: one line for each account, which opens on a tap. `plain`: without a frame, for a narrow column. */
-  let { compact = false, plain = false }: { compact?: boolean; plain?: boolean } = $props()
+  /** `compact`: one line for each account, which opens on a tap. `strip`: small cards side by side, which say when a limit resets once it is close. */
+  let { compact = false, strip = false }: { compact?: boolean; strip?: boolean } = $props()
 
   const kind = (id: string) => ['claude', 'codex', 'opencode', 'agy'].find((k) => id === k || id.startsWith(`${k}-`)) ?? id
   const names: Record<string, string> = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode', agy: 'Antigravity' }
-  let cards = $derived(
+  let each = $derived(
     sessions.hosts.flatMap((host) =>
       (usage.byHost[host.name] ?? [])
         .filter((u) => meters(u).length && (!host.name || host.link === 'live'))
         .map((u) => {
           const one = usage.agent(host.name, u.agentId) ?? sessions.all.find((s) => s.host === host.name && account(s) === u.agentId)
-          return { key: `${host.name}/${u.agentId}`, host: host.name, usage: u, label: one?.label ?? names[u.agentId] ?? u.agentId, color: one?.color ?? program(kind(u.agentId)).color, on: sessions.several ? host.label : '' }
+          return { key: `${host.name}/${u.agentId}`, host: host.name, usage: u, label: one?.label ?? names[u.agentId] ?? u.agentId, color: one?.color ?? program(kind(u.agentId)).color, on: host.label }
         }),
     ),
   )
+  let cards = $derived(accounts(each).map(({ best, all }, _, found) => {
+    const on = all.map((c) => c.on).join(', ')
+    // Where it is matters only when another computer has another account
+    return { ...best, on: found.filter((f) => f.best.usage.agentId === best.usage.agentId).length > 1 ? on : '', title: sessions.several ? `On ${on}` : undefined }
+  }))
 </script>
 
 {#if cards.length}
-  <section aria-label="Usage limits" class={{ compact, plain }}>
+  <section aria-label="Usage limits" class={{ compact, strip }}>
     {#each cards as card (card.key)}
       {#snippet name()}
         <ProgramIcon of={kind(card.usage.agentId)} />{card.label}{#if card.on}<small>{card.on}</small>{/if}
@@ -40,7 +45,7 @@
           <div class="full"><Meters usage={card.usage} /></div>
         </details>
       {:else}
-        <article style:--agent={card.color} {@attach context(() => agentMenu(card.host, card.usage.agentId, card.label))}>
+        <article title={card.title} style:--agent={card.color} {@attach context(() => agentMenu(card.host, card.usage.agentId, card.label))}>
           <h3>{@render name()}</h3>
           <Meters usage={card.usage} />
         </article>
@@ -62,9 +67,10 @@
   section :global(.meter > b) { grid-column: 3; text-align: right; }
   section :global(.meter > small) { grid-column: 4; }
   section :global(p) { grid-column: 1 / -1; }
-  .plain { gap: 1rem; }
-  .plain article { grid-template-columns: auto minmax(2rem, 1fr) auto; padding: 0; border: 0; background: none; }
-  .plain :global(.meter > small) { grid-row: 2; grid-column: 2 / -1; }
+  .strip { grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); }
+  .strip article { grid-template-columns: auto minmax(2rem, 1fr) auto; }
+  .strip :global(.meter > small) { grid-row: 2; grid-column: 2 / -1; }
+  .strip :global(.meter.done > small) { display: none; }
   h3, summary { display: flex; align-items: center; gap: 0.5rem; font-size: 0.95rem; }
   h3 { grid-column: 1 / -1; }
   h3 :global(svg), summary :global(svg) { flex: none; width: 1rem; height: 1rem; }

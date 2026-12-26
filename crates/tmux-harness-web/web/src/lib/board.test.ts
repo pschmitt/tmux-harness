@@ -21,6 +21,7 @@ test('one that waits says the question and the command', () => {
 
 test('one that is done says how its answer ends', () => {
   expect(says(session({ state: 'done', lastSnippet: 'The start', lastWords: 'The end.' }))).toEqual({ text: 'The end.' })
+  expect(says(session({ state: 'done', lastWords: '**Live** on `web`, see [the docs](https://x.org/a) and [this](https://x.o' }))).toEqual({ text: 'Live on web, see the docs and this' })
   expect(says(session({ state: 'error', lastSnippet: 'API Error' }))).toEqual({ text: 'API Error' })
 })
 

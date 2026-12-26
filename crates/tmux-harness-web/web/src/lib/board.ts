@@ -15,6 +15,8 @@ export interface Says {
 }
 
 const plain = (text = '') => text.replace(/^You: /, '')
+/** Markdown on a line or two of plain text. */
+const unmarked = (text?: string) => text?.replace(/!?\[([^\]]*)\]\([^)\s]*\)?/g, '$1').replace(/\*\*|`/g, '')
 
 export function says(s: Session): Says {
   if (s.dialog) return { lead: s.dialog.questions?.[0]?.question ?? s.dialog.question, code: s.dialog.detail?.join('\n') }
@@ -29,5 +31,5 @@ export function says(s: Session): Says {
   }
   // An older daemon has the last two in the snippet only
   if (s.state === 'working') return { text: s.lastSnippet && (s.lastSnippet.startsWith('You: ') ? `On it: ${plain(s.lastSnippet)}` : s.lastSnippet) }
-  return { text: s.lastWords || s.lastSnippet }
+  return { text: unmarked(s.lastWords || s.lastSnippet) }
 }

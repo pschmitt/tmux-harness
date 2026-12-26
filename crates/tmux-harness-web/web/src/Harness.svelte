@@ -3,22 +3,24 @@
   import { ChevronRight, History, Plus, Search, Server, Settings, SquareTerminal, Unplug } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
+  import AgentMark from './AgentMark.svelte'
   import Ask from './Ask.svelte'
   import HomeRow from './HomeRow.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import StartBox from './StartBox.svelte'
   import StateIcon from './StateIcon.svelte'
   import Usage from './Usage.svelte'
+  import { says } from './lib/board'
   import { Asking } from './lib/asking.svelte'
   import { windowKey, windowPlace } from './lib/hosts'
   import { phone } from './lib/layout'
   import { offline } from './lib/offline.svelte'
   import { context } from './lib/menu.svelte'
-  import { app, hostMenu, pageMenu, terminalMenu } from './lib/menus'
+  import { app, conversationMenu, hostMenu, pageMenu, terminalMenu } from './lib/menus'
   import { motion } from './lib/prefs.svelte'
   import { seen } from './lib/seen.svelte'
   import { grouped, sessions, stateLabel, type Host } from './lib/sessions.svelte'
-  import { shortPath } from './lib/timeline'
+  import { ago, shortPath } from './lib/timeline'
   import type { Session, State } from './lib/types'
   import { windows } from './lib/windows.svelte'
 
@@ -38,11 +40,13 @@
   let working = $derived(of('working'))
   let done = $derived(of('done'))
   let idle = $derived(of('idle'))
-  let news = $derived(done.filter((s) => seen.isNew(s)))
   let shells = $derived(windows.plain(sessions.all))
   let away = $derived(sessions.hosts.filter((h) => h.name && h.link !== 'live'))
   /** What there is to do or to watch. */
   let quiet = $derived(!waiting.length && !failed.length && !working.length)
+  let news = $derived(done.filter((s) => seen.isNew(s)))
+  /** All those not read yet, then a few others: fewer while there is something else to look at. */
+  let answers = $derived([...news, ...done.filter((s) => !news.includes(s))].slice(0, Math.max(news.length, quiet ? 6 : 4)))
   let empty = $derived(sessions.link !== 'live' && !sessions.all.length ? 'Connecting to tmux.' : !sessions.all.length ? 'No agent is running in tmux.' : quiet ? 'All quiet. Nothing needs you.' : '')
   /** From then on the box stays, whatever becomes of the connection. */
   let live = $state(false)
@@ -67,10 +71,10 @@
   /** To the terminals; with none to jump to, a new one. */
   const toTerminals = () => (terminals ? terminals.scrollIntoView({ block: 'start', behavior: motion(1) ? 'smooth' : 'auto' }) : onterminal())
   const counted: Partial<Record<State, (n: number) => string>> = { waiting: (n) => `${n} ${n === 1 ? 'needs' : 'need'} you`, error: (n) => `${n} failed`, working: (n) => `${n} working`, done: (n) => `${n} done` }
-  function says(h: Host) {
+  function runs(h: Host) {
     if (h.name && h.link !== 'live') return h.link === 'connecting' ? 'Connecting' : 'No answer'
     const n = sessions.all.filter((s) => s.host === h.name).length
-    return n ? `${n} ${n === 1 ? 'conversation' : 'conversations'}` : 'Nothing runs'
+    return n ? `${n} open` : 'Nothing runs'
   }
 </script>
 
@@ -102,8 +106,8 @@
     <header>
       <div class="chips" role="status">
         {#each groups.filter((g) => counted[g.state]) as g (g.state)}
-          {const says = $derived(counted[g.state]!(g.sessions.length))}
-          <button class={g.state} aria-label={says} title={says} onclick={() => toGroup(g.state)}><StateIcon state={g.state} label="" />{g.sessions.length}</button>
+          {const count = $derived(counted[g.state]!(g.sessions.length))}
+          <button class={g.state} aria-label={count} title={count} onclick={() => toGroup(g.state)}><StateIcon state={g.state} label="" />{g.sessions.length}</button>
         {:else}
           <strong>{sessions.all.length ? 'All quiet' : sessions.link === 'live' ? 'No agents' : 'Connecting'}</strong>
         {/each}
@@ -159,30 +163,42 @@
   </nav>
 {:else}
   <div class="scroll page" {@attach context(pageMenu)}>
-    <div class="columns">
-      <div>
-        {#if live}<StartBox {onopen} />{/if}
-        {@render asks()}
-        {@render group('error', failed)}
-        {@render group('working', working)}
-        {#if empty}<p class="none">{empty}</p>{/if}
-      </div>
-      <aside>
-        {@render group('done', news, 'Done since you looked')}
-        <section class="usage" aria-label="Limits"><h2>Limits</h2><Usage plain /></section>
-        {#if sessions.several}
-          <section aria-label="Computers">
-            <h2>Computers</h2>
+    <div class={{ column: true, quiet }}>
+      {#if live}<StartBox {onopen} />{/if}
+      {#if empty}<p class="none">{empty}</p>{/if}
+      {@render asks()}
+      {@render group('error', failed)}
+      {@render group('working', working)}
+      {#if answers.length}
+        <section class="done" aria-label="Latest answers">
+          <h2>Latest answers</h2>
+          <div class="answers">
+            {#each answers as s (s.id)}
+              <a class="answer" href="#/s/{encodeURIComponent(s.id)}" animate:flip={{ duration: motion(350) }} in:fade={{ duration: motion(250) }} {@attach context(() => conversationMenu(s))}>
+                <AgentMark agent={s.agent} color={s.color} />
+                <b>{s.title || s.windowName}</b>
+                <span>{#if seen.isNew(s)}<i role="img" aria-label="New" title="New since you looked"></i>{/if}{#if s.since}<time>{ago(s.since, now / 1000)}</time>{/if}</span>
+                <p>{says(s).text || 'Nothing said'}</p>
+              </a>
+            {/each}
+          </div>
+        </section>
+      {/if}
+      <section class="usage" aria-label="Limits"><h2>Limits</h2><Usage strip /></section>
+      {#if sessions.several}
+        <section aria-label="Computers">
+          <h2>Computers</h2>
+          <div class="hosts">
             {#each sessions.hosts as h (h.name)}
               {const off = $derived(!!h.name && h.link !== 'live')}
               <div class={{ host: true, off }} title={h.problem} {@attach context(() => hostMenu(h.name))}>
-                <Server /><b>{h.label || 'This computer'}</b><span>{says(h)}</span>
+                <Server /><b>{h.label || 'This computer'}</b><span>{runs(h)}</span>
                 <button class="plain icon" disabled={off} aria-label="Start a conversation on {h.label}" title="Start a conversation on {h.label}" onclick={() => onnew(h.name)}><Plus /></button>
               </div>
             {/each}
-          </section>
-        {/if}
-      </aside>
+          </div>
+        </section>
+      {/if}
     </div>
   </div>
 {/if}
@@ -198,16 +214,22 @@
   .none { padding: 1.5rem 0.2rem; color: var(--quiet); }
 
   .page { height: 100%; container-type: inline-size; }
-  .columns { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; gap: 2.5rem; max-width: 76rem; margin: 0 auto; padding: clamp(1rem, 2.5cqi, 1.75rem) clamp(1rem, 3cqi, 2rem); }
-  aside > :global(section:first-child) { margin-top: 0; }
-  @container (max-width: 54rem) {
-    .columns { grid-template-columns: minmax(0, 1fr); gap: 0; }
-    aside > :global(section:first-child) { margin-top: 1.6rem; }
-  }
+  .column { max-width: 60rem; margin: 0 auto; padding: clamp(1rem, 2.5cqi, 1.75rem) clamp(1rem, 3cqi, 2rem) 2rem; }
+  /* With little to show it does not hang from the top */
+  .column.quiet { padding-top: clamp(1rem, 9vh, 6rem); }
+  .column .none { padding-block: 1rem 0; }
+  .answers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr)); gap: 0.7rem; }
+  .answer { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0.4rem 0.65rem; align-items: center; align-content: start; min-width: 0; padding: 0.75rem 0.9rem; border: 1px solid var(--edge); border-radius: 16px; background: var(--solid); color: inherit; line-height: 1.4; text-decoration: none; transition: border-color 0.15s; }
+  .answer:hover { border-color: color-mix(in oklab, var(--link) 60%, transparent); }
+  .answer b { overflow: hidden; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+  .answer span { display: flex; align-items: center; gap: 0.5rem; color: var(--quiet); font-size: 0.875rem; }
+  .answer i { width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--state); }
+  .answer p { display: -webkit-box; grid-column: 1 / -1; overflow: hidden; color: var(--quiet); font-size: 0.93rem; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
   /* Without an account that has limits there is nothing below the heading */
   .usage:not(:has(article)) { display: none; }
-  .host { display: flex; align-items: center; gap: 0.65rem; }
-  .host b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+  .hosts { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .host { display: flex; align-items: center; gap: 0.5rem; min-width: 0; padding-left: 0.8rem; border: 1px solid var(--edge); border-radius: 999px; }
+  .host b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
   .host span { color: var(--quiet); font-size: 0.875rem; }
   .host.off { color: var(--quiet); }
 

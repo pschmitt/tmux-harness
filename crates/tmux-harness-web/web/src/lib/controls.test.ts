@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { busy, choices, contextPercent, isCurrent, modelName } from './controls'
-import { bars, level, meters, paceText, resetText } from './usage'
+import { accounts, bars, level, meters, paceText, resetText } from './usage'
 
 describe('controls', () => {
   it('offers what the daemon switches for each agent', () => {
@@ -29,6 +29,20 @@ describe('controls', () => {
 })
 
 describe('usage', () => {
+  it('has an account once, however many computers use it', () => {
+    const on = (host: string, agentId: string, more: object) => ({ host, usage: { agentId, ...more } })
+    const found = accounts([
+      on('a', 'claude', { primaryPercent: 4, weeklyPercent: 9, weeklyResetAt: '2027-01-01T13:00:00Z' }),
+      on('a', 'agy', { primaryPercent: 0, weeklyPercent: 0, weeklyResetAt: '2026-12-29T09:54:30Z' }),
+      on('b', 'claude', { primaryPercent: 5, weeklyPercent: 10, weeklyResetAt: '2027-01-01T13:00:40Z' }),
+      on('b', 'agy', { weeklyPercent: 0 }),
+      // Read before the week began anew, and somebody else's
+      on('c', 'claude', { primaryPercent: 5, weeklyPercent: 80, weeklyResetAt: '2026-12-25T13:00:00Z' }),
+      on('d', 'claude', { primaryPercent: 5, weeklyPercent: 10, weeklyResetAt: '2026-12-30T08:00:00Z' }),
+    ])
+    expect(found.map((f) => [f.best.host, f.best.usage.agentId, f.all.map((o) => o.host).join('')])).toEqual([['b', 'claude', 'abc'], ['a', 'agy', 'ab'], ['d', 'claude', 'd']])
+  })
+
   it('has the week once', () => {
     const all = meters({ agentId: 'claude', primaryPercent: 12, secondaryPercent: 61, weeklyPercent: 61, pace: 11 })
     expect(all.map((m) => [m.short, m.percent, m.expected])).toEqual([['5h', 12, undefined], ['wk', 61, 50]])
