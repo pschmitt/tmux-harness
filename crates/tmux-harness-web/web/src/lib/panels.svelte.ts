@@ -1,4 +1,4 @@
-// What the chips at the composer and the drawer share.
+// What the button in the header and the drawer share.
 
 import { tick } from 'svelte'
 import { ApiError, call } from './api'
@@ -25,24 +25,38 @@ export class PanelDock {
 
   list = (session: Session | undefined): Panel[] => (session?.panels ?? []).filter((p) => !this.gone.includes(p.paneId))
 
-  toggle(pane: string) {
-    this.open = this.open === pane ? undefined : pane
+  /** For the button in the header. */
+  toggle(session: Session) {
+    if (this.open) return this.dismiss()
+    const [only, more] = this.list(session)
+    // A list of one is a press for nothing
+    if (only && !more && !session.tasks?.length) this.look(only.paneId)
+    else this.show()
   }
 
-  /** The background tasks, or what one of them does. */
+  look(pane: string) {
+    this.task = undefined
+    this.open = pane
+    this.#focus()
+  }
+
+  /** The list of all there is, or what one of the background tasks does. */
   show(task?: string) {
     this.task = task
     this.open = ACTIVITY
+    this.#focus()
+  }
+
+  #focus() {
     // What was pressed may be gone, and Escape belongs to the drawer
     void tick().then(() => document.querySelector<HTMLElement>('section.drawer')?.focus({ preventScroll: true }))
   }
 
-  /** Back to the chip the drawer came from. */
   dismiss() {
-    const pane = this.open
+    const was = this.open
     this.open = undefined
     // Behind the sheet nothing takes the focus until it is gone
-    if (pane) void tick().then(() => document.querySelector<HTMLElement>(`[data-panel="${CSS.escape(pane)}"]`)?.focus())
+    if (was) void tick().then(() => document.querySelector<HTMLElement>('[data-background]')?.focus())
   }
 
   resize(percent: number) {
@@ -50,7 +64,8 @@ export class PanelDock {
     localStorage.setItem('panel:width', String(this.width))
   }
 
-  async act(conversation: string, pane: string, what: 'stop' | 'close') {
+  /** `next`: what is shown instead of one that was closed. */
+  async act(conversation: string, pane: string, what: 'stop' | 'close', next?: string) {
     try {
       await call('POST', panelPath(conversation, pane, what))
     } catch (error) {
@@ -61,7 +76,10 @@ export class PanelDock {
     }
     if (what === 'close') {
       this.gone = [...this.gone, pane]
-      if (this.open === pane) this.open = undefined
+      if (this.open === pane) {
+        this.open = next
+        if (next) this.#focus()
+      }
       // The pane id may come back for another panel
       setTimeout(() => (this.gone = this.gone.filter((p) => p !== pane)), 8000)
     }

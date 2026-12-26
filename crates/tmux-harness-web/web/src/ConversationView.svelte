@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowDownToLine, ChevronLeft, ChevronRight, CloudOff, Folder, Layers, Server, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X } from '@lucide/svelte'
+  import { ArrowDown, ArrowDownToLine, ChevronLeft, ChevronRight, CloudOff, Folder, Server, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import AgentMark from './AgentMark.svelte'
@@ -12,7 +12,7 @@
   import ImageViewer, { setViewer } from './ImageViewer.svelte'
   import Message from './Message.svelte'
   import NextAsking from './NextAsking.svelte'
-  import PanelChips from './PanelChips.svelte'
+  import BackgroundButton from './BackgroundButton.svelte'
   import PanelDrawer from './PanelDrawer.svelte'
   import ViewSwitch from './ViewSwitch.svelte'
   import Work from './Work.svelte'
@@ -30,7 +30,7 @@
   import { motion } from './lib/prefs.svelte'
   import { sessions } from './lib/sessions.svelte'
   import { swipe } from './lib/swipe'
-  import { ACTIVITY, recent, running, setTasks, taskOf } from './lib/tasks'
+  import { setTasks, taskOf } from './lib/tasks'
   import { blocks, lasting, shortPath } from './lib/timeline'
   import { toast } from './lib/toasts.svelte'
   import { tray } from './lib/uploads.svelte'
@@ -92,7 +92,6 @@
   let images = $derived(going ?? (viewed && !own.some((i) => i.url === viewed!.url) ? [viewed] : own))
 
   let session = $derived(sessions.find(id))
-  let beside = $derived(running(session))
   $effect(() => { if (session) talk.listed() })
   // While an agent starts it may be listed by another id than the one it then gets, in the same pane
   let pane = ''
@@ -282,13 +281,7 @@
         {:else if ended}<span>No longer in tmux</span>{:else if host?.problem}<span>{host.problem}</span>{/if}
       </p>
     </div>
-    {#if session?.tasks?.length}
-      <button
-        class={['plain', 'tasks', { live: beside, old: !beside && !recent(session.tasks, Date.now()) }]} data-panel={ACTIVITY} aria-expanded={panels.open === ACTIVITY}
-        aria-label={beside ? `Background tasks: ${beside} running` : 'Background tasks'} title={beside ? `${beside} running in the background` : 'What ran in the background'}
-        onclick={() => (panels.open === ACTIVITY ? panels.dismiss() : panels.show())}
-      ><Layers />{#if beside}<b>{beside}</b>{/if}</button>
-    {/if}
+    {#if session}<BackgroundButton dock={panels} {session} />{/if}
     {#if session}<ViewSwitch {session} view="chat" />{/if}
   </header>
 
@@ -386,12 +379,7 @@
         </div>
       {/if}
       <div class="compose">
-        <Composer {talk} {session} working={phase === 'working'} blocked={!!dialog || !!talk.pane?.modal} {answered} onrespond={respond} onsend={toEnd}>
-          <PanelChips dock={panels} {session} />
-          {#if beside}
-            <button class="plain behind" aria-label="{beside} running in the background" title="Show what runs in the background" onclick={() => panels.show()}><span class="label">{beside} in background</span><span class="count"><Layers /><b>{beside}</b></span></button>
-          {/if}
-        </Composer>
+        <Composer {talk} {session} working={phase === 'working'} blocked={!!dialog || !!talk.pane?.modal} {answered} onrespond={respond} onsend={toEnd} />
       </div>
       <div class="under"><Controls {session} {phase} /><NextAsking current={id} /></div>
     </footer>
@@ -418,9 +406,6 @@
   .window:hover { color: var(--link); }
   .state { display: inline-flex; flex: none; align-items: center; gap: 0.4rem; color: var(--state); font-size: 0.85rem; font-weight: 650; white-space: nowrap; }
   .state :global(svg) { width: 1.15rem; height: 1.15rem; }
-  .tasks { flex: none; gap: 0.3rem; min-width: 2.25rem; min-height: 2.25rem; padding: 0 0.5rem; color: var(--quiet); font-variant-numeric: tabular-nums; }
-  .tasks.live { color: var(--working); }
-  .tasks[aria-expanded='true'] { background: color-mix(in oklab, var(--link) 16%, transparent); }
   .scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; mask: linear-gradient(transparent, #000 0.9rem calc(100% - 1rem), transparent); }
   .column { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.85rem; max-width: 54rem; margin-inline: auto; padding: 0.9rem 1.25rem calc(var(--last, 1rem) + var(--under, 0rem)); line-height: 1.45; }
   .block { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.4rem; scroll-margin-top: 1rem; }
@@ -470,13 +455,6 @@
   .busy > svg path:nth-child(1) { stroke: var(--blue); }
   .busy > svg path:nth-child(2) { stroke: var(--yellow); animation-duration: 1.3s; }
   .busy > svg path:nth-child(3) { stroke: var(--done); animation-duration: 1.1s; }
-  /* In the prompt's tab, as in TermuxPP */
-  .behind { flex: none; gap: 0.5rem; min-height: 2.75rem; padding: 0; border: 0; color: var(--quiet); font-size: 0.9rem; font-weight: 400; white-space: nowrap; }
-  button.plain.behind:hover { background: none; color: var(--text); }
-  :global(.chips) + .behind .label { display: none; }
-  .count { display: inline-flex; align-items: center; gap: 0.5rem; height: 2.5rem; padding: 0 0.625rem 0 0.75rem; border-radius: 1.25rem; background: var(--tone); color: var(--link); }
-  .count :global(svg) { width: 1.25rem; height: 1.25rem; }
-  .count b { min-width: 1.25rem; padding: 0 0.375rem; border-radius: 0.625rem; background: var(--link); color: var(--on-link); font-size: 0.72rem; line-height: 1.25rem; text-align: center; }
   .busy button.icon { flex: none; width: 2.25rem; min-height: 2.25rem; margin-block: -0.5rem; padding: 0; color: var(--link); }
   @keyframes run { to { stroke-dashoffset: -24; } }
 
@@ -495,19 +473,10 @@
   .under > :global(.controls) { flex: 1; }
   .latest { position: absolute; z-index: 1; top: -3rem; right: 0.75rem; border-radius: 50%; box-shadow: var(--shadow); }
   .compose { display: contents; }
-  /* As in TermuxPP the messages go on behind the prompt's round top, and beside the tab on it. Not under what
+  /* As in TermuxPP the messages go on behind the prompt's round top. Not under what
      else asks above the prompt, nor with a panel beside them */
   article:not(:has(> :global(.drawer.beside))):has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child)) { --under: 1.75rem; }
   .scroll { margin-bottom: calc(-1 * var(--under, 0rem)); }
-  footer:not(.asking, .menu) > .compose > :global(.pill:first-child > .tab:has(> *)) { position: absolute; z-index: 1; right: 0; bottom: 100%; }
-  /* One row, or it would hide more than the last line */
-  footer:not(.asking, .menu) > .compose > :global(.pill:first-child > .tab > .chips) { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-  footer:not(.asking, .menu):has(> .compose > :global(.pill:first-child > .tab > *)) > .latest { top: -5.5rem; }
-  /* What the agent does is short and on the left: the tab leaves it 15rem. Other last lines get out of its way */
-  article:has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child > .tab > *)):not(:has(.busy)) { --last: 3.25rem; }
-  article:has(.busy) > footer:not(.asking, .menu) > .compose > :global(.pill:first-child > .tab:has(> *)) { max-width: calc(100% - 15rem); }
-  article:has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child > .tab > *)) .busy { max-width: 13.5rem; }
-  article:has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child > .tab > *)) .busy > .held { display: none; }
   .modal { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; color: var(--waiting); }
   @media (max-width: 50rem) {
     .back { display: grid; place-content: center; width: 2.5rem; height: 2.5rem; margin: 0 -0.5rem 0 -0.25rem; }
@@ -515,14 +484,10 @@
     header :global(.mark) { width: 1.75rem; height: 1.75rem; border-radius: 9px; }
     h2 { font-size: 1rem; }
     .about p span:nth-child(n + 2) { display: none; }
-    /* In the menu of a long press on the header */
-    .tasks { min-width: 2.5rem; min-height: 2.5rem; padding: 0 0.3rem; }
-    .tasks.old { display: none; }
     .column { gap: 0.75rem; padding-inline: 0.9rem; }
     .busy { gap: 0.5rem; }
     .busy > svg { width: 2rem; }
     footer { gap: 0.25rem; padding: 0 0.75rem 0.35rem; }
-    article:has(.busy) .behind .label { display: none; }
     footer.asking { max-height: 85%; }
     /* A question has the room; what was being written comes back after it */
     footer.asking > .compose > :global(:not(.pill)), footer.asking > .compose :global(form), footer.asking > .under > :global(.controls), footer.asking > .under:not(:has(> :global(a))) { display: none; }

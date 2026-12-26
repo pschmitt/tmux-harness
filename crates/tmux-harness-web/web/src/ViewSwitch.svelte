@@ -3,7 +3,7 @@
   import { windowKey } from './lib/hosts'
   import type { Session } from './lib/types'
 
-  // Two views of one tmux window. They replace each other in the history, so
+  // Two views of one tmux window; the button has the icon of the other one. They replace each other in the history, so
   // that Back leaves both
   let { session, view }: { session: Session; view: 'chat' | 'terminal' } = $props()
 
@@ -15,21 +15,15 @@
 </script>
 
 {#if session.windowId}
-  <div class="switch" role="group" aria-label="View">
-    <a href="#/s/{encodeURIComponent(session.id)}" aria-current={view === 'chat' ? 'true' : undefined} title="The conversation (Alt T)" onclick={swap}><MessagesSquare /><span>Chat</span></a>
-    <a href="#/t/{windowKey(session.windowId)}" aria-current={view === 'terminal' ? 'true' : undefined} title="The terminal it runs in (Alt T)" onclick={swap}><SquareTerminal /><span>Terminal</span></a>
-  </div>
+  {#if view === 'chat'}
+    <a href="#/t/{windowKey(session.windowId)}" aria-label="Terminal" title="Show its terminal (Alt T)" onclick={swap}><SquareTerminal /></a>
+  {:else}
+    <a href="#/s/{encodeURIComponent(session.id)}" aria-label="Chat" title="Show the chat (Alt T)" onclick={swap}><MessagesSquare /></a>
+  {/if}
 {/if}
 
 <style>
-  .switch { display: flex; flex: none; gap: 2px; padding: 3px; border: 1px solid var(--edge); border-radius: 12px; background: var(--well); }
-  a { position: relative; display: inline-flex; align-items: center; gap: 0.4rem; min-height: 1.9rem; padding: 0 0.7rem; border-radius: 9px; color: var(--quiet); font-size: 0.92rem; text-decoration: none; transition: background 0.15s, color 0.15s; }
-  a:hover { color: var(--text); }
-  a[aria-current] { background: var(--raised); box-shadow: 0 1px 3px oklch(0 0 0 / 0.25); color: var(--text); }
-  a[aria-current] :global(svg) { color: var(--link); }
-  @media (max-width: 50rem) {
-    a { justify-content: center; width: 2.25rem; padding: 0; }
-    a::after { content: ''; position: absolute; inset: -0.35rem 0; }
-    span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  }
+  a { position: relative; display: grid; flex: none; place-content: center; width: 2.25rem; height: 2.25rem; border: 1px solid var(--edge); border-radius: 12px; background: var(--well); color: var(--link); transition: background 0.15s; }
+  a:hover { background: var(--raised); }
+  a::after { content: ''; position: absolute; inset: -0.3rem; }
 </style>

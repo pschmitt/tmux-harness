@@ -171,8 +171,9 @@
       <button class="plain paste" onclick={() => { more = false; void paste() }}><ClipboardPaste /><span>Paste</span></button>
       <button class="plain paste" onclick={() => { more = false; app.start('settings') }}><Keyboard /><span>Change the keys</span></button>
     </div>
-    {#if talk}<ViewSwitch session={talk} view="terminal" />{/if}
     <button class="plain icon more" aria-label="Terminal options" aria-expanded={more} onclick={() => (more = !more)}><EllipsisVertical /></button>
+    <!-- Last, where the chat has it too -->
+    {#if talk}<ViewSwitch session={talk} view="terminal" />{/if}
   </header>
 
   <div class="stage">

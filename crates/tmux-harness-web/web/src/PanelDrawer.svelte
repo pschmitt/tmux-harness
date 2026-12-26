@@ -13,7 +13,6 @@
   import { panelMenu } from './lib/menus'
   import { released } from './lib/sheet'
   import { panelPath, type PanelDock } from './lib/panels.svelte'
-  import { status } from './lib/panels'
   import { ACTIVITY, outcome as endings, taskPath } from './lib/tasks'
   import type { Session } from './lib/types'
 
@@ -108,12 +107,8 @@
     known = asked
   })
 
-  let tabs = $derived(sheet && panel ? dock.list(session) : [])
-  let strip = $state<HTMLElement>()
-  $effect(() => {
-    void shown
-    strip?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  })
+  /** There is more than what is shown: the way back to the list. */
+  let more = $derived(dock.list(session).length + tasks.length > 1)
 
   let shown = $derived(panel?.paneId ?? `${dock.open} ${dock.task}`)
   $effect(() => {
@@ -158,6 +153,9 @@
     armed = false
     void dock.act(session!.id, panel!.paneId, 'stop')
   }
+
+  /** What is left is looked at next. */
+  const remove = (pane: string) => dock.act(session!.id, pane, 'close', more ? ACTIVITY : undefined)
 
   /** The edge to the conversation. */
   function drag(event: PointerEvent) {
@@ -275,7 +273,7 @@
     <div class="scrim" bind:this={scrim} onclick={() => dock.dismiss()} out:fade={{ duration: still() ? 0 : 200 }}></div>
   {/if}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <section class={['drawer', { beside, tall }]} bind:this={box} tabindex="-1" role={sheet ? 'dialog' : undefined} aria-modal={sheet || undefined} out:away|global aria-label={panel ? `Panel: ${panel.title}` : dock.task ? `Background task: ${task?.label ?? 'Subagent'}` : 'Background tasks'} {onkeydown}>
+  <section class={['drawer', { beside, tall }]} bind:this={box} tabindex="-1" role={sheet ? 'dialog' : undefined} aria-modal={sheet || undefined} out:away|global aria-label={panel ? `Panel: ${panel.title}` : dock.task ? `Background task: ${task?.label ?? 'Subagent'}` : 'Panels and background tasks'} {onkeydown}>
     {#if beside}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
       <div
@@ -290,21 +288,9 @@
     <header onpointerdown={pull} {@attach context(() => panelMenu(panel!, {
       shown: true, running, toggle: () => dock.dismiss(), act: (what) => void dock.act(session!.id, panel!.paneId, what),
     }))}>
-      {#if tabs.length > 1}
-        <div class="tabs" role="tablist" aria-label="Panels of the agent" bind:this={strip}>
-          {#each tabs as tab (tab.paneId)}
-            {const state = $derived(status(tab))}
-            <button class={['plain', state]} role="tab" aria-selected={tab === panel} aria-label={tab.title} title={tab.title} onclick={() => (dock.open = tab.paneId)}>
-              <PanelIcon kind={tab.kind} />
-              {#if tab === panel}<span>{tab.title}</span>{/if}
-              {#if state !== 'none'}<i></i>{/if}
-            </button>
-          {/each}
-        </div>
-      {:else}
-        <PanelIcon kind={panel.kind} />
-        <h3 title={panel.src ?? panel.title}>{panel.title}</h3>
-      {/if}
+      {#if more}<button class="plain icon up" aria-label="All panels and tasks" title="All panels and tasks" onclick={() => dock.show()}><ChevronLeft /></button>{/if}
+      <PanelIcon kind={panel.kind} />
+      <h3 title={panel.src ?? panel.title}>{panel.title}</h3>
       {#if note}<span class="note">{note}</span>{/if}
       {#if outcome}<span class={['outcome', { running, failed: !running && outcome !== 'Done' }]}>{outcome}</span>{/if}
       {#if link}<span class="note">{link}</span>{/if}
@@ -318,7 +304,7 @@
             <Square fill="currentColor" /><span>{armed ? 'Stop it?' : 'Stop'}</span>
           </button>
         {:else}
-          <button class="plain end" title="Remove this panel and its pane" disabled={turned} onclick={() => void dock.act(session!.id, panel!.paneId, 'close')}>
+          <button class="plain end" title="Remove this panel and its pane" disabled={turned} onclick={() => void remove(panel!.paneId)}>
             <Trash2 /><span>Remove</span>
           </button>
         {/if}
@@ -329,7 +315,7 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <header onpointerdown={pull}>
       {#if dock.task}
-        <button class="plain icon up" aria-label="All background tasks" title="All background tasks" onclick={() => dock.show()}><ChevronLeft /></button>
+        <button class="plain icon up" aria-label="All panels and tasks" title="All panels and tasks" onclick={() => dock.show()}><ChevronLeft /></button>
         <TaskIcon kind={task?.kind ?? 'agent'} />
         <h3 title={task?.label}>{task?.label ?? 'Subagent'}</h3>
         {#if task?.detail}<span class="note detail">{task.detail}</span>{/if}
@@ -337,16 +323,16 @@
         {#if link}<span class="note">{link}</span>{/if}
       {:else}
         <Layers />
-        <h3>Background tasks</h3>
+        <h3>Panels and tasks</h3>
       {/if}
-      {#if beside}<span class="buttons"><button class="plain icon" title="Hide (Esc)" aria-label="Hide the background tasks" onclick={() => dock.dismiss()}><X /></button></span>{/if}
+      {#if beside}<span class="buttons"><button class="plain icon" title="Hide (Esc)" aria-label="Hide the list" onclick={() => dock.dismiss()}><X /></button></span>{/if}
     </header>
     {/if}
     <div class="body">
       {#key shown}
         {#if !panel}
           {#if !dock.task}
-            <TaskList {tasks} bind:finished onopen={(id) => dock.show(id)} />
+            <TaskList panels={dock.list(session)} {tasks} bind:finished onopen={(id) => dock.show(id)} onpanel={(pane) => dock.look(pane)} onact={(pane, what) => void dock.act(session!.id, pane, what)} />
           {:else if talks}
             <TaskItems conversation={session!.id} id={dock.task} {task} onlink={(l) => (link = l)} />
           {:else}
@@ -390,13 +376,6 @@
   @media (prefers-reduced-motion: reduce) { .drawer:not(.beside), .drawer.beside, .scrim { transition: none; animation: none; } }
   header > :global(svg) { color: var(--quiet); }
   h3 { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.98rem; }
-  .tabs { display: flex; flex: 0 1 auto; gap: 0.15rem; min-width: 0; margin-left: -0.6rem; overflow-x: auto; scrollbar-width: none; touch-action: pan-x; }
-  .tabs button { flex: none; max-width: 14rem; min-height: 2.25rem; padding: 0 0.6rem; font-size: 0.92rem; }
-  .tabs button[aria-selected='true'] { background: color-mix(in oklab, var(--link) 16%, transparent); color: var(--text); font-weight: 650; }
-  .tabs span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tabs i { flex: none; width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--done); }
-  .tabs .running i { background: var(--working); }
-  .tabs .failed i { background: var(--failed); }
   .note { color: var(--quiet); font-size: 0.86rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .outcome { --state: var(--done); padding: 0.05rem 0.6rem; border-radius: 999px; background: color-mix(in oklab, var(--state) 18%, transparent); color: var(--state); font-size: 0.82rem; font-weight: 650; white-space: nowrap; }
   .outcome.running { --state: var(--working); }
@@ -423,8 +402,5 @@
   @media (max-width: 50rem) {
     header { gap: 0.45rem; }
     .note.detail { display: none; }
-    /* Tabs need the room; their dots say what runs */
-    .tabs ~ .outcome.running { display: none; }
-    .tabs ~ .buttons button.end:not(.armed) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   }
 </style>

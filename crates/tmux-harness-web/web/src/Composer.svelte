@@ -1,6 +1,6 @@
 <script lang="ts">
   import { ArrowUp, Mic, Square, Pencil } from '@lucide/svelte'
-  import { onMount, tick, untrack, type Snippet } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import Attachments from './Attachments.svelte'
   import { pastedImages } from './lib/paste'
   import Completions from './Completions.svelte'
@@ -15,7 +15,7 @@
   import { program } from './lib/programs'
   import { tray as trayOf } from './lib/uploads.svelte'
 
-  let { talk, session, working, blocked, answered, onrespond, onsend, children }: {
+  let { talk, session, working, blocked, answered, onrespond, onsend }: {
     talk: Conversation
     session: Session
     working: boolean
@@ -23,8 +23,6 @@
     answered: boolean
     onsend: () => void
     onrespond: (action: string) => Promise<boolean>
-    /** Goes into the tab on top of the prompt. */
-    children?: Snippet
   } = $props()
 
   const key = untrack(() => `draft:${session.id}`)
@@ -212,7 +210,6 @@
 <!-- A press on a button leaves the focus, and with it a phone's keyboard, where it is -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div class="pill">
-<div class="tab">{@render children?.()}</div>
 <form style:--agent={session.color ?? program(session.agent)?.color} onmousedown={(event) => { if (!field.contains(event.target) && field.focused()) event.preventDefault() }} onsubmit={(event) => { event.preventDefault(); void send() }}>
   <Completions {completer} id={listId} onchoose={choose_completion} />
   <Attachments bind:this={attachments} {tray} />
@@ -232,18 +229,13 @@
 </div>
 
 <style>
-  /* TermuxPP's prompt, with its measures: a flat pill, a tone above the page, and on its right end a tab for what
-     runs that goes over into it with a small curve */
+  /* TermuxPP's prompt, with its measures: a flat pill, a tone above the page */
   .pill {
     --fill: light-dark(color-mix(in srgb, var(--text) 5%, var(--page)), color-mix(in srgb, var(--text) 7%, var(--page)));
     --knob: light-dark(color-mix(in srgb, var(--text) 12%, var(--page)), color-mix(in srgb, var(--text) 16%, var(--page)));
     --tone: light-dark(color-mix(in srgb, var(--link) 14%, var(--page)), color-mix(in srgb, var(--link) 24%, var(--page)));
     position: relative; display: grid; min-width: 0;
   }
-  .tab { display: none; }
-  .tab:has(> :global(*)) { position: relative; display: flex; align-items: center; gap: 0.25rem; justify-self: end; max-width: calc(100% - 3rem); min-height: 2.75rem; padding: 0 0.5rem 0 0.875rem; border-radius: 1.375rem 1.375rem 0 0; background: var(--fill); }
-  .tab::before { content: ''; position: absolute; bottom: 0; left: -0.85rem; width: 0.85rem; height: 0.85rem; background: radial-gradient(circle at 0 0, transparent 0.83rem, var(--fill) 0.87rem); }
-  .tab:has(> :global(*)) + form { border-top-right-radius: 0; }
   form { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; padding: 4px 4px 4px 6px; border-radius: 1.5rem; background: var(--fill); }
   form > :global(button.icon) { position: relative; width: 2.5rem; min-height: 2.5rem; padding: 0; border: 0; border-radius: 1.25rem; }
   form > :global(button.icon)::after { content: ''; position: absolute; inset: -0.25rem 0; }

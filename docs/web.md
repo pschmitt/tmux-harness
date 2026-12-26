@@ -288,12 +288,14 @@ coloured by that. What an account does not have gives way to what it has.
 
 ## Subagents and background commands
 
-What runs beside the agent is counted in the list, on the cards, in the
-conversation's header (the stack of layers) and next to *Working for…*
-(`lib/tasks.ts`). On a phone the header's button is there while something runs
-and for ten minutes after. It opens where the panels do, with everything the
-session has started: what runs, and behind *Show 5 finished* the latest 20 that
-ended, each with how long it took and how it ended.
+What runs beside the agent is counted in the list, on the cards and in the
+conversation's header (`lib/tasks.ts`). There one button, the stack of layers,
+has both the background tasks and the [panels](#panels): with the number of those
+that run, a red dot when a panel has failed, and with a thin bar for a progress panel. It
+opens one list of them: what runs, the other panels, and behind *Show 5 finished* the latest 20
+tasks that ended, each with how long it took and how it ended. When there is
+only one panel, it opens at once. On a phone the button goes ten minutes
+after the last task has ended, unless there are panels.
 
 - **A subagent** opens as a conversation of its own, live and read-only. It
   starts with the latest 300 messages.
@@ -512,8 +514,7 @@ the like) counts as no answer, and is never shown.
 
 ## The composer
 
-It has the look and measures of TermuxPP's prompt: a flat pill, on its right end a
-tab with the panels and with what runs in the background, and the messages go on
+It has the look and measures of TermuxPP's prompt: a flat pill, and the messages go on
 behind its round top. The microphone, while nothing is written, is the browser's
 speech recognition, where it has one (Chrome sends the sound to Google).
 
@@ -567,7 +568,8 @@ pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
   `--terminal-font`. They are served to who is signed in only, and are not kept
   for the start without a network.
 - **Chat and terminal** of an agent's window are two views of the same thing:
-  the switch in the header, or `Alt` `T`, goes from one to the other.
+  the button at the end of the header, or `Alt` `T`, goes from one to the other. It
+  has the icon of the one it goes to.
 - tmux does not say which window a client shows. The gateway looks (one tmux
   command) at most every 2 s, and only after the terminal was drawn on. The
   same command tells the columns of window and client, and whether the pane is
@@ -638,8 +640,8 @@ drives all of it in a browser against a stub agent.
 ## Panels
 
 The panes an agent opens beside its own (see [design.md](design.md#panels))
-show as chips at the composer, one each: a log with a dot while it runs, a
-progress panel with its count, running step and a bar. A chip opens the panel,
+are in the list behind the header's button, together with the background tasks: a log with a dot while it runs, a
+progress panel with its count and running step. They open
 one at a time: beside the conversation when the view is wide enough (52 rem),
 else as a bottom sheet over it. The edge between them drags (or takes the arrow
 keys) and the width is kept.
@@ -648,11 +650,11 @@ The sheet opens at a bit more than half the height and dims what is behind it.
 Its bar or header pulls it up for the full height, and down to half or away;
 a tap on the bar switches between the two heights. What decides is where the
 swipe was heading (`lib/sheet.ts`; TermuxPP has the same rule). A tap beside
-it, Escape and on a phone the system's back hide it, too. With several panels
-its header has a tab for each. One cannot write while it is open, and when the
+it, Escape and on a phone the system's back hide it, too. The arrow in
+its header goes back to the list. One cannot write while it is open, and when the
 agent asks something it hides by itself.
 
-What runs or has failed comes first among the chips.
+What runs or has failed comes first in the list.
 
 - **Log:** the live stream in its colours, dark in both schemes as the terminal.
   It follows its end until one scrolls up. The stream is open only while the
