@@ -292,8 +292,8 @@ What runs beside the agent is counted in the list, on the cards, in the
 conversation's header (the stack of layers) and next to *Working for…*
 (`lib/tasks.ts`). On a phone the header's button is there while something runs
 and for ten minutes after. It opens where the panels do, with everything the
-session has started: running first, then the latest 20 that ended, each with
-how long it took and how it ended.
+session has started: what runs, and behind *Show 5 finished* the latest 20 that
+ended, each with how long it took and how it ended.
 
 - **A subagent** opens as a conversation of its own, live and read-only. It
   starts with the latest 300 messages.

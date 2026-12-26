@@ -31,6 +31,8 @@
 
   // Long lines of a diff: folded on a phone, scrolled on a wide screen
   let wrap = $state(localStorage.getItem('diff-wrap') === null ? matchMedia('(max-width: 50rem)').matches : localStorage.getItem('diff-wrap') === 'true')
+  /** The background tasks that ended are unfolded; lasts while one of them is looked at. */
+  let finished = $state(false)
   function fold() {
     wrap = !wrap
     localStorage.setItem('diff-wrap', String(wrap))
@@ -344,7 +346,7 @@
       {#key shown}
         {#if !panel}
           {#if !dock.task}
-            <TaskList {tasks} onopen={(id) => dock.show(id)} />
+            <TaskList {tasks} bind:finished onopen={(id) => dock.show(id)} />
           {:else if talks}
             <TaskItems conversation={session!.id} id={dock.task} {task} onlink={(l) => (link = l)} />
           {:else}
