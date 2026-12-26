@@ -2,7 +2,7 @@
 
 import { call, reason, session as path } from './api'
 import { itemsFor, menu } from './menu.svelte'
-import { arranged, dropOn, planned, request, tmuxSessions, type Drop, type Move } from './move'
+import { planned, request, tmuxSessions, type Drop } from './move'
 import { sessions } from './sessions.svelte'
 import { toast } from './toasts.svelte'
 import type { Session } from './types'
@@ -13,12 +13,10 @@ const PRESS = 400
 /** A mouse has to go this far before a click is a drag. */
 const SLOP = 6
 
-export interface Dragging { session: Session; x: number; y: number; drop?: Drop; elsewhere: boolean }
+export interface Dragging { session: Session; x: number; y: number; drop?: Drop }
 
 class Moving {
   drag = $state.raw<Dragging>()
-  /** Asked for and not yet told by the daemon's events: shown meanwhile. */
-  pending = $state.raw<Move>()
   /** What the sheet is open for. */
   sheet = $state.raw<string>()
 
@@ -32,23 +30,11 @@ class Moving {
     return tmuxSessions(host, sessions.all, windows.all)
   }
 
-  /** The order the board shows: that of the drag, else of the move under way. */
-  get shown() {
-    const { drag } = this
-    return drag ? (drag.drop && planned(drag.session, drag.drop, this.of(drag.session.host))) : this.pending
-  }
-
   async to(s: Session, drop: Drop) {
-    const move = planned(s, drop, this.of(s.host))
-    if (!move) return
-    this.pending = move
-    const done = () => { if (this.pending === move) this.pending = undefined }
+    if (!planned(s, drop, this.of(s.host))) return
     try {
       await call('POST', `${path(s.id)}/move`, request(s, drop))
-      // The events that tell of the new order may still be on their way
-      setTimeout(done, 1000)
     } catch (error) {
-      done()
       toast(`Not moved: ${reason(error)}`)
     }
     void windows.refresh()
@@ -57,29 +43,10 @@ class Moving {
 
 export const moving = new Moving()
 
-/** The drop the pointer means: a tmux session offered while dragging, or a card of the board. */
-function aim(x: number, y: number, dragged: Session, last?: Drop): { drop?: Drop; elsewhere: boolean } {
+/** The tmux session at the pointer, of those offered while dragging. */
+function aim(x: number, y: number): Drop | undefined {
   const chip = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-tmux]')
-  if (chip) return { drop: { tmuxSession: chip.dataset.tmux! }, elsewhere: false }
-  const grid = document.querySelector<HTMLElement>('[data-cards]')
-  const area = grid?.getBoundingClientRect()
-  if (!grid || !area || x < area.left || x > area.right || y < area.top || y > area.bottom) return { elsewhere: false }
-  // Where the cards are laid out, not where they glide just now
-  const parent = grid.offsetParent!.getBoundingClientRect()
-  const cards = [...grid.children] as HTMLElement[]
-  const over = cards.findIndex((c) => {
-    const left = parent.left + c.offsetLeft
-    const top = parent.top + c.offsetTop
-    return x >= left && x <= left + c.offsetWidth && y >= top && y <= top + c.offsetHeight
-  })
-  // A gap between cards keeps what was
-  if (over < 0) return { drop: last, elsewhere: false }
-  const card = cards[over]!
-  const oneColumn = card.offsetWidth > grid.offsetWidth * 0.6
-  const firstHalf = oneColumn ? y < parent.top + card.offsetTop + card.offsetHeight / 2 : x < parent.left + card.offsetLeft + card.offsetWidth / 2
-  const now = arranged(sessions.all, sessions.hosts.map((h) => h.name), last && planned(dragged, last, moving.of(dragged.host)))
-  const drop = dropOn(now, dragged, over, firstHalf)
-  return drop === undefined ? { elsewhere: true } : { drop: drop === null ? last : drop, elsewhere: false }
+  return chip ? { tmuxSession: chip.dataset.tmux! } : undefined
 }
 
 /** A finger that was held and let go without going anywhere asked for the menu. */
@@ -96,7 +63,6 @@ function held(node: HTMLElement, at: { x: number; y: number }) {
 export const movable = (session: () => Session, touch: boolean) => (node: HTMLElement) => {
   let press: { x: number; y: number; id: number; timer?: number; strayed?: boolean } | undefined
   let last = { x: 0, y: 0 }
-  let frame = 0
   node.draggable = false
 
   function update() {
@@ -105,29 +71,16 @@ export const movable = (session: () => Session, touch: boolean) => (node: HTMLEl
     // The one it was may have been replaced meanwhile
     const now = sessions.find(held.session.id)
     if (!now) return stop()
-    moving.drag = { session: now, ...last, ...aim(last.x, last.y, now, held.drop) }
-  }
-  /** Held near the edge of the board, it scrolls. */
-  function scroll() {
-    const scroller = document.querySelector('[data-cards]')?.closest('.scroll')
-    const area = scroller?.getBoundingClientRect()
-    if (scroller && area && last.x >= area.left && last.x <= area.right) {
-      const by = last.y < area.top + 60 ? -8 : last.y > area.bottom - 60 ? 8 : 0
-      const was = scroller.scrollTop
-      scroller.scrollBy(0, by)
-      if (scroller.scrollTop !== was) update()
-    }
-    frame = requestAnimationFrame(scroll)
+    moving.drag = { session: now, ...last, drop: aim(last.x, last.y) }
   }
   function begin() {
     const s = session()
     if (!press || !s.windowId) return
     getSelection()?.removeAllRanges()
     document.documentElement.classList.add('dragging')
-    moving.drag = { session: s, ...last, elsewhere: false }
+    moving.drag = { session: s, ...last }
     void windows.refresh()
     update()
-    frame = requestAnimationFrame(scroll)
   }
   function down(event: PointerEvent) {
     if (event.button !== 0 || !event.isPrimary || press || moving.drag) return
@@ -155,7 +108,6 @@ export const movable = (session: () => Session, touch: boolean) => (node: HTMLEl
     if (!press || event.pointerId !== press.id) return
     const drag = moving.drag
     const asked = drag && press.timer !== undefined && !press.strayed
-    // Shown as pending before the drag ends, so that nothing jumps back and forth
     if (!asked && drag?.drop) void moving.to(drag.session, drag.drop)
     stop(true)
     if (asked) held(node, last)
@@ -170,7 +122,6 @@ export const movable = (session: () => Session, touch: boolean) => (node: HTMLEl
   function stop(released = false) {
     if (moving.drag) swallowClick(released)
     clearTimeout(press?.timer)
-    cancelAnimationFrame(frame)
     press = undefined
     moving.drag = undefined
     document.documentElement.classList.remove('dragging')
@@ -212,7 +163,7 @@ export const movable = (session: () => Session, touch: boolean) => (node: HTMLEl
   node.addEventListener('contextmenu', menu)
   node.addEventListener('keydown', sheet)
   return () => {
-    // A card that a move takes to another place stays; one that goes takes its drag along
+    // One that goes takes its drag along
     if (press) stop(true)
     node.removeEventListener('pointerdown', down)
     node.removeEventListener('touchmove', still)

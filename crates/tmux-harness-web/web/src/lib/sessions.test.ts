@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { grouped, headline, verdicts } from './sessions.svelte'
+import { answers, grouped, verdicts } from './sessions.svelte'
 import type { Dialog, Session, State } from './types'
 
 const session = (id: string, state?: State, since = 0) => ({ id, state, since }) as Session
@@ -23,14 +23,6 @@ test('groups by state, what needs the user first', () => {
   const all = [session('a', 'idle'), session('b', 'error'), session('c'), session('d', 'done'), session('e', 'working'), session('f', 'waiting')]
   expect(grouped(all).map((g) => [g.state, g.sessions.map((s) => s.id).join('')])).toEqual([['waiting', 'f'], ['error', 'b'], ['working', 'e'], ['done', 'd'], ['idle', 'ac']])
 })
-test('the headline is what matters most, the rest is below', () => {
-  const says = (...states: State[]) => { const { title, rest } = headline(states.map((s, n) => session(`${n}`, s))); return [title, rest] }
-  expect(says('idle', 'waiting', 'working', 'waiting', 'idle')).toEqual(['2 need you', '1 working, 2 idle'])
-  expect(says('waiting', 'error')).toEqual(['1 needs you', '1 failed'])
-  expect(says('working')).toEqual(['1 working', ''])
-  expect(says('done', 'idle')).toEqual(['All quiet', '1 done, 1 idle'])
-  expect(says()).toEqual(['No agents', ''])
-})
 test('a new question goes below those that wait already, a finished one on top', () => {
   expect(grouped([session('new', 'waiting', 9), session('old', 'waiting', 5)])[0]!.sessions.map((s) => s.id)).toEqual(['old', 'new'])
   expect(grouped([session('old', 'done', 5), session('new', 'done', 9)])[0]!.sessions.map((s) => s.id)).toEqual(['new', 'old'])
@@ -46,4 +38,21 @@ test('no verdict on what the list does not show in full, or that is no yes or no
   expect(verdicts(dialog({ detail: Array(6).fill('x') }))).toEqual([])
   expect(verdicts(dialog({ questions: [{ question: 'Which?', multiSelect: false, options: [] }] }))).toEqual([])
   expect(verdicts(dialog({ options: [{ key: '1', label: 'Stop and wait', selected: true }, { key: '2', label: 'Switch to credits', selected: false }] }))).toEqual([])
+})
+test('the start page answers one question with one choice, and names the choice', () => {
+  const question = (more = {}) => ({ question: 'Which one?', multiSelect: false, options: [{ key: 'a', label: 'SQLite', recommended: true, description: 'One file' }, { key: 'b', label: 'Postgres' }], ...more })
+  const ask = (more: Partial<Dialog> = {}) => dialog({ detail: undefined, options: [], questions: [question()], ...more })
+  expect(answers(ask())).toEqual([
+    { key: 'a', label: 'SQLite', hint: 'Recommended. One file', action: 'answers', answers: [{ question: 0, options: ['a'] }] },
+    { key: 'b', label: 'Postgres', hint: undefined, action: 'answers', answers: [{ question: 0, options: ['b'] }] },
+  ])
+  expect(answers(dialog()).map((a) => [a.label, a.action, a.sure])).toEqual([['Allow', 'option:1', true], ['Deny', 'option:3', false]])
+  // The rest is answered in the conversation
+  expect(answers(ask({ questions: [question(), question()] }))).toEqual([])
+  expect(answers(ask({ questions: [question({ multiSelect: true })] }))).toEqual([])
+  expect(answers(ask({ questions: [question({ options: [] })] }))).toEqual([])
+  expect(answers(ask({ warning: 'Look twice.' }))).toEqual([])
+  expect(answers(ask({ detail: ['More to read'] }))).toEqual([])
+  expect(answers(dialog({ detail: ['rm -rf …'] }))).toEqual([])
+  expect(answers(undefined)).toEqual([])
 })

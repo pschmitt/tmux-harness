@@ -126,20 +126,21 @@ embedded in the binary (`build.rs`). `cargo build` works without Node and then
 embeds a note instead of the page; the Nix package builds both.
 
 - The list is sorted by state: needs you, failed, working, done, idle, with the
-  symbols and colours of TermuxPP. Allow and Deny stand in the list only for a
-  plain yes or no whose command is there in full (`verdicts` in
-  `lib/sessions.svelte.ts`), name the question they answer (`dialogId`), and
-  are off for a moment after the questions moved.
+  symbols and colours of TermuxPP. While a
+  conversation is open, Allow and Deny stand in the list, only for a plain yes
+  or no whose command is there in full (`verdicts` in
+  `lib/sessions.svelte.ts`). On the start page they are on its cards.
 - The list folds to a rail of icons (`Alt B`), which still says by symbol who
   needs the user. On a tablet (50 to 64 rem) the rail is the default until one
   chooses otherwise.
-- A narrow screen, or a phone on its side, has one column and the list whole,
-  with a bar at its bottom: Search, Terminals, Resume, New. Its header says what
-  matters most now (*2 need you*, *3 working*, *All quiet*) and below it the
-  rest; a tap goes to the top of the list. The bell is in the settings. A host that is away
-  is told at the top, and each account's usage limits are a line that opens on a
+- A narrow screen, or a phone on its side, has one column, and the start
+  page is the list. At its bottom are New conversation, Search, Terminals and
+  Resume. Its header counts what needs the user, failed, works and is done; a
+  tap goes to that group. Idle ones are folded away, but for those that are
+  pinned. The bell is in the settings. Hosts that are away
+  are one line at the end, and each account's usage limits are a line that opens on a
   tap (`lib/layout.ts` has the breakpoints).
-- A row of the list, or a card of the board, swiped away to either side closes
+- A row or a question, swiped away to either side closes
   that conversation (`lib/swipeaway.ts`). *Reopen* brings it back for 15 s. In
   a turn it is asked first, as reopening does not bring the turn back. It takes
   a longer swipe than the one between conversations.
@@ -187,21 +188,27 @@ embeds a note instead of the page; the Nix package builds both.
   titles when it answers. An open conversation opens at the place, a closed one
   is picked in Resume. Typing on or closing the palette ends the requests.
 
-The start page is the board: every window with a wire to the host, in the
-colour of its state, and signals on the wires of those that work or wait. A
-card says what the list does not:
+The start page (`Harness.svelte`) is an inbox, beside the list or, on a phone,
+in its place:
 
-| State | The card |
-| --- | --- |
-| working | the step that runs now, as it reads in the conversation, and how long it has run |
-| needs you | the question and its command |
-| done, idle | how the last answer ends |
-| failed | the error |
+- **A box to start a conversation** (`StartBox.svelte`, not on a phone): the
+  first message, the agent, folder and computer. `/` goes to it, `Enter` starts.
+  The text is the same as in the New conversation sheet, which has the model and
+  tmux session as well (`lib/start.svelte.ts`).
+- **What needs you** (`Ask.svelte`), the longest waiting first, with its answers:
+  Allow and Deny as in the list, or the choices of a single question with one
+  choice (`answers` in `lib/sessions.svelte.ts`). Whatever cannot be read there
+  in full, has a warning, or takes several answers is opened to answer. An answer
+  names its question (`dialogId`), and all are off for a moment after the
+  questions moved (`lib/asking.svelte.ts`).
+- **What failed**, with the error, and **what works**, with the step that runs
+  now, as it reads in the conversation, and how long it has run.
+- **Done since you looked**: what was done since this browser last showed that
+  conversation or its terminal, and how the answer ends. On a phone all that are
+  done, those with a dot.
+- **Limits** of the accounts and, with several, the **computers**.
 
-*New* marks what was done or failed since this browser last showed that
-conversation or its terminal; it goes once it is opened. All cards are as high
-as the window has room for, so none moves when another one's text changes. All
-of it comes with the sessions (`step`, `lastWords`); a host with an older
+All of it comes with the sessions (`step`, `lastWords`); a host with an older
 daemon shows the last thing said instead.
 
 | Key | |
@@ -212,7 +219,7 @@ daemon shows the last thing said instead.
 | `Ctrl`/`⌘` `F` | find in the open conversation; again in its field, the browser's own search |
 | `Alt` `T` | the terminal of the open conversation, and back |
 | `Alt` `N`, `Alt` `H` | a new conversation, resume one |
-| `/` | the prompt; `Esc` leaves it while it is empty |
+| `/` | the prompt, on the start page the box to start one; `Esc` leaves it while it is empty |
 | `1` to `9` | the choice of an open dialog, unless one is writing |
 | `↑` / `↓` | from row to row, once one in the list has the focus |
 | `?` | these shortcuts |
@@ -227,7 +234,7 @@ Agents and the programs in terminals have the icons TermuxPP gives them
 
 ## Themes
 
-*Settings* (the gear above the list, the menu of an empty spot, or `Ctrl`/`⌘`
+*Settings* (the gear below the list, on a phone above it, the menu of an empty spot, or `Ctrl`/`⌘`
 `K`) has the themes with a sample of each, and light or dark, besides how usage
 limits are shown, the keys below a terminal, the bell and the account. This browser keeps them. A
 theme is a block of variables in `app.css`: Slate, Violet, Moss and Ember only
@@ -299,15 +306,11 @@ shows a subagent as it was when it was opened, once it has ended.
 A conversation's tmux window can be reordered, and taken into another tmux
 session of its host, with all other windows of its panes:
 
-- **On the board** a card is dragged to another card's place; with a finger
-  after a long press. While something is dragged, the other tmux sessions of
-  its host are offered below, to move to their end. Cards of other hosts are
-  dimmed and take nothing; `Esc` cancels. With more than one tmux session on a
-  host, each card names its own.
-- **In the list**, which is sorted by state, a row is dragged (mouse or pen)
-  onto one of those tmux sessions, or onto a card.
+- **By dragging** a row (on the start page with a finger as well, after a long
+  press). The other tmux sessions of its host are offered below, to move to
+  their end; `Esc` cancels.
 - **The sheet** (*Move*) has the tmux sessions, and first, left, right and last
-  within its own. It opens with `m` on a focused card or row, with *Move to
+  within its own. It opens with `m` on a focused row, with *Move to
   another tmux session* in the palette, and from the tmux window named above an
   open conversation.
 
@@ -391,7 +394,7 @@ A new model is marked `next:` until an answer names it. A refused switch says
 why. The effort is read-only, and a mode is chosen once a conversation runs
 (`sessions/new` takes a model only).
 
-The start page (on a phone, the list) shows the limits of each host's
+The start page shows the limits of each host's
 accounts. They are asked once when a host's events connect and then follow
 `usage.updated`; the page polls nothing.
 
@@ -463,7 +466,7 @@ insert what the daemon says the agent understands, `Esc` closes. `Enter` sends
 when no list is open, and when the word is complete already.
 
 **Files** are attached with the paperclip, dropped onto the conversation or
-pasted. Dropped onto a row of the list or a card of the board, they are
+pasted. Dropped onto a row or a question, they are
 attached to that conversation, which opens. Chrome on Android offers the images
 of the keyboard (its clipboard, stickers) only to a `contenteditable` element, so
 there the prompt is one, read as plain text (`lib/rich.ts`). Chrome 159 to 162

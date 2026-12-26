@@ -60,29 +60,3 @@ export function request(s: Session, drop: Drop) {
     index: drop.index,
   }
 }
-
-/** The cards in tmux's order, host by host, as they are or as `move` will have them. */
-export function arranged(all: Session[], hosts: string[], move?: Move): Session[] {
-  const list = all.map((s) =>
-    move && s.windowId === move.windowId ? { ...s, tmuxSession: move.tmuxSession, tmuxSessionName: move.tmuxSessionName } : s)
-  const at = (s: Session) => {
-    const found = move && s.tmuxSession === move.tmuxSession ? move.order.indexOf(s.windowId!) : -1
-    return found < 0 ? s.windowIndex : found
-  }
-  return list.sort((a, b) =>
-    hosts.indexOf(a.host) - hosts.indexOf(b.host) || a.tmuxSession.localeCompare(b.tmuxSession, undefined, { numeric: true }) || at(a) - at(b))
-}
-
-/**
- * What it means to hold `dragged` over the card at `over` of the cards as they are shown:
- * it takes that card's place. Null: nothing changes (itself), undefined: not there (another host).
- * `firstHalf` decides on which side of a card of another tmux session it lands.
- */
-export function dropOn(cards: Session[], dragged: Session, over: number, firstHalf: boolean): Drop | null | undefined {
-  const card = cards[over]!
-  if (card.host !== dragged.host) return undefined
-  if (card.windowId === dragged.windowId) return null
-  const from = cards.findIndex((s) => s.windowId === dragged.windowId)
-  const before = from >= 0 && cards[from]!.tmuxSession === card.tmuxSession ? over < from : firstHalf
-  return { tmuxSession: card.tmuxSession, [before ? 'before' : 'after']: card }
-}

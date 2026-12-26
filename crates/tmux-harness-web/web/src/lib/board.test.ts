@@ -1,5 +1,5 @@
 import { beforeEach, expect, test, vi } from 'vitest'
-import { rowHeight, says } from './board'
+import { says } from './board'
 import type { Session } from './types'
 
 const session = (more: Partial<Session>) => ({ id: 'x:1', host: '', agent: 'claude', state: 'working', ...more }) as Session
@@ -22,12 +22,6 @@ test('one that waits says the question and the command', () => {
 test('one that is done says how its answer ends', () => {
   expect(says(session({ state: 'done', lastSnippet: 'The start', lastWords: 'The end.' }))).toEqual({ text: 'The end.' })
   expect(says(session({ state: 'error', lastSnippet: 'API Error' }))).toEqual({ text: 'API Error' })
-})
-
-test('rows share the room, within limits', () => {
-  expect(rowHeight(600, 3, 18, 130, 230)).toBe(188)
-  expect(rowHeight(600, 1, 18, 130, 230)).toBe(230)
-  expect(rowHeight(600, 9, 18, 130, 230)).toBe(130)
 })
 
 beforeEach(() => {

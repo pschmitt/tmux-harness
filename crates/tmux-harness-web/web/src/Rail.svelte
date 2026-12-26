@@ -71,7 +71,7 @@
   .mini { position: relative; display: grid; flex: none; place-items: center; width: 2.5rem; height: 2.5rem; border: 1px solid transparent; border-radius: 12px; color: inherit; transition: background 0.15s; }
   .mini:hover { background: color-mix(in oklab, var(--quiet) 14%, transparent); }
   .mini[aria-current] { border-color: color-mix(in oklab, var(--link) 45%, transparent); background: color-mix(in oklab, var(--link) 24%, transparent); }
-  .badge { position: absolute; right: -0.1rem; bottom: -0.1rem; display: grid; place-items: center; width: 1.1rem; height: 1.1rem; border-radius: 50%; background: var(--side); }
+  .badge { position: absolute; right: -0.1rem; bottom: -0.1rem; display: grid; place-items: center; width: 1.1rem; height: 1.1rem; border-radius: 50%; background: var(--page); }
   .mini :global(.mark) { width: 2rem; height: 2rem; border-radius: 10px; }
   .badge :global(svg) { width: 0.85rem; height: 0.85rem; }
   .glyph { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 10px; background: var(--well); color: var(--link); }

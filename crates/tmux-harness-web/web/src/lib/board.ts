@@ -2,7 +2,7 @@ import { brief, shortPath } from './timeline'
 import type { Session } from './types'
 import { label, sort, type Sort } from './work'
 
-/** What a card of the start page says between its title and its foot. */
+/** What the start page says about a conversation, below its title. */
 export interface Says {
   /** What an agent at work does, or what one that waits asks. */
   lead?: string
@@ -30,9 +30,4 @@ export function says(s: Session): Says {
   // An older daemon has the last two in the snippet only
   if (s.state === 'working') return { text: s.lastSnippet && (s.lastSnippet.startsWith('You: ') ? `On it: ${plain(s.lastSnippet)}` : s.lastSnippet) }
   return { text: s.lastWords || s.lastSnippet }
-}
-
-/** The height of a row of cards: as much as there is room for, but no less than its text needs and no more than it can use. */
-export function rowHeight(room: number, rows: number, gap: number, least: number, most: number): number {
-  return Math.round(Math.min(most, Math.max(least, (room - gap * (rows - 1)) / Math.max(1, rows))))
 }

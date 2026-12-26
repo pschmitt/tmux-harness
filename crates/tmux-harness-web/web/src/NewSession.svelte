@@ -4,50 +4,19 @@
   import { onMount, tick, untrack } from 'svelte'
   import FolderPicker from './FolderPicker.svelte'
   import HostPicker from './HostPicker.svelte'
-  import { call, reason } from './lib/api'
-  import { daemon, split } from './lib/hosts'
-  import { sendFirst } from './lib/first.svelte'
-  import { nameOf, recentFolders } from './lib/folders'
+  import { nameOf } from './lib/folders'
   import { touch } from './lib/layout'
-  import { sessions } from './lib/sessions.svelte'
+  import { Starter, draft } from './lib/start.svelte'
   import { shortPath } from './lib/timeline'
-  import type { Agent, Dirs, Session } from './lib/types'
 
   let { host: first, agent: wanted, onclose, onopen, onresume }: { host: string; agent: string; onclose: () => void; onopen: (id: string) => void; onresume: (host: string) => void } = $props()
 
-  const MESSAGE = 'new message'
   let box: HTMLDialogElement
   let form = $state<HTMLFormElement>()
   let changer = $state<HTMLButtonElement>()
-  let host = $state(untrack(() => first))
-  const folderKey = () => (host ? `folder ${host}` : 'folder')
-  let agents = $state.raw<Agent[]>([])
-  let agentId = $state('')
-  let model = $state('')
-  let tmux = $state('')
-  let folder = $state(untrack(() => localStorage.getItem(folderKey())) ?? '~')
+  const starter = untrack(() => new Starter(first, wanted))
   /** The folder list is over the sheet. */
   let choosing = $state(false)
-  /** Chosen here, so that they stay to choose from. */
-  let chosen = $state.raw<string[]>([])
-  /** Where the last one was started, if that folder is still there. */
-  let started = $state('')
-  /** The host has said that there is such a folder. */
-  let found = $state(false)
-  /** Goes out once the agent has started. Kept while the sheet is closed. */
-  let message = $state(localStorage.getItem(MESSAGE) ?? '')
-  $effect(() => {
-    if (message.trim()) localStorage.setItem(MESSAGE, message)
-    else localStorage.removeItem(MESSAGE)
-  })
-  let problem = $state('')
-  let busy = $state(false)
-
-  let agent = $derived(agents.find((a) => a.id === agentId))
-  let here = $derived(sessions.all.filter((s) => s.host === host))
-  let tmuxSessions = $derived([...new Map(here.map((s) => [s.tmuxSession, s.tmuxSessionName || s.tmuxSession]))])
-  // Where work goes on already is where a new conversation most often belongs
-  let recent = $derived(recentFolders(started ? [...chosen, started] : chosen, here))
 
   onMount(() => {
     box.showModal()
@@ -61,46 +30,8 @@
     form?.requestSubmit()
   }
 
-  $effect(() => {
-    const from = host
-    void untrack(() => load(from))
-  })
-  async function load(from: string) {
-    try {
-      const answer = await call<Agent[] | { agents: Agent[] }>('GET', daemon(from, 'agents'))
-      if (from !== host) return
-      agents = Array.isArray(answer) ? answer : answer.agents
-      const last = localStorage.getItem('agent')
-      agentId = agents.find((a) => a.id === wanted)?.id ?? agents.find((a) => a.id === last)?.id ?? agents[0]?.id ?? ''
-    } catch (error) {
-      if (from === host) problem = reason(error)
-    }
-  }
-  /** Agents, folders and tmux sessions are others there. */
-  function moved() {
-    agents = []
-    chosen = []
-    model = tmux = problem = started = ''
-    folder = localStorage.getItem(folderKey()) ?? '~'
-  }
-
-  // What was kept may be gone by now: then it is the home
-  $effect(() => {
-    const path = daemon(host, `dirs?${new URLSearchParams({ path: folder, q: '\n' })}`)
-    let current = true
-    found = false
-    void call<Dirs>('GET', path).then((answer) => {
-      if (!current) return
-      found = true
-      folder = answer.current
-      if (folder === localStorage.getItem(folderKey())) started = folder
-    }, (error) => { if (current) problem = reason(error) })
-    return () => { current = false }
-  })
-
   function use(path: string) {
-    folder = path
-    chosen = [path, ...chosen.filter((c) => c !== path)]
+    starter.use(path)
     void leave()
   }
   async function leave() {
@@ -111,78 +42,64 @@
 
   async function start(event: SubmitEvent) {
     event.preventDefault()
-    if (!agent || !found) return
-    busy = true
-    problem = ''
-    try {
-      const body = { agent: agent.kind, agentId: agent.id, cwd: folder, model: model || undefined, tmuxSession: split(tmux)[1] || undefined }
-      const session = sessions.put(host, await call<Session>('POST', daemon(host, 'sessions/new'), body))
-      localStorage.setItem('agent', agent.id)
-      localStorage.setItem(folderKey(), folder)
-      if (message.trim()) void sendFirst(session, message.trim())
-      message = ''
-      localStorage.removeItem(MESSAGE)
-      onopen(session.id)
-    } catch (error) {
-      problem = `Not started: ${reason(error)}`
-      busy = false
-    }
+    const id = await starter.start()
+    if (id) onopen(id)
   }
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <dialog bind:this={box} {onclose} oncancel={(e) => { if (choosing && e.target === box) { e.preventDefault(); void leave() } }} onkeydown={keys} tabindex="-1" aria-labelledby={choosing ? 'folder-title' : 'new-title'}>
-  {#if choosing}<FolderPicker {host} {folder} onuse={use} onback={leave} />{:else}
-  <div class="top"><h2 id="new-title">New conversation</h2><button type="button" class="plain" onclick={() => onresume(host)}><History />Resume one</button></div>
+  {#if choosing}<FolderPicker host={starter.host} folder={starter.folder} onuse={use} onback={leave} />{:else}
+  <div class="top"><h2 id="new-title">New conversation</h2><button type="button" class="plain" onclick={() => onresume(starter.host)}><History />Resume one</button></div>
   <form bind:this={form} onsubmit={start}>
     <div class="fields">
-    <HostPicker bind:host onchange={moved} />
+    <HostPicker bind:host={starter.host} onchange={() => starter.moved()} />
     <fieldset>
       <legend>Agent</legend>
-      {#each agents as a (a.id)}
+      {#each starter.agents as a (a.id)}
         <label class="agent" style:--agent={a.color}>
-          <input type="radio" name="agent" value={a.id} bind:group={agentId} onchange={() => (model = '')} />
+          <input type="radio" name="agent" value={a.id} bind:group={starter.agentId} onchange={() => (starter.model = '')} />
           <ProgramIcon of={a.kind} />{a.label}
         </label>
       {/each}
     </fieldset>
     <div class="pair">
-      {#if agent?.models?.length}
+      {#if starter.agent?.models?.length}
         <label>Model
-          <select bind:value={model}>
+          <select bind:value={starter.model}>
             <option value="">Default</option>
-            {#each agent.models as m (m.id)}<option value={m.id}>{m.label}</option>{/each}
+            {#each starter.agent.models as m (m.id)}<option value={m.id}>{m.label}</option>{/each}
           </select>
         </label>
       {/if}
-      {#if tmuxSessions.length > 1}
+      {#if starter.tmuxSessions.length > 1}
         <label>tmux session
-          <select bind:value={tmux}>
+          <select bind:value={starter.tmux}>
             <option value="">Automatic</option>
-            {#each tmuxSessions as [id, name] (id)}<option value={id}>{name}</option>{/each}
+            {#each starter.tmuxSessions as [id, name] (id)}<option value={id}>{name}</option>{/each}
           </select>
         </label>
       {/if}
     </div>
     <div class="folder">
       <span id="new-folder">Folder</span>
-      <button type="button" class="where" bind:this={changer} aria-label="Folder, {shortPath(folder)}" title="Choose another folder" onclick={() => (choosing = true)}>
-        <Folder /><span class="names"><b>{nameOf(folder)}</b><small>{shortPath(folder)}</small></span><span class="change">Change</span>
+      <button type="button" class="where" bind:this={changer} aria-label="Folder, {shortPath(starter.folder)}" title="Choose another folder" onclick={() => (choosing = true)}>
+        <Folder /><span class="names"><b>{nameOf(starter.folder)}</b><small>{shortPath(starter.folder)}</small></span><span class="change">Change</span>
       </button>
-      {#if recent.length > 1 || (recent[0] && recent[0] !== folder)}
+      {#if starter.recent.length > 1 || (starter.recent[0] && starter.recent[0] !== starter.folder)}
         <div class="recent" role="group" aria-label="Folders in use">
-          {#each recent as path (path)}<button type="button" title={shortPath(path)} aria-pressed={path === folder} onclick={() => (folder = path)}>{nameOf(path)}</button>{/each}
+          {#each starter.recent as path (path)}<button type="button" title={shortPath(path)} aria-pressed={path === starter.folder} onclick={() => (starter.folder = path)}>{nameOf(path)}</button>{/each}
         </div>
       {/if}
     </div>
     <label>First message
-      <textarea bind:value={message} rows="2" placeholder="Optional. What should it do?" autocapitalize="sentences"></textarea>
+      <textarea bind:value={draft.text} rows="2" placeholder="Optional. What should it do?" autocapitalize="sentences"></textarea>
     </label>
     </div>
-    {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+    {#if starter.problem}<p class="problem" role="alert">{starter.problem}</p>{/if}
     <div class="actions">
       <button type="button" onclick={() => box.close()}>Cancel</button>
-      <button class="primary" disabled={busy || !agent || !found}>{busy ? 'Starting' : 'Start'}</button>
+      <button class="primary" disabled={!starter.ready}>{starter.busy ? 'Starting' : 'Start'}</button>
     </div>
   </form>
   {/if}

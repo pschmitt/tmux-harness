@@ -168,18 +168,6 @@ export function grouped(all: Session[]): Group[] {
   })
 }
 
-/** The state of everything for the header of a phone: what matters most now, and below it the rest. */
-export function headline(all: Session[]): { state: State; title: string; rest: string } {
-  const groups = grouped(all).map((g) => ({ state: g.state, count: g.sessions.length }))
-  const says = ({ state, count }: { state: State; count: number }) =>
-    `${count} ${state === 'waiting' ? (count === 1 ? 'needs you' : 'need you') : stateLabel[state].toLowerCase()}`
-  const [first, ...others] = groups
-  if (!first) return { state: 'idle', title: 'No agents', rest: '' }
-  // What is done or idle is no news
-  if (first.state === 'done' || first.state === 'idle') return { state: first.state, title: 'All quiet', rest: groups.map(says).join(', ') }
-  return { state: first.state, title: says(first), rest: others.map(says).join(', ') }
-}
-
 /**
  * Allow and Deny for the list. Only for a plain yes or no that can be read there in full;
  * the rest is answered in the conversation.
@@ -194,4 +182,29 @@ export function verdicts(dialog?: Dialog): { label: string; action: string }[] {
   const no = dialog.options.find((o) => /^(no|deny|reject|decline)\b/i.test(o.label))
   if (!yes || !no || !/^(yes|allow|approve|accept)\b/i.test(yes.label)) return []
   return [{ label: 'Allow', action: `option:${yes.key}` }, { label: 'Deny', action: `option:${no.key}` }]
+}
+
+/** An answer that the start page offers. */
+export interface Answer {
+  key: string
+  label: string
+  /** What the agent says about this choice. */
+  hint?: string
+  action: string
+  answers?: { question: number; options: string[] }[]
+  /** Allow, the plain yes. */
+  sure?: boolean
+}
+
+/** The answers to what can be read in full on the start page: allow or deny, or one question with one choice. */
+export function answers(dialog?: Dialog): Answer[] {
+  const plain = verdicts(dialog).map((v, i) => ({ ...v, key: v.action, sure: i === 0 }))
+  if (plain.length || !dialog || dialog.warning || dialog.questions?.length !== 1) return plain
+  const { multiSelect, options } = dialog.questions[0]!
+  if (multiSelect || dialog.detail?.length || !options.length || options.length > 4) return []
+  if (options.some((o) => o.label.length + (o.description?.length ?? 0) > 200)) return []
+  return options.map((o) => ({
+    key: o.key, label: o.label, hint: [o.recommended && 'Recommended.', o.description].filter(Boolean).join(' ') || undefined,
+    action: 'answers', answers: [{ question: 0, options: [o.key] }],
+  }))
 }

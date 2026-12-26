@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowLeftRight, ArrowUp, Bell, BellOff, BellRing, Cog, Cpu, Download, History as Clock, Keyboard, LogOut, Network, Palette as Paint, PanelLeft, PencilLine, Plus, Search, Shield, Square, SquareTerminal, SunMoon, X } from '@lucide/svelte'
+  import { ArrowDown, ArrowLeftRight, ArrowUp, Bell, BellOff, BellRing, Cog, Cpu, Download, History as Clock, Keyboard, LogOut, House, Palette as Paint, PanelLeft, PencilLine, Plus, Search, Shield, Square, SquareTerminal, SunMoon, X } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import { fly } from 'svelte/transition'
   import CloseDialog from './CloseDialog.svelte'
@@ -199,7 +199,7 @@
     ]
   }
 
-  const prompt = () => document.querySelector<HTMLElement>('footer .prompt-field')
+  const prompt = () => document.querySelector<HTMLElement>('footer .prompt-field, .start textarea')
   /** What one does to the conversation that is open. */
   function actions(): Command[] {
     const s = sessions.find(current)
@@ -225,7 +225,7 @@
     ...sessions.hosts.filter((h) => h.name !== here && h.link === 'live').map((h) => ({ name: `New terminal on ${h.label}`, icon: SquareTerminal, run: () => void newTerminal(h.name) })),
     { name: 'Resume a conversation', hint: 'Search what was recorded', keys: 'Alt H', icon: Clock, run: () => start('history') },
     ...keyed([{ name: folded() ? 'Expand the sidebar' : 'Collapse the sidebar', keys: 'Alt B', icon: PanelLeft, run: () => void setSlim(!prefs.slim) }]),
-    { name: 'Overview', hint: 'All windows on one board', icon: Network, run: () => open('') },
+    { name: 'Overview', hint: 'What needs you, and what runs', icon: House, run: () => open('') },
     ...(account.user ? [{ name: 'Sign out', hint: `${account.user}, in this browser`, icon: LogOut, run: () => void account.signOut() }] : []),
     ...windows.all.map((w) => ({ name: `Terminal: ${w.name}`, hint: `${w.sessionName}:${w.index} in ${shortPath(w.cwd)}${sessions.several ? ` on ${sessions.on(w.host)?.label}` : ''}`, key: w.id, program: w.command, icon: SquareTerminal, run: () => openTerminal(w.id) })),
     ...keyed([
@@ -266,7 +266,7 @@
   }
   const shortcuts = [
     ['Ctrl K', 'Go to or do'], ['Ctrl Shift Space', 'The same from a terminal'], ['Alt ↑ ↓', 'The conversation above or below'], ['↑ ↓', 'From row to row in the list'], ['Alt J', 'The next one that needs you'], ['Alt T', 'Terminal and chat'], ['Ctrl F', 'Find in the conversation'],
-    ['Alt N', 'New conversation'], ['Alt H', 'Resume a conversation'], ['Alt B', 'Fold the sidebar'], ['/', 'The prompt'], ['Esc', 'Leave the empty prompt'], ['1 to 9', 'Answer an open dialog'], ['M', 'Move a focused card or row'],
+    ['Alt N', 'New conversation'], ['Alt H', 'Resume a conversation'], ['Alt B', 'Fold the sidebar'], ['/', 'The prompt'], ['Esc', 'Leave the empty prompt'], ['1 to 9', 'Answer an open dialog'], ['M', 'Move a focused row'],
     ['Ctrl Enter', 'Start, in the new conversation sheet'], ['?', 'This sheet'],
   ]
 
@@ -313,8 +313,16 @@
 <svelte:window onhashchange={moved} {onkeydown} onclick={back} onfocus={() => void windows.refresh()} />
 <svelte:head><title>{waiting ? `(${waiting}) ` : ''}{title}</title></svelte:head>
 
+{#snippet home()}
+  <Harness onopen={open} onnew={(host) => start('new', host)} onterminal={() => void newTerminal()} onhistory={() => start('history')} onpalette={() => (sheet = 'palette')} />
+{/snippet}
+
 <div class={["app", shown?.state, { reading: current || terminal }]}>
+  {#if phone.current}
+    {@render home()}
+  {:else}
   <SessionList {current} {terminal} onterminal={() => void newTerminal()} onnew={() => start('new')} onhistory={() => start('history')} onpalette={() => (sheet = 'palette')} onbell={bell} />
+  {/if}
   <main>
     {#if current}
       {#key current}
@@ -322,8 +330,8 @@
       {/key}
     {:else if terminal}
       <TerminalView window={terminal} onturned={turned} onswitch={flip} onpalette={() => (sheet = 'palette')} />
-    {:else}
-      <Harness onnew={(host) => start('new', host)} />
+    {:else if !phone.current}
+      {@render home()}
     {/if}
   </main>
 </div>
@@ -407,9 +415,9 @@
   :global(:root[data-phone]) .app { grid-template-columns: minmax(0, 1fr); gap: 0; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
   :global(:root[data-phone]) main { border: 0; border-radius: 0; }
   :global(:root[data-phone]) .app:not(.reading) main, :global(:root[data-phone]) .app.reading > :global(nav) { display: none; }
-  /* The list's bar takes the safe area itself */
+  /* The start page's bar takes the safe area itself */
   :global(:root[data-phone]) .app:not(.reading) { padding-bottom: 0; }
   :global(:root[data-phone]) .toasts:not(.hops) { bottom: var(--below, calc(6rem + env(safe-area-inset-bottom))); }
-  /* Above the bar, which is all there is below the list */
-  :global(:root[data-phone]) .app:not(.reading) ~ .toasts:not(.hops) { bottom: calc(4rem + env(safe-area-inset-bottom)); }
+  /* Above the bar, which is all there is below the start page */
+  :global(:root[data-phone]) .app:not(.reading) ~ .toasts:not(.hops) { bottom: calc(5rem + env(safe-area-inset-bottom)); }
 </style>

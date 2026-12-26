@@ -11,8 +11,8 @@
   import { meters } from './lib/usage'
   import { usage } from './lib/usage.svelte'
 
-  /** One line for each account, which opens on a tap. */
-  let { compact = false }: { compact?: boolean } = $props()
+  /** `compact`: one line for each account, which opens on a tap. `plain`: without a frame, for a narrow column. */
+  let { compact = false, plain = false }: { compact?: boolean; plain?: boolean } = $props()
 
   const kind = (id: string) => ['claude', 'codex', 'opencode', 'agy'].find((k) => id === k || id.startsWith(`${k}-`)) ?? id
   const names: Record<string, string> = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode', agy: 'Antigravity' }
@@ -29,7 +29,7 @@
 </script>
 
 {#if cards.length}
-  <section aria-label="Usage limits" class={{ compact }}>
+  <section aria-label="Usage limits" class={{ compact, plain }}>
     {#each cards as card (card.key)}
       {#snippet name()}
         <ProgramIcon of={kind(card.usage.agentId)} />{card.label}{#if card.on}<small>{card.on}</small>{/if}
@@ -62,6 +62,9 @@
   section :global(.meter > b) { grid-column: 3; text-align: right; }
   section :global(.meter > small) { grid-column: 4; }
   section :global(p) { grid-column: 1 / -1; }
+  .plain { gap: 1rem; }
+  .plain article { grid-template-columns: auto minmax(2rem, 1fr) auto; padding: 0; border: 0; background: none; }
+  .plain :global(.meter > small) { grid-row: 2; grid-column: 2 / -1; }
   h3, summary { display: flex; align-items: center; gap: 0.5rem; font-size: 0.95rem; }
   h3 { grid-column: 1 / -1; }
   h3 :global(svg), summary :global(svg) { flex: none; width: 1rem; height: 1rem; }
