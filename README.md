@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.svg" width="160" alt="tmux-harness logo: a terminal split into agent panes whose wires run into one connector">
+  <img src="assets/logo.svg" width="160" alt="tmux-harness logo: a carabiner around a prompt, its gate a terminal cursor">
 </p>
 
 <h1 align="center">tmux-harness</h1>
