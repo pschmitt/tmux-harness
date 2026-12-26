@@ -1,15 +1,14 @@
 <script lang="ts">
-  import { ArrowDown, ArrowLeftRight, ArrowUp, Bell, BellOff, BellRing, Cog, Cpu, Download, History as Clock, Keyboard, LogOut, House, Palette as Paint, PanelLeft, PencilLine, Plus, Search, Shield, Square, SquareTerminal, SunMoon, X } from '@lucide/svelte'
+  import { ArrowDown, ArrowLeftRight, SlidersHorizontal, ArrowUp, Bell, BellOff, BellRing, Cog, Cpu, Download, History as Clock, Keyboard, LogOut, House, Palette as Paint, PanelLeft, PencilLine, Plus, Search, Shield, Square, SquareTerminal, SunMoon, X } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import { fly } from 'svelte/transition'
   import CloseDialog from './CloseDialog.svelte'
-  import RenameDialog from './RenameDialog.svelte'
   import ContextMenu from './ContextMenu.svelte'
   import Settings from './Settings.svelte'
   import ConversationView from './ConversationView.svelte'
   import Harness from './Harness.svelte'
   import Resume from './Resume.svelte'
-  import Move from './Move.svelte'
+  import Manage from './Manage.svelte'
   import Moving from './Moving.svelte'
   import NewSession from './NewSession.svelte'
   import Palette, { type Command } from './Palette.svelte'
@@ -28,7 +27,7 @@
   import { finding } from './lib/finding.svelte'
   import { nextAsking, othersAsking } from './lib/next'
   import { at, hostOf, split, term, windowId, windowKey } from './lib/hosts'
-  import { moving } from './lib/move.svelte'
+  import { manage, managing } from './lib/manage.svelte'
   import { phone, touch } from './lib/layout'
   import { folded, motion, prefs, schemes, setScheme, setSlim, setTheme, themeNames, themes } from './lib/prefs.svelte'
   import { grouped, needsYou, sessions } from './lib/sessions.svelte'
@@ -186,9 +185,12 @@
   const bell = async () => toast(await toggleBell())
   Object.assign(app, { start, newTerminal: (on?: string) => void newTerminal(on), bell })
 
-  function move(): Command[] {
+  function managed(): Command[] {
     const s = sessions.find(current)
-    return s ? [{ name: sessions.several ? 'Move to another computer or tmux session' : 'Move to another tmux session', hint: 'This conversation', icon: ArrowLeftRight, run: () => moving.start(s) }] : []
+    return s ? [
+      { name: 'Manage this conversation', hint: 'Rename, statistics, move, close', icon: SlidersHorizontal, run: () => manage(s) },
+      ...(s.windowId ? [{ name: sessions.several ? 'Move to another computer or tmux session' : 'Move to another tmux session', hint: 'This conversation', icon: ArrowLeftRight, run: () => manage(s, true) }] : []),
+    ] : []
   }
 
   /** Model and mode of the conversation that is open. */
@@ -221,7 +223,7 @@
     ...(nextOne ? [{ name: 'Next one that needs you', hint: `${othersAsking(sessions.all, reading).length} waiting, first ${nextOne.title || nextOne.windowName}`, keys: 'Alt J', icon: BellRing, run: () => open(nextOne!.id) }] : []),
     ...actions(),
     ...settings(),
-    ...move(),
+    ...managed(),
     ...(sessions.find(current)?.windowId ? [{ name: 'Show the terminal', hint: 'Of this conversation', keys: 'Alt T', icon: SquareTerminal, run: flip }] : []),
     { name: 'New conversation', keys: 'Alt N', icon: Plus, run: () => start('new') },
     { name: 'New terminal', hint: 'A shell in a new tmux window', icon: SquareTerminal, run: () => void newTerminal() },
@@ -269,7 +271,7 @@
   }
   const shortcuts = [
     ['Ctrl K', 'Go to or do'], ['Ctrl Shift Space', 'The same from a terminal'], ['Alt ↑ ↓', 'The conversation above or below'], ['↑ ↓', 'From row to row in the list'], ['Alt J', 'The next one that needs you'], ['Alt T', 'Terminal and chat'], ['Ctrl F', 'Find in the conversation'],
-    ['Alt N', 'New conversation'], ['Alt H', 'Resume a conversation'], ['Alt B', 'Fold the sidebar'], ['/', 'The prompt'], ['Esc', 'Leave the empty prompt'], ['1 to 9', 'Answer an open dialog'], ['M', 'Move a focused row'],
+    ['Alt N', 'New conversation'], ['Alt H', 'Resume a conversation'], ['Alt B', 'Fold the sidebar'], ['/', 'The prompt'], ['Esc', 'Leave the empty prompt'], ['1 to 9', 'Answer an open dialog'], ['M', 'Manage the conversation of a focused row'],
     ['Ctrl Enter', 'Start, in the new conversation sheet'], ['?', 'This sheet'],
   ]
 
@@ -364,10 +366,9 @@
 {/if}
 
 {#if shared.waiting}<Share onopen={open} />{/if}
-{#if moving.sheet}<Move />{/if}
+{#if managing.asked}<Manage />{/if}
 <Moving />
 <CloseDialog />
-<RenameDialog />
 <ContextMenu {current} />
 
 <!-- Above, as below may be the question that the agent waits for -->

@@ -1,8 +1,8 @@
 // What the context menu holds for each kind of thing.
 import {
-  ArrowLeftRight, Ban, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, GitBranch, History,
+  Ban, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, GitBranch, History,
   Link, Maximize, MessageSquare, Square, Palette, Settings, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
-  PanelLeft, Pin, PinOff, Search, TextCursorInput, TextSelect, Trash2, X,
+  PanelLeft, Pin, PinOff, Search, SlidersHorizontal, TextSelect, Trash2, X,
 } from '@lucide/svelte'
 import { call, reason, session as path } from './api'
 import { closing } from './closing.svelte'
@@ -12,10 +12,10 @@ import { copyImage, copyText } from './copy'
 import { finding } from './finding.svelte'
 import { windowKey } from './hosts'
 import { phone, touch as coarse } from './layout'
-import { label, renaming } from './label.svelte'
+import { label } from './label.svelte'
+import { manage } from './manage.svelte'
 import { join, type MenuItem } from './menu'
 import { menu, type At } from './menu.svelte'
-import { moving } from './move.svelte'
 import { folded, prefs, setSlim } from './prefs.svelte'
 import { sessions, verdicts } from './sessions.svelte'
 import { toast } from './toasts.svelte'
@@ -80,11 +80,10 @@ export function conversationMenu(s: Session, { phase = s.state as string | undef
       !!s.windowId && { label: 'Open terminal', icon: SquareTerminal, run: () => go(shell(s.windowId!)) },
       location.hash === chat(s.id) && { label: 'Find in it', icon: Search, keys: 'Ctrl F', run: () => (finding.asked = { id: s.id, text: '' }) },
     ],
-    // Only what has a tmux window can be moved
     [
       { label: s.pinned ? 'Unpin' : 'Pin', icon: s.pinned ? PinOff : Pin, run: () => void label(s, { pinned: !s.pinned }) },
-      { label: 'Rename', icon: TextCursorInput, run: () => (renaming.asked = { id: s.id, title, renamed: !!s.renamed }) },
-      !!s.windowId && { label: 'Move', icon: ArrowLeftRight, keys: 'M', run: () => moving.start(s) },
+      // Rename, move and what there is to know about it
+      { label: 'Manage', icon: SlidersHorizontal, keys: 'M', run: () => manage(s) },
     ],
     [
       can.model && { label: 'Switch model', icon: Cpu, run: pick('model') },

@@ -25,7 +25,7 @@
   import { composer, conversationMenu } from './lib/menus'
   import { outbox } from './lib/outbox.svelte'
   import { Conversation } from './lib/conversation.svelte'
-  import { moving } from './lib/move.svelte'
+  import { manage } from './lib/manage.svelte'
   import { PanelDock } from './lib/panels.svelte'
   import { motion } from './lib/prefs.svelte'
   import { sessions } from './lib/sessions.svelte'
@@ -259,13 +259,13 @@
     {#if session}<AgentMark agent={session.agent} color={session.color} />{/if}
     <div class="about">
       <div class="name">
-        <h2>{session?.title || session?.windowName || 'Conversation'}</h2>
+        <h2>{#if session}<button class="title" title="Manage this conversation" onclick={() => manage(session!)}>{session.title || session.windowName}</button>{:else}Conversation{/if}</h2>
         {#if phase}<span class="state"><StateIcon state={phase} />{talk.pane?.compacting ? 'Compacting' : ''}</span>{/if}
       </div>
       <p>
         {#if sessions.several}<span class="host"><Server /><i>{host?.label}</i></span>{/if}
         {#if session}
-          <button class="window" title="{session.windowName}. Move this window" onclick={() => moving.start(session!)}><SquareTerminal /><i>{windowPlace(session.tmuxSessionName || session.tmuxSession, session.windowIndex)}</i></button>
+          <button class="window" title="{session.windowName}. Manage this conversation" onclick={() => manage(session!)}><SquareTerminal /><i>{windowPlace(session.tmuxSessionName || session.tmuxSession, session.windowIndex)}</i></button>
           <span><Folder /><i>{shortPath(session.cwd)}</i></span>
         {:else if ended}<span>No longer in tmux</span>{:else if host?.problem}<span>{host.problem}</span>{/if}
       </p>
@@ -400,6 +400,8 @@
   .about p > * { display: inline-flex; flex-shrink: 9; align-items: center; gap: 0.35rem; min-width: 0; }
   .about .host { flex-shrink: 0; max-width: 40%; }
   .about i { overflow: hidden; text-overflow: ellipsis; font-style: normal; }
+  .title { display: block; max-width: 100%; min-height: 0; padding: 0; overflow: hidden; border: 0; border-radius: 6px; background: none; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+  .title:hover { color: var(--link); }
   .window { min-height: 0; padding: 0; border: 0; border-radius: 6px; background: none; font-family: var(--mono); }
   .about .window { flex-shrink: 1; }
   .window:hover { color: var(--link); }

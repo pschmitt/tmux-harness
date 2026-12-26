@@ -1,6 +1,7 @@
-// Moving conversations: by dragging a card or row (`movable`), or with the sheet (`moving.start`).
+// Moving conversations: by dragging a card or row (`movable`), or from the dialog that manages one.
 
 import { call, reason, session as path } from './api'
+import { manage } from './manage.svelte'
 import { itemsFor, menu } from './menu.svelte'
 import { planned, request, tmuxSessions, type Drop } from './move'
 import { sessions } from './sessions.svelte'
@@ -17,14 +18,6 @@ export interface Dragging { session: Session; x: number; y: number; drop?: Drop 
 
 class Moving {
   drag = $state.raw<Dragging>()
-  /** What the sheet is open for. */
-  sheet = $state.raw<string>()
-
-  /** Opens the sheet that moves this conversation. */
-  start(s: Session) {
-    this.sheet = s.id
-    void windows.refresh()
-  }
 
   of(host: string) {
     return tmuxSessions(host, sessions.all, windows.all)
@@ -56,7 +49,7 @@ function held(node: HTMLElement, at: { x: number; y: number }) {
 }
 
 /**
- * The attachment that makes a card or row draggable; `m` opens the sheet for the focused one.
+ * The attachment that makes a card or row draggable; `m` opens the dialog that manages the focused one.
  * `touch`: also by long press (left out where a long press has another use). Takes a getter,
  * so that it is set up once and lasts through a drag.
  */
@@ -153,7 +146,7 @@ export const movable = (session: () => Session, touch: boolean) => (node: HTMLEl
   const sheet = (event: KeyboardEvent) => {
     if (event.key !== 'm' || event.ctrlKey || event.metaKey || event.altKey) return
     event.preventDefault()
-    moving.start(session())
+    manage(session())
   }
 
   // The long press there is this one's, not the menu's own

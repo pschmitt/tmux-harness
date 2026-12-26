@@ -301,6 +301,19 @@ Which agents offer what is in [design.md](design.md) ("Activity"). What cannot
 be opened is listed without a button. A host whose daemon has no `stream` yet
 shows a subagent as it was when it was opened, once it has ended.
 
+## Managing a conversation
+
+One dialog (a sheet from below on a phone) has all one can do to a
+conversation: rename it, or give it the agent's own title back; pin it; open its
+terminal; stop the agent while it works; [move](#moving-conversations) it;
+switch model and permission mode; close it. It also says what is known about
+it: its state and since when, when it started, how many messages and steps it
+has, how full the context is, its tokens and cost as far as the agent reports
+them, what runs in the background, and its folder.
+
+It opens from the name or the tmux window at the top of a conversation, with
+*Manage* in the context menu, with `m` on a focused row, and from the palette.
+
 ## Moving conversations
 
 A conversation's tmux window can be reordered, and taken into another tmux
@@ -309,14 +322,13 @@ session of its host, with all other windows of its panes:
 - **By dragging** a row (on the start page with a finger as well, after a long
   press). The other tmux sessions of its host are offered below, to move to
   their end; `Esc` cancels.
-- **The sheet** (*Move*) has the tmux sessions, and first, left, right and last
-  within its own. It opens with `m` on a focused row, with *Move to
-  another tmux session* in the palette, and from the tmux window named above an
-  open conversation.
+- ***Move*** in the [dialog that manages it](#managing-a-conversation) has the
+  tmux sessions, and first, left, right and last within its own. *Move to
+  another tmux session* in the palette leads straight there.
 
 ### To another computer
 
-With [other hosts](#other-hosts), the sheet begins with them. A conversation
+With [other hosts](#other-hosts), *Move* begins with them. A conversation
 goes there whole: what the agent recorded, subagents included, its scratch
 folder, and the folders below `~/.cache/agents/` that it works with, all to the
 same place. It opens in a new tmux window, in the tmux session of the same name
@@ -358,7 +370,7 @@ Right click, the Menu key or `Shift` `F10`, or a long press on a touch screen
 
 | On | It offers |
 | --- | --- |
-| a conversation: its row, card or header | open (also in a new tab, or its terminal), model, permission mode, copy title, directory or link, stop while it works, close; *Allow* and *Deny* with the command, where the list offers them |
+| a conversation: its row, card or header | open (also in a new tab, or its terminal), pin, [manage](#managing-a-conversation), model, permission mode, copy title, directory or link, stop while it works, close; *Allow* and *Deny* with the command, where the list offers them |
 | a terminal's row | open, copy directory or link, a new terminal |
 | the room around them, a host's connector | new conversation or terminal, resume one; bell, settings |
 | a message, a code block, a tool step, a link | copy it (an answer as Markdown or plain text), put a prompt into the composer again, expand or collapse |
