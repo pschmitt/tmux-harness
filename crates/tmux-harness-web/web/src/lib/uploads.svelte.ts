@@ -2,8 +2,8 @@
 // own until they are sent, also while another one is shown.
 
 import { account } from './account.svelte'
-import { session } from './api'
-import { MAX_UPLOAD, failure, headerName, refusal, size } from './attachment'
+import { BACK, session } from './api'
+import { MAX_UPLOAD, failure, headerName, refusal, size, unwanted } from './attachment'
 import type { Kept } from './deliver'
 import { toast } from './toasts.svelte'
 
@@ -18,7 +18,7 @@ export interface Attachment {
   /** A data: URL of an image, which the page's policy lets through. */
   thumb: string
   progress: number
-  /** `held`: without a connection; it goes up with the prompt. */
+  /** `held`: the server cannot be reached; it goes up with the prompt. */
   state: 'queued' | 'uploading' | 'held' | 'done' | 'failed'
   error: string
   /** Once uploaded: what the daemon calls it, and where it put it. */
@@ -35,10 +35,7 @@ export class Tray {
 
   constructor(readonly conversation: string) {}
 
-  /** All there is can go out. */
-  get ready() {
-    return this.items.every((a) => a.state === 'done' || a.state === 'held')
-  }
+  /** Some will never go up. All others can be sent any time: what is not up yet goes with the prompt. */
   get failed() {
     return this.items.some((a) => a.state === 'failed')
   }
@@ -72,10 +69,13 @@ export class Tray {
   take(): Attachment[] {
     const taken = this.items
     this.items = []
+    // From here on the outbox brings them, however long that takes
+    for (const a of taken) requests.get(a.key)?.abort()
     return taken
   }
   restore(taken: Attachment[]) {
     this.items = [...taken, ...this.items]
+    pump()
   }
   /** Those of a prompt that was not sent. */
   putBack(kept: Kept[]) {
@@ -89,10 +89,12 @@ export function tray(conversation: string): Tray {
   return found
 }
 
-addEventListener('online', () => {
-  for (const t of trays.values()) for (const a of t.items) if (a.state === 'held') a.state = 'queued'
-  pump()
-})
+for (const again of ['online', BACK]) {
+  addEventListener(again, () => {
+    for (const t of trays.values()) for (const a of t.items) if (a.state === 'held') a.state = 'queued'
+    pump()
+  })
+}
 
 function pump() {
   for (const t of trays.values()) {
@@ -116,10 +118,6 @@ function upload(conversation: string, a: Attachment) {
   }
   xhr.onloadend = () => {
     requests.delete(a.key)
-    if (!xhr.status) {
-      a.state = 'held'
-      return pump()
-    }
     let done: { id?: string; path?: string } = {}
     try {
       if (xhr.status === 200) done = JSON.parse(xhr.responseText)
@@ -129,8 +127,8 @@ function upload(conversation: string, a: Attachment) {
     if (done.id) Object.assign(a, { state: 'done', id: done.id, path: done.path, progress: 1 })
     else {
       if (xhr.status === 401) account.out = true
-      a.state = 'failed'
-      a.error = a.file.size > MAX_UPLOAD ? `Over the limit of ${size(MAX_UPLOAD)}.` : failure(xhr.status, xhr.responseText)
+      a.state = unwanted(xhr.status) ? 'failed' : 'held'
+      if (a.state === 'failed') a.error = a.file.size > MAX_UPLOAD ? `Over the limit of ${size(MAX_UPLOAD)}.` : failure(xhr.status, xhr.responseText)
     }
     pump()
   }

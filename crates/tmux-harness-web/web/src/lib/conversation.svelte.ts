@@ -1,4 +1,4 @@
-import { ApiError, backoff, call, listen, pause, reason, session } from './api'
+import { ApiError, Down, away, backoff, call, listen, pause, reason, session } from './api'
 import type { Entry, Kept } from './deliver'
 import { inOrder, Taken, type Pending } from './queue'
 import { sameUpload } from './attachment'
@@ -48,6 +48,8 @@ export class Conversation {
   loading = $state(true)
   loadingOlder = $state(false)
   problem = $state('')
+  /** The problem is only that nobody answers; it is tried again. */
+  away = $state(false)
   /** Null until the daemon told. */
   pane = $state.raw<Pane | null>(null)
   /** What stands unsent in the agent's own composer. */
@@ -153,7 +155,11 @@ export class Conversation {
         // Just reopened, it is listed a moment before the daemon knows it, and nothing tells when that is over
         if (!missing || !sessions.find(this.id) || ++unknown > UNKNOWN) {
           if (!missing) await this.#recall()
-          this.problem = this.asOf ? `No connection. This is from ${clock(this.asOf)}.` : reason(error)
+          this.away = away(error)
+          const what = error instanceof Down ? error.message : 'No connection.'
+          if (this.away && this.asOf) this.problem = `${what} This is from ${clock(this.asOf)}.`
+          // A restart is over in a moment, and what is shown stays good
+          else if (!this.away || !this.items.length || failures > 2) this.problem = this.away && !(error instanceof Down) ? reason(error) : `${reason(error)}${this.away ? ' Trying again.' : ''}`
           this.loading = false
           if (missing) {
             this.#gone = true

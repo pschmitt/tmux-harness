@@ -70,7 +70,11 @@ async function ask(url: string, init: RequestInit): Promise<Answer | undefined> 
 }
 
 const ok = (a: Answer) => a.status >= 200 && a.status < 300
-const words = (a: Answer) => a.json?.message || (a.text.startsWith('<') ? '' : a.text.trim().slice(0, 200)) || `The request failed (${a.status}).`
+const words = (a: Answer) => {
+  const said = a.json?.message || (a.text.trimStart().startsWith('<') ? '' : a.text.trim().slice(0, 200))
+  // A proxy in place of a server that is down
+  return said || (a.status >= 500 ? LOST : `The request failed (${a.status}).`)
+}
 /** From something in between, not from the daemon: its own failures of a send say how far they got. */
 const between = (a: Answer) => a.status === 401 || (a.status >= 500 && !a.json?.phase)
 

@@ -359,7 +359,7 @@
         </div>
       {/if}
       {#if talk.pane?.paneError}<p class="problem">{talk.pane.paneError}</p>{/if}
-      {#if talk.problem}<p class={talk.asOf ? 'quiet' : 'problem'} role="alert">{talk.problem}</p>{/if}
+      {#if talk.problem}<p class={talk.away ? 'quiet' : 'problem'} role="alert">{talk.problem}</p>{/if}
     </div>
   </div>
   {#if prompts.length > 2}

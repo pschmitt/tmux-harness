@@ -5,11 +5,14 @@ class Account {
   /** Unset where the gateway has no sign-in of its own. */
   user = $state('')
   out = $state(false)
+  /** There is a network, but the server behind it does not answer. */
+  down = $state(false)
 
   /** A refused WebSocket does not say why; this does. */
   async check() {
     try {
       const response = await fetch('/auth/session')
+      this.down = response.status >= 500
       if (response.status === 401) this.out = true
       else if (response.ok) {
         this.out = false
@@ -21,6 +24,7 @@ class Account {
       }
     } catch {
       // Offline is no answer
+      this.down = false
     }
   }
 

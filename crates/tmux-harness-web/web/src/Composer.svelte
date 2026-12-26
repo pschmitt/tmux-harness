@@ -88,11 +88,11 @@
     })
   })
 
-  let ready = $derived(!first && !blocked && filled && tray.ready)
+  let ready = $derived(!first && !blocked && filled && !tray.failed)
   let quick = $derived(!first && !working && !blocked && !answered && !text && !tray.items.length ? (session.options ?? []) : [])
 
   async function send(prompt = text) {
-    if ((!prompt.trim() && !tray.items.length) || !tray.ready || blocked || first) return
+    if ((!prompt.trim() && !tray.items.length) || tray.failed || blocked || first) return
     completer.close()
     voice.drop()
     const files = tray.take()
@@ -226,7 +226,7 @@
   {#if working && !filled}
     <button type="button" class={['icon', 'stop', { armed, stopping }]} aria-label={stopping ? 'Stopping' : armed ? 'Stop: press again' : 'Stop'} title={armed ? 'Press again to stop the agent' : 'Stop the agent'} disabled={stopping} onclick={press}><Square fill="currentColor" />{#if stopping}Stopping{:else if armed}Stop{/if}</button>
   {:else}
-    <button class="icon send" aria-label={working ? 'Queue' : 'Send'} title={tray.failed ? 'Remove or retry the failed upload first' : !tray.ready ? 'Uploading' : working ? 'Send once this turn is over' : 'Send'} disabled={!ready}><ArrowUp /></button>
+    <button class="icon send" aria-label={working ? 'Queue' : 'Send'} title={tray.failed ? 'Remove or retry the failed upload first' : working ? 'Send once this turn is over' : 'Send'} disabled={!ready}><ArrowUp /></button>
   {/if}
 </form>
 </div>

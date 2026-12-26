@@ -477,6 +477,9 @@ an app* in the palette where the browser offers it. It needs HTTPS (or
 
 ## Without a network
 
+The same goes for a server that is down or restarts: a proxy's error page (502 and
+the like) counts as no answer, and is never shown.
+
 - **Prompts wait in the browser.** Each prompt is stored (IndexedDB, with its
   files) before it is sent, and removed once the daemon has it. Without a
   connection it says *Goes out once there is a connection* and can be edited;
@@ -484,6 +487,9 @@ an app* in the palette where the browser offers it. It needs HTTPS (or
   agent asks something they wait for the answer. With the page closed the
   service worker sends them where the browser has Background Sync (Chromium,
   so Chrome on Android); elsewhere they go out when the page is opened.
+- **Files hold nothing up.** They go up as soon as they are chosen, but a prompt
+  can be sent before that is done or when it did not work: the outbox takes them
+  along. Only a file that the server refuses (too large) has to be removed first.
 - **Once only.** A send carries an id that the daemon knows for an hour
   ([design.md](design.md), "Sending twice"). When the answer got lost, the page
   asks about the id before it sends again. When too much time has passed to

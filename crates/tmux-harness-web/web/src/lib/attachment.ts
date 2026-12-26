@@ -24,6 +24,9 @@ export function refusal(bytes: number): string | undefined {
   if (bytes > MAX_UPLOAD) return `${size(bytes)} is over the limit of ${size(MAX_UPLOAD)}.`
 }
 
+/** Whether the daemon, or a proxy in front of it, will not have this file. Any other failure passes: the file goes with the prompt. */
+export const unwanted = (status: number) => status >= 400 && status < 500 && ![401, 404, 408, 410, 425, 429].includes(status)
+
 /** Why an upload failed, from the answer to it. */
 export function failure(status: number, body: string): string {
   let message = body.trim()

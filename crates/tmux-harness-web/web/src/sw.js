@@ -14,15 +14,20 @@ self.addEventListener('fetch', (event) => {
   if (request.method === 'POST' && url.origin === location.origin && url.pathname === '/share') return event.respondWith(share(request))
   if (request.method !== 'GET' || url.origin !== location.origin) return
   // The network first: it has the newest page, and the sign-in
-  if (url.pathname === '/' && request.mode === 'navigate') event.respondWith(fetch(request).catch(() => kept('/')))
+  if (url.pathname === '/' && request.mode === 'navigate') event.respondWith(live(request, '/'))
   // Named by their content
   else if (/^(\/h\/[^/]+)?\/v1\/images\//.test(url.pathname)) event.respondWith(caches.match(request, { cacheName: IMAGES, ignoreVary: true }).then((hit) => hit ?? fetch(request)))
   // Their names change with their content
   else if (url.pathname.startsWith('/assets/')) event.respondWith(caches.match(url.pathname).then((hit) => hit ?? fetch(request)))
-  else if (url.pathname === '/logo.svg') event.respondWith(fetch(request).catch(() => kept('/logo.svg')))
+  else if (url.pathname === '/logo.svg') event.respondWith(live(request, '/logo.svg'))
 })
 
-const kept = async (path) => (await caches.match(path)) ?? Response.error()
+/** From the server, else what is kept: without a network, and when a proxy says that the server is down. */
+async function live(request, path) {
+  const response = await fetch(request).catch(() => Response.error())
+  if (response.type !== 'error' && response.status < 500) return response
+  return (await caches.match(path)) ?? response
+}
 
 /**
  * Another app shared something with the installed one (`share_target`). It never goes to the server from here:

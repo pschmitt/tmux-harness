@@ -1,6 +1,7 @@
 // Keeps the conversations in this browser as they were last seen, with their images, to read them without a network.
 // Those that are opened, and those that came to an end or ask something while the page is looked at.
 
+import { account } from './account.svelte'
 import { ApiError, call, session } from './api'
 import { adoptItem, hostOf } from './hosts'
 import { outbox } from './outbox.svelte'
@@ -122,9 +123,10 @@ class Offline {
   /** What to say of the connection while there is none. */
   get says() {
     const n = outbox.waiting
+    const what = account.down ? 'The server does not answer.' : sessions.asOf ? 'No connection.' : 'Connection lost.'
     return [
-      sessions.asOf ? `No connection. This is from ${clock(sessions.asOf)}.` : 'Connection lost. Trying again.',
-      n ? `${n} ${n === 1 ? 'prompt goes' : 'prompts go'} out once it is back.` : navigator.onLine ? 'If it stays away, reload to sign in.' : '',
+      `${what} ${sessions.asOf ? `This is from ${clock(sessions.asOf)}.` : 'Trying again.'}`,
+      n ? `${n} ${n === 1 ? 'prompt goes' : 'prompts go'} out once it is back.` : navigator.onLine && !account.down ? 'If it stays away, reload to sign in.' : '',
     ].filter(Boolean).join(' ')
   }
 }

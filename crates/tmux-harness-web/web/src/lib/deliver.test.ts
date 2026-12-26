@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { deliver, type Entry } from './deliver'
+import { LOST, deliver, type Entry } from './deliver'
 
 const entry = (more: Partial<Entry> = {}): Entry => ({ id: 'op', to: 'box/claude:1', text: 'hi', files: [], at: 0, state: 'waiting', ...more })
 const reply = (status: number, body: unknown = {}) => () => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status })
@@ -62,6 +62,14 @@ test('the gateway without its daemon is not an answer of the daemon', async () =
   expect(await deliver(entry(), keep, true)).toEqual({ later: 'No daemon.' })
   net(reply(502, { code: 'tmux', message: 'Half way.', phase: 'after_write', duplicateRisk: true }))
   expect(await deliver(entry(), keep, true)).toEqual({ unsure: 'Half way.' })
+})
+
+test("a proxy's page is no connection, for the upload and the send", async () => {
+  const page = '<html><h1>502 Bad Gateway</h1></html>'
+  net(reply(502, page))
+  expect(await deliver(entry(), keep, true)).toEqual({ later: LOST })
+  net(reply(502, page))
+  expect(await deliver(entry({ files: [{ name: 'a.png', type: 'image/png', data: new ArrayBuffer(1), thumb: '' }] }), keep, true)).toEqual({ later: LOST })
 })
 
 test('a refusal says whether it can be tried again', async () => {

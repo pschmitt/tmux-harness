@@ -1,4 +1,4 @@
-import { ApiError, backoff, call, listen, pause } from './api'
+import { ApiError, BACK, backoff, call, listen, pause } from './api'
 import { grace } from './grace'
 import { adoptSession, at, daemon } from './hosts'
 import { all } from './store'
@@ -101,7 +101,9 @@ class Sessions {
       }
       // A laptop may sleep for days. One that was there a moment ago is likely back soon,
       // and without a network here nothing is known about it
-      await pause(backoff(failures++, off && (!known || failures > 12) ? 60_000 : undefined), signal)
+      // The page's own server is looked for more often while someone waits for it
+      const longest = off && (!known || failures > 12) ? 60_000 : !name && !document.hidden ? 4000 : undefined
+      await pause(backoff(failures++, longest), signal)
     }
   }
 
@@ -155,6 +157,7 @@ class Sessions {
         this.#doubts.delete(name)
         host.link = 'live'
         host.problem = undefined
+        globalThis.dispatchEvent?.(new Event(BACK))
         void usage.load(name)
         break
       case 'usage.updated':

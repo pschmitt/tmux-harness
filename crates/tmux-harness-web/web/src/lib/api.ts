@@ -16,10 +16,21 @@ export class ApiError extends Error {
 
 /** No answer at all: offline, or a login proxy's session has run out (its redirect is blocked). */
 export class Unreachable extends Error {
-  constructor() {
-    super('No connection. If it does not come back, reload the page to sign in again.')
+  constructor(message = 'No connection. If it does not come back, reload the page to sign in again.') {
+    super(message)
   }
 }
+
+/** A proxy answered in the server's place, with a page of its own: that one restarts, or is down. */
+export class Down extends Unreachable {
+  constructor() {
+    super('The server does not answer.')
+  }
+}
+
+/** Whether nobody who could know was reached, so that trying again is all there is to do. */
+export const away = (error: unknown) =>
+  error instanceof Unreachable || (error instanceof ApiError && ['daemon_unreachable', 'host_unreachable'].includes(error.code ?? ''))
 
 export async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   let response: Response
@@ -44,6 +55,8 @@ export async function call<T>(method: 'GET' | 'POST', path: string, body?: unkno
   }
   if (response.ok) return json as T
   if (response.status === 401) account.out = true
+  // The daemon and the gateway never answer with a page
+  if (response.status >= 500 && !json && (!text.trim() || text.trimStart().startsWith('<'))) throw new Down()
   const message = json?.message ?? (json ? undefined : text.trim().slice(0, 300))
   throw new ApiError(
     response.status,
@@ -97,12 +110,16 @@ export function listen(path: string, onFrame: (frame: any) => void, signal: Abor
   })
 }
 
-/** Waits, but not once the page is looked at or online again. */
+/** Said on `window` when a host answers again; what waits for a next try goes on at once. */
+export const BACK = 'host-back'
+
+/** Waits, but not once the page is looked at, or a connection is there again. */
 export function pause(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     const end = () => {
       clearTimeout(timer)
       window.removeEventListener('online', end)
+      window.removeEventListener(BACK, end)
       document.removeEventListener('visibilitychange', seen)
       signal.removeEventListener('abort', end)
       resolve()
@@ -112,6 +129,7 @@ export function pause(ms: number, signal: AbortSignal): Promise<void> {
     }
     const timer = setTimeout(end, ms)
     window.addEventListener('online', end)
+    window.addEventListener(BACK, end)
     document.addEventListener('visibilitychange', seen)
     signal.addEventListener('abort', end)
   })
