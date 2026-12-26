@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowUp, Folder, FolderSearch, Server } from '@lucide/svelte'
+  import { ArrowUp, CloudOff, Folder, FolderSearch, Server } from '@lucide/svelte'
   import FolderPicker from './FolderPicker.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import Select from './Select.svelte'
@@ -19,8 +19,8 @@
   async function submit(event?: Event) {
     event?.preventDefault()
     if (!ready) return
-    const id = await starter.start()
-    if (id) onopen(id)
+    const made = await starter.start()
+    if (made && 'id' in made) onopen(made.id)
   }
   function keys(event: KeyboardEvent) {
     // On a touch screen Enter is the only way to a new line
@@ -44,12 +44,13 @@
     {#if sessions.several}
       <Select
         pill label="Computer" bind:value={starter.host} onchange={() => starter.moved()}
-        options={sessions.hosts.map((h) => ({ value: h.name, label: h.label, icon: Server, disabled: h.link !== 'live', hint: h.link === 'live' ? undefined : 'Not connected' }))}
+        options={sessions.hosts.map((h) => ({ value: h.name, label: h.label, icon: Server, disabled: h.link !== 'live' && sessions.link === 'live', hint: h.link === 'live' ? undefined : 'Not connected' }))}
       >{#snippet icon()}<Server />{/snippet}</Select>
     {/if}
     <button class="primary icon" aria-label="Start" title="Start in {nameOf(starter.folder)} (Enter)" disabled={!ready}><ArrowUp /></button>
   </div>
   {#if starter.problem}<p class="problem" role="alert">{starter.problem}</p>{/if}
+  {#if starter.waits && !starter.problem && sessions.on(starter.host)?.link !== 'connecting'}<p class="waits" role="status"><CloudOff />No connection. It starts once there is one.</p>{/if}
 </form>
 
 {#if choosing}
@@ -59,6 +60,8 @@
 {/if}
 
 <style>
+  .waits { display: flex; align-items: center; gap: 0.5rem; color: var(--quiet); font-size: 0.93rem; }
+  .waits :global(svg) { width: 1.1rem; height: 1.1rem; }
   .start { display: grid; gap: 0.6rem; padding: 0.7rem; border: 1px solid var(--edge); border-radius: 20px; background: var(--solid); box-shadow: var(--shadow); transition: border-color 0.15s; }
   .start:focus-within { border-color: color-mix(in oklab, var(--link) 60%, transparent); }
   .start textarea { max-height: 40vh; padding: 0.4rem 0.5rem; border: 0; outline: 0; background: none; font-size: 1.1rem; line-height: 1.45; resize: none; field-sizing: content; }

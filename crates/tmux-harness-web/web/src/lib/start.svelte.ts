@@ -1,12 +1,12 @@
 // What a new conversation is started with: for the sheet (NewSession) and the box of the start page (StartBox).
 
 import { untrack } from 'svelte'
-import { call, reason } from './api'
-import { sendFirst } from './first.svelte'
+import { away, call, reason } from './api'
 import { recentFolders } from './folders'
-import { daemon, split } from './hosts'
+import { at, daemon, split } from './hosts'
 import { sessions } from './sessions.svelte'
-import type { Agent, Dirs, Session } from './types'
+import { starts } from './starts.svelte'
+import type { Agent, Dirs } from './types'
 
 const MESSAGE = 'new message'
 
@@ -21,6 +21,21 @@ class Draft {
   }
 }
 export const draft = new Draft()
+
+/** What each host can start, for the time without a connection. */
+export async function learnAgents() {
+  for (const { name, link } of sessions.hosts) {
+    if (link !== 'live' || learned.has(name)) continue
+    learned.add(name)
+    try {
+      const answer = await call<Agent[] | { agents: Agent[] }>('GET', daemon(name, 'agents'))
+      localStorage.setItem(`agents ${name}`, JSON.stringify(Array.isArray(answer) ? answer : answer.agents))
+    } catch {
+      learned.delete(name)
+    }
+  }
+}
+const learned = new Set<string>()
 
 /** Create it while a component is set up: it asks the host for its agents and folders as long as that is there. */
 export class Starter {
@@ -44,26 +59,42 @@ export class Starter {
   tmuxSessions = $derived([...new Map(this.#here.map((s) => [s.tmuxSession, s.tmuxSessionName || s.tmuxSession]))])
   /** Where work goes on already is where a new conversation most often belongs. */
   recent = $derived(recentFolders(this.#started ? [...this.#chosen, this.#started] : this.#chosen, this.#here))
-  ready = $derived(!this.busy && !!this.agent && this.found)
+  #live = $derived(sessions.on(this.host)?.link === 'live')
+  /** Its host did not answer just now. */
+  #away = $state(false)
+  /** It cannot start now, and will once its host is there. */
+  waits = $derived(!this.#live || this.#away)
+  ready = $derived(!this.busy && !!this.agent && (this.found || this.waits))
 
   constructor(host: string, wanted = '') {
     this.host = host
     this.folder = this.#last() ?? '~'
+    const { again } = starts
+    if (again?.host === host && wanted === again.agentId) {
+      this.use(again.cwd)
+      this.model = again.model ?? ''
+      this.tmux = again.tmux ? at(host, again.tmux) : ''
+    }
+    starts.again = undefined
     $effect(() => {
       const from = this.host
+      // Once more when it is back
+      void this.#live
       void untrack(() => this.#load(from, wanted))
     })
     // What was kept may be gone by now: then it is the home
     $effect(() => {
       const path = daemon(this.host, `dirs?${new URLSearchParams({ path: this.folder, q: '\n' })}`)
+      void this.#live
       let current = true
       this.found = false
       void call<Dirs>('GET', path).then((answer) => {
         if (!current) return
         this.found = true
+        this.#away = false
         this.folder = answer.current
         if (this.folder === this.#last()) this.#started = this.folder
-      }, (error) => { if (current) this.problem = reason(error) })
+      }, (error) => { if (current) this.#failed(error) })
       return () => { current = false }
     })
   }
@@ -71,21 +102,34 @@ export class Starter {
   get #key() { return this.host ? `folder ${this.host}` : 'folder' }
   #last() { return localStorage.getItem(this.#key) }
 
+  #failed(error: unknown) {
+    this.#away = away(error)
+    if (!this.#away) this.problem = reason(error)
+  }
+
+  #offer(agents: Agent[], wanted: string) {
+    this.agents = agents
+    const pick = [this.agentId, wanted, localStorage.getItem('agent')]
+    this.agentId = pick.map((id) => agents.find((a) => a.id === id)).find(Boolean)?.id ?? agents[0]?.id ?? ''
+  }
+
   async #load(from: string, wanted: string) {
+    const kept = `agents ${from}`
+    if (!this.agents.length) this.#offer(JSON.parse(localStorage.getItem(kept) ?? '[]'), wanted)
     try {
       const answer = await call<Agent[] | { agents: Agent[] }>('GET', daemon(from, 'agents'))
       if (from !== this.host) return
-      this.agents = Array.isArray(answer) ? answer : answer.agents
-      const last = localStorage.getItem('agent')
-      this.agentId = this.agents.find((a) => a.id === wanted)?.id ?? this.agents.find((a) => a.id === last)?.id ?? this.agents[0]?.id ?? ''
+      this.#offer(Array.isArray(answer) ? answer : answer.agents, wanted)
+      localStorage.setItem(kept, JSON.stringify(this.agents))
     } catch (error) {
-      if (from === this.host) this.problem = reason(error)
+      if (from === this.host) this.#failed(error)
     }
   }
 
   /** The host is another one: so are its agents, folders and tmux sessions. */
   moved() {
     this.agents = []
+    this.#away = false
     this.#chosen = []
     this.model = this.tmux = this.problem = this.#started = ''
     this.folder = this.#last() ?? '~'
@@ -96,24 +140,23 @@ export class Starter {
     this.#chosen = [path, ...this.#chosen.filter((c) => c !== path)]
   }
 
-  /** Starts it, sends the draft along, and returns its id; nothing when that failed. */
-  async start(): Promise<string | undefined> {
+  /** Starts it, with the draft as its prompt; without a connection it waits in the list. Nothing when it was refused. */
+  async start(): Promise<{ id: string } | { queued: true } | undefined> {
     const { agent, host, folder } = this
     if (!agent || !this.ready) return
     this.busy = true
     this.problem = ''
-    try {
-      const body = { agent: agent.kind, agentId: agent.id, cwd: folder, model: this.model || undefined, tmuxSession: split(this.tmux)[1] || undefined }
-      const session = sessions.put(host, await call<Session>('POST', daemon(host, 'sessions/new'), body))
-      localStorage.setItem('agent', agent.id)
-      localStorage.setItem(this.#key, folder)
-      if (draft.text.trim()) void sendFirst(session, draft.text.trim())
-      draft.text = ''
-      return session.id
-    } catch (error) {
-      this.problem = `Not started: ${reason(error)}`
-    } finally {
-      this.busy = false
-    }
+    const text = draft.text.trim()
+    const made = await starts.add({
+      host, agentId: agent.id, agent: agent.kind, label: agent.label, color: agent.color, cwd: folder,
+      model: this.model || undefined, tmux: split(this.tmux)[1] || undefined, text,
+    }, !this.waits && this.found)
+    this.busy = false
+    if ('problem' in made) return void (this.problem = `Not started: ${made.problem}`)
+    localStorage.setItem('agent', agent.id)
+    localStorage.setItem(this.#key, folder)
+    // Not what was typed meanwhile
+    if (draft.text.trim() === text) draft.text = ''
+    return made
   }
 }

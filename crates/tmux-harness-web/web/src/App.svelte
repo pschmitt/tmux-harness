@@ -24,6 +24,8 @@
   import { keepDraft } from './lib/drafts'
   import { offline } from './lib/offline.svelte'
   import { outbox } from './lib/outbox.svelte'
+  import { learnAgents } from './lib/start.svelte'
+  import { starts } from './lib/starts.svelte'
   import { finding } from './lib/finding.svelte'
   import { nextAsking, othersAsking } from './lib/next'
   import { at, hostOf, split, term, windowId, windowKey } from './lib/hosts'
@@ -313,6 +315,8 @@
   // What was kept from the last time is no news, and neither is what differs from it
   $effect(() => ring(sessions.all.filter((s) => sessions.on(s.host)?.link === 'live'), current, open))
   $effect(() => { void outbox.due; untrack(() => outbox.wake()) })
+  $effect(() => { void sessions.hosts.map((h) => h.link).join(); untrack(() => void learnAgents()) })
+  $effect(() => { void starts.due; untrack(() => starts.wake()) })
   $effect(() => { void [sessions.all, sessions.hosts.map((h) => h.link)]; offline.look() })
   $effect(() => void document.documentElement.toggleAttribute('data-phone', phone.current))
   // A tablet's default follows its width
@@ -329,7 +333,7 @@
 <svelte:head><title>{waiting ? `(${waiting}) ` : ''}{title}</title></svelte:head>
 
 {#snippet home()}
-  <Harness onopen={open} onnew={(host) => start('new', host)} onterminal={() => void newTerminal()} onhistory={() => start('history')} onpalette={() => (sheet = 'palette')} />
+  <Harness onopen={open} onnew={(host, agent) => start('new', host, agent)} onterminal={() => void newTerminal()} onhistory={() => start('history')} onpalette={() => (sheet = 'palette')} />
 {/snippet}
 
 <div class={["app", shown?.state, { reading: current || terminal }]}>

@@ -89,7 +89,8 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | --- | --- |
 | `GET /health` | host name, version, the build's source `revision`, and `unknownCodexMethods`: what a newer Codex app-server sent that this daemon does not know (absent when nothing) |
 | `GET /sessions[?summary=1]` | session list, the app's answer for a host without a live event stream (a TCP endpoint, or before the stream is up); with `summary=1` titles, last snippet and quick options for the session sheet and the Live Update notification, from the cache the event stream maintains (no transcript is parsed per request) |
-| `POST /sessions/new` | start an agent in a new tmux window (bootstraps a tmux session if none runs) |
+| `POST /sessions/new` | start an agent in a new tmux window (bootstraps a tmux session if none runs); with an `operationId` only once, see [Sending twice](#sending-twice) |
+| `GET /starts/{id}` | what became of a start with that `operationId` |
 | `POST /sessions/{id}/close` | close an agent: kill its pane (its window when it is the only pane) and return a token to reopen it (see [Closing and resuming](#closing-and-resuming)) |
 | `POST /sessions/{id}/move` | move the session's tmux window: reorder it, or take it into another tmux session (see [Moving a window](#moving-a-window)) |
 | `POST /sessions/resume` | reopen a closed session from that token |
@@ -3042,6 +3043,17 @@ The outcomes are kept for an hour (256 at most) and survive a restart, in
 is written before the first key. A daemon that is killed during a send finds
 the id without an outcome when it starts again and answers `outcome_unknown`;
 it never repeats such a send. Drafts have no id: the next one replaces them.
+
+**Starting an agent** works the same way, for a client that queues starts while
+it has no connection (the web UI). `POST /v1/sessions/new` takes an
+`operationId`; a repeated one opens no second window and answers with the
+session as it is now, which may have its own id by then. When the pane belongs to another
+process since (tmux started anew), the answer is 410 `session_ended`. Errors
+then come as the JSON above: 400 when nothing was started, 502 with
+`duplicateRisk` when that is not known. `GET /v1/starts/{id}` answers like
+`/v1/operations/{id}`; a 404 without a code comes from a daemon that would start
+a second one. The outcomes are in `starts.json`, for an hour as well. Without an
+`operationId` nothing has changed.
 
 ## Order and identity
 

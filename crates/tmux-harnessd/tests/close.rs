@@ -1178,3 +1178,58 @@ async fn a_branch_opens_beside_the_conversation() {
             .any(|s| s["paneId"] == pane.as_str())
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_start_opens_one_window() {
+    let mut env = Env::new();
+    new_claude_pane(&env);
+    let sock = env.start_daemon();
+    let cwd = env.dir.join("work").display().to_string();
+    let start =
+        |id: &str| serde_json::json!({"agent": "codex", "cwd": cwd, "operationId": id}).to_string();
+    let windows = |env: &Env| env.tmux_ok(&["list-windows", "-a"]).lines().count();
+    let before = windows(&env);
+    let (status, body) = http(&sock, "GET", "/v1/starts/one", "").await;
+    assert_eq!(status, 404);
+    assert!(body.contains("operation_unknown"), "{body}");
+
+    // Twice at once, as from two tabs
+    let body = start("one");
+    let (a, b) = tokio::join!(
+        http(&sock, "POST", "/v1/sessions/new", &body),
+        http(&sock, "POST", "/v1/sessions/new", &body)
+    );
+    assert_eq!((a.0, b.0), (200, 200), "{a:?} {b:?}");
+    let pane = |body: &str| {
+        serde_json::from_str::<Value>(body).unwrap()["paneId"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(pane(&a.1), pane(&b.1));
+    assert_eq!(windows(&env), before + 1);
+    let (_, known) = http(&sock, "GET", "/v1/starts/one", "").await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&known).unwrap()["state"],
+        "sent"
+    );
+
+    // Known to the next daemon too, which answers with the session as it is now
+    env.stop_daemon();
+    let sock = env.start_daemon();
+    let now = session_with_id(&sock, &pane(&a.1)).await;
+    let (status, again) = http(&sock, "POST", "/v1/sessions/new", &start("one")).await;
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&again).unwrap()["id"],
+        now["id"]
+    );
+    assert_eq!(windows(&env), before + 1);
+
+    let (status, _) = http(&sock, "POST", "/v1/sessions/new", &start("two")).await;
+    assert_eq!((status, windows(&env)), (200, before + 2));
+    let (status, body) = http(&sock, "POST", "/v1/sessions/new", &start("a b")).await;
+    assert_eq!(status, 400);
+    assert!(body.contains("invalid_operation"), "{body}");
+    assert_eq!(windows(&env), before + 2);
+}

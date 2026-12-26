@@ -10,7 +10,7 @@
     <legend>Host</legend>
     {#each sessions.hosts as h (h.name)}
       <label title={h.problem}>
-        <input type="radio" name="host" value={h.name} bind:group={host} {onchange} disabled={h.link !== 'live'} /><Server />{h.label}
+        <input type="radio" name="host" value={h.name} bind:group={host} {onchange} disabled={h.link !== 'live' && sessions.link === 'live'} /><Server />{h.label}
       </label>
     {/each}
   </fieldset>

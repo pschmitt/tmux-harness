@@ -7,6 +7,7 @@
   import Ask from './Ask.svelte'
   import HomeRow from './HomeRow.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
+  import Queued from './Queued.svelte'
   import StartBox from './StartBox.svelte'
   import StateIcon from './StateIcon.svelte'
   import Usage from './Usage.svelte'
@@ -26,7 +27,7 @@
 
   let { onopen, onnew, onterminal, onhistory, onpalette }: {
     onopen: (id: string) => void
-    onnew: (host?: string) => void
+    onnew: (host?: string, agent?: string) => void
     onterminal: () => void
     onhistory: () => void
     onpalette: () => void
@@ -48,9 +49,9 @@
   /** All those not read yet, then a few others: fewer while there is something else to look at. */
   let answers = $derived([...news, ...done.filter((s) => !news.includes(s))].slice(0, Math.max(news.length, quiet ? 6 : 4)))
   let empty = $derived(sessions.link !== 'live' && !sessions.all.length ? 'Connecting to tmux.' : !sessions.all.length ? 'No agent is running in tmux.' : quiet ? 'All quiet. Nothing needs you.' : '')
-  /** From then on the box stays, whatever becomes of the connection. */
+  /** The box is there once it is known whether there is a connection; without one, what it starts waits. */
   let live = $state(false)
-  $effect(() => { if (sessions.link === 'live') live = true })
+  $effect(() => { if (sessions.link !== 'connecting') live = true })
 
   let now = $state(Date.now())
   /** Something counts seconds. */
@@ -117,6 +118,7 @@
     {#if sessions.link === 'lost'}<p class="lost" role="status">{offline.says}</p>{/if}
     </div>
     <div class="scroll" bind:this={scroll} style:--top="{top}px">
+      <Queued onedit={onnew} />
       {@render asks()}
       {@render group('error', failed)}
       {@render group('working', working)}
@@ -165,6 +167,7 @@
   <div class="scroll page" {@attach context(pageMenu)}>
     <div class={{ column: true, quiet }}>
       {#if live}<StartBox {onopen} />{/if}
+      <Queued onedit={onnew} />
       {#if empty}<p class="none">{empty}</p>{/if}
       {@render asks()}
       {@render group('error', failed)}

@@ -490,6 +490,13 @@ the like) counts as no answer, and is never shown.
 - **Files hold nothing up.** They go up as soon as they are chosen, but a prompt
   can be sent before that is done or when it did not work: the outbox takes them
   along. Only a file that the server refuses (too large) has to be removed first.
+- **New conversations wait too** (`lib/starts.svelte.ts`, `lib/launch.ts`). Without
+  a connection *Start* puts them on the start page under *Not started yet*, where
+  they can be edited or discarded, and they start with their prompt once their
+  computer answers, one after the other, while the page is open. The agents to
+  choose from are those the computer had last. Each has an `operationId`, so a
+  start whose answer got lost opens no second agent. One whose folder is gone
+  by then is not started. The list is in the local storage.
 - **Once only.** A send carries an id that the daemon knows for an hour
   ([design.md](design.md), "Sending twice"). When the answer got lost, the page
   asks about the id before it sends again. When too much time has passed to

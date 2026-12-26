@@ -1,12 +1,13 @@
 <script lang="ts">
   import ProgramIcon from './ProgramIcon.svelte'
-  import { Folder, History, ChevronRight, Play, X } from '@lucide/svelte'
+  import { CloudOff, Folder, History, ChevronRight, Play, X } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import FolderPicker from './FolderPicker.svelte'
   import HostPicker from './HostPicker.svelte'
   import Select from './Select.svelte'
   import { nameOf } from './lib/folders'
   import { touch } from './lib/layout'
+  import { sessions } from './lib/sessions.svelte'
   import { Starter, draft } from './lib/start.svelte'
   import { shortPath } from './lib/timeline'
 
@@ -43,8 +44,9 @@
 
   async function start(event: SubmitEvent) {
     event.preventDefault()
-    const id = await starter.start()
-    if (id) onopen(id)
+    const made = await starter.start()
+    if (made && 'id' in made) onopen(made.id)
+    else if (made) box.close()
   }
 </script>
 
@@ -92,6 +94,7 @@
     </label>
     </div>
     {#if starter.problem}<p class="problem" role="alert">{starter.problem}</p>{/if}
+    {#if starter.waits && !starter.problem && sessions.on(starter.host)?.link !== 'connecting'}<p class="waits" role="status"><CloudOff />No connection. It starts once there is one.</p>{/if}
     <div class="actions">
       <button type="button" onclick={() => box.close()}><X />Cancel</button>
       <button class="primary" disabled={!starter.ready}><Play />{starter.busy ? 'Starting' : 'Start'}</button>
@@ -101,6 +104,8 @@
 </dialog>
 
 <style>
+  .waits { display: flex; align-items: center; gap: 0.5rem; color: var(--quiet); font-size: 0.93rem; }
+  .waits :global(svg) { width: 1.1rem; height: 1.1rem; }
   dialog { outline: none; }
   dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
   .top { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.6rem; }

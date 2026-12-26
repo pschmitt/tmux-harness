@@ -893,6 +893,10 @@ pub struct CreateSessionRequest {
     /// The model to start with (`--model`); the agent's default when empty.
     #[serde(default)]
     pub model: Option<String>,
+    /// The client's own id of this start: a repeated one starts nothing (see
+    /// "Sending twice" in `docs/design.md`).
+    #[serde(default)]
+    pub operation_id: Option<String>,
 }
 
 /// `POST /v1/windows/new`: a window with the user's shell.

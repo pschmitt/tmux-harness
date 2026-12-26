@@ -4,7 +4,8 @@
 //! with the same id: a prompt is typed once. The outcomes are kept for an hour
 //! and survive a restart (`operations.json` in the state directory, without
 //! any text). A send that a dying daemon cut off has an unknown outcome and is
-//! never repeated by itself. See "Sending twice" in `docs/design.md`.
+//! never repeated by itself. See "Sending twice" in `docs/design.md`. The
+//! starts of new agents are kept the same way (`starts.json`).
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ use axum::extract::Path as AxumPath;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::get};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tmux_harness_core::send::SendError;
@@ -27,32 +29,50 @@ const KEEP: Duration = Duration::from_secs(3600);
 const MOST: usize = 256;
 const ID_LENGTH: usize = 64;
 
-pub type Outcome = Result<Delivery, SendError>;
+pub type Outcome<T = Delivery> = Result<T, SendError>;
+
+/// What a repeated action answers with again.
+pub trait Answer: Clone + Serialize + DeserializeOwned + Send + Sync + 'static {}
+impl<T: Clone + Serialize + DeserializeOwned + Send + Sync + 'static> Answer for T {}
+
+/// An agent that was started, by `POST /v1/sessions/new` with an `operationId`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Started {
+    /// The session as it was answered.
+    pub session: serde_json::Value,
+    pub pane_id: String,
+    /// Pane ids start again with the tmux server; this tells two of the same id apart.
+    pub pane_pid: Option<u32>,
+}
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/v1/operations/{id}", get(show))
+    Router::new()
+        .route("/v1/operations/{id}", get(sends))
+        .route("/v1/starts/{id}", get(started))
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Record {
+#[serde(bound = "T: Answer")]
+struct Record<T> {
     id: String,
     /// Unix seconds.
     started: u64,
     /// `None` in the file: it had not ended when the file was written.
     #[serde(default)]
-    outcome: Option<Outcome>,
+    outcome: Option<Outcome<T>>,
 }
 
-struct Operation {
+struct Operation<T> {
     id: String,
     started: u64,
-    outcome: watch::Sender<Option<Outcome>>,
+    outcome: watch::Sender<Option<Outcome<T>>>,
 }
 
 /// Oldest first.
-pub struct Operations {
+pub struct Operations<T = Delivery> {
     path: PathBuf,
-    all: Mutex<Vec<Arc<Operation>>>,
+    all: Mutex<Vec<Arc<Operation<T>>>>,
 }
 
 fn unknown() -> SendError {
@@ -63,7 +83,7 @@ fn unknown() -> SendError {
 }
 
 /// Nothing reached the agent: the same id may try again.
-fn repeatable(outcome: &Outcome) -> bool {
+fn repeatable<T>(outcome: &Outcome<T>) -> bool {
     outcome.as_ref().is_err_and(|e| !e.duplicate_risk)
 }
 
@@ -80,9 +100,9 @@ pub fn valid(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-impl Operations {
+impl<T: Answer> Operations<T> {
     fn open(path: &Path) -> Self {
-        let records: Vec<Record> = match std::fs::read(path) {
+        let records: Vec<Record<T>> = match std::fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
                 tracing::warn!(%error, "the outcomes of earlier sends cannot be read");
                 Vec::new()
@@ -108,8 +128,8 @@ impl Operations {
     pub async fn once(
         &'static self,
         id: String,
-        send: impl Future<Output = Outcome> + Send + 'static,
-    ) -> Outcome {
+        send: impl Future<Output = Outcome<T>> + Send + 'static,
+    ) -> Outcome<T> {
         let (operation, new) = self.begin(&id);
         let mut outcome = operation.outcome.subscribe();
         if new {
@@ -132,7 +152,7 @@ impl Operations {
             .unwrap_or_else(|| Err(unknown()))
     }
 
-    fn begin(&self, id: &str) -> (Arc<Operation>, bool) {
+    fn begin(&self, id: &str) -> (Arc<Operation<T>>, bool) {
         let mut all = self.all.lock().unwrap_or_else(|e| e.into_inner());
         let oldest = now().saturating_sub(KEEP.as_secs());
         all.retain(|o| {
@@ -157,7 +177,7 @@ impl Operations {
         (operation, true)
     }
 
-    fn find(&self, id: &str) -> Option<Option<Outcome>> {
+    fn find(&self, id: &str) -> Option<Option<Outcome<T>>> {
         let all = self.all.lock().unwrap_or_else(|e| e.into_inner());
         let found = all.iter().find(|o| o.id == id)?;
         let outcome = found.outcome.borrow().clone();
@@ -177,9 +197,9 @@ impl Operations {
         static WRITING: Mutex<()> = Mutex::new(());
         // One after the other, each with what is known by then
         let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        let records: Vec<Record> = {
+        let records: Vec<Record<T>> = {
             let all = self.all.lock().unwrap_or_else(|e| e.into_inner());
-            let record = |o: &Arc<Operation>| Record {
+            let record = |o: &Arc<Operation<T>>| Record {
                 id: o.id.clone(),
                 started: o.started,
                 outcome: o.outcome.borrow().clone(),
@@ -211,12 +231,27 @@ pub fn operations() -> &'static Operations {
     })
 }
 
-/// 404 with this body: no send with this id came here in the last hour.
-async fn show(AxumPath(id): AxumPath<String>) -> Response {
-    match operations().find(&id) {
+pub fn starts() -> &'static Operations<Started> {
+    static STARTS: OnceLock<Operations<Started>> = OnceLock::new();
+    STARTS.get_or_init(|| {
+        Operations::open(&tmux_harness_core::resume::state_dir().join("starts.json"))
+    })
+}
+
+async fn sends(AxumPath(id): AxumPath<String>) -> Response {
+    show(operations(), &id)
+}
+
+async fn started(AxumPath(id): AxumPath<String>) -> Response {
+    show(starts(), &id)
+}
+
+/// 404 with this body: nothing with this id came here in the last hour.
+fn show<T: Answer>(known: &Operations<T>, id: &str) -> Response {
+    match known.find(id) {
         None => (
             StatusCode::NOT_FOUND,
-            Json(json!({"code": "operation_unknown", "message": "no such send"})),
+            Json(json!({"code": "operation_unknown", "message": "nothing with this id came here"})),
         )
             .into_response(),
         Some(None) => Json(json!({"state": "running"})).into_response(),

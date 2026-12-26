@@ -1,4 +1,4 @@
-import { all, wipe } from './store'
+import { STARTS, all, wipe } from './store'
 
 /** Who is signed in. Kept out of `api.ts`'s way: that one only reports a 401 here. */
 class Account {
@@ -35,7 +35,7 @@ class Account {
   }
 
   async signOut() {
-    const unsent = (await all('outbox')).length
+    const unsent = (await all('outbox')).length + JSON.parse(localStorage.getItem(STARTS) ?? '[]').length
     if (unsent && !confirm(`${unsent === 1 ? 'A prompt is' : `${unsent} prompts are`} not sent yet. Sign out and delete ${unsent === 1 ? 'it' : 'them'}?`)) return
     const { ok } = await fetch('/auth/logout', { method: 'POST' })
     if (ok) await wipe()

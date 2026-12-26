@@ -5,6 +5,9 @@
 export type Store = 'outbox' | 'talks' | 'lists'
 const STORES: Store[] = ['outbox', 'talks', 'lists']
 
+/** In the local storage: the conversations that are yet to be started. */
+export const STARTS = 'starts'
+
 /** The cache with the images of the kept conversations. */
 export const IMAGES = 'images'
 
@@ -68,6 +71,11 @@ export async function wipe(stores: Store[] = STORES) {
   for (const store of stores) {
     memory.get(store)!.clear()
     await run(store, 'readwrite', (s) => s.clear()).catch(() => {})
+  }
+  if (stores.includes('outbox') && 'localStorage' in globalThis) {
+    localStorage.removeItem(STARTS)
+    // The browser tells only the other tabs
+    dispatchEvent(new Event('storage'))
   }
   if (stores.includes('talks') && 'caches' in globalThis) await caches.delete(IMAGES).catch(() => {})
 }

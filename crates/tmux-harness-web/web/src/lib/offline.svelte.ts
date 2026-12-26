@@ -7,6 +7,7 @@ import { adoptItem, hostOf } from './hosts'
 import { outbox } from './outbox.svelte'
 import { prefs } from './prefs.svelte'
 import { sessions } from './sessions.svelte'
+import { starts } from './starts.svelte'
 import { IMAGES, all, del, get, put, wipe } from './store'
 import type { Item, Page, Session } from './types'
 
@@ -122,7 +123,7 @@ class Offline {
 
   /** What to say of the connection while there is none. */
   get says() {
-    const n = outbox.waiting
+    const n = outbox.waiting + starts.waiting
     const what = account.down ? 'The server does not answer.' : sessions.asOf ? 'No connection.' : 'Connection lost.'
     return [
       `${what} ${sessions.asOf ? `This is from ${clock(sessions.asOf)}.` : 'Trying again.'}`,

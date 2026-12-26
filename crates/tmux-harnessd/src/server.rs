@@ -27,6 +27,7 @@ use crate::model::{
     RespondRequest, SendRequest, SessionInfo, SessionsResponse, UploadResponse, UsageResponse,
     WindowInfo,
 };
+use crate::operations::{self, Started};
 use crate::order::{self, Place, Target};
 use crate::tmux;
 use tmux_harness_core::config::{AgentConfig, AgentInfo};
@@ -412,7 +413,71 @@ async fn list_agents(headers: HeaderMap) -> Response {
 async fn create_session(
     State(state): State<AppState>,
     Json(req): Json<CreateSessionRequest>,
-) -> Result<(HeaderMap, Json<SessionInfo>), (StatusCode, String)> {
+) -> Response {
+    let Some(id) = req.operation_id.clone() else {
+        return match start_agent(&state.hub, req).await {
+            Ok((headers, session)) => (headers, Json(session)).into_response(),
+            Err(refused) => refused.into_response(),
+        };
+    };
+    if !operations::valid(&id) {
+        let why = "operationId: 1 to 64 letters, digits, - and _";
+        return start_error(&SendError::before_write("invalid_operation", why));
+    }
+    let hub = state.hub.clone();
+    let start = async move {
+        match start_agent(&hub, req).await {
+            Ok((_, session)) => Ok(Started {
+                pane_pid: session.process.map(|p| p.pane_pid),
+                pane_id: session.pane_id.clone(),
+                session: serde_json::to_value(session).unwrap_or_default(),
+            }),
+            Err((StatusCode::BAD_REQUEST, why)) => Err(SendError::before_write("not_started", why)),
+            Err((_, why)) => Err(SendError::after_enter("not_started", why)),
+        }
+    };
+    match operations::starts().once(id, start).await {
+        Ok(started) => match current(started, |pane| state.hub.find(pane)) {
+            Some(session) => Json(session).into_response(),
+            None => (
+                StatusCode::GONE,
+                Json(SendError::before_write("session_ended", "it has ended since").to_json()),
+            )
+                .into_response(),
+        },
+        Err(e) => start_error(&e),
+    }
+}
+
+/// The session of a start as it is now: it may have its own id since. `None`: its pane is
+/// another one's by now.
+fn current(
+    started: Started,
+    find: impl Fn(&str) -> Option<SessionInfo>,
+) -> Option<serde_json::Value> {
+    let Some(now) = find(&started.pane_id) else {
+        // Not recognised yet, or gone; the client sees which
+        return Some(started.session);
+    };
+    let pid = now.process.map(|p| p.pane_pid);
+    let same = pid.is_none() || started.pane_pid.is_none() || pid == started.pane_pid;
+    same.then(|| serde_json::to_value(now).unwrap_or_default())
+}
+
+/// `duplicateRisk`: it may have started.
+fn start_error(e: &SendError) -> Response {
+    let status = if e.duplicate_risk {
+        StatusCode::BAD_GATEWAY
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    (status, Json(e.to_json())).into_response()
+}
+
+async fn start_agent(
+    hub: &crate::hub::Hub,
+    req: CreateSessionRequest,
+) -> Result<(HeaderMap, SessionInfo), (StatusCode, String)> {
     let session = tokio::task::spawn_blocking(move || {
         tmux::create_session(
             req.agent,
@@ -433,14 +498,14 @@ async fn create_session(
     })?
     .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     // Show it in the registry (and to event subscribers) right away.
-    let complete = state.hub.rescan().await;
+    let complete = hub.rescan().await;
     let headers = rescan_headers(complete);
     let session = if complete {
-        state.hub.find(&session.pane_id).unwrap_or(session)
+        hub.find(&session.pane_id).unwrap_or(session)
     } else {
         session
     };
-    Ok((headers, Json(session)))
+    Ok((headers, session))
 }
 
 async fn create_window(
@@ -3561,6 +3626,43 @@ mod draft_frame_tests {
         });
         let draft = frames.iter().find(|f| f["type"] == "draft").unwrap();
         assert_eq!(draft["chips"], serde_json::json!([]));
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+    use tmux_harness_core::model::Process;
+
+    #[test]
+    fn a_pane_id_that_came_back_is_not_the_agent_that_was_started() {
+        let started = |pane_pid| Started {
+            session: serde_json::json!({"id": "claude:pane-1"}),
+            pane_id: "%1".into(),
+            pane_pid,
+        };
+        let there = |pane_pid| {
+            move |pane: &str| {
+                let mut s = SessionInfo::bare(AgentKind::Claude, "claude:abc", pane);
+                s.process = Some(Process {
+                    pane_pid,
+                    pid: 9,
+                    started: 1,
+                });
+                Some(s)
+            }
+        };
+        assert_eq!(
+            current(started(Some(7)), there(7)).unwrap()["id"],
+            "claude:abc"
+        );
+        assert_eq!(
+            current(started(None), there(7)).unwrap()["id"],
+            "claude:abc"
+        );
+        assert_eq!(current(started(Some(7)), there(8)), None);
+        let unseen = current(started(Some(7)), |_| None).unwrap();
+        assert_eq!(unseen["id"], "claude:pane-1");
     }
 }
 
