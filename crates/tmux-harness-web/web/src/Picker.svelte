@@ -58,7 +58,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<dialog bind:this={box} onclose={closed} onkeydown={keys} aria-label={title[what]} onclick={(e) => { if (e.target === box) box.close() }}>
+<dialog bind:this={box} onclose={closed} onkeydown={keys} aria-label={title[what]}>
   <div class="sheet">
     <header>
       <h2>{title[what]}</h2>
@@ -86,7 +86,7 @@
       {#if what === 'model'}
         <form onsubmit={(e) => { e.preventDefault(); if (other.trim() && !held) void pick(other.trim()) }}>
           <input bind:value={other} aria-label="Other model" placeholder={session.agent === 'opencode' ? 'provider/model#variant' : 'Another model by name'} autocapitalize="off" autocomplete="off" spellcheck="false" />
-          <button class="primary" disabled={!other.trim() || !!held || change?.state === 'sending'}>Switch</button>
+          <button class="primary" disabled={!other.trim() || !!held || change?.state === 'sending'}><Check />Switch</button>
         </form>
         <p class="quiet note">
           {session.agent === 'opencode' ? 'The reasoning effort is the variant after the #.' : 'The daemon cannot change the reasoning effort of this agent.'}

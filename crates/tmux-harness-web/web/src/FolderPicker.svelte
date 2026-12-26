@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowLeft, ChevronRight, CornerLeftUp, Folder, Search } from '@lucide/svelte'
+  import { ArrowLeft, ChevronRight, CornerLeftUp, Folder, Search, Check } from '@lucide/svelte'
   import { onMount, untrack } from 'svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import { call, reason } from './lib/api'
@@ -96,7 +96,7 @@
     {:else if !dirs}<p class="quiet">Loading folders…</p>
     {:else if !dirs.entries.length}<p class="quiet">{filter ? 'No folder matches.' : 'No folders in here.'}</p>{/if}
   </div>
-  <button type="button" class="primary use" disabled={!dirs} title={dirs && shortPath(dirs.current)} onclick={() => onuse(dirs!.current)}><span>Use {dirs ? nameOf(dirs.current) : 'this folder'}</span></button>
+  <button type="button" class="primary use" disabled={!dirs} title={dirs && shortPath(dirs.current)} onclick={() => onuse(dirs!.current)}><Check /><span>Use {dirs ? nameOf(dirs.current) : 'this folder'}</span></button>
 </div>
 
 <style>

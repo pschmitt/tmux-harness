@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowLeftRight, SlidersHorizontal, ArrowUp, Bell, BellOff, BellRing, Cog, Cpu, Download, History as Clock, Keyboard, LogOut, House, Palette as Paint, PanelLeft, PencilLine, Plus, Search, Shield, Square, SquareTerminal, SunMoon, TextCursorInput, X } from '@lucide/svelte'
+  import { ArrowDown, ArrowLeftRight, SlidersHorizontal, ArrowUp, Bell, BellOff, BellRing, Cog, Cpu, Download, History as Clock, Keyboard, LogOut, House, Palette as Paint, PanelLeft, PencilLine, Plus, Search, Shield, Square, SquareTerminal, SunMoon, TextCursorInput, X, Check, LogIn } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import { fly } from 'svelte/transition'
   import CloseDialog from './CloseDialog.svelte'
@@ -39,6 +39,7 @@
   import { after as afterClosing, closing } from './lib/closing.svelte'
   import { dismiss, toast, toasts } from './lib/toasts.svelte'
   import { hops, says } from './lib/hop.svelte'
+  import { closeOutside } from './lib/outside'
   import { windows } from './lib/windows.svelte'
   import type { Recorded } from './lib/types'
 
@@ -278,6 +279,7 @@
 
   onMount(() => {
     const stop = new AbortController()
+    closeOutside(stop.signal)
     sessions.onReplaced = replaced
     sessions.follow(stop.signal)
     hops.onArrived = (old, now) => { if (current === old) replaced(old, now); else outbox.moved(old, now) }
@@ -358,7 +360,7 @@
 {:else if sheet === 'palette'}
   <Palette {commands} onclose={() => { if (sheet === 'palette') sheet = undefined }} onopen={open} onsaid={openSaid} />
 {:else if sheet === 'keys'}
-  <dialog class="keys" aria-label="Keyboard shortcuts" {@attach (box) => box.showModal()} onclose={() => { if (sheet === 'keys') sheet = undefined }} onclick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close() }}>
+  <dialog class="keys" aria-label="Keyboard shortcuts" {@attach (box) => box.showModal()} onclose={() => { if (sheet === 'keys') sheet = undefined }}>
     <div>
       <h2>Keyboard shortcuts</h2>
       <dl>{#each shortcuts as [keys, what] (keys)}<dt><kbd>{keys}</kbd></dt><dd>{what}</dd>{/each}</dl>
@@ -377,10 +379,10 @@
   {#each hops.shown as h (h.id)}
     <div class="toast hop">
       {#if h.phase === 'failed'}
-        <span>“{h.title}” was not moved. {h.message}</span><button class="plain" onclick={() => hops.dismiss(h)}>OK</button>
+        <span>“{h.title}” was not moved. {h.message}</span><button class="plain" onclick={() => hops.dismiss(h)}><Check />OK</button>
       {:else}
         <span>Moving “{h.title}” to {sessions.on(h.to)?.label ?? h.to}<small>{says(h)}</small></span>
-        {#if h.phase === 'waiting'}<button class="plain" onclick={() => hops.cancel(h)}>Cancel</button>{/if}
+        {#if h.phase === 'waiting'}<button class="plain" onclick={() => hops.cancel(h)}><X />Cancel</button>{/if}
       {/if}
     </div>
   {/each}
@@ -388,13 +390,13 @@
 
 <div class="toasts" role="status">
   {#if account.out}
-    <div class="toast"><span>You are signed out. Copy what you have not sent yet.</span><button class="plain" onclick={() => account.signIn()}>Sign in</button></div>
+    <div class="toast"><span>You are signed out. Copy what you have not sent yet.</span><button class="plain" onclick={() => account.signIn()}><LogIn />Sign in</button></div>
   {/if}
   {#each toasts as t (t.id)}
     <div class="toast" transition:fly={{ y: 24, duration: motion(220) }}>
       <span>{t.text}</span>
       {#if t.action}
-        <button class="plain" onclick={() => { t.action?.run(); dismiss(t.id) }}>{t.action.label}</button>
+        <button class="plain" onclick={() => { t.action?.run(); dismiss(t.id) }}>{#if t.action.icon}<t.action.icon />{/if}{t.action.label}</button>
       {/if}
     </div>
   {/each}

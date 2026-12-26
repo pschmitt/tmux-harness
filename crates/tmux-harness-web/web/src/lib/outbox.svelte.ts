@@ -2,6 +2,7 @@
 // one written without a network, or cut off half way, is sent as soon as its host answers again. With the page closed
 // the service worker does it, where the browser offers that (src/sw.js).
 
+import { ArrowRight } from '@lucide/svelte'
 import { account } from './account.svelte'
 import { backoff, newId } from './api'
 import { alone, deliver, settle, type Entry, type Kept } from './deliver'
@@ -159,7 +160,7 @@ class Outbox {
     this.#failures = 0
     if (now && now.state !== 'waiting' && !this.views.has(now.to)) {
       const to = sessions.find(now.to)
-      toast(`${to?.title || to?.windowName || 'A conversation'}: a prompt ${now.state === 'unsure' ? 'may not have arrived' : 'was not sent'}.`, { label: 'Open', run: () => (location.hash = `#/s/${encodeURIComponent(now.to)}`) })
+      toast(`${to?.title || to?.windowName || 'A conversation'}: a prompt ${now.state === 'unsure' ? 'may not have arrived' : 'was not sent'}.`, { label: 'Open', icon: ArrowRight, run: () => (location.hash = `#/s/${encodeURIComponent(now.to)}`) })
     }
     return true
   }

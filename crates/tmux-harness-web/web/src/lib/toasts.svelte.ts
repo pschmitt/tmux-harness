@@ -1,4 +1,6 @@
-export interface Toast { id: number; text: string; action?: { label: string; run: () => void } }
+import type { Component } from 'svelte'
+
+export interface Toast { id: number; text: string; action?: { label: string; icon?: Component<any>; run: () => void } }
 
 let next = 0
 export const toasts = $state<Toast[]>([])

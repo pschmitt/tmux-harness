@@ -1,6 +1,7 @@
 // Conversations on their way to another computer. The gateway moves them and
 // goes on without this page; the page asks how far it is.
 
+import { ArrowRight } from '@lucide/svelte'
 import { call, reason } from './api'
 import { at, split } from './hosts'
 import { sessions } from './sessions.svelte'
@@ -111,7 +112,7 @@ class Hops {
         const old = at(hop.from, hop.session)
         const now = at(hop.to, hop.arrived!)
         const place = sessions.on(hop.to)?.label ?? hop.to
-        toast(hop.message ? `Moved to ${place}. ${hop.message}` : `Moved to ${place}`, { label: 'Open', run: () => (location.hash = `#/s/${encodeURIComponent(now)}`) })
+        toast(hop.message ? `Moved to ${place}. ${hop.message}` : `Moved to ${place}`, { label: 'Open', icon: ArrowRight, run: () => (location.hash = `#/s/${encodeURIComponent(now)}`) })
         this.onArrived(old, now)
       }
     }

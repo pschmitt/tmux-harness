@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { Smartphone } from '@lucide/svelte'
+  import { Smartphone, Link2, Unlink } from '@lucide/svelte'
   import { call, reason } from './lib/api'
   import { ago } from './lib/timeline'
   import { pairingLink } from './lib/pairing'
@@ -60,13 +60,13 @@
       <li>
         <Smartphone />
         <span><strong>{app.name}</strong><small>{when(app.used)}</small></span>
-        <button class={['plain', { danger: sure === app.id }]} onclick={() => end(app)} onblur={() => (sure = '')} aria-label="{sure === app.id ? 'Really disconnect' : 'Disconnect'} {app.name}">{sure === app.id ? 'Really?' : 'Disconnect'}</button>
+        <button class={['plain', { danger: sure === app.id }]} onclick={() => end(app)} onblur={() => (sure = '')} aria-label="{sure === app.id ? 'Really disconnect' : 'Disconnect'} {app.name}"><Unlink />{sure === app.id ? 'Really?' : 'Disconnect'}</button>
       </li>
     {/each}
   </ul>
 {/if}
 {#if phone}
-  <button class="connect" disabled={busy} onclick={connect}>Connect TermuxPP</button>
+  <button class="connect" disabled={busy} onclick={connect}><Link2 />Connect TermuxPP</button>
   <p>Its Chat View then reaches the agents of all hosts through this page. It needs a TermuxPP that can do this; if nothing opens, update it first.</p>
 {:else}
   <p>To connect TermuxPP, open these settings in the browser on the phone.</p>

@@ -1,6 +1,6 @@
 <script lang="ts">
   import ProgramIcon from './ProgramIcon.svelte'
-  import { Folder, History } from '@lucide/svelte'
+  import { Folder, History, ChevronRight, Play, X } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import FolderPicker from './FolderPicker.svelte'
   import HostPicker from './HostPicker.svelte'
@@ -51,7 +51,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <dialog bind:this={box} {onclose} oncancel={(e) => { if (choosing && e.target === box) { e.preventDefault(); void leave() } }} onkeydown={keys} tabindex="-1" aria-labelledby={choosing ? 'folder-title' : 'new-title'}>
   {#if choosing}<FolderPicker host={starter.host} folder={starter.folder} onuse={use} onback={leave} />{:else}
-  <div class="top"><h2 id="new-title">New conversation</h2><button type="button" class="plain" onclick={() => onresume(starter.host)}><History />Resume one</button></div>
+  <div class="top"><h2 id="new-title">New conversation</h2><button type="button" class="plain" onclick={() => onresume(starter.host)}><History />Resume</button></div>
   <form bind:this={form} onsubmit={start}>
     <div class="fields">
     <HostPicker bind:host={starter.host} onchange={() => starter.moved()} />
@@ -79,22 +79,22 @@
     <div class="folder">
       <span id="new-folder">Folder</span>
       <button type="button" class="where" bind:this={changer} aria-label="Folder, {shortPath(starter.folder)}" title="Choose another folder" onclick={() => (choosing = true)}>
-        <Folder /><span class="names"><b>{nameOf(starter.folder)}</b><small>{shortPath(starter.folder)}</small></span><span class="change">Change</span>
+        <Folder /><span class="names"><b>{nameOf(starter.folder)}</b>{#if shortPath(starter.folder) !== nameOf(starter.folder)}<small>{shortPath(starter.folder)}</small>{/if}</span><ChevronRight />
       </button>
       {#if starter.recent.length > 1 || (starter.recent[0] && starter.recent[0] !== starter.folder)}
         <div class="recent" role="group" aria-label="Folders in use">
-          {#each starter.recent as path (path)}<button type="button" title={shortPath(path)} aria-pressed={path === starter.folder} onclick={() => (starter.folder = path)}>{nameOf(path)}</button>{/each}
+          {#each starter.recent as path (path)}<button type="button" title={shortPath(path)} aria-pressed={path === starter.folder} onclick={() => (starter.folder = path)}><Folder />{nameOf(path)}</button>{/each}
         </div>
       {/if}
     </div>
-    <label>First message
+    <label>Prompt
       <textarea bind:value={draft.text} rows="2" placeholder="Optional. What should it do?" autocapitalize="sentences"></textarea>
     </label>
     </div>
     {#if starter.problem}<p class="problem" role="alert">{starter.problem}</p>{/if}
     <div class="actions">
-      <button type="button" onclick={() => box.close()}>Cancel</button>
-      <button class="primary" disabled={!starter.ready}>{starter.busy ? 'Starting' : 'Start'}</button>
+      <button type="button" onclick={() => box.close()}><X />Cancel</button>
+      <button class="primary" disabled={!starter.ready}><Play />{starter.busy ? 'Starting' : 'Start'}</button>
     </div>
   </form>
   {/if}
@@ -130,7 +130,7 @@
   .names > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   b { font-weight: 600; }
   small { color: var(--quiet); font-size: 0.85rem; }
-  .change { color: var(--link); font-weight: 600; }
+  .where > :global(svg:last-child) { width: 1.1rem; height: 1.1rem; color: var(--quiet); }
   /* To the edge of the sheet */
   .recent { display: flex; gap: 0.4rem; margin: 0.35rem -1.5rem 0; padding: 2px 1.5rem; overflow-x: auto; scrollbar-width: none; }
   .recent button { flex: none; max-width: 14rem; min-height: 2.2rem; padding: 0 0.9rem; border-radius: 999px; font-size: 0.92rem; }

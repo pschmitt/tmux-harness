@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown } from '@lucide/svelte'
+  import { ArrowDown, ChevronUp } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import Message from './Message.svelte'
   import Work from './Work.svelte'
@@ -104,7 +104,7 @@
 <div class="wrap">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div class="talk" bind:this={scroller} onscroll={scrolled} onloadcapture={() => { if (atEnd) toEnd() }} tabindex="0" role="log" aria-label="What the subagent does" aria-live="off">
-    {#if earlier}<button class="plain older" onclick={() => { atEnd = false; last += 1000 }}>Show earlier messages</button>{/if}
+    {#if earlier}<button class="plain older" onclick={() => { atEnd = false; last += 1000 }}><ChevronUp />Show earlier messages</button>{/if}
     {#each list as block, n (block.id)}
       <div class="block">
         {#if block.type === 'work'}<Work items={block.items} {conversation} whole />

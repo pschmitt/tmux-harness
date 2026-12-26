@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronRight } from '@lucide/svelte'
+  import { ChevronRight, RotateCw } from '@lucide/svelte'
   import { tick, untrack } from 'svelte'
   import Diff from './Diff.svelte'
   import ImageViewer from './ImageViewer.svelte'
@@ -65,7 +65,7 @@
 {#if problem}
   <div class="say">
     <p class="problem" role="alert">{problem}</p>
-    <button onclick={() => tries++}>Try again</button>
+    <button onclick={() => tries++}><RotateCw />Try again</button>
   </div>
 {:else if !content}
   <div class="say"><p class="quiet">Loading</p></div>

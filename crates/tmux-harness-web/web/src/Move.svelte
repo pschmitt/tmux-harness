@@ -1,6 +1,6 @@
 <!-- Where a conversation can go: another computer, another tmux session, another place in its own. -->
 <script lang="ts">
-  import { ArrowLeft, ArrowRight, ArrowLeftToLine, ArrowRightToLine } from '@lucide/svelte'
+  import { ArrowLeft, ArrowRight, ArrowLeftToLine, ArrowRightToLine, SquareTerminal } from '@lucide/svelte'
   import Hop from './Hop.svelte'
   import { moving } from './lib/move.svelte'
   import { sessions } from './lib/sessions.svelte'
@@ -42,7 +42,7 @@
     {#if alone}<p class="quiet">It is the last window of {own?.name}, which tmux would close.</p>{/if}
     <div class="list">
       {#each others as t (t.id)}
-        <button disabled={alone} onclick={() => move({ tmuxSession: t.id })}>{t.name}<small>{t.windows.length} {t.windows.length === 1 ? 'window' : 'windows'}</small></button>
+        <button disabled={alone} onclick={() => move({ tmuxSession: t.id })}><SquareTerminal />{t.name}<small>{t.windows.length} {t.windows.length === 1 ? 'window' : 'windows'}</small></button>
       {/each}
     </div>
   {/if}

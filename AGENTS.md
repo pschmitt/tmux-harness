@@ -40,6 +40,15 @@ before changing anything; update it when a decision changes.
   keys included. Model lists come from `opencode models` or `/api/model`.
 - Experiments with tmux use a private server (`tmux -L NAME`), never the
   user's default socket.
+- Web UI, in every place and in the same change:
+  - No native dropdowns: never `<select>` or `<datalist>`, whose lists ignore
+    the theme. Use `Select.svelte`, with icons for its options where there are
+    any (an agent's logo in its colour, a folder, a computer).
+  - Buttons have an icon before their label, above all those that act (Start,
+    Resume, Save, Cancel, Close). The same action has the same icon
+    everywhere. Exceptions: numbered answers, breadcrumbs and pieces of text.
+  - Every dialog closes on a press outside of it; `lib/outside.ts` does that
+    for all of them.
 - Keep `README.md` short (see the `readme` skill); details go to `docs/`.
 - The logo is `assets/logo.svg`; Circus and the README use it.
 - No private infrastructure details in this public repository.

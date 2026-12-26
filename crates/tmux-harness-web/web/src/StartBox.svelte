@@ -30,7 +30,7 @@
 </script>
 
 <form class="start" onsubmit={submit}>
-  <textarea bind:value={draft.text} onkeydown={keys} rows="2" aria-label="First message of a new conversation" placeholder="What should an agent do?" autocapitalize="sentences"></textarea>
+  <textarea bind:value={draft.text} onkeydown={keys} rows="2" aria-label="Prompt of a new conversation" placeholder="What should an agent do?" autocapitalize="sentences"></textarea>
   <div class="with">
     <span class="agent" style:--agent={starter.agent?.color}>
       <Select pill label="Agent" bind:value={starter.agentId} options={starter.agents.map((a) => ({ value: a.id, label: a.label, mark: a }))} onchange={() => (starter.model = '')}>

@@ -161,12 +161,12 @@ embeds a note instead of the page; the Nix package builds both.
   asks `/v1/operations/{id}` rather than sending again. A prompt that failed
   goes back into the composer, except when it may have arrived.
 - **New conversation** (`NewSession.svelte`) has the folder in one row, with the
-  folders in use below it. *Change* opens the folder list (`FolderPicker.svelte`)
+  folders in use below it. A press on it opens the folder list (`FolderPicker.svelte`)
   over the sheet; back leaves it without a change. The folders in use are those
   just chosen, that of the last start, and then where an agent did something last. The field filters, or takes a
   path (`~/src/ap`). By keyboard: the arrows and `Enter` go into a folder,
   `Backspace` goes up, `Ctrl` `Enter` uses the one that is shown.
-- Its **first message** is optional. The conversation opens at once and says above
+- Its **prompt** is optional. The conversation opens at once and says above
   the prompt what waits; `lib/first.svelte.ts` sends it with `whenReady`, over and
   over until the agent takes input (90 s at most), whatever is shown meanwhile. It
   goes into the prompt instead, with the reason, when the agent asks something
@@ -397,6 +397,8 @@ A field with a few values to choose from (`Select.svelte`: agent, folder,
 computer, model, tmux session) opens in the same menu, below it or, without
 room there, above it, and on a phone as the sheet. No `<select>`: the browser's
 list does not take the page's looks.
+
+A press outside of a dialog closes it, whichever it is (`lib/outside.ts`).
 
 ## Model, mode and usage
 

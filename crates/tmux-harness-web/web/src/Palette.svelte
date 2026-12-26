@@ -71,7 +71,7 @@
   }
 </script>
 
-<dialog bind:this={box} {onclose} aria-label="Go to or do" onclick={(e) => { if (e.target === box) box.close() }}>
+<dialog bind:this={box} {onclose} aria-label="Go to or do">
   <input
     bind:value={typed} {onkeydown} oninput={() => { at = 0; search.look(typed) }} placeholder="Go to, do, or find what was said"
     role="combobox" aria-expanded="true" aria-controls="entries" aria-activedescendant="entry-{at}" aria-label="Go to or do"

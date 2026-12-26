@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowLeft, Folder, Search } from '@lucide/svelte'
+  import { ArrowLeft, Folder, Search, ArrowRight, History, Play, TriangleAlert, X } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import HostPicker from './HostPicker.svelte'
   import { setViewer } from './ImageViewer.svelte'
@@ -231,7 +231,7 @@
 <dialog bind:this={box} {onclose} oncancel={cancel} tabindex="-1" aria-labelledby="resume-title" class={{ reading: phone.current && reading && item }}>
   <div class="top">
     <h2 id="resume-title">Resume a conversation</h2>
-    <button class="plain" onclick={() => box.close()}>Done</button>
+    <button class="plain" onclick={() => box.close()}><X />Close</button>
   </div>
   <div class="find">
     <HostPicker bind:host onchange={moved} />
@@ -258,7 +258,7 @@
         {#if !loading && !problem}<p class="none">{query || agent || folder ? 'No recorded conversation matches.' : 'No agent has recorded a conversation here yet.'}</p>{/if}
       {/each}
       {#if loading}<p class="none" role="status">{query && items.length ? 'Searching the messages' : 'Looking'}</p>
-      {:else if next !== undefined}<button class="more" onclick={more}>{query ? 'Search older ones' : 'Show older ones'}</button>{/if}
+      {:else if next !== undefined}<button class="more" onclick={more}><History />{query ? 'Search older ones' : 'Show older ones'}</button>{/if}
     </div>
 
     {#if item}
@@ -292,8 +292,8 @@
           {#if tmuxSessions.length > 1 && !item.session && !item.missing}
             <div class="into">in <Select label="tmux session" bind:value={tmux} options={[{ value: '', label: 'any tmux session' }, ...tmuxSessions.map(([id, name]) => ({ value: id, label: name }))]} /></div>
           {/if}
-          {#if elsewhere === key}<button class="danger" disabled={opening} onclick={() => open(item!, true)}>Resume it anyway</button>
-          {:else if !item.missing}<button class="primary" disabled={opening} onclick={() => open(item!)}>{item.session ? 'Go to it' : opening ? 'Resuming' : 'Resume'}</button>{/if}
+          {#if elsewhere === key}<button class="danger" disabled={opening} onclick={() => open(item!, true)}><TriangleAlert />Resume it anyway</button>
+          {:else if !item.missing}<button class="primary" disabled={opening} onclick={() => open(item!)}>{#if item.session}<ArrowRight />{:else}<Play />{/if}{item.session ? 'Go to it' : opening ? 'Resuming' : 'Resume'}</button>{/if}
         </footer>
       </section>
     {/if}
@@ -333,7 +333,7 @@
   mark { border-radius: 3px; background: color-mix(in oklab, var(--yellow) 35%, transparent); color: inherit; }
   .none { padding: 1rem 0.85rem; color: var(--quiet); }
   .list > .problem { padding: 1rem 0.85rem 0; }
-  .more { display: block; margin: 0.75rem auto 0; }
+  .more { display: flex; margin: 0.75rem auto 0; }
 
   section { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   section header { display: flex; gap: 0.5rem; align-items: start; padding: 1.1rem 1.6rem 0.9rem; }

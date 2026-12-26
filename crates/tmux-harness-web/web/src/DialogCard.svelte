@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { TriangleAlert } from '@lucide/svelte'
+  import { TriangleAlert, Send, X } from '@lucide/svelte'
   import { onMount, tick } from 'svelte'
   import { fly } from 'svelte/transition'
   import { motion } from './lib/prefs.svelte'
@@ -93,8 +93,8 @@
         </fieldset>
       {/each}
       <div class="buttons">
-        <button class="primary" disabled={busy || moving || !complete}>Answer</button>
-        <button type="button" disabled={busy || moving} onclick={() => answer('deny')}>Decline to answer</button>
+        <button class="primary" disabled={busy || moving || !complete}><Send />Answer</button>
+        <button type="button" disabled={busy || moving} onclick={() => answer('deny')}><X />Decline to answer</button>
         {#if busy}<span class="sending" role="status">Sending answer</span>
         {:else if questions.length > 1 && !complete}<span class="sending" role="status">{done} of {questions.length} answered</span>{/if}
       </div>
@@ -108,7 +108,7 @@
       {#each dialog.options as option, i (option.key)}
         <button class={{ primary: i === 0 }} disabled={busy || moving} onclick={() => answer(`option:${option.key}`)}>{#if i < 9}<kbd aria-hidden="true">{i + 1}</kbd>{/if}{option.label}</button>
       {:else}
-        <button disabled={busy || moving} onclick={() => answer('escape')}>Cancel this</button>
+        <button disabled={busy || moving} onclick={() => answer('escape')}><X />Cancel this</button>
       {/each}
     </div>
     {#if busy}<p class="sending" role="status">Sending answer</p>{/if}

@@ -1,6 +1,6 @@
 <!-- All one can do to a conversation, and what there is to know about it. -->
 <script lang="ts">
-  import { AppWindow, ArrowLeft, ChevronDown, Folder, Pencil, Pin, PinOff, Square, SquareTerminal, X } from '@lucide/svelte'
+  import { AppWindow, ArrowLeft, ChevronDown, Folder, Pencil, Pin, PinOff, Square, SquareTerminal, X, Check, Undo2 } from '@lucide/svelte'
   import { onMount } from 'svelte'
   import AgentMark from './AgentMark.svelte'
   import Move from './Move.svelte'
@@ -79,7 +79,7 @@
   }
 </script>
 
-<dialog bind:this={box} onclose={() => (managing.asked = undefined)} aria-label="Manage conversation" onclick={(e) => { if (e.target === box) box.close() }}>
+<dialog bind:this={box} onclose={() => (managing.asked = undefined)} aria-label="Manage conversation">
   {#if s}
   <div class="sheet">
     <header>
@@ -101,9 +101,9 @@
       {#if typed !== undefined}
         <form id="rename" onsubmit={(e) => { e.preventDefault(); if (typed?.trim()) void save(typed.trim()) }}>
           <div>
-            {#if s.renamed}<button type="button" class="plain own" disabled={busy} onclick={() => save('')}>Use the agent's title</button>{/if}
-            <button type="button" onclick={() => (typed = undefined)}>Cancel</button>
-            <button class="primary" disabled={busy || !typed.trim()}>Save</button>
+            {#if s.renamed}<button type="button" class="plain own" disabled={busy} onclick={() => save('')}><Undo2 />Use the agent's title</button>{/if}
+            <button type="button" onclick={() => (typed = undefined)}><X />Cancel</button>
+            <button class="primary" disabled={busy || !typed.trim()}><Check />Save</button>
           </div>
         </form>
       {/if}

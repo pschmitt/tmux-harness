@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Bell, BellOff, History, PanelLeftClose, Pin, Plus, Search, Settings, Unplug } from '@lucide/svelte'
+  import { Bell, BellOff, History, PanelLeftClose, Pin, Plus, Search, Settings, Unplug, Check, X } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
@@ -94,7 +94,7 @@
             {#if beside && state === 'waiting' && verdicts(s.dialog).length}
               <div class="verdicts">
                 {#each verdicts(s.dialog) as v, i (v.action)}
-                  <button class={{ primary: i === 0 }} disabled={asking.held(s)} aria-label="{v.label}: {s.title || s.windowName}" onclick={() => asking.answer(s, v)}>{v.label}</button>
+                  <button class={{ primary: i === 0 }} disabled={asking.held(s)} aria-label="{v.label}: {s.title || s.windowName}" onclick={() => asking.answer(s, v)}>{#if v.label === 'Allow'}<Check />{:else if v.label === 'Deny'}<X />{/if}{v.label}</button>
                 {/each}
               </div>
             {/if}

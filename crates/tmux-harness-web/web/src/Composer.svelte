@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowUp, Mic, Square } from '@lucide/svelte'
+  import { ArrowUp, Mic, Square, Pencil } from '@lucide/svelte'
   import { onMount, tick, untrack, type Snippet } from 'svelte'
   import Attachments from './Attachments.svelte'
   import { pastedImages } from './lib/paste'
@@ -194,13 +194,13 @@
 {#if talk.terminalDraft && !text && taken === undefined}
   <div class="draft">
     <span>Unsent in the terminal: {talk.terminalDraft}</span>
-    <button class="plain" onclick={edit}>Edit here</button>
+    <button class="plain" onclick={edit}><Pencil />Edit here</button>
   </div>
 {/if}
 {#if first?.waiting}
   <div class="draft" role="status">
     <span>{first.note ? 'Taking it back' : `Sent once ${session.label ?? 'the agent'} is ready`}: {first.text}</span>
-    {#if !first.note}<button class="plain" onclick={() => callOff(session.paneId)}>Edit</button>{/if}
+    {#if !first.note}<button class="plain" onclick={() => callOff(session.paneId)}><Pencil />Edit</button>{/if}
   </div>
 {/if}
 {#if quick.length}

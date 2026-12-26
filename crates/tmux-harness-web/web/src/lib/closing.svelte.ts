@@ -1,3 +1,4 @@
+import { RotateCcw } from '@lucide/svelte'
 import { call, reason, session as path } from './api'
 import { daemon, hostOf } from './hosts'
 import { sessions } from './sessions.svelte'
@@ -15,7 +16,7 @@ export async function end(id: string, show = true): Promise<boolean> {
   try {
     const { label, resume } = await call<{ resume?: string; label: string }>('POST', `${path(id)}/close`)
     sessions.remove(id)
-    toast(`Closed ${label}`, resume ? { label: 'Reopen', run: () => void reopen(hostOf(id), resume, show) } : undefined)
+    toast(`Closed ${label}`, resume ? { label: 'Reopen', icon: RotateCcw, run: () => void reopen(hostOf(id), resume, show) } : undefined)
     after.closed(id)
     return true
   } catch (error) {

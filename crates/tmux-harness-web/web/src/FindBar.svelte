@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowUp, LoaderCircle, X } from '@lucide/svelte'
+  import { ArrowDown, ArrowUp, LoaderCircle, X, History } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import type { Conversation } from './lib/conversation.svelte'
   import { hits, pattern, type Hit } from './lib/find'
@@ -178,7 +178,7 @@
       {#if searching}<LoaderCircle class="spin" /><span class="long">Searching earlier messages</span>{/if}
     {/if}
   </span>
-  {#if query && !searching && !all.length && talk.older !== undefined && !talk.loading}<button class="plain more" onclick={older}>Search further back</button>{/if}
+  {#if query && !searching && !all.length && talk.older !== undefined && !talk.loading}<button class="plain more" onclick={older}><History />Search further back</button>{/if}
   <button class="plain icon" aria-label="Earlier match" title="Earlier match (Enter)" disabled={!query || searching || (!all.length && talk.older === undefined)} onclick={earlier}><ArrowUp /></button>
   <button class="plain icon" aria-label="Later match" title="Later match (Shift Enter)" disabled={!all.length} onclick={later}><ArrowDown /></button>
   <button class="plain icon" aria-label="Close the search" title="Close (Esc)" onclick={onclose}><X /></button>

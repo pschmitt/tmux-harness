@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { TriangleAlert } from '@lucide/svelte'
+  import { TriangleAlert, Check, X } from '@lucide/svelte'
   import AgentMark from './AgentMark.svelte'
   import type { Asking } from './lib/asking.svelte'
   import { takesFiles } from './lib/filedrop'
@@ -33,7 +33,7 @@
   {#if dialog?.warning}<p><TriangleAlert />{dialog.warning}</p>{/if}
   <div class={["choices", { tall: choices.some((c) => c.hint || c.label.length > 22) }]}>
     {#each choices as c, i (c.key)}
-      <button class={{ primary: c.sure && i === 0 }} disabled={asking.held(s)} aria-label="{c.label}: {title}" onclick={() => asking.answer(s, c)}><span>{c.label}{#if c.hint}<small>{c.hint}</small>{/if}</span></button>
+      <button class={{ primary: c.sure && i === 0 }} disabled={asking.held(s)} aria-label="{c.label}: {title}" onclick={() => asking.answer(s, c)}>{#if c.label === 'Allow'}<Check />{:else if c.label === 'Deny'}<X />{/if}<span>{c.label}{#if c.hint}<small>{c.hint}</small>{/if}</span></button>
     {:else}
       <a class="open" {href}>Open to answer</a>
     {/each}

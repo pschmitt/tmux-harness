@@ -2,6 +2,7 @@
 // so the message waits here, not in a view: the view changes when the agent gets its own id, and one may leave it.
 // It is known by its pane, which stays the same. Kept in the browser until it is sent, so a reload does not lose it.
 
+import { ArrowRight } from '@lucide/svelte'
 import { ApiError, Unreachable, backoff, call, newId, pause, reason, session as path } from './api'
 import { daemon } from './hosts'
 import { sessions } from './sessions.svelte'
@@ -100,7 +101,7 @@ function back(pane: string, note: string) {
   // A prompt that is open takes it at once; else say where it is
   setTimeout(() => {
     const s = sessions.all.find((one) => one.paneId === pane)
-    if (all[pane] && s) toast(`${s.title || s.windowName}: the first message was not sent. It is in the prompt.`, { label: 'Open', run: () => (location.hash = `#/s/${encodeURIComponent(s.id)}`) })
+    if (all[pane] && s) toast(`${s.title || s.windowName}: the first message was not sent. It is in the prompt.`, { label: 'Open', icon: ArrowRight, run: () => (location.hash = `#/s/${encodeURIComponent(s.id)}`) })
   }, 100)
 }
 

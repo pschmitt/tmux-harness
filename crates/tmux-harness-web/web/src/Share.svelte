@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { File as FileIcon, Text } from '@lucide/svelte'
+  import { File as FileIcon, Text, X } from '@lucide/svelte'
   import AgentMark from './AgentMark.svelte'
   import StateIcon from './StateIcon.svelte'
   import { grouped, sessions } from './lib/sessions.svelte'
@@ -25,7 +25,7 @@
   }
 </script>
 
-<dialog bind:this={box} {@attach (node) => (node as HTMLDialogElement).showModal()} onclose={() => shared.drop()} aria-labelledby="share-title" onclick={(e) => { if (e.target === box) box.close() }}>
+<dialog bind:this={box} {@attach (node) => (node as HTMLDialogElement).showModal()} onclose={() => shared.drop()} aria-labelledby="share-title">
   <h2 id="share-title">Add to which conversation?</h2>
   <ul class="what" aria-label="Shared">
     {#each shared.files as file, i (i)}<li><FileIcon /><span>{file.name}</span></li>{/each}
@@ -40,7 +40,7 @@
       </button>
     {:else}<p class="quiet">No conversation is open.</p>{/each}
   </div>
-  <div class="actions"><button type="button" onclick={() => box.close()}>Cancel</button></div>
+  <div class="actions"><button type="button" onclick={() => box.close()}><X />Cancel</button></div>
 </dialog>
 
 <style>

@@ -1,6 +1,6 @@
 <!-- To which other computer a conversation goes, and what stays behind. -->
 <script lang="ts">
-  import { ArrowLeft, Monitor } from '@lucide/svelte'
+  import { ArrowLeft, Monitor, ArrowRight } from '@lucide/svelte'
   import { reason } from './lib/api'
   import { hops, type Plan } from './lib/hop.svelte'
   import { sessions } from './lib/sessions.svelte'
@@ -74,7 +74,7 @@
   {/if}
   <div class="actions">
     <button onclick={() => (to = undefined)}><ArrowLeft />Back</button>
-    {#if plan}<button class="primary" disabled={busy} onclick={go}>{plan.clone ? 'Clone and move' : 'Move'}</button>{/if}
+    {#if plan}<button class="primary" disabled={busy} onclick={go}><ArrowRight />{plan.clone ? 'Clone and move' : 'Move'}</button>{/if}
   </div>
 {/if}
 

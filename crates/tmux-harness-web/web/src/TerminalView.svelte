@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { AArrowDown, AArrowUp, ArrowDownToLine, ChevronLeft, ClipboardPaste, EllipsisVertical, Folder, Keyboard, Scaling, Server, X } from '@lucide/svelte'
+  import { AArrowDown, AArrowUp, ArrowDownToLine, ChevronLeft, ClipboardPaste, EllipsisVertical, Folder, Keyboard, Scaling, Server, X, Maximize2, RotateCw, Copy, Check } from '@lucide/svelte'
   import { onMount, untrack } from 'svelte'
   import TerminalKeys from './TerminalKeys.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
@@ -180,7 +180,7 @@
     {#if !fit && !dismissed && view && view.cols > view.shown}
       <div class="wide" role="status" onpointerdown={stay}>
         <span>{view.cols} columns, {view.shown} shown</span>
-        <button onclick={resize}>Fit</button>
+        <button onclick={resize}><Maximize2 />Fit</button>
         <button class="plain icon" aria-label="Dismiss" onclick={() => (dismissed = true)}><X /></button>
       </div>
     {/if}
@@ -193,7 +193,7 @@
     {#if problem || link === 'lost' || link === 'ended'}
       <div class="over" role="status">
         <p>{problem || (link === 'lost' ? 'Connection lost. Trying again. If it stays away, reload to sign in.' : 'This terminal has ended or was detached.')}</p>
-        {#if link === 'ended'}<button class="primary" onclick={() => round++}>Open it again</button>{/if}
+        {#if link === 'ended'}<button class="primary" onclick={() => round++}><RotateCw />Open it again</button>{/if}
       </div>
     {/if}
   </div>
@@ -208,8 +208,8 @@
     <h2>Select text</h2>
     <pre>{picking}</pre>
     <div class="actions">
-      <button onclick={() => void copyText(picking!)}>Copy all</button>
-      <button class="primary" onclick={(e) => e.currentTarget.closest('dialog')!.close()}>Done</button>
+      <button onclick={() => void copyText(picking!)}><Copy />Copy all</button>
+      <button class="primary" onclick={(e) => e.currentTarget.closest('dialog')!.close()}><Check />Done</button>
     </div>
   </dialog>
 {/if}

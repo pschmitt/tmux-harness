@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Check, Copy } from '@lucide/svelte'
+  import { Check, Copy, ChevronDown, ChevronUp } from '@lucide/svelte'
   import { words } from './lib/attachment'
   import { copyButton } from './lib/copy'
   import { render } from './lib/markdown'
@@ -44,7 +44,7 @@
       {#if said}<div class={['text', { all }]} {@attach fits}>{said}</div>{/if}
     </div>
   {/if}
-  {#if long}<button class="plain more" aria-expanded={all} onclick={() => (all = !all)}>{all ? 'Show less' : 'Show more'}</button>{/if}
+  {#if long}<button class="plain more" aria-expanded={all} onclick={() => (all = !all)}>{#if all}<ChevronUp />{:else}<ChevronDown />{/if}{all ? 'Show less' : 'Show more'}</button>{/if}
 {:else if item.kind === 'assistant'}
   <!-- Sanitized in lib/markdown.ts -->
   <div class="answer" data-item={item.id} {@attach menu} {@attach (node) => {

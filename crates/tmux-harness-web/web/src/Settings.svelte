@@ -3,7 +3,7 @@
   import KeysEditor from './KeysEditor.svelte'
   import UsageBars from './UsageBars.svelte'
   import { usageNames, usageStyles } from './lib/usage'
-  import { LogOut, Monitor, Moon, Sun } from '@lucide/svelte'
+  import { LogOut, Monitor, Moon, Sun, BellRing, Check } from '@lucide/svelte'
   import { account } from './lib/account.svelte'
   import { offline } from './lib/offline.svelte'
   import { app } from './lib/menus'
@@ -20,7 +20,7 @@
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-<dialog class="look" aria-labelledby="look" {@attach (box) => box.showModal()} {onclose} onclick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close() }}>
+<dialog class="look" aria-labelledby="look" {@attach (box) => box.showModal()} {onclose}>
   <div class="all">
     <h2 id="look">Settings</h2>
     <h3>Appearance</h3>
@@ -64,7 +64,7 @@
     <h3>Notifications</h3>
     <label class="check"><input type="checkbox" checked={prefs.bell} onchange={async (e) => { const box = e.currentTarget; await app.bell(); box.checked = prefs.bell }} />Ring when an agent needs you or is done</label>
     {#if prefs.bell && push.on}
-      <div class="account"><span>They also come while this page is closed.</span><button class="plain" onclick={async (e) => { const button = e.currentTarget; button.disabled = true; tested = await push.test(); button.disabled = false }}>Send a test</button></div>
+      <div class="account"><span>They also come while this page is closed.</span><button class="plain" onclick={async (e) => { const button = e.currentTarget; button.disabled = true; tested = await push.test(); button.disabled = false }}><BellRing />Send a test</button></div>
       {#if tested}<p class="note" role="status">{tested}</p>{/if}
     {:else if prefs.bell && push.problem}<p class="note">{push.problem}</p>{/if}
     <h3>Without a network</h3>
@@ -76,7 +76,7 @@
       <h3>Account</h3>
       <div class="account"><span>Signed in as {account.user}</span><button class="plain" onclick={() => void account.signOut()}><LogOut />Sign out</button></div>
     {/if}
-    <div class="actions"><button onclick={(e) => e.currentTarget.closest('dialog')!.close()}>Done</button></div>
+    <div class="actions"><button onclick={(e) => e.currentTarget.closest('dialog')!.close()}><Check />Done</button></div>
   </div>
 </dialog>
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowDownToLine, ChevronLeft, ChevronRight, CloudOff, Folder, Layers, Server, SquareTerminal, Timer } from '@lucide/svelte'
+  import { ArrowDown, ArrowDownToLine, ChevronLeft, ChevronRight, CloudOff, Folder, Layers, Server, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import AgentMark from './AgentMark.svelte'
@@ -300,7 +300,7 @@
   <div class={['scroll', { slide, next: arrived > 0, before: arrived < 0 }]} style:translate={slide ? `${slide.to ? slide.dx * 0.6 : slide.dx * 0.12}px` : undefined} {@attach sliding} bind:this={scroller} onscroll={scrolled} ontogglecapture={measure} onloadcapture={() => { if (atEnd) toEnd() }}>
     <div class="column">
       {#if talk.older !== undefined}
-        <button class="plain older" disabled={talk.loadingOlder} onclick={() => older()}>{talk.loadingOlder ? 'Loading' : 'Show earlier messages'}</button>
+        <button class="plain older" disabled={talk.loadingOlder} onclick={() => older()}><ChevronUp />{talk.loadingOlder ? 'Loading' : 'Show earlier messages'}</button>
       {/if}
       {#each list as block, n (block.id)}
         <div class={['block', block.type]} data-block={block.id} data-items={block.type === 'item' ? block.id : block.items.map((i) => i.id).join(' ')} in:rise>
@@ -344,9 +344,9 @@
             {:else if out?.state === 'failed'}Not sent. {out.note}
             {:else}Sent{/if}
           </small>
-          {#if out?.state === 'unsure' || out?.state === 'failed'}<button class="plain" onclick={() => void outbox.again(out.id)}>Send again</button>{/if}
-          {#if out?.state === 'unsure'}<button class="plain" onclick={() => void outbox.take(out.id)}>Dismiss</button>{/if}
-          {#if out?.state === 'waiting' || out?.state === 'failed'}<button class="plain" onclick={() => void takeBack(out.id)}>Edit</button>{/if}
+          {#if out?.state === 'unsure' || out?.state === 'failed'}<button class="plain" onclick={() => void outbox.again(out.id)}><RotateCw />Send again</button>{/if}
+          {#if out?.state === 'unsure'}<button class="plain" onclick={() => void outbox.take(out.id)}><X />Dismiss</button>{/if}
+          {#if out?.state === 'waiting' || out?.state === 'failed'}<button class="plain" onclick={() => void takeBack(out.id)}><Pencil />Edit</button>{/if}
           </div>
         </div>
       {/each}
@@ -382,7 +382,7 @@
       {:else if talk.pane?.modal}
         <div class="modal">
           <span>A menu is open in the terminal: {talk.pane.modal}</span>
-          <button onclick={() => respond('escape')}>Close the menu</button>
+          <button onclick={() => respond('escape')}><X />Close the menu</button>
         </div>
       {/if}
       <div class="compose">
