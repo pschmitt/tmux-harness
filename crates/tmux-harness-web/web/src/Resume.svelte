@@ -6,6 +6,7 @@
   import { setTasks } from './lib/tasks'
   import Message from './Message.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
+  import Select from './Select.svelte'
   import { ApiError, call, pause, reason } from './lib/api'
   import { at, daemon, split } from './lib/hosts'
   import { phone, touch } from './lib/layout'
@@ -235,14 +236,8 @@
   <div class="find">
     <HostPicker bind:host onchange={moved} />
     <label class="search"><Search /><input type="search" bind:this={search} bind:value={query} onkeydown={keys} oninput={() => (picked = '')} placeholder="Search titles, folders and messages" aria-label="Search recorded conversations" /></label>
-    <select bind:value={agent} aria-label="Agent" class={{ set: agent }}>
-      <option value="">Every agent</option>
-      {#each agents as a (a.id)}<option value={a.id}>{a.label}</option>{/each}
-    </select>
-    <select bind:value={folder} aria-label="Folder" class={{ set: folder }}>
-      <option value="">Every folder</option>
-      {#each folders as path (path)}<option value={path}>{shortPath(path)}</option>{/each}
-    </select>
+    <div class="by"><Select label="Agent" bind:value={agent} set={!!agent} options={[{ value: '', label: 'Every agent' }, ...agents.map((a) => ({ value: a.id, label: a.label, mark: a }))]} /></div>
+    <div class="by"><Select label="Folder" bind:value={folder} set={!!folder} options={[{ value: '', label: 'Every folder' }, ...folders.map((path) => ({ value: path, label: shortPath(path), icon: Folder }))]} /></div>
   </div>
 
   <div class="panes">
@@ -295,10 +290,7 @@
           {:else if item.movedTo && !item.session}<p>It was moved to {item.movedTo} and goes on there. This is the copy from before.</p>
           {:else if item.remote}<p>Recorded on another machine. It is fetched first.</p>{/if}
           {#if tmuxSessions.length > 1 && !item.session && !item.missing}
-            <label>in <select bind:value={tmux} aria-label="tmux session">
-              <option value="">any tmux session</option>
-              {#each tmuxSessions as [id, name] (id)}<option value={id}>{name}</option>{/each}
-            </select></label>
+            <div class="into">in <Select label="tmux session" bind:value={tmux} options={[{ value: '', label: 'any tmux session' }, ...tmuxSessions.map(([id, name]) => ({ value: id, label: name }))]} /></div>
           {/if}
           {#if elsewhere === key}<button class="danger" disabled={opening} onclick={() => open(item!, true)}>Resume it anyway</button>
           {:else if !item.missing}<button class="primary" disabled={opening} onclick={() => open(item!)}>{item.session ? 'Go to it' : opening ? 'Resuming' : 'Resume'}</button>{/if}
@@ -318,8 +310,7 @@
   .search { position: relative; flex: 1 1 18rem; }
   .search :global(svg) { position: absolute; top: 50%; left: 0.85rem; width: 1.1rem; height: 1.1rem; color: var(--quiet); transform: translateY(-50%); pointer-events: none; }
   .search input { width: 100%; padding-left: 2.6rem; }
-  .find select { flex: 0 1 12rem; min-width: 0; width: auto; text-overflow: ellipsis; }
-  .find select.set { border-color: var(--link); }
+  .by { flex: 0 1 12rem; min-width: 0; }
 
   .panes { display: grid; flex: 1; grid-template-columns: minmax(20rem, 5fr) minmax(0, 7fr); min-height: 0; }
   .list { min-width: 0; padding: 0 0.75rem 1rem; overflow-y: auto; border-right: 1px solid var(--edge); background: var(--well); }
@@ -359,15 +350,14 @@
   footer p { flex: 1 1 14rem; margin: 0; color: var(--quiet); font-size: 0.92rem; line-height: 1.4; }
   footer .problem { color: var(--failed); }
   footer .warn { color: var(--text); }
-  footer label { display: flex; align-items: center; gap: 0.5rem; color: var(--quiet); font-size: 0.92rem; }
-  footer select { width: auto; max-width: 14rem; }
+  .into { display: flex; align-items: center; gap: 0.5rem; color: var(--quiet); font-size: 0.92rem; max-width: 16rem; }
 
   :global(:root[data-phone]) dialog { width: 100%; max-width: 100%; height: 100dvh; margin: 0; border: 0; border-radius: 0; }
   :global(:root[data-phone]) .top { padding: max(0.6rem, env(safe-area-inset-top)) 0.4rem 0.4rem 1rem; }
   :global(:root[data-phone]) h2 { font-size: 1.3rem; }
   :global(:root[data-phone]) .find { gap: 0.5rem; padding: 0 1rem 0.7rem; }
   :global(:root[data-phone]) .search { flex-basis: 100%; }
-  :global(:root[data-phone]) .find select { flex: 1 1 0; }
+  :global(:root[data-phone]) .by { flex: 1 1 0; }
   :global(:root[data-phone]) .panes { grid-template-columns: minmax(0, 1fr); }
   :global(:root[data-phone]) .list { padding: 0 0.25rem max(1rem, env(safe-area-inset-bottom)); border: 0; }
   :global(:root[data-phone]) .list h3 { margin: 0 -0.25rem; padding-inline: 1rem; }
@@ -383,6 +373,5 @@
   :global(:root[data-phone]) .said { padding-inline: 1rem; }
   :global(:root[data-phone]) footer { padding: 0.7rem 1rem max(0.7rem, env(safe-area-inset-bottom)); }
   :global(:root[data-phone]) footer > button { flex: 1 1 100%; min-height: 46px; }
-  :global(:root[data-phone]) footer label { flex: 1; }
-  :global(:root[data-phone]) footer select { flex: 1; max-width: none; }
+  :global(:root[data-phone]) .into { flex: 1; min-width: 0; max-width: none; }
 </style>

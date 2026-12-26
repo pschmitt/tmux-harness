@@ -10,11 +10,20 @@ export interface At {
 }
 type Provider = (at: At) => MenuItem[] | undefined
 
-class Menu {
-  shown = $state.raw<{ items: MenuItem[]; x: number; y: number; keyboard: boolean }>()
+interface Place {
+  x: number
+  y: number
+  keyboard?: boolean
+  /** Of a field: where it ends when there is no room below `y`, and how wide it is at least. */
+  above?: number
+  width?: number
+}
 
-  open(at: { x: number; y: number; keyboard?: boolean }, items: MenuItem[]) {
-    this.shown = { items, x: at.x, y: at.y, keyboard: !!at.keyboard }
+class Menu {
+  shown = $state.raw<Place & { items: MenuItem[] }>()
+
+  open(at: Place, items: MenuItem[]) {
+    this.shown = { ...at, items }
   }
   close() {
     this.shown = undefined

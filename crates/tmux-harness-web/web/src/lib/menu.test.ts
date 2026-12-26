@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest'
-import { isAction, join, place, step, typeahead, type MenuItem } from './menu'
+import { dropdown, isAction, join, place, step, typeahead, type MenuItem } from './menu'
 import type { Session } from './types'
 
 // The stores the lists read look at the browser when they load
@@ -23,6 +23,16 @@ test('opens at the point, flips at the far edges and stays inside', () => {
   expect(place(950, 700, 200, 300, view)).toEqual([750, 400])
   expect(place(2, 2, 200, 300, view)).toEqual([8, 8])
   expect(place(100, 400, 200, 700, view)).toEqual([100, 8])
+})
+
+test('the list of a field stays off the field', () => {
+  const view = { width: 1000, height: 800 }
+  expect(dropdown(100, 140, 100, 200, 300, view)).toEqual({ left: 100, top: 140, room: 652 })
+  // No room below: above it
+  expect(dropdown(900, 640, 600, 200, 300, view)).toEqual({ left: 792, top: 300, room: 592 })
+  // On neither side: where there is more, and it scrolls
+  expect(dropdown(100, 540, 500, 200, 900, view)).toEqual({ left: 100, top: 8, room: 492 })
+  expect(dropdown(100, 340, 300, 200, 900, view)).toEqual({ left: 100, top: 340, room: 452 })
 })
 
 test('the arrows skip lines and what is off, and go round', () => {

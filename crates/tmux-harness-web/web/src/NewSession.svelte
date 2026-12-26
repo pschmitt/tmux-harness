@@ -4,6 +4,7 @@
   import { onMount, tick, untrack } from 'svelte'
   import FolderPicker from './FolderPicker.svelte'
   import HostPicker from './HostPicker.svelte'
+  import Select from './Select.svelte'
   import { nameOf } from './lib/folders'
   import { touch } from './lib/layout'
   import { Starter, draft } from './lib/start.svelte'
@@ -65,20 +66,14 @@
     </fieldset>
     <div class="pair">
       {#if starter.agent?.models?.length}
-        <label>Model
-          <select bind:value={starter.model}>
-            <option value="">Default</option>
-            {#each starter.agent.models as m (m.id)}<option value={m.id}>{m.label}</option>{/each}
-          </select>
-        </label>
+        <div class="field"><span aria-hidden="true">Model</span>
+          <Select label="Model" bind:value={starter.model} options={[{ value: '', label: 'Default' }, ...starter.agent.models.map((m) => ({ value: m.id, label: m.label }))]} />
+        </div>
       {/if}
       {#if starter.tmuxSessions.length > 1}
-        <label>tmux session
-          <select bind:value={starter.tmux}>
-            <option value="">Automatic</option>
-            {#each starter.tmuxSessions as [id, name] (id)}<option value={id}>{name}</option>{/each}
-          </select>
-        </label>
+        <div class="field"><span aria-hidden="true">tmux session</span>
+          <Select label="tmux session" bind:value={starter.tmux} options={[{ value: '', label: 'Automatic' }, ...starter.tmuxSessions.map(([id, name]) => ({ value: id, label: name }))]} />
+        </div>
       {/if}
     </div>
     <div class="folder">
@@ -120,7 +115,7 @@
   .actions { flex: none; margin-top: 0; }
   .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.6rem; }
   .pair:empty { display: none; }
-  label { display: grid; gap: 0.25rem; }
+  label, .field { display: grid; gap: 0.25rem; min-width: 0; }
   fieldset { display: flex; flex-wrap: wrap; gap: 0.45rem; margin: 0; padding: 0; border: 0; }
   textarea { width: 100%; max-height: 14rem; padding: 0.6rem 0.9rem; border-radius: 16px; line-height: 1.45; resize: none; field-sizing: content; }
   legend { margin-bottom: 0.25rem; padding: 0; }

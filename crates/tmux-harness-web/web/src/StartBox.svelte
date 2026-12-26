@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { ArrowUp, ChevronDown, Folder, Server } from '@lucide/svelte'
+  import { ArrowUp, Folder, FolderSearch, Server } from '@lucide/svelte'
   import FolderPicker from './FolderPicker.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
+  import Select from './Select.svelte'
   import { nameOf } from './lib/folders'
   import { sessions } from './lib/sessions.svelte'
   import { Starter, draft } from './lib/start.svelte'
@@ -10,7 +11,6 @@
   /** Starts a conversation with its first message, from the start page. */
   let { onopen }: { onopen: (id: string) => void } = $props()
 
-  const OTHER = '\n'
   const starter = new Starter('')
   let choosing = $state(false)
   let ready = $derived(starter.ready && !!draft.text.trim())
@@ -27,36 +27,25 @@
     if (event.key !== 'Enter' || event.isComposing || event.shiftKey || (matchMedia('(pointer: coarse)').matches && !event.ctrlKey && !event.metaKey)) return
     void submit(event)
   }
-  function folder(event: Event & { currentTarget: HTMLSelectElement }) {
-    const { value } = event.currentTarget
-    if (value !== OTHER) return starter.use(value)
-    event.currentTarget.value = starter.folder
-    choosing = true
-  }
 </script>
 
 <form class="start" onsubmit={submit}>
   <textarea bind:value={draft.text} onkeydown={keys} rows="2" aria-label="First message of a new conversation" placeholder="What should an agent do?" autocapitalize="sentences"></textarea>
   <div class="with">
-    <label title="Agent" style:--agent={starter.agent?.color}>
-      <ProgramIcon of={starter.agent?.kind ?? ''} />
-      <select aria-label="Agent" bind:value={starter.agentId} onchange={() => (starter.model = '')}>{#each starter.agents as a (a.id)}<option value={a.id}>{a.label}</option>{/each}</select>
-      <ChevronDown />
-    </label>
-    <label title="Folder: {shortPath(starter.folder)}">
-      <Folder />
-      <select aria-label="Folder" value={starter.folder} onchange={folder}>
-        {#each folders as path (path)}<option value={path}>{shortPath(path)}</option>{/each}
-        <option value={OTHER}>Another folder…</option>
-      </select>
-      <ChevronDown />
-    </label>
+    <span class="agent" style:--agent={starter.agent?.color}>
+      <Select pill label="Agent" bind:value={starter.agentId} options={starter.agents.map((a) => ({ value: a.id, label: a.label, mark: a }))} onchange={() => (starter.model = '')}>
+        {#snippet icon()}<ProgramIcon of={starter.agent?.kind ?? ''} />{/snippet}
+      </Select>
+    </span>
+    <Select
+      pill label="Folder" title={shortPath(starter.folder)} value={starter.folder} options={folders.map((path) => ({ value: path, label: shortPath(path), icon: Folder }))}
+      more={[{ label: 'Another folder…', icon: FolderSearch, run: () => (choosing = true) }]} onchange={(path) => starter.use(path)}
+    >{#snippet icon()}<Folder />{/snippet}</Select>
     {#if sessions.several}
-      <label title="Computer">
-        <Server />
-        <select aria-label="Computer" bind:value={starter.host} onchange={() => starter.moved()}>{#each sessions.hosts as h (h.name)}<option value={h.name} disabled={h.link !== 'live'}>{h.label}</option>{/each}</select>
-        <ChevronDown />
-      </label>
+      <Select
+        pill label="Computer" bind:value={starter.host} onchange={() => starter.moved()}
+        options={sessions.hosts.map((h) => ({ value: h.name, label: h.label, icon: Server, disabled: h.link !== 'live', hint: h.link === 'live' ? undefined : 'Not connected' }))}
+      >{#snippet icon()}<Server />{/snippet}</Select>
     {/if}
     <button class="primary icon" aria-label="Start" title="Start in {nameOf(starter.folder)} (Enter)" disabled={!ready}><ArrowUp /></button>
   </div>
@@ -74,14 +63,8 @@
   .start:focus-within { border-color: color-mix(in oklab, var(--link) 60%, transparent); }
   .start textarea { max-height: 40vh; padding: 0.4rem 0.5rem; border: 0; outline: 0; background: none; font-size: 1.1rem; line-height: 1.45; resize: none; field-sizing: content; }
   .with { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
-  label { --agent-ink: color-mix(in oklab, var(--agent, var(--link)) 70%, var(--text)); position: relative; display: flex; align-items: center; min-width: 0; max-width: 17rem; border: 1px solid var(--edge); border-radius: 999px; color: var(--quiet); }
-  label:hover { border-color: color-mix(in oklab, var(--link) 60%, transparent); }
-  label:focus-within { outline: 2px solid var(--link); outline-offset: 2px; }
-  label > :global(svg) { position: absolute; left: 0.75rem; width: 1.1rem; height: 1.1rem; pointer-events: none; }
-  label > :global(svg:last-child) { right: 0.6rem; left: auto; width: 0.95rem; }
-  .start select { min-height: 2.25rem; padding: 0 1.9rem 0 2.25rem; border: 0; border-radius: inherit; outline: 0; background: none; font-size: 0.93rem; text-overflow: ellipsis; appearance: none; field-sizing: content; cursor: pointer; }
-  option { background: var(--solid); color: var(--text); }
-  .with button { margin-left: auto; border-radius: 50%; }
+  .agent { --agent-ink: color-mix(in oklab, var(--agent, var(--link)) 70%, var(--text)); display: flex; min-width: 0; }
+  .with > .primary { margin-left: auto; border-radius: 50%; }
   p { padding: 0 0.5rem 0.2rem; }
   dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
 </style>

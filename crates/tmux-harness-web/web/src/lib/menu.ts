@@ -4,6 +4,8 @@ import type { Component } from 'svelte'
 export interface Action {
   label: string
   icon?: Component<any>
+  /** An agent, by its logo and colour. */
+  mark?: { kind: string; color?: string }
   run: () => void
   hint?: string
   keys?: string
@@ -37,6 +39,18 @@ export function place(x: number, y: number, width: number, height: number, view:
   const side = (at: number, size: number, room: number) =>
     Math.max(gap, Math.min(at + size <= room - gap ? at : at - size, room - size - gap))
   return [side(x, width, view.width), side(y, height, view.height)]
+}
+
+/**
+ * The same for the list of a field, which is never covered: on the side with more room when it fits on neither, and then
+ * no higher than `room`.
+ */
+export function dropdown(x: number, below: number, above: number, width: number, height: number, view: { width: number; height: number }, gap = 8): { left: number; top: number; room: number } {
+  const left = Math.max(gap, Math.min(x, view.width - width - gap))
+  const under = view.height - gap - below
+  const over = above - gap
+  if (height <= under || under >= over) return { left, top: below, room: under }
+  return { left, top: Math.max(gap, above - height), room: over }
 }
 
 const usable = (item: MenuItem) => isAction(item) && !item.disabled

@@ -2,9 +2,11 @@
   import { Check } from '@lucide/svelte'
   import { onMount, untrack } from 'svelte'
   import Picker from './Picker.svelte'
+  import ProgramIcon from './ProgramIcon.svelte'
+  import { program } from './lib/programs'
   import { controls } from './lib/controls.svelte'
   import { phone } from './lib/layout'
-  import { isAction, place, step, typeahead, type Action } from './lib/menu'
+  import { dropdown, isAction, place, step, typeahead, type Action } from './lib/menu'
   import { itemsFor, menu } from './lib/menu.svelte'
   import { sessions } from './lib/sessions.svelte'
 
@@ -31,11 +33,25 @@
         origin = document.activeElement as HTMLElement | null
         box!.showModal()
       }
-      const [left, top] = place(shown.x, shown.y, box!.offsetWidth, box!.offsetHeight, { width: innerWidth, height: innerHeight })
-      box!.style.left = sheet ? '' : `${left}px`
-      box!.style.top = sheet ? '' : `${top}px`
-      // Opened by keys, the first item is ready; by pointer, none is picked yet
-      if (shown.keyboard) focus(step(shown.items, -1, 1))
+      const { style } = box!
+      const view = { width: innerWidth, height: innerHeight }
+      style.maxHeight = ''
+      style.minWidth = sheet || !shown.width ? '' : `${Math.max(shown.width, 160)}px`
+      if (sheet) style.left = style.top = ''
+      else if (shown.above === undefined) {
+        const [left, top] = place(shown.x, shown.y, box!.offsetWidth, box!.offsetHeight, view)
+        style.left = `${left}px`
+        style.top = `${top}px`
+      } else {
+        const { left, top, room } = dropdown(shown.x, shown.y, shown.above, box!.offsetWidth, box!.offsetHeight, view)
+        style.left = `${left}px`
+        style.top = `${top}px`
+        style.maxHeight = `min(${room}px, 24rem)`
+      }
+      // The value of a field, else what keys start with; by pointer, none is picked yet
+      const chosen = shown.above === undefined ? -1 : shown.items.findIndex((i) => isAction(i) && i.checked)
+      if (chosen >= 0) focus(chosen)
+      else if (shown.keyboard) focus(step(shown.items, -1, 1))
       else list!.focus()
     })
   })
@@ -168,7 +184,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <dialog
-  bind:this={box} class={['context', { sheet }]} aria-label="Menu" onclick={outside} oncontextmenu={outside}
+  bind:this={box} class={['context', { sheet, field: menu.shown?.above !== undefined }]} aria-label="Menu" onclick={outside} oncontextmenu={outside}
   oncancel={(e) => { e.preventDefault(); close() }} onwheel={(e) => { if (e.target === box) close() }}
   ontouchmove={(e) => { if (e.target === box) close() }}
 >
@@ -180,15 +196,18 @@
       {:else if !isAction(item)}
         <div class={['heading', { first: !at }]} role="presentation">{item.heading}{#if item.detail}<code>{item.detail}</code>{/if}</div>
       {:else}
-        {const Icon = $derived(item.checked === undefined ? item.icon : item.checked ? Check : undefined)}
+        <!-- What a field offers keeps its icon, with the check mark behind it -->
+        {const behind = $derived(menu.shown?.above !== undefined && !!(item.icon || item.mark))}
+        {const Icon = $derived(item.checked === undefined || behind ? item.icon : item.checked ? Check : undefined)}
         <button
           class={['plain', { danger: item.danger || armed === at, armed: armed === at }]} data-at={at} tabindex="-1"
           role={item.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={item.checked} aria-keyshortcuts={item.keys?.replaceAll(' ', '+')} disabled={item.disabled}
           onclick={() => choose(item, at)} onpointermove={(e) => { if (e.pointerType === 'mouse') e.currentTarget.focus({ preventScroll: true }) }}
         >
-          <span class="icon" aria-hidden="true">{#if Icon}<Icon />{/if}</span>
+          <span class={['icon', { mark: item.mark }]} style:--agent={item.mark && (item.mark.color ?? program(item.mark.kind).color)} aria-hidden="true">{#if item.mark}<ProgramIcon of={item.mark.kind} />{:else if Icon}<Icon />{/if}</span>
           <span class="label">{armed === at ? item.confirm : item.label}</span>
           {#if item.hint}<small>{item.hint}</small>{/if}
+          {#if behind && item.checked}<span class="icon" aria-hidden="true"><Check /></span>{/if}
           {#if item.keys}<kbd aria-hidden="true">{item.keys}</kbd>{/if}
         </button>
       {/if}
@@ -205,15 +224,17 @@
   .context[open] { display: flex; flex-direction: column; transition: opacity 0.12s, transform 0.25s var(--spring); }
   .context::backdrop { background: none; backdrop-filter: none; }
   @starting-style { .context[open] { opacity: 0; transform: scale(0.95); } }
-  .items { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; padding: 0.35rem; overflow-y: auto; outline: none; overscroll-behavior: contain; }
+  .items { display: flex; flex-direction: column; min-height: 0; padding: 0.35rem; overflow-y: auto; outline: none; overscroll-behavior: contain; }
+  .items > :global(*) { flex: none; }
   button { justify-content: flex-start; gap: 0.65rem; min-height: 2.25rem; padding: 0.2rem 0.7rem 0.2rem 0.6rem; border-radius: 10px; text-align: left; font-size: 0.93rem; }
   button:active:not(:disabled) { scale: 0.98; }
   button:focus, button.plain:hover:not(:disabled) { background: color-mix(in oklab, var(--link) 18%, transparent); outline: none; }
   button.danger:focus, button.danger:hover:not(:disabled) { background: color-mix(in oklab, var(--failed) 18%, transparent); }
   button.armed { font-weight: 650; }
   .icon { display: grid; flex: none; place-items: center; width: 1.2rem; color: var(--quiet); }
+  .mark { --agent-ink: color-mix(in oklab, var(--agent, var(--link)) 70%, var(--text)); }
   .danger .icon { color: inherit; }
-  [aria-checked='true'] .icon { color: var(--link); }
+  [aria-checked='true'] .icon:not(.mark) { color: var(--link); }
   .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   small { color: var(--quiet); font-size: 0.8rem; white-space: nowrap; }
   kbd { font-size: 0.72rem; }
@@ -222,10 +243,15 @@
   .first { color: var(--text); font-size: 0.9rem; }
   code { display: block; margin-top: 0.25rem; padding: 0.3rem 0.6rem; border-radius: 9px; background: var(--well); color: var(--text); font-weight: 400; white-space: pre-wrap; overflow-wrap: anywhere; }
 
+  /* The field says what it is about */
+  .field:not(.sheet) .first { display: none; }
+  .field:not(.sheet) { max-height: 24rem; }
+
   .context.sheet { inset: auto 0 0; width: 100%; max-width: 100%; max-height: 85dvh; border-width: 1px 0 0; border-radius: 22px 22px 0 0; }
   .context.sheet::backdrop { background: oklch(0.12 0.02 var(--hue) / 0.5); }
   @starting-style { .context.sheet[open] { opacity: 0; transform: translateY(2rem); } }
   .sheet .items { padding: 0.6rem 0.6rem max(0.75rem, env(safe-area-inset-bottom)); }
+  .sheet:has(.first) .items { scroll-padding-top: 3rem; }
   .sheet button { min-height: 44px; font-size: 1rem; }
   /* What the menu is about stays in sight */
   .sheet .first { position: sticky; top: -0.6rem; z-index: 1; margin-top: -0.6rem; padding-top: 0.9rem; background: var(--solid); }

@@ -274,7 +274,7 @@ coloured by that. What an account does not have gives way to what it has.
   answer the next one, and after an answer stays off until it changes (4 s
   at most). *Stop* says *Stopping* until the state changes.
 - On a phone an open dialog takes the place of the composer and the settings;
-  what was written comes back. The header leaves *Close* to its long-press menu.
+  what was written comes back. The header has no *Close*: *Manage* and the menus do.
 - What the agent did between two messages is one plain line, "Ran 5 commands,
   edited 2 files (1 failed) +37 −4" (`lib/work.ts`); while it works, the line
   tells the running step. Unfolded, each step has what it was for (the agent's
@@ -392,6 +392,11 @@ A menu holds what was there when it opened; an answer from it names its
 `dialogId` like every other. The places give their items with
 `{@attach context(...)}` (`lib/menu.svelte.ts`), and the lists are in
 `lib/menus.ts`.
+
+A field with a few values to choose from (`Select.svelte`: agent, folder,
+computer, model, tmux session) opens in the same menu, below it or, without
+room there, above it, and on a phone as the sheet. No `<select>`: the browser's
+list does not take the page's looks.
 
 ## Model, mode and usage
 
