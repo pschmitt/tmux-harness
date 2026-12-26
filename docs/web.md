@@ -312,7 +312,7 @@ has, how full the context is, its tokens and cost as far as the agent reports
 them, what runs in the background, and its folder.
 
 It opens from the name or the tmux window at the top of a conversation, with
-*Manage* in the context menu, with `m` on a focused row, and from the palette.
+*Manage* or *Rename* in the context menu, with `m` on a focused row, and from the palette.
 
 ## Moving conversations
 
@@ -370,7 +370,7 @@ Right click, the Menu key or `Shift` `F10`, or a long press on a touch screen
 
 | On | It offers |
 | --- | --- |
-| a conversation: its row, card or header | open (also in a new tab, or its terminal), pin, [manage](#managing-a-conversation), model, permission mode, copy title, directory or link, stop while it works, close; *Allow* and *Deny* with the command, where the list offers them |
+| a conversation: its row, card or header | open (also in a new tab, or its terminal), pin, rename, [manage](#managing-a-conversation), model, permission mode, copy title, directory or link, stop while it works, close; *Allow* and *Deny* with the command, where the list offers them |
 | a terminal's row | open, copy directory or link, a new terminal |
 | the room around them, a host's connector | new conversation or terminal, resume one; bell, settings |
 | a message, a code block, a tool step, a link | copy it (an answer as Markdown or plain text), put a prompt into the composer again, expand or collapse |

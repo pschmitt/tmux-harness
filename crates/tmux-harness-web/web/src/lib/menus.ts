@@ -2,7 +2,7 @@
 import {
   Ban, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, GitBranch, History,
   Link, Maximize, MessageSquare, Square, Palette, Settings, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
-  PanelLeft, Pin, PinOff, Search, SlidersHorizontal, TextSelect, Trash2, X,
+  PanelLeft, Pin, PinOff, Search, SlidersHorizontal, TextCursorInput, TextSelect, Trash2, X,
 } from '@lucide/svelte'
 import { call, reason, session as path } from './api'
 import { closing } from './closing.svelte'
@@ -82,7 +82,8 @@ export function conversationMenu(s: Session, { phase = s.state as string | undef
     ],
     [
       { label: s.pinned ? 'Unpin' : 'Pin', icon: s.pinned ? PinOff : Pin, run: () => void label(s, { pinned: !s.pinned }) },
-      // Rename, move and what there is to know about it
+      { label: 'Rename', icon: TextCursorInput, run: () => manage(s, 'name') },
+      // All of this, move, and what there is to know about it
       { label: 'Manage', icon: SlidersHorizontal, keys: 'M', run: () => manage(s) },
     ],
     [

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowLeftRight, SlidersHorizontal, ArrowUp, Bell, BellOff, BellRing, Cog, Cpu, Download, History as Clock, Keyboard, LogOut, House, Palette as Paint, PanelLeft, PencilLine, Plus, Search, Shield, Square, SquareTerminal, SunMoon, X } from '@lucide/svelte'
+  import { ArrowDown, ArrowLeftRight, SlidersHorizontal, ArrowUp, Bell, BellOff, BellRing, Cog, Cpu, Download, History as Clock, Keyboard, LogOut, House, Palette as Paint, PanelLeft, PencilLine, Plus, Search, Shield, Square, SquareTerminal, SunMoon, TextCursorInput, X } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import { fly } from 'svelte/transition'
   import CloseDialog from './CloseDialog.svelte'
@@ -188,8 +188,9 @@
   function managed(): Command[] {
     const s = sessions.find(current)
     return s ? [
-      { name: 'Manage this conversation', hint: 'Rename, statistics, move, close', icon: SlidersHorizontal, run: () => manage(s) },
-      ...(s.windowId ? [{ name: sessions.several ? 'Move to another computer or tmux session' : 'Move to another tmux session', hint: 'This conversation', icon: ArrowLeftRight, run: () => manage(s, true) }] : []),
+      { name: 'Manage this conversation', hint: 'Statistics, move, close', icon: SlidersHorizontal, run: () => manage(s) },
+      { name: 'Rename this conversation', icon: TextCursorInput, run: () => manage(s, 'name') },
+      ...(s.windowId ? [{ name: sessions.several ? 'Move to another computer or tmux session' : 'Move to another tmux session', hint: 'This conversation', icon: ArrowLeftRight, run: () => manage(s, 'move') }] : []),
     ] : []
   }
 

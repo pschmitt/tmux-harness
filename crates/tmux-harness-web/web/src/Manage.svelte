@@ -1,6 +1,6 @@
 <!-- All one can do to a conversation, and what there is to know about it. -->
 <script lang="ts">
-  import { ArrowLeft, ArrowLeftRight, ChevronRight, Copy, Cpu, Pin, PinOff, Shield, Square, SquareTerminal, X } from '@lucide/svelte'
+  import { ArrowLeft, ArrowLeftRight, ChevronRight, Copy, Cpu, Pencil, Pin, PinOff, Shield, Square, SquareTerminal, X } from '@lucide/svelte'
   import { onMount } from 'svelte'
   import AgentMark from './AgentMark.svelte'
   import Move from './Move.svelte'
@@ -20,8 +20,8 @@
   import { level } from './lib/usage'
 
   let box: HTMLDialogElement
-  const { id, move } = managing.asked!
-  let moving = $state(move)
+  const { id, first } = managing.asked!
+  let moving = $state(first === 'move')
   /** The other computer is being chosen, which has a way back of its own. */
   let away = $state(false)
   let s = $derived(sessions.find(id))
@@ -29,16 +29,17 @@
   $effect(() => { if (!s) box.close() })
 
   let named = $derived(s?.title || s?.windowName || '')
+  /** The new name while it is typed; else the name is only shown. */
   let typed = $state<string>()
-  let name = $derived(typed ?? named)
-  let changed = $derived(!!name.trim() && name.trim() !== named)
   let busy = $state(false)
   async function save(title: string) {
     if (!s || busy) return
+    if (title === named) return void (typed = undefined)
     busy = true
     if (await label(s, { title })) typed = undefined
     busy = false
   }
+  const ready = (node: HTMLInputElement) => { node.focus(); node.select() }
 
   let can = $derived(choices(s?.agent ?? ''))
   let percent = $derived(contextPercent(s?.tokens))
@@ -49,8 +50,9 @@
 
   onMount(() => {
     box.showModal()
-    // Not in the name, which would open a phone's keyboard
-    box.focus()
+    // Not on the close button, which would be ringed
+    if (first === 'name') typed = named
+    else box.focus()
     // The oldest entry alone, and how many there are
     call<Page & { total?: number }>('GET', `${path(id)}/messages?limit=1&before=1&compact=1&maxBody=0`)
       .then(({ items, total }) => (begun = { at: items[0]?.timestamp, entries: total }), () => {})
@@ -69,19 +71,26 @@
   <div class="sheet">
     <header>
       {#if moving && !away}<button class="plain icon" aria-label="Back" onclick={() => (moving = false)}><ArrowLeft /></button>{:else}<AgentMark agent={s.agent} color={s.color} />{/if}
-      <h2 id="manage-title">{moving ? `Move “${named}”` : 'Manage conversation'}</h2>
+      <h2 id="manage-title">{moving ? `Move “${named}”` : named}</h2>
       <button class="plain icon" aria-label="Done" onclick={() => box.close()}><X /></button>
     </header>
     {#if moving}
       <Move session={s} bind:away ondone={() => box.close()} />
     {:else}
-      <form onsubmit={(e) => { e.preventDefault(); if (changed) void save(name.trim()) }}>
-        <input type="text" aria-label="Name" maxlength="200" autocomplete="off" value={name} oninput={(e) => (typed = e.currentTarget.value)} />
-        {#if changed}<button class="primary" disabled={busy}>Rename</button>{/if}
-      </form>
-      {#if s.renamed && !changed}<button class="plain own" disabled={busy} onclick={() => save('')}>Use the agent's title</button>{/if}
+      {#if typed !== undefined}
+        <form onsubmit={(e) => { e.preventDefault(); if (typed?.trim()) void save(typed.trim()) }}>
+          <!-- Escape leaves the name, not the dialog -->
+          <input type="text" aria-label="Name" maxlength="200" autocomplete="off" bind:value={typed} {@attach ready} onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); typed = undefined; box.focus() } }} />
+          <div>
+            {#if s.renamed}<button type="button" class="plain own" disabled={busy} onclick={() => save('')}>Use the agent's title</button>{/if}
+            <button type="button" onclick={() => (typed = undefined)}>Cancel</button>
+            <button class="primary" disabled={busy || !typed.trim()}>Save</button>
+          </div>
+        </form>
+      {/if}
 
       <div class="quick">
+        <button disabled={typed !== undefined} onclick={() => (typed = named)}><Pencil />Rename</button>
         <button aria-pressed={!!s.pinned} onclick={() => void label(s!, { pinned: !s!.pinned })}>{#if s.pinned}<PinOff />Unpin{:else}<Pin />Pin{/if}</button>
         {#if s.windowId}<button onclick={terminal}><SquareTerminal />Terminal</button>{/if}
         {#if s.state === 'working'}<button onclick={() => void stopAgent(s!)}><Square />Stop</button>{/if}
@@ -130,12 +139,12 @@
   dialog { width: min(30rem, calc(100vw - 2rem)); padding: 0; outline: none; }
   .sheet { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.9rem; padding: 1rem 1.25rem 1.25rem; }
   header { display: flex; align-items: center; gap: 0.6rem; }
-  h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; font-size: 1.25rem; text-overflow: ellipsis; white-space: nowrap; }
-  form { display: flex; gap: 0.4rem; }
-  form input { flex: 1; min-width: 0; font-weight: 600; }
-  .own { justify-self: start; min-height: 2rem; margin-top: -0.5rem; color: var(--link); font-size: 0.9rem; }
+  h2 { display: -webkit-box; flex: 1; min-width: 0; margin: 0; overflow: hidden; overflow-wrap: anywhere; font-size: 1.25rem; line-height: 1.3; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+  form { display: grid; gap: 0.5rem; }
+  form div { display: flex; justify-content: flex-end; gap: 0.4rem; }
+  .own { margin-right: auto; padding-inline: 0.3rem; color: var(--link); }
   .quick { display: flex; gap: 0.4rem; }
-  .quick button { flex: 1; min-height: 2.75rem; }
+  .quick button { flex: 1 1 0; flex-direction: column; gap: 0.15rem; min-width: 0; padding: 0.45rem 0.25rem; font-size: 0.92rem; }
   .rows { display: grid; gap: 0.1rem; margin-inline: -0.6rem; }
   .rows button { justify-content: flex-start; gap: 0.8rem; min-height: 3rem; padding: 0.35rem 0.6rem; text-align: left; }
   .rows span { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
