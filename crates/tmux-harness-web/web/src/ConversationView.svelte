@@ -19,7 +19,7 @@
   import { reason } from './lib/api'
   import { closing } from './lib/closing.svelte'
   import { finding } from './lib/finding.svelte'
-  import { hostOf } from './lib/hosts'
+  import { hostOf, windowPlace } from './lib/hosts'
   import { context } from './lib/menu.svelte'
   import { conversationMenu } from './lib/menus'
   import { Conversation } from './lib/conversation.svelte'
@@ -249,16 +249,18 @@
     <a class="back" href="#/" aria-label="All conversations"><ChevronLeft /></a>
     {#if session}<AgentMark agent={session.agent} color={session.color} />{/if}
     <div class="about">
-      <h2>{session?.title || session?.windowName || 'Conversation'}</h2>
+      <div class="name">
+        <h2>{session?.title || session?.windowName || 'Conversation'}</h2>
+        {#if phase}<span class="state"><StateIcon state={phase} />{talk.pane?.compacting ? 'Compacting' : ''}</span>{/if}
+      </div>
       <p>
-        {#if sessions.several}<span><Server /><i>{host?.label}</i></span>{/if}
+        {#if sessions.several}<span class="host"><Server /><i>{host?.label}</i></span>{/if}
         {#if session}
-          <button class="window" title="Move this window" onclick={() => moving.start(session!)}><SquareTerminal /><i>{session.tmuxSessionName || session.tmuxSession}:{session.windowIndex} {session.windowName}</i></button>
+          <button class="window" title="Move this window" onclick={() => moving.start(session!)}><SquareTerminal /><i>{windowPlace(session.tmuxSessionName || session.tmuxSession, session.windowIndex)} {session.windowName}</i></button>
           <span><Folder /><i>{shortPath(session.cwd)}</i></span>
         {:else if ended}<span>No longer in tmux</span>{:else if host?.problem}<span>{host.problem}</span>{/if}
       </p>
     </div>
-    {#if phase}<span class="state"><StateIcon state={phase} />{talk.pane?.compacting ? 'Compacting' : ''}</span>{/if}
     {#if session?.tasks?.length}
       <button
         class={['plain', 'tasks', { live: beside, old: !beside && !recent(session.tasks, Date.now()) }]} data-panel={ACTIVITY} aria-expanded={panels.open === ACTIVITY}
@@ -376,15 +378,18 @@
   header :global(.mark) { width: 2rem; height: 2rem; border-radius: 11px; }
   .back { display: none; color: inherit; font-size: 1.4rem; }
   .about { flex: 1; min-width: 0; }
-  h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.05rem; line-height: 1.3; }
+  .name { display: flex; align-items: center; gap: 0.4rem; }
+  h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.05rem; line-height: 1.3; }
   .about p { display: flex; gap: 0.9rem; overflow: hidden; color: var(--quiet); font-size: 0.85rem; line-height: 1.3; white-space: nowrap; }
-  /* Each may shrink, but not down to a letter */
-  .about p > * { display: inline-flex; align-items: center; gap: 0.35rem; min-width: 4.5em; }
+  /* The folder gives way first, then the window; the host is short and stays */
+  .about p > * { display: inline-flex; flex-shrink: 9; align-items: center; gap: 0.35rem; min-width: 0; }
+  .about .host { flex-shrink: 0; max-width: 40%; }
   .about i { overflow: hidden; text-overflow: ellipsis; font-style: normal; }
   .window { min-height: 0; padding: 0; border: 0; border-radius: 6px; background: none; font-family: var(--mono); }
+  .about .window { flex-shrink: 1; }
   .window:hover { color: var(--link); }
-  .state { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--state); font-size: 0.85rem; font-weight: 650; white-space: nowrap; }
-  .state :global(svg) { width: 1.3rem; height: 1.3rem; }
+  .state { display: inline-flex; flex: none; align-items: center; gap: 0.4rem; color: var(--state); font-size: 0.85rem; font-weight: 650; white-space: nowrap; }
+  .state :global(svg) { width: 1.15rem; height: 1.15rem; }
   .close { min-height: 2.25rem; }
   .tasks { flex: none; gap: 0.3rem; min-width: 2.25rem; min-height: 2.25rem; padding: 0 0.5rem; color: var(--quiet); font-variant-numeric: tabular-nums; }
   .tasks.live { color: var(--working); }
@@ -480,7 +485,6 @@
     header :global(.mark) { width: 1.75rem; height: 1.75rem; border-radius: 9px; }
     h2 { font-size: 1rem; }
     .about p span:nth-child(n + 2) { display: none; }
-    .state :global(svg) { width: 1.15rem; height: 1.15rem; }
     /* In the menu of a long press on the header */
     .close { display: none; }
     .tasks { min-width: 2.5rem; min-height: 2.5rem; padding: 0 0.3rem; }

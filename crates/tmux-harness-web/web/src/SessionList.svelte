@@ -9,7 +9,7 @@
   import StateIcon from './StateIcon.svelte'
   import Usage from './Usage.svelte'
   import { takesFiles } from './lib/filedrop'
-  import { windowKey } from './lib/hosts'
+  import { windowKey, windowPlace } from './lib/hosts'
   import { phone } from './lib/layout'
   import { movable } from './lib/move.svelte'
   import { folded, motion, prefs, setSlim } from './lib/prefs.svelte'
@@ -174,7 +174,7 @@
               {#if windowKey(w.id) === terminal}<span class="picked"></span>{/if}
               <span class="glyph"><ProgramIcon of={w.command} /></span>
               <span class="title">{w.name}</span>
-              <span class="when">{w.sessionName}:{w.index}</span>
+              <span class="when">{windowPlace(w.sessionName, w.index)}</span>
               <span class="snippet">{w.command}{sessions.several ? ` on ${sessions.on(w.host)?.label}` : ''} in {shortPath(w.cwd)}</span>
             </a>
           {/each}

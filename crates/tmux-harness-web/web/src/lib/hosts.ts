@@ -46,3 +46,6 @@ export function windowId(key: string) {
   const [host, number] = split(key)
   return at(host, `@${number}`)
 }
+
+/** Where a window is in tmux: nearly every one is in `main`, so only another session is named. */
+export const windowPlace = (session: string, index: number) => (session === 'main' ? `${index}` : `${session}:${index}`)

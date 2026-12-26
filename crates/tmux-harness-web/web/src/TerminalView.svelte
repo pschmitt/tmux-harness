@@ -4,7 +4,7 @@
   import TerminalKeys from './TerminalKeys.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import ViewSwitch from './ViewSwitch.svelte'
-  import { at, hostOf, windowId, windowKey } from './lib/hosts'
+  import { at, hostOf, windowId, windowKey, windowPlace } from './lib/hosts'
   import { context } from './lib/menu.svelte'
   import { copyText } from './lib/copy'
   import type { Act } from './lib/extrakeys'
@@ -161,7 +161,7 @@
       <h2>{name}</h2>
       <p>
         {#if sessions.several}<span class="extra"><Server />{sessions.on(hostOf(key))?.label}</span>{/if}
-        {#if shown}<span class="mono">{shown.sessionName}:{shown.index}</span><span class="extra"><Folder />{shortPath(shown.cwd)}</span>{/if}
+        {#if shown}<span class="mono">{windowPlace(shown.sessionName, shown.index)}</span><span class="extra"><Folder />{shortPath(shown.cwd)}</span>{/if}
       </p>
     </div>
     <div class={['tools', { open: more }]}>
