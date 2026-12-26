@@ -1,4 +1,5 @@
 // What the context menu holds for each kind of thing.
+import { words } from './attachment'
 import {
   Ban, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, GitBranch, History,
   Link, Maximize, MessageSquare, Square, Palette, Settings, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
@@ -188,9 +189,10 @@ export function messageMenu(item: Exclude<Item, ToolItem>, { target, selection, 
   const selected = !!selection && copying('Copy selection', () => selection, Clipboard, { selection: true })
   const select = touch && [selecting(node)]
   if (item.kind === 'user') {
+    const said = words(item.text, item.images?.length)
     return join(
       [selected],
-      [copying('Copy prompt', () => item.text), !!composer.put && { label: 'Put into the composer', icon: Pencil, run: () => composer.put?.(item.text) }],
+      [copying('Copy prompt', () => said), !!composer.put && { label: 'Put into the composer', icon: Pencil, run: () => composer.put?.(said) }],
       !!session && [{ label: 'Edit in a new chat', icon: GitBranch, run: () => void editInNewChat(session, item) }],
       select,
     )
@@ -214,7 +216,8 @@ export function messageMenu(item: Exclude<Item, ToolItem>, { target, selection, 
 
 export function imageMenu(url: string, view?: () => void): MenuItem[] {
   return join(
-    [!!view && { label: 'Open in viewer', icon: Maximize, run: view! }, { label: 'Open in a new tab', icon: ExternalLink, run: () => void window.open(url, '_blank', 'noopener') }],
+    [!!view && { label: 'Open in viewer', icon: Maximize, run: view! }, // Browsers open no data: address in a tab
+      !url.startsWith('data:') && { label: 'Open in a new tab', icon: ExternalLink, run: () => void window.open(url, '_blank', 'noopener') }],
     [
       { label: 'Copy image', icon: Copy, run: () => void copyImage(url) },
       {

@@ -49,3 +49,17 @@ export function sameUpload(sent: string, seen: string, paths: string[]): boolean
   const plain = (text: string) => text.replace(/\[Image #\d+\]/g, '').replace(/\s+/g, ' ').trim()
   return plain(rest) === plain(sent)
 }
+
+/** A prompt without the `[Image #N]` in front of it, which stand for the images that are shown with it. */
+export function words(text: string, images = 0): string {
+  const marks = images ? (text.match(/^(\s*\[Image #\d+\])+\s*/)?.[0] ?? '') : ''
+  return marks.split('[').length - 1 > images ? text : text.slice(marks.length)
+}
+
+/** As an address the page's policy lets an image have, which it does not for blob: ones. */
+export const dataUrl = (file: Blob) => new Promise<string>((resolve, reject) => {
+  const reader = new FileReader()
+  reader.onload = () => resolve(reader.result as string)
+  reader.onerror = () => reject(reader.error)
+  reader.readAsDataURL(file)
+})

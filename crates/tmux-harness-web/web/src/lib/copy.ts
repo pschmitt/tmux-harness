@@ -35,7 +35,13 @@ export async function copyImage(url: string) {
   try {
     // The clipboard takes PNG only
     const png = (async () => {
-      const bitmap = await createImageBitmap(await (await fetch(url)).blob())
+      let source: Blob | HTMLImageElement
+      if (url.startsWith('data:')) {
+        // The page's policy does not let those be fetched
+        source = Object.assign(new Image(), { src: url })
+        await source.decode()
+      } else source = await (await fetch(url)).blob()
+      const bitmap = await createImageBitmap(source)
       const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
       canvas.getContext('2d')!.drawImage(bitmap, 0, 0)
       return canvas.convertToBlob()

@@ -158,8 +158,8 @@
     <button class="plain icon wide" aria-label="Show all of it" title="Show all of it" disabled={view.scale <= 1} onclick={whole}><Maximize /></button>
     <button class="plain icon" aria-label="Copy image" title="Copy image" onclick={() => copyImage(image!.url)}><Copy /></button>
     {#if image}
-      <a class="icon" href={image.url} download aria-label="Download" title="Download"><Download /></a>
-      <a class="icon wide" href={image.url} target="_blank" rel="noopener" aria-label="Open in a new tab" title="Open in a new tab"><ExternalLink /></a>
+      <a class="icon" href={image.url} download={image.url.startsWith('data:') ? image.alt : ''} aria-label="Download" title="Download"><Download /></a>
+      {#if !image.url.startsWith('data:')}<a class="icon wide" href={image.url} target="_blank" rel="noopener" aria-label="Open in a new tab" title="Open in a new tab"><ExternalLink /></a>{/if}
     {/if}
     <button class="plain icon" aria-label="Close images" title="Close" onclick={() => box.close()}><X /></button>
   </header>

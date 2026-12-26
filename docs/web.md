@@ -219,6 +219,8 @@ daemon shows the last thing said instead.
 | `Ctrl`/`⌘` `F` | find in the open conversation; again in its field, the browser's own search |
 | `Alt` `T` | the terminal of the open conversation, and back |
 | `Alt` `N`, `Alt` `H` | a new conversation, resume one |
+| `Alt` `V` | paste the image of the clipboard into the prompt |
+| `Alt` `U` | attach files to the prompt |
 | `/` | the prompt, on the start page the box to start one; `Esc` leaves it while it is empty |
 | `1` to `9` | the choice of an open dialog, unless one is writing |
 | `↑` / `↓` | from row to row, once one in the list has the focus |
@@ -311,7 +313,7 @@ it: its state and since when, when it started, how many messages and steps it
 has, how full the context is, its tokens and cost as far as the agent reports
 them, what runs in the background, and its folder.
 
-It opens from the name or the tmux window at the top of a conversation, with
+The pencil beside the name renames it. The dialog opens from the name or the tmux window at the top of a conversation, with
 *Manage* or *Rename* in the context menu, with `m` on a focused row, and from the palette.
 
 ## Moving conversations
@@ -508,7 +510,7 @@ have that switched off, unless `chrome://flags/#enable-android-media-insertion`
 is on; the share menu (see *Installing*) needs no flag. An iPhone's text
 field takes text only: there the `+` also has *Paste image*. A file dropped anywhere else is
 ignored. They are uploaded at once, three at a time, and go with the next
-prompt; up to 20, of 250 MiB each. They stay with their conversation while
+prompt; up to 20, of 250 MiB each. A click on an image opens it, before it is sent as well. They stay with their conversation while
 others are shown, but not over a reload, which the text of the prompt does.
 Thumbnails are `data:` URLs drawn in the page, so the policy is as before.
 The gateway streams an upload through and holds it to the same limit; a reverse

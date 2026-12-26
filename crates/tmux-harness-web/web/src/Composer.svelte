@@ -2,6 +2,7 @@
   import { ArrowUp, Mic, Square } from '@lucide/svelte'
   import { onMount, tick, untrack, type Snippet } from 'svelte'
   import Attachments from './Attachments.svelte'
+  import { pastedImages } from './lib/paste'
   import Completions from './Completions.svelte'
   import { complete, edit as insertion, type Choice } from './lib/completion'
   import { Completer } from './lib/completions.svelte'
@@ -57,6 +58,7 @@
   $effect(() => () => { clearTimeout(patience); clearTimeout(disarm) })
   /** Stopping takes a second press: the button is where Send was a moment ago. */
   let armed = $state(false)
+  let attachments: Attachments
   let disarm: ReturnType<typeof setTimeout>
   let filled = $derived(!!text.trim() || tray.items.length > 0)
   $effect(() => { if (!working || filled) armed = false })
@@ -159,6 +161,14 @@
   }
   function onkeydown(event: KeyboardEvent) {
     if (completing(event)) return
+    // By its place: with Option a Mac types another letter
+    if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.code === 'KeyV' || event.code === 'KeyU')) {
+      event.preventDefault()
+      if (event.repeat) return
+      if (event.code === 'KeyU') attachments.choose()
+      else void pastedImages().then((files) => tray.add(files))
+      return
+    }
     // Out of an empty prompt, to the page's keys
     if (event.key === 'Escape' && !text) return field.blur()
     if (event.key !== 'Enter' || event.isComposing || event.shiftKey) return
@@ -205,7 +215,7 @@
 <div class="tab">{@render children?.()}</div>
 <form style:--agent={session.color ?? program(session.agent)?.color} onmousedown={(event) => { if (!field.contains(event.target) && field.focused()) event.preventDefault() }} onsubmit={(event) => { event.preventDefault(); void send() }}>
   <Completions {completer} id={listId} onchoose={choose_completion} />
-  <Attachments {tray} />
+  <Attachments bind:this={attachments} {tray} />
   <Field bind:this={field} bind:value={text} {onkeydown} {onpaste} onlook={look} onblur={() => completer.close()}
     role="combobox" aria-autocomplete="list" aria-expanded={completer.open} aria-controls={completer.open ? listId : undefined}
     aria-activedescendant={completer.open ? `${listId}-${completer.active}` : undefined}

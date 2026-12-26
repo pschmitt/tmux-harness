@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_UPLOAD, failure, headerName, refusal, sameUpload, size } from './attachment'
+import { MAX_UPLOAD, failure, headerName, refusal, sameUpload, size, words } from './attachment'
 
 describe('uploads', () => {
   it('writes sizes', () => {
@@ -28,5 +28,12 @@ describe('uploads', () => {
     expect(sameUpload('look', '[Image #3] look', paths)).toBe(true)
     expect(sameUpload('', '/up/cd_b.txt', paths)).toBe(true)
     expect(sameUpload('look', 'other', paths)).toBe(false)
+  })
+  it('leaves out what stands for the images', () => {
+    expect(words('[Image #3] look', 1)).toBe('look')
+    expect(words('[Image #3][Image #4]\nlook at [Image #4]', 2)).toBe('look at [Image #4]')
+    expect(words('[Image #3]', 1)).toBe('')
+    expect(words('[Image #3] look')).toBe('[Image #3] look')
+    expect(words('[Image #3] [Image #4] look', 1)).toBe('[Image #3] [Image #4] look')
   })
 })

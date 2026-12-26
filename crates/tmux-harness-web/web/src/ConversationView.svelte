@@ -17,7 +17,8 @@
   import ViewSwitch from './ViewSwitch.svelte'
   import Work from './Work.svelte'
   import { reason } from './lib/api'
-  import { LOST } from './lib/deliver'
+  import { dataUrl, words } from './lib/attachment'
+  import { LOST, type Kept } from './lib/deliver'
   import { closing } from './lib/closing.svelte'
   import { finding } from './lib/finding.svelte'
   import { hostOf, windowPlace } from './lib/hosts'
@@ -73,11 +74,23 @@
   const panels = new PanelDock()
   setTasks({ of: (item) => taskOf(item, session), open: (task) => panels.show(task) })
   let viewed = $state.raw<ImageRef>()
-  setViewer((image) => (viewed = image))
+  /** The images of a prompt on its way, which the conversation does not have yet. */
+  let going = $state.raw<ImageRef[]>()
+  setViewer((image) => { going = undefined; viewed = image })
+  async function viewSent(files: Kept[], file: Kept) {
+    const all = files.filter((f) => f.thumb)
+    try {
+      const urls = await Promise.all(all.map((f) => dataUrl(new Blob([f.data], { type: f.type }))))
+      going = urls.map((url, n) => ({ id: `${n}`, url, alt: all[n]!.name }))
+      viewed = going[all.indexOf(file)]
+    } catch (error) {
+      toast(reason(error))
+    }
+  }
   let own = $derived([...new Map(talk.items.flatMap((i) => ('images' in i ? (i.images ?? []) : [])).map((i) => [i.url, i])).values()])
 
   // One from a subagent stands for itself
-  let images = $derived(viewed && !own.some((i) => i.url === viewed!.url) ? [viewed] : own)
+  let images = $derived(going ?? (viewed && !own.some((i) => i.url === viewed!.url) ? [viewed] : own))
 
   let session = $derived(sessions.find(id))
   let beside = $derived(running(session))
@@ -157,7 +170,7 @@
     return next ? next.type === 'item' && next.item.kind === 'user' : phase !== 'working'
   }
 
-  let prompts = $derived(list.flatMap((b) => (b.type === 'item' && b.item.kind === 'user' ? [{ id: b.id, text: b.item.text }] : [])).slice(-40))
+  let prompts = $derived(list.flatMap((b) => (b.type === 'item' && b.item.kind === 'user' ? [{ id: b.id, text: words(b.item.text, b.item.images?.length) }] : [])).slice(-40))
   function jump(to: string) {
     scroller.querySelector(`[data-block="${CSS.escape(to)}"]`)?.scrollIntoView({ block: 'start', behavior: motion(1) ? 'smooth' : 'auto' })
   }
@@ -318,7 +331,7 @@
           {#if out?.files?.length}
             <div class="sent-files">
               {#each out.files as file, n (n)}
-                {#if file.thumb}<img src={file.thumb} alt={file.name} />{:else}<span>{file.name}</span>{/if}
+                {#if file.thumb}<button class="plain" aria-label="Open {file.name}" onclick={() => void viewSent(out.files!, file)}><img src={file.thumb} alt="" /></button>{:else}<span>{file.name}</span>{/if}
               {/each}
             </div>
           {/if}
@@ -440,7 +453,8 @@
   .outgoing { display: grid; justify-items: end; justify-self: end; gap: 0.25rem; max-width: 85%; }
   .bubble { max-width: 100%; padding: 0.45rem 0.8rem; border: 1px solid var(--bubble-edge); border-radius: 20px 20px 6px 20px; background: var(--bubble); color: var(--bubble-text); }
   .sent-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.4rem; margin-block: 0.15rem 0.35rem; font-size: 0.875rem; }
-  .sent-files img { width: 3.5rem; height: 3.5rem; border-radius: 10px; object-fit: cover; }
+  .sent-files button { min-height: 0; padding: 0; border: 0; border-radius: 10px; cursor: zoom-in; }
+  .sent-files img { display: block; width: 3.5rem; height: 3.5rem; border-radius: 10px; object-fit: cover; }
   .sent-files span { padding: 0.1rem 0.6rem; border: 1px solid var(--edge); border-radius: 8px; overflow-wrap: anywhere; }
   .outgoing p { white-space: pre-wrap; overflow-wrap: anywhere; }
   .fate { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; }

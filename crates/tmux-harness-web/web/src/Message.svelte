@@ -1,8 +1,9 @@
 <script lang="ts">
   import { Check, Copy } from '@lucide/svelte'
+  import { words } from './lib/attachment'
   import { copyButton } from './lib/copy'
   import { render } from './lib/markdown'
-  import type { Item, Session, ToolItem } from './lib/types'
+  import type { ImageRef, Item, Session, ToolItem } from './lib/types'
   import { getViewer, viewing } from './ImageViewer.svelte'
   import { context, type At } from './lib/menu.svelte'
   import { imageMenu, messageMenu } from './lib/menus'
@@ -23,6 +24,7 @@
     setTimeout(() => (copied = false), 1600)
   }
   let html = $derived(item.kind === 'assistant' ? render(item.markdown) : '')
+  let said = $derived(item.kind === 'user' ? words(item.text, item.images?.length) : '')
   const menu = context((at: At) => messageMenu(item, at, session))
   // A long prompt is cut short on a touch screen, where scrolling inside it would catch the thumb
   let long = $state(false)
@@ -36,7 +38,12 @@
 
 {#if item.kind === 'user'}
   <!-- A prompt of images only has no words to show -->
-  {#if item.text}<div class="user" data-item={item.id} {@attach menu}><div class={['text', { all }]} {@attach fits}>{item.text}</div></div>{/if}
+  {#if said || item.images?.length}
+    <div class="user" data-item={item.id} {@attach menu}>
+      {@render pictures(item.images)}
+      {#if said}<div class={['text', { all }]} {@attach fits}>{said}</div>{/if}
+    </div>
+  {/if}
   {#if long}<button class="plain more" aria-expanded={all} onclick={() => (all = !all)}>{all ? 'Show less' : 'Show more'}</button>{/if}
 {:else if item.kind === 'assistant'}
   <!-- Sanitized in lib/markdown.ts -->
@@ -54,26 +61,32 @@
 {:else}
   <p class={["system", { problem: failed(item) }]} data-item={item.id} {@attach menu}>{item.text}{item.status === 'retrying' ? ' (trying again)' : ''}</p>
 {/if}
-{#if item.kind !== 'system' && item.images?.length}
-  <div class={['images', { mine: item.kind === 'user' }]}>
-    {#each item.images as image (image.id)}
-      <a href={image.url} target="_blank" rel="noopener" onclick={viewing(view, image)} {@attach context(() => imageMenu(image.url, () => view(image)))}><img src={image.url} alt={image.alt ?? 'Attached image'} /></a>
-    {/each}
-  </div>
-{/if}
+{#if item.kind === 'assistant'}{@render pictures(item.images)}{/if}
+
+{#snippet pictures(images?: ImageRef[])}
+  {#if images?.length}
+    <div class="images">
+      {#each images as image (image.id)}
+        <a href={image.url} target="_blank" rel="noopener" onclick={viewing(view, image)} {@attach context(() => imageMenu(image.url, () => view(image)))}><img src={image.url} alt={image.alt ?? 'Attached image'} /></a>
+      {/each}
+    </div>
+  {/if}
+{/snippet}
 
 <style>
-  .user { justify-self: end; max-width: 85%; max-height: 26rem; padding: 0.45rem 0.8rem; overflow-y: auto; border: 1px solid var(--bubble-edge); border-radius: 20px 20px 6px 20px; background: var(--bubble); color: var(--bubble-text); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .user { justify-self: end; max-width: 85%; padding: 0.45rem 0.8rem; border: 1px solid var(--bubble-edge); border-radius: 20px 20px 6px 20px; background: var(--bubble); color: var(--bubble-text); overflow-wrap: anywhere; }
+  .user .text { max-height: 26rem; white-space: pre-wrap; overflow-y: auto; }
   .more { position: relative; justify-self: end; min-height: 1.75rem; margin-top: -0.25rem; padding: 0 0.5rem; color: var(--link); font-size: 0.85rem; }
   .more::after { content: ''; position: absolute; inset: -0.4rem 0; }
   @media (pointer: coarse) {
-    .user { max-height: none; overflow: visible; }
+    .user .text { max-height: none; overflow: visible; }
     .user .text:not(.all) { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 8; line-clamp: 8; }
   }
   .system { justify-self: center; color: var(--quiet); font-size: 0.85rem; line-height: 1.35; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }
   .system.problem { color: var(--failed); }
   .images { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-  .images.mine { justify-content: flex-end; }
+  .user .images { justify-content: flex-end; margin-block: 0.25rem; }
+  .user .images:not(:last-child) { margin-bottom: 0.5rem; }
   .images img { display: block; cursor: zoom-in; max-width: 100%; max-height: 14rem; border-radius: 14px; }
   .answer { overflow-wrap: anywhere; }
   .answer :global(> * + *) { margin-top: 0.8rem; }

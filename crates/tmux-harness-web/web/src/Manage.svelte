@@ -1,6 +1,6 @@
 <!-- All one can do to a conversation, and what there is to know about it. -->
 <script lang="ts">
-  import { ArrowLeft, ArrowLeftRight, ChevronRight, Copy, Cpu, Pencil, Pin, PinOff, Shield, Square, SquareTerminal, X } from '@lucide/svelte'
+  import { AppWindow, ArrowLeft, ChevronDown, Folder, Pencil, Pin, PinOff, Square, SquareTerminal, X } from '@lucide/svelte'
   import { onMount } from 'svelte'
   import AgentMark from './AgentMark.svelte'
   import Move from './Move.svelte'
@@ -46,7 +46,20 @@
   let running = $derived(s?.tasks?.filter((t) => t.status === 'running').length ?? 0)
   let now = $state(Date.now())
   let begun = $state.raw<{ at?: string; entries?: number }>({})
-  let started = $derived(begun.at ? new Date(begun.at) : undefined)
+  let facts = $derived.by(() => {
+    const all: { what: string; value: string; title?: string }[] = []
+    const { total, cost, context } = s?.tokens ?? {}
+    if (cost !== undefined) all.push({ what: 'Cost', value: `$${cost.toFixed(2)}` })
+    if (total) all.push({ what: 'Tokens', value: count(total), title: 'Used by the whole conversation' })
+    else if (percent === undefined && context !== undefined) all.push({ what: 'Context', value: count(context), title: 'Tokens' })
+    if (begun.entries) all.push({ what: 'Steps', value: begun.entries.toLocaleString(), title: 'Messages, and what the agent did' })
+    if (begun.at) {
+      const at = new Date(begun.at)
+      const today = at.toDateString() === new Date().toDateString()
+      all.push({ what: 'Started', value: at.toLocaleString([], today ? { hour: '2-digit', minute: '2-digit' } : { day: 'numeric', month: 'short' }), title: at.toLocaleString() })
+    }
+    return all
+  })
 
   onMount(() => {
     box.showModal()
@@ -66,21 +79,27 @@
   }
 </script>
 
-<dialog bind:this={box} onclose={() => (managing.asked = undefined)} aria-labelledby="manage-title" onclick={(e) => { if (e.target === box) box.close() }}>
+<dialog bind:this={box} onclose={() => (managing.asked = undefined)} aria-label="Manage conversation" onclick={(e) => { if (e.target === box) box.close() }}>
   {#if s}
   <div class="sheet">
     <header>
       {#if moving && !away}<button class="plain icon" aria-label="Back" onclick={() => (moving = false)}><ArrowLeft /></button>{:else}<AgentMark agent={s.agent} color={s.color} />{/if}
-      <h2 id="manage-title">{moving ? `Move “${named}”` : named}</h2>
+      {#if typed !== undefined && !moving}
+        <!-- Escape leaves the name, not the dialog -->
+        <input form="rename" type="text" aria-label="Name" maxlength="200" autocomplete="off" bind:value={typed} {@attach ready} onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); typed = undefined; box.focus() } }} />
+      {:else}
+        <div class="about">
+          <h2>{moving ? `Move “${named}”` : named}{#if !moving}<button class="plain" aria-label="Rename" title="Rename" onclick={() => (typed = named)}><Pencil /></button>{/if}</h2>
+          {#if !moving}<p class={s.state ?? 'idle'}><StateIcon state={s.state} label="" />{stateLabel[s.state ?? 'idle']}{s.since ? ` for ${lasting(now / 1000 - s.since)}` : ''}{#if running}<span title="Running in the background">+ {running} {running === 1 ? 'task' : 'tasks'}</span>{/if}</p>{/if}
+        </div>
+      {/if}
       <button class="plain icon" aria-label="Done" onclick={() => box.close()}><X /></button>
     </header>
     {#if moving}
       <Move session={s} bind:away ondone={() => box.close()} />
     {:else}
       {#if typed !== undefined}
-        <form onsubmit={(e) => { e.preventDefault(); if (typed?.trim()) void save(typed.trim()) }}>
-          <!-- Escape leaves the name, not the dialog -->
-          <input type="text" aria-label="Name" maxlength="200" autocomplete="off" bind:value={typed} {@attach ready} onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); typed = undefined; box.focus() } }} />
+        <form id="rename" onsubmit={(e) => { e.preventDefault(); if (typed?.trim()) void save(typed.trim()) }}>
           <div>
             {#if s.renamed}<button type="button" class="plain own" disabled={busy} onclick={() => save('')}>Use the agent's title</button>{/if}
             <button type="button" onclick={() => (typed = undefined)}>Cancel</button>
@@ -89,47 +108,38 @@
         </form>
       {/if}
 
-      <div class="quick">
-        <button disabled={typed !== undefined} onclick={() => (typed = named)}><Pencil />Rename</button>
+      {#if percent !== undefined || facts.length}
+        <section aria-label="Statistics">
+          {#if percent !== undefined}
+            <div class={['context', level(percent)]}>
+              <span>Context{#if s.tokens?.context !== undefined && s.tokens.window}<small>{count(s.tokens.context)} of {count(s.tokens.window)} tokens</small>{/if}</span><b>{percent}%</b>
+              <div class="track" role="meter" aria-label="Context in use" aria-valuenow={percent} aria-valuemin="0" aria-valuemax="100"><i style:width="{percent}%"></i></div>
+            </div>
+          {/if}
+          {#if facts.length}<dl>{#each facts as f (f.what)}<div title={f.title}><dt>{f.what}</dt><dd>{f.value}</dd></div>{/each}</dl>{/if}
+        </section>
+      {/if}
+
+      <div class="picks">
+        {#if s.model || can.model}
+          <button disabled={!can.model} onclick={() => (controls.picking = { id, what: 'model' })}><span><small>Model</small>{s.model ? modelName(s.model) : 'Not reported'}{#if s.effort}<em>{s.effort}</em>{/if}</span>{#if can.model}<ChevronDown />{/if}</button>
+        {/if}
+        {#if s.permissionMode || can.modes.length}
+          <button disabled={!can.modes.length} onclick={() => (controls.picking = { id, what: 'mode' })}><span class={{ risky: s.permissionMode === 'bypassPermissions' }}><small>Permissions</small>{s.permissionMode ? modeLabel(s.permissionMode) : 'Not reported'}</span>{#if can.modes.length}<ChevronDown />{/if}</button>
+        {/if}
+      </div>
+
+      <div class="place">
+        {#if s.windowId}<button class="plain" onclick={() => (moving = true)}><AppWindow /><span>Window {windowPlace(s.tmuxSessionName || s.tmuxSession, s.windowIndex)}{sessions.several ? ` on ${sessions.on(s.host)?.label}` : ''}</span><b>Move</b></button>{/if}
+        <button class="plain" title="Copy the folder" onclick={() => void copyText(s!.cwd)}><Folder /><span>{shortPath(s.cwd)}</span><b>Copy</b></button>
+      </div>
+
+      <div class="acts">
         <button aria-pressed={!!s.pinned} onclick={() => void label(s!, { pinned: !s!.pinned })}>{#if s.pinned}<PinOff />Unpin{:else}<Pin />Pin{/if}</button>
         {#if s.windowId}<button onclick={terminal}><SquareTerminal />Terminal</button>{/if}
         {#if s.state === 'working'}<button onclick={() => void stopAgent(s!)}><Square />Stop</button>{/if}
+        <button class="danger" aria-label="Close conversation" onclick={() => (closing.asked = { id, phase: s!.state })}><X />Close</button>
       </div>
-
-      <div class="rows">
-        {#if s.windowId}
-          <button class="plain" onclick={() => (moving = true)}><ArrowLeftRight /><span>Move<small>Window {windowPlace(s.tmuxSessionName || s.tmuxSession, s.windowIndex)}{sessions.several ? ` on ${sessions.on(s.host)?.label}` : ''}</small></span><ChevronRight /></button>
-        {/if}
-        {#if can.model}
-          <button class="plain" onclick={() => (controls.picking = { id, what: 'model' })}><Cpu /><span>Model<small>{s.model ? modelName(s.model) : 'Not reported'}{s.effort ? `, ${s.effort} effort` : ''}</small></span><ChevronRight /></button>
-        {/if}
-        {#if can.modes.length}
-          <button class="plain" onclick={() => (controls.picking = { id, what: 'mode' })}><Shield /><span>Permission mode<small>{s.permissionMode ? modeLabel(s.permissionMode) : 'Not reported'}</small></span><ChevronRight /></button>
-        {/if}
-        <button class="plain danger" onclick={() => (closing.asked = { id, phase: s!.state })}><X /><span>Close conversation<small>Ends the agent. You can resume it later.</small></span></button>
-      </div>
-
-      <section aria-label="Statistics">
-        {#if percent !== undefined}
-          <div class={['context', level(percent)]}>
-            <span>Context</span><span>{#if s.tokens?.context !== undefined && s.tokens.window}<small>{count(s.tokens.context)} of {count(s.tokens.window)} tokens</small>{/if}<b>{percent}%</b></span>
-            <div class="track" role="meter" aria-label="Context in use" aria-valuenow={percent} aria-valuemin="0" aria-valuemax="100"><i style:width="{percent}%"></i></div>
-          </div>
-        {/if}
-        <dl>
-          <dt>State</dt>
-          <dd class={['state', s.state ?? 'idle']}><StateIcon state={s.state} label="" />{stateLabel[s.state ?? 'idle']}{s.since ? ` for ${lasting(now / 1000 - s.since)}` : ''}</dd>
-          {#if started}<dt>Started</dt><dd>{started.toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</dd>{/if}
-          {#if begun.entries}<dt>Messages and steps</dt><dd>{begun.entries.toLocaleString()}</dd>{/if}
-          {#if running}<dt>In the background</dt><dd>{running} running</dd>{/if}
-          {#if percent === undefined && s.tokens?.context !== undefined}<dt>In context</dt><dd>{count(s.tokens.context)} tokens</dd>{/if}
-          {#if s.tokens?.total}<dt>Used in all</dt><dd>{count(s.tokens.total)} tokens</dd>{/if}
-          {#if s.tokens?.cost !== undefined}<dt>Cost</dt><dd>${s.tokens.cost.toFixed(2)}</dd>{/if}
-          {#if !can.model && s.model}<dt>Model</dt><dd>{modelName(s.model)}</dd>{/if}
-          <dt>Folder</dt>
-          <dd class="folder"><span>{shortPath(s.cwd)}</span><button class="plain icon" aria-label="Copy the folder" title="Copy" onclick={() => void copyText(s!.cwd)}><Copy /></button></dd>
-        </dl>
-      </section>
     {/if}
   </div>
   {/if}
@@ -139,31 +149,40 @@
   dialog { width: min(30rem, calc(100vw - 2rem)); padding: 0; outline: none; }
   .sheet { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.9rem; padding: 1rem 1.25rem 1.25rem; }
   header { display: flex; align-items: center; gap: 0.6rem; }
-  h2 { display: -webkit-box; flex: 1; min-width: 0; margin: 0; overflow: hidden; overflow-wrap: anywhere; font-size: 1.25rem; line-height: 1.3; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
-  form { display: grid; gap: 0.5rem; }
+  .about { flex: 1; min-width: 0; }
+  .about p { display: flex; align-items: center; gap: 0.3rem; color: var(--state); font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+  .about p :global(svg) { width: 1rem; height: 1rem; }
+  h2 button { min-height: 0; margin: -0.3rem 0 -0.3rem 0.15rem; padding: 0.45rem; vertical-align: middle; color: var(--quiet); }
+  h2 button :global(svg) { width: 1rem; height: 1rem; }
+  header input { flex: 1; min-width: 0; font-weight: 600; }
+  h2 { margin: 0; overflow-wrap: anywhere; font-size: 1.25rem; line-height: 1.3; }
   form div { display: flex; justify-content: flex-end; gap: 0.4rem; }
   .own { margin-right: auto; padding-inline: 0.3rem; color: var(--link); }
-  .quick { display: flex; gap: 0.4rem; }
-  .quick button { flex: 1 1 0; flex-direction: column; gap: 0.15rem; min-width: 0; padding: 0.45rem 0.25rem; font-size: 0.92rem; }
-  .rows { display: grid; gap: 0.1rem; margin-inline: -0.6rem; }
-  .rows button { justify-content: flex-start; gap: 0.8rem; min-height: 3rem; padding: 0.35rem 0.6rem; text-align: left; }
-  .rows span { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
-  .rows small { display: block; color: var(--quiet); font-size: 0.86rem; font-weight: 400; }
-  .rows :global(svg) { flex: none; color: var(--quiet); }
-  section { display: grid; gap: 0.75rem; padding: 0.8rem 0.9rem; border-radius: 14px; background: var(--well); }
+  small { color: var(--quiet); font-size: 0.83rem; font-weight: 400; }
+  section { display: grid; gap: 0.8rem; padding: 0.8rem 0.9rem; border-radius: 14px; background: var(--well); }
   .context { display: grid; grid-template-columns: 1fr auto; }
-  .context small { margin-right: 0.6rem; color: var(--quiet); font-size: 0.86rem; }
+  .context small { margin-left: 0.6rem; }
   .track { position: relative; grid-column: 1 / -1; height: 0.45rem; margin-top: 0.3rem; overflow: hidden; border-radius: 999px; background: var(--edge); }
   .track i { position: absolute; inset: 0 auto 0 0; border-radius: 999px; background: var(--state); }
-  dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.3rem 1rem; margin: 0; }
-  dt { color: var(--quiet); }
-  dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
-  .state, .folder { display: flex; align-items: center; justify-content: flex-end; gap: 0.35rem; }
-  .state { white-space: nowrap; }
-  .state :global(svg) { width: 1.1rem; height: 1.1rem; }
-  .folder span { min-width: 0; overflow-wrap: anywhere; }
-  .folder button { flex: none; width: 2.2rem; min-height: 2.2rem; margin: -0.4rem -0.5rem -0.4rem 0; color: var(--quiet); }
-  .rows .danger :global(svg) { color: inherit; }
+  dl { display: flex; flex-wrap: wrap; gap: 0.6rem 1.4rem; margin: 0; }
+  dl div { flex: 1 0 auto; }
+  dt { color: var(--quiet); font-size: 0.83rem; }
+  dd { margin: 0; font-size: 1.1rem; font-weight: 650; line-height: 1.3; font-variant-numeric: tabular-nums; }
+  .picks { display: flex; gap: 0.5rem; }
+  .picks:empty { display: none; }
+  .picks button { flex: 1 1 0; justify-content: space-between; min-width: 0; padding: 0.45rem 0.8rem; line-height: 1.35; text-align: left; }
+  .picks button:disabled { opacity: 1; }
+  .picks span { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+  .picks small { display: block; }
+  .picks em { margin-left: 0.4rem; color: var(--quiet); font-size: 0.9rem; font-style: normal; font-weight: 400; }
+  .risky { color: var(--yellow); }
+  .picks :global(svg), .place :global(svg) { flex: none; width: 1.1rem; height: 1.1rem; color: var(--quiet); }
+  .place { display: grid; margin-inline: -0.6rem; }
+  .place button { justify-content: flex-start; gap: 0.6rem; min-height: 2.75rem; padding: 0.3rem 0.6rem; line-height: 1.35; text-align: left; }
+  .place span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .place b { color: var(--link); font-size: 0.92rem; font-weight: 600; }
+  .acts { display: flex; gap: 0.5rem; }
+  .acts button { flex: 1 1 0; flex-direction: column; gap: 0.15rem; min-width: 0; padding: 0.45rem 0.25rem; font-size: 0.92rem; }
   @media (max-width: 50rem) {
     dialog { width: 100%; max-width: 100%; max-height: 88dvh; margin: auto 0 0; border-width: 1px 0 0; border-radius: 22px 22px 0 0; }
     .sheet { padding-bottom: max(1.25rem, env(safe-area-inset-bottom)); }

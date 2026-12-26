@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ClipboardPaste, File as FileIcon, Paperclip, Plus, RotateCw, X } from '@lucide/svelte'
-  import { size } from './lib/attachment'
+  import { dataUrl, size } from './lib/attachment'
+  import { getViewer } from './ImageViewer.svelte'
   import { context, menu } from './lib/menu.svelte'
   import type { MenuItem } from './lib/menu'
   import { attachmentMenu } from './lib/menus'
@@ -11,6 +12,8 @@
   // Its parts are children of the composer's form: the chips on a line of their own, then the button
   let { tray }: { tray: Tray } = $props()
   let picker: HTMLInputElement
+  export const choose = () => picker.click()
+  const view = getViewer()
 
   function picked() {
     tray.add(picker.files ?? [])
@@ -33,7 +36,7 @@
   <ul aria-label="Attachments">
     {#each tray.items as a (a.key)}
       <li class={a.state} aria-label={a.name} {@attach context(() => attachmentMenu(a, { retry: () => tray.retry(a), remove: () => tray.remove(a) }))}>
-        {#if a.thumb}<img src={a.thumb} alt="" />{:else}<span class="kind"><FileIcon /></span>{/if}
+        {#if a.thumb}<button type="button" class="plain look" aria-label="Open {a.name}" onclick={async () => view({ id: `${a.key}`, url: await dataUrl(a.file), alt: a.name })}><img src={a.thumb} alt="" /></button>{:else}<span class="kind"><FileIcon /></span>{/if}
         <span class="about">
           <span class="name" title={a.name}>{a.name}</span>
           {#if a.state === 'failed'}
@@ -49,7 +52,7 @@
     {/each}
   </ul>
 {/if}
-<button type="button" class="attach plain icon" aria-label="Attach files" title="Attach files (or drop or paste them)" {@attach context(ways)} onclick={attach}><Plus /></button>
+<button type="button" class="attach plain icon" aria-label="Attach files" title="Attach files (Alt U, or drop or paste them)" {@attach context(ways)} onclick={attach}><Plus /></button>
 <input bind:this={picker} type="file" multiple hidden onchange={picked} />
 
 <style>
@@ -64,6 +67,8 @@
   .size, .error { color: var(--quiet); font-size: 0.78rem; font-variant-numeric: tabular-nums; }
   .error { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; color: var(--failed); }
   li button { flex: none; width: 2.1rem; min-height: 2.1rem; }
+  li .look { width: auto; min-height: 0; padding: 0; border: 0; border-radius: 10px; cursor: zoom-in; }
+  .look img { display: block; }
   progress { position: absolute; bottom: 0; left: 0; width: 100%; height: 3px; border: 0; background: none; appearance: none; }
   progress::-webkit-progress-bar { background: none; }
   progress::-webkit-progress-value { background: var(--link); transition: width 0.2s; }
