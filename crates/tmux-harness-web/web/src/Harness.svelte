@@ -148,7 +148,7 @@
           </section>
         {/if}
         <div class="shelf"><Shelf now={now / 1000} /></div>
-        <section class="usage" aria-label="Limits"><h2>Limits</h2><Usage strip /></section>
+        <section class="usage" aria-label="Usage"><h2>Usage</h2><Usage strip /></section>
         {#if sessions.several}
           <section aria-label="Computers">
             <h2>Computers</h2>
@@ -197,7 +197,7 @@
   /* Without an account that has limits there is nothing below the heading */
   .usage:not(:has(article)) { display: none; }
   /* Its rows reach out as those of the conversations do */
-  .shelf { --shelf-gap: 1.3rem; margin-inline: -0.6rem; }
+  .shelf { --fold-gap: 1.3rem; margin-inline: -0.6rem; }
   .hosts { display: flex; flex-wrap: wrap; gap: 0.5rem; }
   .host { display: flex; align-items: center; gap: 0.5rem; min-width: 0; padding-left: 0.8rem; border: 1px solid var(--edge); border-radius: 999px; }
   .host b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }

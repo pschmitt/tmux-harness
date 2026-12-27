@@ -453,6 +453,29 @@ def layouts(b, url, errs):
     expect(sidebar(g).locator("a.row").first).to_be_visible()
     done(g)
 
+    # New, held by a finger: a terminal at once, no sheet and no menu
+    g = page(390, 844, True)
+    opened = []
+    def answer(route):
+        if route.request.method != "POST":
+            return route.fallback()
+        opened.append(route.request.post_data_json)
+        route.fulfill(json={"id": "@97"})
+    g.route("**/term/windows", answer)
+    new = sidebar(g).get_by_role("button", name="New", exact=True)
+    # It slides in
+    g.wait_for_timeout(700)
+    at = new.bounding_box()
+    finger = g.context.new_cdp_session(g)
+    finger.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": at["x"] + 60, "y": at["y"] + at["height"] / 2}]})
+    g.wait_for_timeout(900)
+    finger.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    g.wait_for_timeout(600)
+    g.screenshot(path="new-held.png")
+    assert len(opened) == 1, (opened, g.url, g.locator("dialog[open], .toast").all_inner_texts())
+    expect(g.locator("dialog[open]")).to_have_count(0)
+    done(g)
+
 
 def test(url):
     from playwright.sync_api import expect, sync_playwright
@@ -852,6 +875,13 @@ def test(url):
         expect(sheet).to_have_count(0)
         expect(g.locator("nav a.row")).to_have_count(3)
         expect(g.locator(".picked")).to_have_count(1)
+        # Held, the button opens one at once
+        g.get_by_role("button", name="New", exact=True).click(delay=700)
+        expect(g.locator("nav a.row")).to_have_count(4)
+        expect(g.locator(".xterm-screen")).to_be_visible()
+        expect(g.get_by_role("dialog")).to_have_count(0)
+        g.keyboard.press("Control+d")
+        expect(g.locator("nav a.row")).to_have_count(3)
         g.locator("nav .row").first.click()
         g.get_by_role("link", name="Terminal", exact=True).click()
         # The button is the way to the other view
@@ -1027,6 +1057,17 @@ def test(url):
         expect(crowd.locator("main :is(.ask, .item, .answer)")).to_have_count(8)
         expect(crowd.locator("nav a.row[href^='#/s/']")).to_have_count(11)
         assert crowd.locator("nav .slot h2").all_inner_texts() == ["Needs you\n1", "Failed\n1", "Working\n3", "Done\n3", "Idle\n3"]
+        # A press on a heading folds what is below it, and the page remembers that
+        done = crowd.locator("nav").get_by_role("button", name=re.compile("^Done"))
+        there = crowd.locator("nav .slot a.row").count()
+        done.click()
+        expect(crowd.locator("nav .slot a.row")).to_have_count(there - 3)
+        crowd.reload()
+        expect(done).to_have_attribute("aria-expanded", "false")
+        expect(crowd.locator("nav .slot a.row")).to_have_count(there - 3)
+        crowd.screenshot(path="folded.png")
+        done.click()
+        expect(crowd.locator("nav .slot a.row")).to_have_count(there)
         time.sleep(0.6)
         crowd.screenshot(path="crowd.png")
         crowd.close()

@@ -153,6 +153,8 @@ embeds a note instead of the page; the Nix package builds both.
 - The list says of a host that is away that it is offline, refused the login or
   is not connected; what ssh said is in the tooltip, and on a phone below that
   line at the end.
+- A press on a heading of the list folds what is below it (`FoldHead.svelte`): the states,
+  the shelf, the terminals and the usage. The browser remembers which are folded.
 - A row or a question, swiped away to either side (on a phone only on the start
   page and to the left) closes that conversation (`lib/swipeaway.ts`). *Reopen* brings it back for 15 s. In
   a turn it is asked first, as reopening does not bring the turn back. It takes
@@ -200,7 +202,8 @@ embeds a note instead of the page; the Nix package builds both.
   while a host is away.
 - **New** (`NewSession.svelte`) is one button for both: the sheet starts a
   conversation, or opens a shell in a new tmux window (computer, tmux session,
-  folder). Menus and the palette open a terminal without asking.
+  folder). Menus and the palette open a terminal without
+  asking, and so does holding the button (`lib/longpress.ts`).
 - **New conversation** has the folder in one row, with the
   folders in use below it, and under the agents the usage limits of the chosen
   one's account. A press on the folder opens the folder list (`FolderPicker.svelte`)
@@ -249,7 +252,7 @@ alone:
 - **Latest answers**, and how each ends: all since this browser last showed that
   conversation or its terminal, with a dot, then others up to four, or six with
   nothing to answer and nothing at work. On a phone they are in the drawer.
-- **Limits** of the accounts and, with several, the **computers** (not on a phone). An account that
+- **Usage** of the accounts and, with several, the **computers** (not on a phone). An account that
   several computers use is there once (`accounts` in `lib/usage.ts`): the same
   agent, with a week that ends at the same time.
 

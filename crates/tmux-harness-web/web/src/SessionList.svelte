@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { Bell, BellOff, History, House, PanelLeftClose, Pin, Plus, Search, Server, Settings, Unplug, Check, X } from '@lucide/svelte'
+  import { Bell, BellOff, Gauge, History, House, PanelLeftClose, Pin, Plus, Search, Server, Settings, SquareTerminal, Unplug, Check, X } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
+  import FoldHead from './FoldHead.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import Rail from './Rail.svelte'
   import Shelf from './Shelf.svelte'
@@ -13,8 +14,9 @@
   import { takesFiles } from './lib/filedrop'
   import { awayText, windowKey, windowPlace } from './lib/hosts'
   import { offline } from './lib/offline.svelte'
+  import { longPress } from './lib/longpress'
   import { movable } from './lib/move.svelte'
-  import { folded, motion, prefs, setSlim } from './lib/prefs.svelte'
+  import { fold, folded, motion, prefs, setSlim } from './lib/prefs.svelte'
   import { context } from './lib/menu.svelte'
   import { app, conversationMenu, pageMenu, terminalMenu } from './lib/menus'
   import { arrange, nudge, reorder, sortable } from './lib/reorder.svelte'
@@ -43,7 +45,7 @@
   interface Entry { key: string; state: State; count?: number; s?: Session }
   let live = $derived(grouped(sessions.all).flatMap(({ state, sessions: list }): Entry[] => [
     { key: state, state, count: list.length },
-    ...list.map((s) => ({ key: s.id, state, s })),
+    ...(prefs.parts.includes(state) ? [] : list.map((s) => ({ key: s.id, state, s }))),
   ]))
   let terminals = $derived(windows.plain(sessions.all))
   /** As they are; while a row is dragged, as they were. */
@@ -89,7 +91,7 @@
       {:else}
       <a class="home" href="#/" aria-label="Overview" title="Overview"><img src="/logo.svg" alt="" width="36" height="36" /></a>
       <button class="find" onclick={onpalette}><Search /><span>Go to or do</span><kbd>{command}</kbd></button>
-      <button class="primary icon" aria-label="New" title="New conversation or terminal (Alt N)" onclick={onnew}><Plus /></button>
+      <button class="primary icon" aria-label="New" title="New conversation or terminal (Alt N). Hold it for a terminal at once" onclick={onnew} {@attach longPress(() => app.newTerminal())}><Plus /></button>
       {/if}
     </header>
     {#if sessions.link === 'lost'}
@@ -99,7 +101,7 @@
     <div class="scroll" bind:this={scroll} onkeydown={rows}>
       {#if drawer}
         <a class="home go" href="#/" aria-current={beside ? undefined : 'page'}><House />Overview</a>
-        <button class="plain go" onclick={onnew}><Plus />New</button>
+        <button class="plain go" title="Hold it for a terminal at once" onclick={onnew} {@attach longPress(() => app.newTerminal())}><Plus />New</button>
       {/if}
       <!-- One list, so that a row glides to its new group -->
       {#each entries as { key, state, count, s } (key)}
@@ -124,17 +126,17 @@
               </div>
             {/if}
           {:else}
-            <h2><StateIcon {state} label="" />{stateLabel[state]}<small>{count}</small></h2>
+            <FoldHead open={!prefs.parts.includes(state)} {count} onclick={() => fold(state)}><StateIcon {state} label="" />{stateLabel[state]}</FoldHead>
           {/if}
         </div>
       {:else}
         <p class="none">{sessions.link === 'live' ? 'No agent is running in tmux.' : 'Connecting.'}</p>
       {/each}
-      <div class="shelf"><Shelf {now} /></div>
+      <Shelf {now} />
       {#if shells.length}
         <section>
-          <h2 class="apart">Terminals</h2>
-          {#each shells as w (w.id)}
+          <FoldHead open={!prefs.parts.includes('terminals')} count={shells.length} onclick={() => fold('terminals')}><SquareTerminal />Terminals</FoldHead>
+          {#each prefs.parts.includes('terminals') ? [] : shells as w (w.id)}
             <a class="row" {@attach context(() => terminalMenu(w))} {@attach sortable('terminals', w.id, (order) => windows.arrange(order))} href="#/t/{windowKey(w.id)}" aria-current={windowKey(w.id) === terminal ? 'page' : undefined}>
               {#if windowKey(w.id) === terminal}<span class="picked"></span>{/if}
               <span class="glyph"><ProgramIcon of={w.command} /></span>
@@ -152,7 +154,7 @@
           <p class="away" title={h.problem}><Unplug />{awayText(h)}</p>
         {/if}
       {/each}
-      {#if drawer}<div class="limits"><Usage compact /></div>{/if}
+      {#if drawer}<section class="limits" aria-label="Usage"><FoldHead open={!prefs.parts.includes('usage')} onclick={() => fold('usage')}><Gauge />Usage</FoldHead><div hidden={prefs.parts.includes('usage')}><Usage compact /></div></section>{/if}
     </div>
     <footer>
       <span title="The computer that serves this page"><Server />{sessions.host || 'tmux-harness'}</span>
@@ -167,6 +169,8 @@
 </nav>
 
 <style>
+  /* What has no state of its own is not in that of the conversation behind it */
+  nav { --state: var(--quiet); }
   nav { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--edge); background: var(--pane); overflow: hidden; }
   header { display: flex; align-items: center; gap: 0.5rem; padding: 0.6rem 0.6rem 0.4rem 0.8rem; }
   .home { display: grid; flex: none; border-radius: 10px; }
@@ -181,8 +185,6 @@
   .lost { margin: 0 0.6rem 0.4rem; padding: 0.5rem 0.8rem; border-radius: 12px; background: color-mix(in oklab, var(--failed) 20%, transparent); font-size: 0.9rem; }
   .scroll { flex: 1; min-height: 0; overflow: hidden auto; padding: 0 0.6rem 0.75rem; }
   .none { padding: 0.75rem; color: var(--quiet); }
-  h2 { margin: 0; padding: 0.35rem 0.6rem 0.15rem; color: var(--quiet); font-size: 0.88rem; font-weight: 600; line-height: 1.3; letter-spacing: 0; }
-  .apart { margin-top: 0.3rem; }
   .glyph { display: grid; grid-row: 1 / 3; place-items: center; width: 2rem; height: 2rem; border-radius: 11px; background: var(--well); color: var(--link); }
   .away { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.4rem; padding: 0.25rem 0.7rem; color: var(--quiet); font-size: 0.875rem; overflow-wrap: anywhere; }
   .away :global(svg) { flex: none; }
@@ -198,14 +200,11 @@
   .when, .snippet { color: var(--quiet); font-size: 0.875rem; }
   .when b { margin-right: 0.45rem; padding: 0.05rem 0.45rem; border-radius: 7px; background: color-mix(in oklab, var(--link) 16%, transparent); color: var(--text); font-weight: 600; }
   .snippet { grid-column: 2 / -1; }
-  .slot h2 { display: flex; align-items: center; gap: 0.5rem; color: var(--state); font-weight: 700; }
-  .slot h2 :global(svg) { width: 1.1rem; height: 1.1rem; }
-  .slot h2 small { margin-left: auto; color: var(--quiet); font-weight: 400; }
   .slot.waiting .snippet { color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 10; line-clamp: 10; }
   .slot { position: relative; isolation: isolate; }
   /* Held by a finger or the mouse */
   .slot:global(.lifted), .row:global(.lifted) { z-index: 3; border-radius: 13px; background: var(--raised); box-shadow: var(--shadow); cursor: grabbing; }
-  .slot, .row { -webkit-touch-callout: none; user-select: none; }
+  .slot, .row, .go { -webkit-touch-callout: none; user-select: none; }
   /* Swiped: what it does comes in from the side it leaves free */
   .slot:has(> .row) { touch-action: pan-y pinch-zoom; }
   .slot:global(.going)::before, .slot:global(.going)::after {
@@ -226,13 +225,11 @@
   .slot.idle .row[aria-current] .title { color: var(--text); }
   /* Beside the page there is room: between the groups most, then between the rows, then in them */
   nav:not(.drawer) {
+    --fold-inset: 0.75rem; --fold-gap: 0.8rem;
+    .slot:first-child { --fold-gap: 0; }
     header { gap: 0.65rem; padding: 0.9rem 0.9rem 0.7rem 1.1rem; }
     .scroll { padding: 0 0.75rem 1.25rem; }
     .lost { margin-inline: 0.9rem; }
-    h2 { padding: 0.9rem 0.75rem 0.4rem; }
-    .slot:first-child h2 { padding-top: 0.4rem; }
-    .apart { margin-top: 0.6rem; }
-    .shelf { --shelf-inset: 0.75rem; --shelf-gap: 0.6rem; }
     .row { row-gap: 0.15rem; column-gap: 0.85rem; margin-bottom: 0.2rem; padding: 0.6rem 0.75rem; }
     .row :global(.mark), .glyph { width: 2.25rem; height: 2.25rem; }
     .slot.waiting .row { padding-bottom: 0.35rem; }
@@ -250,7 +247,8 @@
   .drawer .picked { view-transition-name: none; }
   .go { display: flex; align-items: center; justify-content: flex-start; gap: 0.9rem; width: 100%; min-height: 2.75rem; padding: 0 0.95rem; border-radius: 13px; color: inherit; font-weight: 600; text-decoration: none; }
   .go[aria-current] { color: var(--link); }
-  .limits { margin: 0.8rem 0.35rem 0; }
+  .limits > div { margin: 0.2rem 0.35rem 0; }
+  .limits:not(:has(details, article)) { display: none; }
   summary { min-height: 2.5rem; margin: 0; list-style: none; cursor: pointer; }
   summary::-webkit-details-marker { display: none; }
   details p { padding: 0 0.7rem 0.3rem; color: var(--quiet); font-size: 0.875rem; overflow-wrap: anywhere; }

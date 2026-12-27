@@ -26,6 +26,8 @@ class Prefs {
   usageNumbers = $state(localStorage.getItem('usage-numbers') !== 'off')
   /** Where the prompt has its buttons and settings: in a row inside of the box, or around it. */
   promptBox = $state<PromptBox>(stored('prompt-box', promptBoxes))
+  /** The parts of the sidebar that are folded: states, `terminals`, `usage`. */
+  parts = $state.raw<string[]>((localStorage.getItem('folded') ?? '').split(' ').filter(Boolean))
   bell = $state(localStorage.getItem('bell') === 'on')
   /** Conversations are kept in this browser, to read without a network. */
   offline = $state(localStorage.getItem('offline') !== 'off')
@@ -57,6 +59,11 @@ export function setUsage(style: UsageStyle, numbers: boolean) {
   prefs.usageNumbers = numbers
   localStorage.setItem('usage', style)
   localStorage.setItem('usage-numbers', numbers ? 'on' : 'off')
+}
+/** Folds a part of the sidebar, or unfolds it. */
+export function fold(part: string) {
+  prefs.parts = prefs.parts.includes(part) ? prefs.parts.filter((p) => p !== part) : [...prefs.parts, part]
+  localStorage.setItem('folded', prefs.parts.join(' '))
 }
 export function setPromptBox(box: PromptBox) {
   prefs.promptBox = box

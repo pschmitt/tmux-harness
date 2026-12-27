@@ -207,7 +207,7 @@
   }
   const after = <T,>(all: readonly T[], one: T) => all[(all.indexOf(one) + 1) % all.length]!
   const bell = async () => toast(await toggleBell())
-  Object.assign(app, { start, newTerminal: (on?: string) => void newTerminal(on), bell, sidebar: () => (drawer = true) })
+  Object.assign(app, { start, newTerminal: (on?: string) => { drawer = false; void newTerminal(on) }, bell, sidebar: () => (drawer = true) })
 
   function managed(): Command[] {
     const s = sessions.find(current)
