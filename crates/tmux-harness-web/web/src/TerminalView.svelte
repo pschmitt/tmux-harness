@@ -68,6 +68,8 @@
   $effect(() => {
     void round
     let gone = false
+    // The tap that opened it; one on a key while it loads does not ask for a keyboard
+    const tapped = navigator.userActivation?.isActive
     untrack(() => {
       link = 'connecting'
       held = locked = FREE
@@ -100,7 +102,7 @@
       void ownFont().then((font) => { if (terminal === mine) mine.font = font })
       // A phone brings up its keyboard with it, but only soon after a tap. Without one the field would have the focus
       // and no keyboard, and the key for the keyboard would take two taps
-      if (fine() || navigator.userActivation?.isActive) terminal.focus()
+      if (fine() || (tapped && navigator.userActivation.isActive)) terminal.focus()
     }, () => { if (!gone) problem = 'The terminal did not load. Reload the page.' })
     return () => {
       gone = true

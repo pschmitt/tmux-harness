@@ -15,7 +15,12 @@ export class Follow {
   /** This near to the end is at the end. */
   constructor(readonly near: number) {}
 
+  /** The user goes there: what they pressed or scrolled just before no longer holds the view. */
   toEnd = () => {
+    this.#moved = this.#pressed = -1e4
+    this.#follow()
+  }
+  #follow() {
     this.atEnd = true
     this.#node?.scrollTo({ top: this.#node.scrollHeight })
   }
@@ -46,7 +51,7 @@ export class Follow {
     this.#room = node.clientHeight
     // Steps or a long prompt that were just unfolded are read from their beginning
     if (this.atEnd && lately(this.#pressed)) this.measure()
-    else if (this.atEnd) this.toEnd()
+    else if (this.atEnd) this.#follow()
   }
 
   /** For the element that scrolls. All that is in it is in its first child. */
