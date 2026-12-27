@@ -191,8 +191,9 @@ embeds a note instead of the page; the Nix package builds both.
 The start page (`Harness.svelte`) is an inbox, beside the list or, on a phone,
 in its place:
 
-- **A box to start a conversation** (`StartBox.svelte`, not on a phone): the
-  first message, the agent, folder and computer. `/` goes to it, `Enter` starts.
+- **A box to start a conversation** (`StartBox.svelte`, not on a phone), at the
+  bottom, where a conversation has its message box: the prompt, the agent,
+  folder and computer. The rest scrolls above it. `/` goes to it, `Enter` starts.
   The text is the same as in the New conversation sheet, which has the model and
   tmux session as well (`lib/start.svelte.ts`).
 - **What needs you** (`Ask.svelte`), the longest waiting first, with its answers:

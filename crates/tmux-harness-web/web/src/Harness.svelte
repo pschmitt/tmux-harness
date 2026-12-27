@@ -77,6 +77,17 @@
     const n = sessions.all.filter((s) => s.host === h.name).length
     return n ? `${n} open` : 'Nothing runs'
   }
+
+  /** Notices stand above the box, not on it. */
+  function below(dock: HTMLElement) {
+    const root = document.documentElement
+    const watch = new ResizeObserver(() => root.style.setProperty('--below', `${dock.offsetHeight + 8}px`))
+    watch.observe(dock)
+    return () => {
+      watch.disconnect()
+      root.style.removeProperty('--below')
+    }
+  }
 </script>
 
 {#snippet rows(list: Session[])}
@@ -164,45 +175,47 @@
     </div>
   </nav>
 {:else}
-  <div class="scroll page" {@attach context(pageMenu)}>
-    <div class={{ column: true, quiet }}>
-      {#if live}<StartBox {onopen} />{/if}
-      <Queued onedit={onnew} />
-      {#if empty}<p class="none">{empty}</p>{/if}
-      {@render asks()}
-      {@render group('error', failed)}
-      {@render group('working', working)}
-      {#if answers.length}
-        <section class="done" aria-label="Latest answers">
-          <h2>Latest answers</h2>
-          <div class="answers">
-            {#each answers as s (s.id)}
-              <a class="answer" href="#/s/{encodeURIComponent(s.id)}" animate:flip={{ duration: motion(350) }} in:fade={{ duration: motion(250) }} {@attach context(() => conversationMenu(s))}>
-                <AgentMark agent={s.agent} color={s.color} />
-                <b>{s.title || s.windowName}</b>
-                <span>{#if seen.isNew(s)}<i role="img" aria-label="New" title="New since you looked"></i>{/if}{#if s.since}<time>{ago(s.since, now / 1000)}</time>{/if}</span>
-                <p>{says(s).text || 'Nothing said'}</p>
-              </a>
-            {/each}
-          </div>
-        </section>
-      {/if}
-      <section class="usage" aria-label="Limits"><h2>Limits</h2><Usage strip /></section>
-      {#if sessions.several}
-        <section aria-label="Computers">
-          <h2>Computers</h2>
-          <div class="hosts">
-            {#each sessions.hosts as h (h.name)}
-              {const off = $derived(!!h.name && h.link !== 'live')}
-              <div class={{ host: true, off }} title={h.problem} {@attach context(() => hostMenu(h.name))}>
-                <Server /><b>{h.label || 'This computer'}</b><span>{runs(h)}</span>
-                <button class="plain icon" disabled={off} aria-label="Start a conversation on {h.label}" title="Start a conversation on {h.label}" onclick={() => onnew(h.name)}><Plus /></button>
-              </div>
-            {/each}
-          </div>
-        </section>
-      {/if}
+  <div class="page" {@attach context(pageMenu)}>
+    <div class="scroll">
+      <div class={{ column: true, quiet }}>
+        <Queued onedit={onnew} />
+        {#if empty}<p class="none">{empty}</p>{/if}
+        {@render asks()}
+        {@render group('error', failed)}
+        {@render group('working', working)}
+        {#if answers.length}
+          <section class="done" aria-label="Latest answers">
+            <h2>Latest answers</h2>
+            <div class="answers">
+              {#each answers as s (s.id)}
+                <a class="answer" href="#/s/{encodeURIComponent(s.id)}" animate:flip={{ duration: motion(350) }} in:fade={{ duration: motion(250) }} {@attach context(() => conversationMenu(s))}>
+                  <AgentMark agent={s.agent} color={s.color} />
+                  <b>{s.title || s.windowName}</b>
+                  <span>{#if seen.isNew(s)}<i role="img" aria-label="New" title="New since you looked"></i>{/if}{#if s.since}<time>{ago(s.since, now / 1000)}</time>{/if}</span>
+                  <p>{says(s).text || 'Nothing said'}</p>
+                </a>
+              {/each}
+            </div>
+          </section>
+        {/if}
+        <section class="usage" aria-label="Limits"><h2>Limits</h2><Usage strip /></section>
+        {#if sessions.several}
+          <section aria-label="Computers">
+            <h2>Computers</h2>
+            <div class="hosts">
+              {#each sessions.hosts as h (h.name)}
+                {const off = $derived(!!h.name && h.link !== 'live')}
+                <div class={{ host: true, off }} title={h.problem} {@attach context(() => hostMenu(h.name))}>
+                  <Server /><b>{h.label || 'This computer'}</b><span>{runs(h)}</span>
+                  <button class="plain icon" disabled={off} aria-label="Start a conversation on {h.label}" title="Start a conversation on {h.label}" onclick={() => onnew(h.name)}><Plus /></button>
+                </div>
+              {/each}
+            </div>
+          </section>
+        {/if}
+      </div>
     </div>
+    {#if live}<div class="dock" {@attach below}><StartBox {onopen} /></div>{/if}
   </div>
 {/if}
 
@@ -216,7 +229,10 @@
   .asks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(21rem, 100%), 1fr)); gap: 0.8rem; align-items: start; }
   .none { padding: 1.5rem 0.2rem; color: var(--quiet); }
 
-  .page { height: 100%; container-type: inline-size; }
+  .page { display: flex; flex-direction: column; height: 100%; container-type: inline-size; }
+  .page > .scroll { flex: 1; min-height: 0; mask: linear-gradient(#000 calc(100% - 1rem), transparent); }
+  /* Where a conversation has its message box */
+  .dock { flex: none; width: 100%; max-width: 60rem; margin: 0 auto; padding: 0.25rem clamp(1rem, 3cqi, 2rem) 1rem; }
   .column { max-width: 60rem; margin: 0 auto; padding: clamp(1rem, 2.5cqi, 1.75rem) clamp(1rem, 3cqi, 2rem) 2rem; }
   /* With little to show it does not hang from the top */
   .column.quiet { padding-top: clamp(1rem, 9vh, 6rem); }
