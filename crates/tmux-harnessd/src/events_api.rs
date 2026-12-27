@@ -40,6 +40,9 @@ struct EventsQuery {
     /// tool call, which is a lot for a phone that does not show them.
     #[serde(default)]
     steps: Option<String>,
+    /// Opt-in: `windows.changed`, for a client that lists tmux windows.
+    #[serde(default)]
+    windows: Option<String>,
 }
 
 fn truthy(raw: Option<&str>) -> bool {
@@ -52,11 +55,12 @@ async fn events(
     ws: WebSocketUpgrade,
 ) -> Response {
     let want_hooks = truthy(query.hooks.as_deref());
+    let want_windows = truthy(query.windows.as_deref());
     let tracker = SessionTracker {
         steps: truthy(query.steps.as_deref()),
         ..SessionTracker::new(truthy(query.deltas.as_deref()))
     };
-    ws.on_upgrade(move |socket| stream(socket, state, want_hooks, tracker))
+    ws.on_upgrade(move |socket| stream(socket, state, want_hooks, want_windows, tracker))
 }
 
 fn session_map(session: &SessionInfo) -> Option<Map<String, Value>> {
@@ -193,6 +197,7 @@ async fn stream(
     mut socket: WebSocket,
     state: AppState,
     want_hooks: bool,
+    want_windows: bool,
     mut tracker: SessionTracker,
 ) {
     let mut events = state.hub.subscribe();
@@ -208,6 +213,7 @@ async fn stream(
         let frame = tokio::select! {
             event = events.recv() => match event {
                 Ok(HubEvent::Hook { .. }) if !want_hooks => continue,
+                Ok(HubEvent::WindowsChanged {}) if !want_windows => continue,
                 Ok(event) => match tracker.encode(event) {
                     Some(text) => Message::Text(text.into()),
                     None => continue,
@@ -339,11 +345,13 @@ mod tests {
 
         let mut default_ws = connect("").await;
         let mut hooks_ws = connect("?hooks=1").await;
+        let mut windows_ws = connect("?windows=1").await;
 
         hub.publish(HubEvent::Hook {
             pane_id: "%1".into(),
             event: json!({"hook_event_name": "PostToolUse", "tool_response": "huge"}),
         });
+        hub.publish(HubEvent::WindowsChanged {});
         hub.publish(HubEvent::SessionRemoved {
             id: "claude:s1".into(),
             pane_id: "%1".into(),
@@ -384,6 +392,10 @@ mod tests {
             hooks_types.iter().any(|t| t == "hook"),
             "opt-in stream must receive hook frames: {hooks_types:?}"
         );
+
+        let told = |types: &[String]| types.iter().any(|t| t == "windows.changed");
+        assert!(told(&recv_until_removed(&mut windows_ws).await));
+        assert!(!told(&default_types) && !told(&hooks_types));
     }
 
     #[test]

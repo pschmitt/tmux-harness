@@ -47,6 +47,10 @@ pub enum HubEvent {
     UsageUpdated {
         usage: Vec<tmux_harness_core::model::AgentUsage>,
     },
+    /// A tmux window came, went or moved, or one without an agent shows another
+    /// program, folder or name. Only says so: the web page's gateway lists them.
+    #[serde(rename = "windows.changed")]
+    WindowsChanged {},
     #[serde(rename = "session.replaced")]
     SessionReplaced {
         old: String,
@@ -1229,6 +1233,7 @@ mod tests {
                 HubEvent::Hook { pane_id, .. } => format!("hook {pane_id}"),
                 HubEvent::SessionReplaced { old, new, .. } => format!("replaced {old} {new}"),
                 HubEvent::UsageUpdated { .. } => "usage".into(),
+                HubEvent::WindowsChanged {} => "windows".into(),
             });
         }
         out

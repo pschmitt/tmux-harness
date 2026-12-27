@@ -35,7 +35,7 @@
 //! needs a client attached to some session, and a hidden one becomes tmux's
 //! default target for untargeted commands; see `docs/design.md`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -299,6 +299,8 @@ struct Syncer {
     last_change: Option<Instant>,
     /// When each pane last showed a sign of life: output, or a hook.
     alive: HashMap<String, Instant>,
+    /// The tmux windows of the last pass, once there was one.
+    windows: Option<Windows>,
     /// Closes the panels nobody needs any more.
     reaper: crate::reaper::Reaper,
 }
@@ -345,7 +347,41 @@ impl Screen {
     }
 }
 
+/// What a list of tmux windows shows, by window id: the place, and for one
+/// without an agent the name and what runs where. An agent's title changes all
+/// the time, and its session tells.
+type Windows = BTreeMap<String, (String, u32, String, Vec<(String, String)>)>;
+
+fn windows_of(rows: &[PaneRow], sessions: &[SessionInfo]) -> Windows {
+    let agents: HashSet<&str> = sessions.iter().map(|s| s.window_id.as_str()).collect();
+    let mut windows = Windows::new();
+    let mut panes = HashSet::new();
+    for row in rows {
+        let window = windows.entry(row.window_id.clone()).or_insert_with(|| {
+            let place = (row.tmux_session_name.clone(), row.window_index);
+            (place.0, place.1, String::new(), Vec::new())
+        });
+        // A window linked into several sessions is listed in each
+        if !agents.contains(row.window_id.as_str()) && panes.insert(&row.pane_id) {
+            window.2.clone_from(&row.window_name);
+            window.3.push((row.command.clone(), row.cwd.clone()));
+        }
+    }
+    windows
+}
+
 impl Syncer {
+    /// Tells when the list of tmux windows is another one. It costs no query:
+    /// every pass has read them all.
+    fn note_windows(&mut self, hub: &Hub, windows: Windows) {
+        if self.windows.as_ref() == Some(&windows) {
+            return;
+        }
+        if self.windows.replace(windows).is_some() {
+            hub.publish(HubEvent::WindowsChanged {});
+        }
+    }
+
     fn remember(&mut self, rows: &[PaneRow], sessions: &[SessionInfo]) {
         settle(&mut self.seen, &mut self.misses, rows, sessions);
     }
@@ -381,11 +417,13 @@ impl Syncer {
         };
         if hub.tmux_answer.state() == Some("none") {
             self.clear(hub);
+            self.note_windows(hub, Windows::new());
             return true;
         }
         let inspect = |row: &PaneRow| tmux::inspect_pane(row).map(|s| hub.overlay.apply(s));
         let fresh = build(&rows, &self.seen, &hub.sessions(), mode, inspect);
         self.remember(&rows, &fresh);
+        let windows = windows_of(&rows, &fresh);
         // The panels first: the sessions are decorated with them
         hub.set_panels(session_panels(&rows, &fresh));
         let owners = fresh.iter().map(|s| s.pane_id.clone()).collect();
@@ -394,6 +432,8 @@ impl Syncer {
             self.reaper
                 .run(&rows, &owners, hub.panel_streams_open(), unix_now());
         }
+        // The sessions first: a window with a new agent is no plain one any more
+        self.note_windows(hub, windows);
         self.note_stamps(hub, &rows);
         self.observe_screens(hub);
         self.apply_canary(hub);
@@ -2253,6 +2293,47 @@ pub(crate) mod tests {
             )
         });
         asked.into_inner()
+    }
+
+    #[test]
+    fn a_changed_list_of_windows_is_told_once() {
+        let hub = Hub::new();
+        let mut events = hub.subscribe();
+        let mut syncer = Syncer::default();
+        let window = |n: u32, command: &str| PaneRow {
+            window_id: format!("@{n}"),
+            window_index: n,
+            ..row(&format!("%{n}"), n, command)
+        };
+        let agent = PaneRow {
+            window_name: "claude".into(),
+            ..window(1, "claude")
+        };
+        let sessions = [SessionInfo {
+            window_id: "@1".into(),
+            ..session(&agent, "uuid")
+        }];
+        let mut told = |rows: &[PaneRow]| {
+            syncer.note_windows(&hub, windows_of(rows, &sessions));
+            let mut told = 0;
+            while let Ok(event) = events.try_recv() {
+                assert!(matches!(event, HubEvent::WindowsChanged {}));
+                told += 1;
+            }
+            told
+        };
+        // What was there at the start is no news
+        assert_eq!(told(std::slice::from_ref(&agent)), 0);
+        assert_eq!(told(&[agent.clone(), window(2, "zsh")]), 1);
+        assert_eq!(told(&[agent.clone(), window(2, "zsh")]), 0);
+        assert_eq!(told(&[agent.clone(), window(2, "htop")]), 1);
+        // The title of an agent
+        let renamed = PaneRow {
+            window_name: "* claude".into(),
+            ..agent.clone()
+        };
+        assert_eq!(told(&[renamed.clone(), window(2, "htop")]), 0);
+        assert_eq!(told(&[renamed]), 1);
     }
 
     #[test]

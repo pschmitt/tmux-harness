@@ -3,7 +3,7 @@ import { adoptWindow, term, windowId } from './hosts'
 import { sessions } from './sessions.svelte'
 import type { Session, TmuxWindow } from './types'
 
-/** All tmux windows. Nothing tells when they change, so they are read when one may look at them. */
+/** All tmux windows. The daemons tell when they change; older ones do not, so they are also read when one may look at them. */
 class Windows {
   #of = $state.raw<Record<string, TmuxWindow[]>>({})
   all = $derived(sessions.hosts.flatMap((h) => (h.name && h.link !== 'live' ? [] : (this.#of[h.name] ?? []))))
@@ -11,10 +11,34 @@ class Windows {
   #again = 0
   #failures = 0
 
-  async refresh() {
+  /** Hosts whose windows changed, until they are read. */
+  #stale = new Set<string>()
+  #soon = 0
+
+  constructor() {
+    sessions.onWindows = (host) => {
+      this.#stale.add(host)
+      this.#catchUp()
+    }
+    globalThis.document?.addEventListener('visibilitychange', () => this.#catchUp())
+  }
+
+  /** Nobody looks at a hidden page, so it waits. */
+  #catchUp() {
+    if (document.hidden || !this.#stale.size || this.#soon) return
+    this.#soon = setTimeout(() => {
+      this.#soon = 0
+      const hosts = [...this.#stale]
+      if (hosts.length) void this.refresh(hosts)
+    }, 200) as unknown as number
+  }
+
+  /** Of all hosts, or of those. */
+  async refresh(only?: string[]) {
     clearTimeout(this.#again)
     let failed = false
-    const live = sessions.hosts.filter((h) => !h.name || h.link === 'live')
+    const live = sessions.hosts.filter((h) => (!h.name || h.link === 'live') && (!only || only.includes(h.name)))
+    for (const { name } of live) this.#stale.delete(name)
     await Promise.all(live.map(async ({ name }) => {
       try {
         const windows = await call<TmuxWindow[]>('GET', term(name, 'windows'))

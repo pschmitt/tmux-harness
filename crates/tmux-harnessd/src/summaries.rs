@@ -138,7 +138,8 @@ async fn run(hub: Arc<Hub>, followers: Followers, min_interval: Duration) {
             Ok(
                 HubEvent::Hook { .. }
                 | HubEvent::SessionReplaced { .. }
-                | HubEvent::UsageUpdated { .. },
+                | HubEvent::UsageUpdated { .. }
+                | HubEvent::WindowsChanged {},
             ) => {}
             Err(RecvError::Lagged(_)) => trackers.resync(&hub, &followers, min_interval),
             Err(RecvError::Closed) => return,

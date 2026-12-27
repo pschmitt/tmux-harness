@@ -1276,7 +1276,10 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   object), `session.removed` (`id`, `paneId`), `session.replaced` and
   `usage.updated`. Raw `hook` frames (`paneId`, `event`) are omitted by default
   (they carry full tool inputs/outputs up to 4 MiB that UI clients do not use);
-  pass `?hooks=1` to receive them. With `?deltas=1` (opt-in, capability
+  pass `?hooks=1` to receive them. `windows.changed` (no fields, only with
+  `?windows=1`) says that a tmux window came, went or moved, or that one without an
+  agent has another program, folder or name; it comes out of the registry's own
+  listing and costs no query. With `?deltas=1` (opt-in, capability
   `"session-deltas"`), updates to sessions already sent on **this** connection
   (reset on `snapshot` / lag) emit sparse
   `{"type":"session.patched","id":ID,"paneId":P,"patch":{...}}` frames carrying

@@ -30,6 +30,8 @@ class Sessions {
   /** When what is shown was kept (Unix milliseconds), as no host has answered yet. */
   asOf = $state<number>()
   onReplaced: (old: string, now: string) => void = () => {}
+  /** The tmux windows of a host are not what they were, or may not be. */
+  onWindows: (host: string) => void = () => {}
   /** Calls off saying that a host is lost. */
   #doubts = new Map<string, () => void>()
 
@@ -81,7 +83,7 @@ class Sessions {
     let failures = 0
     let known = false
     while (!signal.aborted) {
-      const { opened } = await listen(daemon(name, 'events?steps=1'), (frame) => {
+      const { opened } = await listen(daemon(name, 'events?steps=1&windows=1'), (frame) => {
         failures = 0
         known = true
         this.#take(host, frame)
@@ -155,10 +157,15 @@ class Sessions {
         this.all = [...this.all.filter((s) => s.host !== name), ...frame.sessions.map((s: Session) => adoptSession(name, s))]
         this.#doubts.get(name)?.()
         this.#doubts.delete(name)
+        // What changed in the gap was told to nobody
+        if (host.link === 'live') this.onWindows(name)
         host.link = 'live'
         host.problem = undefined
         globalThis.dispatchEvent?.(new Event(BACK))
         void usage.load(name)
+        break
+      case 'windows.changed':
+        this.onWindows(name)
         break
       case 'usage.updated':
         usage.set(name, frame.usage)
