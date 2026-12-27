@@ -99,6 +99,8 @@
   .peer + .more { justify-self: start; }
   .more { position: relative; justify-self: end; min-height: 1.75rem; margin-top: -0.25rem; padding: 0 0.5rem; color: var(--link); font-size: 0.85rem; }
   .more::after { content: ''; position: absolute; inset: -0.4rem 0; }
+  /* With a mouse the prompt scrolls instead */
+  @media not (pointer: coarse) { .user + .more { display: none; } }
   @media (pointer: coarse) {
     .user .text { max-height: none; overflow: visible; }
     .user .text:not(.all) { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 8; line-clamp: 8; }
