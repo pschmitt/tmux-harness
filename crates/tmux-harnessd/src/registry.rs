@@ -832,6 +832,14 @@ impl Syncer {
                 continue;
             };
             let was_working = mine && state == Some("working");
+            // A mode switch leaves a record too
+            if !screen_working
+                && !was_working
+                && fallback::modified(&s.transcript_path)
+                    .is_some_and(|at| hub.own_write(&s.pane_id, at))
+            {
+                continue;
+            }
             let Some(next) = fallback::state_for(age, was_working) else {
                 continue;
             };
@@ -1867,6 +1875,23 @@ pub(crate) mod tests {
         syncer.apply_fallback(&hub);
         assert_eq!(state(&hub).as_deref(), Some("idle"));
         touch(0);
+        syncer.apply_fallback(&hub);
+        assert_eq!(state(&hub).as_deref(), Some("working"));
+
+        // What the daemon's own keys wrote is no work, what comes after it is
+        touch(60);
+        syncer.apply_fallback(&hub);
+        assert_eq!(state(&hub).as_deref(), Some("idle"));
+        hub.note_own_write("%1");
+        touch(0);
+        syncer.apply_fallback(&hub);
+        assert_eq!(state(&hub).as_deref(), Some("idle"));
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(2))
+            .unwrap();
         syncer.apply_fallback(&hub);
         assert_eq!(state(&hub).as_deref(), Some("working"));
 

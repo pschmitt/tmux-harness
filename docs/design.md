@@ -1163,6 +1163,8 @@ Sources by precedence, highest first:
    file was modified within the last 4 s, `idle` once it has been quiet for
    8 s after that (the thresholds are `WORKING_WITHIN` and `QUIET_FOR` in
    `fallback.rs`; the gap keeps a model pause from flickering the state).
+   What a mode switch from here makes the agent write does not count
+   (`Hub::note_own_write`).
    Only a state it set itself is ever replaced by it: a hook event, a dialog
    on the screen or a restored state always wins, and a session that was
    never seen working stays without a state. A Claude session has a better

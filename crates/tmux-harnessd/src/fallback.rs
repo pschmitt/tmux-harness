@@ -18,9 +18,13 @@ pub const WORKING_WITHIN: Duration = Duration::from_secs(4);
 /// model pause between two writes does not flicker the state.
 pub const QUIET_FOR: Duration = Duration::from_secs(8);
 
+pub fn modified(path: &str) -> Option<SystemTime> {
+    Path::new(path).metadata().ok()?.modified().ok()
+}
+
 /// How long ago the transcript was modified; `None` when there is no file.
 pub fn transcript_age(path: &str, now: SystemTime) -> Option<Duration> {
-    let modified = Path::new(path).metadata().ok()?.modified().ok()?;
+    let modified = modified(path)?;
     // A modification time in the future (clock skew) counts as just now
     Some(now.duration_since(modified).unwrap_or_default())
 }

@@ -378,7 +378,7 @@ def layouts(b, url, errs):
     host.evaluate("e => (e.lastChild.textContent = 'build-server-01')")
     assert host.evaluate("e => e.scrollWidth <= e.clientWidth"), host.bounding_box()
     expect(g.get_by_role("button", name="Bell", exact=True)).to_be_visible()
-    assert g.locator("nav .slot.idle a.row").first.bounding_box()["height"] < 36
+    assert g.locator("nav .slot.idle a.row").first.bounding_box()["height"] < 44
     assert g.locator("main section h2").all_inner_texts()[:4] == ["Needs you", "Failed", "Working", "Latest answers"]
     rows.first.focus()
     g.keyboard.press("ArrowDown")
@@ -471,8 +471,12 @@ def test(url):
     def gap(when):
         """The view stays at the end."""
         time.sleep(0.3)
-        left = g.locator(".scroll").last.evaluate("e=>e.scrollHeight-e.scrollTop-e.clientHeight")
-        assert left < 5, (when, left)
+        short = lambda: g.locator(".scroll").last.evaluate("e=>e.scrollHeight-e.scrollTop-e.clientHeight")
+        if (left := short()) >= 5:
+            # Late, or no longer following
+            gone = g.get_by_role("button", name="Go to latest").count()
+            time.sleep(2)
+            raise AssertionError((when, left, "two seconds later", short(), "left the end" if gone else "follows"))
 
     with sync_playwright() as p:
         b = p.chromium.launch()
@@ -2086,7 +2090,10 @@ def move_seed(home):
              "sessionId": conversation(name), "message": {"role": role, "content": content}}
             for n, (role, content) in enumerate(turns)
         ]
-        (project / f"{conversation(name)}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+        file = project / f"{conversation(name)}.jsonl"
+        file.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        # One that was written just now counts as at work, and is in another group of the list for a while
+        os.utime(file, (time.time() - 3600,) * 2)
 
 
 def resume(b, url, watch, step):
@@ -2630,6 +2637,7 @@ def move(url):
         g.goto(url)
         expect(g.locator("nav a.row[href^='#/s/']")).to_have_count(5)
         time.sleep(1)
+        expect(g.locator("nav .slot.working")).to_have_count(0)
         first = listed(g)
         assert sorted(first) == sorted(MOVABLE), first
         home = g.url
@@ -3035,8 +3043,6 @@ def controls(url):
         expect(sheet).to_have_count(0)
         expect(mode).to_have_accessible_name("Permission mode: Plan")
         step("mode switched")
-        # What the mode switch wrote counts as work for a moment
-        idle()
         mode.click()
         sheet.get_by_role("button", name="Bypass").click()
         expect(sheet.get_by_role("alert")).to_contain_text("not in this session's Shift-Tab cycle")

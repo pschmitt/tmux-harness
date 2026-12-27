@@ -161,6 +161,7 @@ async fn switch(state: AppState, place: Place, target: Target, mode: PermissionM
     }
     let pane = session.pane_id.clone();
     let (hub, path) = (state.hub.clone(), session.transcript_path.clone());
+    state.hub.note_own_write(&pane);
     let outcome = tokio::task::spawn_blocking(move || match tmux::capture_plain(&pane, 60) {
         None => Err(("tmux capture-pane failed".to_string(), None, true)),
         Some(text) => match screen_reason(&text) {
@@ -178,6 +179,7 @@ async fn switch(state: AppState, place: Place, target: Target, mode: PermissionM
         },
     })
     .await;
+    state.hub.note_own_write(&session.pane_id);
     let Ok(outcome) = outcome else {
         return refuse(StatusCode::INTERNAL_SERVER_ERROR, "worker join error");
     };

@@ -191,6 +191,8 @@ pub struct Hub {
     backend_panes: RwLock<HashSet<String>>,
     /// Who told the state of each pane last.
     told: Mutex<HashMap<String, Told>>,
+    /// Until when what a pane's transcript got came from the daemon's own keys, not from work.
+    own_writes: Mutex<HashMap<String, std::time::SystemTime>>,
     /// The panels of the sessions by the pane of their agent, as the
     /// registry's last listing found them. The sessions are stored with these
     /// applied.
@@ -356,6 +358,7 @@ impl Hub {
             limits: RwLock::new(HashMap::new()),
             backend_panes: RwLock::new(HashSet::new()),
             told: Mutex::default(),
+            own_writes: Mutex::default(),
             panels: RwLock::new(HashMap::new()),
             events,
             rescan_tx,
@@ -811,6 +814,10 @@ impl Hub {
                 .retain(|pane, _| live.contains(pane));
             self.claude.retain(&live);
             self.compaction.retain(&live);
+            self.own_writes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|pane, _| live.contains(pane));
             self.told
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1026,6 +1033,25 @@ impl Hub {
             next
         };
         self.publish(HubEvent::SessionUpdated { session: updated });
+    }
+
+    /// The daemon made the agent write to its transcript just now, which is no sign of work.
+    pub fn note_own_write(&self, pane_id: &str) {
+        // The record may come a moment after the screen shows what it is about
+        let until = std::time::SystemTime::now() + Duration::from_secs(1);
+        self.own_writes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(pane_id.to_string(), until);
+    }
+
+    /// Whether a transcript last written at `modified` has only what [`Self::note_own_write`] is about.
+    pub fn own_write(&self, pane_id: &str, modified: std::time::SystemTime) -> bool {
+        self.own_writes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(pane_id)
+            .is_some_and(|until| modified <= *until)
     }
 
     /// What the pane's structured source says, `None` before it said anything
