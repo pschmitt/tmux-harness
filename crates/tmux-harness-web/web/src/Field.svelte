@@ -23,6 +23,8 @@
   export function select(offset: number) {
     if (page) selectIn(page, offset)
     else area!.setSelectionRange(offset, offset)
+    // The browser shows the caret only once something is typed
+    if (offset >= value.length) element().scrollTop = element().scrollHeight
   }
 
   // Only what did not come from here: writing would break the word the keyboard is at

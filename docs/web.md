@@ -134,9 +134,9 @@ embeds a note instead of the page; the Nix package builds both.
   needs the user. On a tablet (50 to 64 rem) the rail is the default until one
   chooses otherwise.
 - A narrow screen, or a phone on its side, has one column, and the start
-  page is the list. At its bottom is the box that starts a conversation, one line
-  until it is tapped; the agent's menu there leads to the dialog with the model and
-  the rest. Search and the settings are on top, *Resume an older one* ends the
+  page is the list. At its bottom is the box that starts a conversation;
+  the agent's menu there leads to the dialog with the model and
+  the rest. Search and the settings are on top, *Resume* ends the
   conversations, and a new terminal is the + at Terminals. Idle ones are folded
   away, but for those that are pinned. The bell is in the settings. Hosts that are
   away are one line at the end, and each account's usage limits are a line; a tap
@@ -395,6 +395,8 @@ Right click, the Menu key or `Shift` `F10`, or a long press on a touch screen
 The browser's own menu stays in text fields, on a selection ours has nothing
 for, in a terminal without one, and always with `Shift` held. On a touch screen
 *Select text* in a message gives the long press back to the browser there.
+*Quote* puts the paragraph that was pressed into the prompt as a Markdown quote;
+selected text has a button for that (`QuoteButton.svelte`, `Alt` `Q`).
 A finger's menu is shorter: no *Open* (a tap does that), and what copies is
 behind *Copy…*.
 

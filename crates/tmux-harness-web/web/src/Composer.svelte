@@ -11,6 +11,7 @@
   import Field from './Field.svelte'
   import { callOff, firstOf, taken as firstTaken } from './lib/first.svelte'
   import { composer } from './lib/menus'
+  import { withQuote } from './lib/quote'
   import type { QuickOption, Session } from './lib/types'
   import { program } from './lib/programs'
   import { tray as trayOf } from './lib/uploads.svelte'
@@ -113,7 +114,15 @@
       text = text ? `${text}\n${prompt}` : prompt
       void tick().then(() => field.focus())
     }
-    return () => (composer.put = undefined)
+    // While a question is open the box is not there
+    composer.quote = blocked ? undefined : (part) => {
+      text = withQuote(text, part)
+      void tick().then(() => {
+        field.focus()
+        field.select(text.length)
+      })
+    }
+    return () => (composer.put = composer.quote = undefined)
   })
   function look() {
     if (!field.focused()) return

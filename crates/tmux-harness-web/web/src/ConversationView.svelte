@@ -11,6 +11,7 @@
   import FindBar from './FindBar.svelte'
   import ImageViewer, { setViewer } from './ImageViewer.svelte'
   import Message from './Message.svelte'
+  import QuoteButton from './QuoteButton.svelte'
   import NextAsking from './NextAsking.svelte'
   import BackgroundButton from './BackgroundButton.svelte'
   import PanelDrawer from './PanelDrawer.svelte'
@@ -368,6 +369,8 @@
   {/if}
 
   <PanelDrawer dock={panels} {session} />
+
+  <QuoteButton within={scroller} {foot} />
 
   {#if session}
     <footer bind:this={foot} class={{ asking: dialog, menu: !dialog && talk.pane?.modal }}>

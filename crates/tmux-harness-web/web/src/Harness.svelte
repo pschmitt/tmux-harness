@@ -138,7 +138,7 @@
           </details>
         {/if}
       {/if}
-      <button class="plain older" onclick={onhistory}><History />Resume an older one</button>
+      <button class="plain older" onclick={onhistory}><History />Resume</button>
       {#if windows.all.length || sessions.link === 'live'}
         <section aria-label="Terminals">
           <h2>Terminals<button class="plain icon" aria-label="New terminal" title="New terminal" onclick={onterminal}><Plus /></button></h2>

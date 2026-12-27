@@ -3,7 +3,7 @@ import { words } from './attachment'
 import {
   Ban, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, GitBranch, History,
   Link, Maximize, MessageSquare, Square, Palette, Settings, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
-  PanelLeft, Pin, PinOff, Search, SlidersHorizontal, TextCursorInput, TextSelect, Trash2, X,
+  PanelLeft, Pin, PinOff, Search, SlidersHorizontal, TextCursorInput, TextQuote, TextSelect, Trash2, X,
 } from '@lucide/svelte'
 import { call, reason, session as path } from './api'
 import { closing } from './closing.svelte'
@@ -28,7 +28,7 @@ export const app: {
   newTerminal: (host?: string) => void
   bell: () => void | Promise<void>
 } = { start: () => {}, newTerminal: () => {}, bell: () => {} }
-export const composer: { put?: (text: string) => void } = {}
+export const composer: { put?: (text: string) => void; quote?: (text: string) => void } = {}
 
 const go = (hash: string) => (location.hash = hash)
 const tab = (hash: string) => void window.open(`${location.pathname}${hash}`, '_blank', 'noopener')
@@ -183,25 +183,36 @@ async function editInNewChat(s: Session, item: { id: string; text: string }) {
   }
 }
 
+/** What a paragraph is made of, from the inside out. */
+const PART = 'li, p, pre, blockquote, td, th, h1, h2, h3, h4, h5, h6'
+
+/** Answers a part of a message: what is selected, or the paragraph that was pressed. */
+function quoting(target: Element, node: Element, selection: string): MenuItem | false {
+  const part = target.closest<HTMLElement>(PART)
+  const text = selection || (part && node.contains(part) ? part : (node as HTMLElement)).innerText
+  return !!composer.quote && !!text.trim() && { label: selection ? 'Quote selection' : 'Quote', icon: TextQuote, selection: !!selection, run: () => composer.quote?.(text) }
+}
+
 /** `session`: the conversation it is in, when it can be gone on from there. */
 export function messageMenu(item: Exclude<Item, ToolItem>, { target, selection, touch }: At, session?: Session): MenuItem[] {
   const node = target.closest('.answer, .user, .system') ?? target
   const selected = !!selection && copying('Copy selection', () => selection, Clipboard, { selection: true })
+  const quote = quoting(target, node, selection)
   const select = touch && [selecting(node)]
   if (item.kind === 'user') {
     const said = words(item.text, item.images?.length)
     return join(
-      [selected],
+      [selected, quote],
       [copying('Copy prompt', () => said), !!composer.put && { label: 'Put into the composer', icon: Pencil, run: () => composer.put?.(said) }],
       !!session && [{ label: 'Edit in a new chat', icon: GitBranch, run: () => void editInNewChat(session, item) }],
       select,
     )
   }
-  if (item.kind === 'system') return join([selected], [copying('Copy message', () => item.text)], select)
+  if (item.kind === 'system') return join([selected, quote], [copying('Copy message', () => item.text)], select)
   const code = target.closest('.code')?.querySelector('code')
   return join(
     linkItems(target),
-    [selected, !!code && copying('Copy code', () => code!.textContent!, Code)],
+    [selected, quote, !!code && copying('Copy code', () => code!.textContent!, Code)],
     [
       copying('Copy as Markdown', () => item.markdown),
       copying('Copy as plain text', () => {
