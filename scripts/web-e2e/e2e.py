@@ -1425,6 +1425,25 @@ def composer(url):
         options = popup.get_by_role("option")
         chosen = popup.locator("[aria-selected=true]")
 
+        box.fill("one two\nthree four")
+        box.press("End")
+        for _ in " four":
+            box.press("ArrowLeft")
+        for left in ["one two\n four", "one two four", " four"]:
+            box.press("Control+u")
+            expect(box).to_have_value(left)
+        box.press("Control+z")
+        expect(box).to_have_value("one two four")
+        box.fill("")
+        g.keyboard.press("Control+k")
+        go = g.get_by_role("combobox", name="Go to or do")
+        go.fill("settings")
+        go.press("Control+u")
+        expect(go).to_have_value("")
+        g.keyboard.press("Escape")
+        expect(g.locator("dialog[open]")).to_have_count(0)
+        step("Ctrl U deletes to the start of the line")
+
         box.press_sequentially("/")
         expect(options.first).to_be_visible()
         expect(box).to_have_attribute("aria-expanded", "true")

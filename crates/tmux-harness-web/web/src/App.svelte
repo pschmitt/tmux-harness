@@ -43,6 +43,7 @@
   import { dismiss, toast, toasts } from './lib/toasts.svelte'
   import { hops, says } from './lib/hop.svelte'
   import { closeOutside } from './lib/outside'
+  import { killLine } from './lib/kill'
   import { passage } from './lib/passage'
   import { swipe } from './lib/swipe'
   import { windows } from './lib/windows.svelte'
@@ -275,6 +276,7 @@
   function onkeydown(event: KeyboardEvent) {
     // Keys in a terminal are the terminal's
     if ((event.target as Element).closest?.('.xterm')) return
+    if (killLine(event)) return
     if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'k') {
       event.preventDefault()
       if (!document.querySelector('dialog[open]')) sheet = 'palette'
@@ -298,7 +300,7 @@
   }
   const shortcuts = [
     ['Ctrl K', 'Go to or do'], ['Ctrl Shift Space', 'The same from a terminal'], ['Alt ↑ ↓', 'The conversation above or below'], ['↑ ↓', 'From row to row in the list'], ['Alt J', 'The next one that needs you, else the question here'], ['Alt M', 'Send into the running turn: the prompt, or what is queued'], ['Alt T', 'Terminal and chat'], ['Ctrl F', 'Find in the conversation'],
-    ['Alt N', 'New conversation'], ['Alt H', 'Resume a conversation'], ['Alt B', 'Fold the sidebar'], ['/', 'The prompt'], ['Alt V', 'Paste an image into the prompt'], ['Alt U', 'Attach files to the prompt'], ['Alt Q', 'Quote the selected text'], ['Esc', 'Leave the empty prompt'], ['1 to 9', 'Answer an open dialog'], ['M', 'Manage the conversation of a focused row'],
+    ['Alt N', 'New conversation'], ['Alt H', 'Resume a conversation'], ['Alt B', 'Fold the sidebar'], ['/', 'The prompt'], ['Alt V', 'Paste an image into the prompt'], ['Alt U', 'Attach files to the prompt'], ['Ctrl U', 'Delete to the start of the line'], ['Alt Q', 'Quote the selected text'], ['Esc', 'Leave the empty prompt'], ['1 to 9', 'Answer an open dialog'], ['M', 'Manage the conversation of a focused row'],
     ['Ctrl Enter', 'Start, in the new conversation sheet'], ['?', 'This sheet'],
   ]
 
