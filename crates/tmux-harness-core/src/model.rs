@@ -346,6 +346,10 @@ pub struct Live {
     /// The user pinned the conversation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// Its place in the order the user gave the conversations, smallest first; without one it is
+    /// sorted by time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<i64>,
     /// The title is a name the user gave, not the agent's own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub renamed: bool,
@@ -588,6 +592,8 @@ pub enum ChatItem {
         text: String,
         /// For a background task's notice: `ok`, `stopped` or `failed`, so the app can colour it;
         /// `compacted` marks the notice of a conversation compaction (a divider in the app).
+        /// `peer`: a message from another session, `Message from NAME: TEXT`; `notice`: something the
+        /// agent's program tells the user.
         /// For an agent's API or provider error: `error` (final) or `retrying` (the agent tries
         /// again), with `text` the error text as the agent recorded it.
         #[serde(skip_serializing_if = "Option::is_none")]

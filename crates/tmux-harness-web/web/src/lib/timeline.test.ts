@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ago, blocks, brief, command, outcome, merge, samePrompt, shortPath, lasting, matches } from './timeline'
+import { ago, blocks, brief, command, outcome, merge, samePrompt, shortPath, lasting, matches, sender } from './timeline'
 import type { Item } from './types'
 
 const user = (id: string, text = id): Item => ({ kind: 'user', id, text })
@@ -67,4 +67,9 @@ it('the palette finds words in any order and prefers their starts', () => {
 
 it('a running time reads naturally', () => {
   expect([5, 134, 3720].map(lasting)).toEqual(['5 s', '2 min 14 s', '1 h 2 min'])
+})
+
+it('a message of another session names who sent it', () => {
+  expect(sender({ status: 'peer', text: 'Message from helper: Is it free?\nI wait: now.' })).toEqual({ name: 'helper', text: 'Is it free?\nI wait: now.' })
+  expect(sender({ status: 'notice', text: 'Message from helper: x' })).toBeUndefined()
 })

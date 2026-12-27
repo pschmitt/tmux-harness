@@ -742,6 +742,50 @@ impl TranscriptParser {
         );
     }
 
+    /// A message another Claude session sent to this one: a system line that names the sender, once
+    /// per message (Claude records one that waited in its queue twice). False for anything else.
+    fn push_peer_message(&mut self, v: &Value, changed: &mut Vec<ChatItem>) -> bool {
+        let Some(origin) = v.get("origin").or_else(|| v.pointer("/attachment/origin")) else {
+            return false;
+        };
+        let text = |key: &str| origin.get(key).and_then(Value::as_str).map(str::trim);
+        if text("kind") != Some("peer") {
+            return false;
+        }
+        let Some(body) = text("body").filter(|b| !b.is_empty()) else {
+            return true;
+        };
+        if let Some(id) = text("msg_id")
+            && !self.task_notices.insert((id.to_string(), "peer".into()))
+        {
+            return true;
+        }
+        // The first colon ends the name
+        let name = text("name")
+            .filter(|n| !n.is_empty())
+            .unwrap_or("another session")
+            .replace(':', " ");
+        let line = format!("Message from {name}: {body}");
+        self.push_system(line, PEER_STATUS, v, changed);
+        true
+    }
+
+    fn push_system(&mut self, text: String, status: &str, v: &Value, changed: &mut Vec<ChatItem>) {
+        let id = self.next_id("sys");
+        let timestamp = v.get("timestamp").and_then(Value::as_str);
+        self.push_item(
+            ChatItem::System {
+                id,
+                timestamp: timestamp.map(str::to_string),
+                text,
+                status: Some(status.into()),
+                code: None,
+                http_status: None,
+            },
+            changed,
+        );
+    }
+
     /// The user message that carries a compaction's summary: the notice, unless the agent's own
     /// boundary record showed it already.
     fn push_compaction_summary(&mut self, ts: Option<String>, changed: &mut Vec<ChatItem>) {
@@ -810,6 +854,26 @@ impl TranscriptParser {
                 .map(str::to_string);
             self.compact_boundary_shown = true;
             self.push_compaction_notice(&text, ts, changed);
+            return;
+        }
+        // What Claude Code tells the user itself. A compaction has its own record
+        if kind == "system" {
+            let text = v
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if v.get("subtype").and_then(Value::as_str) == Some("informational")
+                && v.get("isSidechain").and_then(Value::as_bool) != Some(true)
+                && !text.is_empty()
+                && !text.starts_with("Compacted ")
+            {
+                self.push_system(text.to_string(), NOTICE_STATUS, v, changed);
+            }
+            return;
+        }
+        // These are meta records, which the rest below is not
+        if (kind == "user" || kind == "attachment") && self.push_peer_message(v, changed) {
             return;
         }
         // A prompt typed while Claude works is recorded as a `queued_command`
@@ -1935,6 +1999,10 @@ fn strip_image_paths(text: &str) -> String {
 /// so they do not clutter the chat thread as user bubbles.
 /// The `status` of the system item that marks a compaction.
 pub const COMPACTED_STATUS: &str = "compacted";
+/// `status` of a message from another session of the agent.
+pub const PEER_STATUS: &str = "peer";
+/// `status` of something the agent's program tells the user.
+pub const NOTICE_STATUS: &str = "notice";
 
 /// "Conversation compacted", with what is known of it: "· auto · 332k tokens".
 fn compaction_text(trigger: Option<&str>, pre_tokens: Option<u64>) -> String {
@@ -2789,6 +2857,43 @@ mod tests {
             vec![
                 "Background command \"Wait for the app release\" completed (exit code 0)"
                     .to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn messages_of_other_sessions_and_notices_are_system_lines() {
+        let images = ImageStore::new(std::env::temp_dir().join("th-peer-test"));
+        let mut p = TranscriptParser::new(AgentKind::Claude, images);
+        let mut out = Vec::new();
+        let raw = "<cross-session-message from=\"uds:/run/x.sock\">\nMay I?\nMore.\n</cross-session-message>";
+        let origin = json!({"kind": "peer", "from": "uds:/run/x.sock", "msg_id": "m1",
+            "name": "helper: mesh", "body": "May I?\nMore."});
+        for v in [
+            json!({"type": "attachment", "attachment": {"type": "queued_command",
+                "commandMode": "prompt", "isMeta": true, "origin": origin, "prompt": raw}}),
+            json!({"type": "user", "isMeta": true, "origin": origin, "message": {"content": raw}}),
+            json!({"type": "system", "subtype": "informational", "isMeta": false,
+                "content": "It asked to be told."}),
+            json!({"type": "system", "subtype": "informational",
+                "content": "Compacted while idle, before the prompt cache expired"}),
+            json!({"type": "system", "subtype": "turn_duration", "durationMs": 5}),
+            json!({"type": "user", "isMeta": true, "message": {"content": "Caveat"}}),
+        ] {
+            p.ingest_value(&v, &mut out);
+        }
+        let lines: Vec<_> = out
+            .iter()
+            .map(|i| match i {
+                ChatItem::System { text, status, .. } => (text.as_str(), status.as_deref()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("Message from helper  mesh: May I?\nMore.", Some("peer")),
+                ("It asked to be told.", Some("notice")),
             ]
         );
     }

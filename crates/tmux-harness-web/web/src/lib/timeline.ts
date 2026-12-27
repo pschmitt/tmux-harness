@@ -38,7 +38,7 @@ export function blocks(items: Item[]): Block[] {
   const out: Block[] = []
   for (const item of items) {
     // Trouble stays on its own, where it cannot be folded away
-    if (item.kind === 'system' && !failed(item)) {
+    if (item.kind === 'system' && !failed(item) && item.status !== 'peer') {
       const last = out.at(-1)
       if (last?.type === 'notes') last.items.push(item)
       else out.push({ type: 'notes', id: item.id, items: [item] })
@@ -114,4 +114,10 @@ export function matches(text: string, typed: string): number | undefined {
     score += at && /\w/.test(hay[at - 1]!) ? at + 50 : at
   }
   return score
+}
+
+/** Who another session's message is from, and what it says. */
+export function sender({ status, text }: { status?: string; text: string }): { name: string; text: string } | undefined {
+  const [, name, said] = (status === 'peer' && /^Message from ([^:]+): ([^]*)$/.exec(text)) || []
+  return name && said ? { name, text: said } : undefined
 }

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Check, Copy, ChevronDown, ChevronUp } from '@lucide/svelte'
+  import { Check, Copy, ChevronDown, ChevronUp, MessagesSquare } from '@lucide/svelte'
   import { words } from './lib/attachment'
   import { copyButton } from './lib/copy'
   import { render } from './lib/markdown'
@@ -7,7 +7,7 @@
   import { getViewer, viewing } from './ImageViewer.svelte'
   import { context, type At } from './lib/menu.svelte'
   import { imageMenu, messageMenu } from './lib/menus'
-  import { outcome, failed } from './lib/timeline'
+  import { outcome, failed, sender } from './lib/timeline'
   import { toast } from './lib/toasts.svelte'
 
   /** `closing`: the last word of a turn, which is what one copies. */
@@ -24,6 +24,7 @@
     setTimeout(() => (copied = false), 1600)
   }
   let html = $derived(item.kind === 'assistant' ? render(item.markdown) : '')
+  let peer = $derived(item.kind === 'system' ? sender(item) : undefined)
   let task = $derived(item.kind === 'system' ? outcome(item) : undefined)
   let said = $derived(item.kind === 'user' ? words(item.text, item.images?.length) : '')
   const menu = context((at: At) => messageMenu(item, at, session))
@@ -64,7 +65,12 @@
     <i></i><span>{task.title}</span>{#if task.how}<small>{task.how}</small>{/if}
   </button>
 {:else}
+  {#if item.kind === 'system' && peer}
+    <div class="peer" data-item={item.id} {@attach menu}><b><MessagesSquare />{peer.name}</b><div class={['text', { all }]} {@attach fits}>{peer.text}</div></div>
+    {#if long}<button class="plain more" aria-expanded={all} onclick={() => (all = !all)}>{#if all}<ChevronUp />{:else}<ChevronDown />{/if}{all ? 'Show less' : 'Show more'}</button>{/if}
+  {:else}
   <p class={["system", { problem: failed(item) }]} data-item={item.id} {@attach menu}>{item.text}{item.status === 'retrying' ? ' (trying again)' : ''}</p>
+  {/if}
 {/if}
 {#if item.kind === 'assistant'}{@render pictures(item.images)}{/if}
 
@@ -82,6 +88,12 @@
 <style>
   .user { justify-self: end; max-width: 85%; padding: 0.45rem 0.8rem; border: 1px solid var(--bubble-edge); border-radius: 20px 20px 6px 20px; background: var(--bubble); color: var(--bubble-text); overflow-wrap: anywhere; }
   .user .text { max-height: 26rem; white-space: pre-wrap; overflow-y: auto; }
+  /* From another session, so on the side of what is not the user's */
+  .peer { justify-self: start; max-width: 85%; padding: 0.45rem 0.8rem; border: 1px solid var(--edge); border-radius: 20px 20px 20px 6px; background: var(--well); overflow-wrap: anywhere; }
+  .peer b { display: flex; align-items: center; gap: 0.45rem; color: var(--link); font-size: 0.875rem; }
+  .peer .text { display: -webkit-box; overflow: hidden; white-space: pre-wrap; -webkit-box-orient: vertical; -webkit-line-clamp: 6; line-clamp: 6; }
+  .peer .text.all { display: block; }
+  .peer + .more { justify-self: start; }
   .more { position: relative; justify-self: end; min-height: 1.75rem; margin-top: -0.25rem; padding: 0 0.5rem; color: var(--link); font-size: 0.85rem; }
   .more::after { content: ''; position: absolute; inset: -0.4rem 0; }
   @media (pointer: coarse) {
