@@ -21,6 +21,7 @@
 {/if}
 
 <style>
+  .menu, .menu:hover:not(:disabled) { border-color: transparent; background: none; }
   .menu { position: relative; flex: none; width: 2.75rem; height: 2.75rem; margin: 0 -0.25rem 0 -0.5rem; color: inherit; font-size: 1.2rem; }
   b { position: absolute; top: 0.15rem; right: 0.1rem; min-width: 1.1rem; padding: 0 0.25rem; border-radius: 999px; background: var(--waiting); color: var(--page); font-size: 0.75rem; font-weight: 700; line-height: 1.1rem; }
   i { position: absolute; top: 0.45rem; right: 0.45rem; width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--done); }

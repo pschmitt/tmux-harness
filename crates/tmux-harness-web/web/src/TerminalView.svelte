@@ -254,7 +254,7 @@
     .bring, .paste { display: inline-flex; }
   }
   @media (max-width: 50rem) {
-    header { gap: 0.25rem; padding: 0.1rem 0.25rem; }
+    header { gap: 0.25rem; padding: 0.1rem 0.25rem 0.1rem 0.75rem; }
     .glyph { display: none; }
     .about { display: flex; align-items: baseline; gap: 0.5rem; margin-left: 0.25rem; }
     .about p { flex: none; max-width: 45%; }

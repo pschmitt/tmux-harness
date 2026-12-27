@@ -111,17 +111,18 @@ button {
   -webkit-tap-highlight-color: transparent;
   transition: background 0.15s, border-color 0.15s, scale 0.35s var(--spring), box-shadow 0.2s;
 }
-button:hover:not(:disabled) { border-color: color-mix(in oklab, var(--link) 60%, transparent); }
+/* A touch screen would keep it after a tap */
+@media (hover: hover) and (pointer: fine) { button:hover:not(:disabled) { border-color: color-mix(in oklab, var(--link) 60%, transparent); } }
 button:active:not(:disabled) { scale: 0.96; }
 button:disabled { opacity: 0.45; cursor: default; }
 button.primary {
   border-color: transparent; color: var(--on-link); font-weight: 650;
   background: linear-gradient(135deg, var(--link), color-mix(in oklch, var(--link), var(--blue) 55%));
 }
-button.primary:hover:not(:disabled) { box-shadow: 0 0.4rem 1.4rem -0.4rem var(--link); }
+@media (hover: hover) and (pointer: fine) { button.primary:hover:not(:disabled) { box-shadow: 0 0.4rem 1.4rem -0.4rem var(--link); } }
 button.danger { color: var(--failed); }
 button.plain { border-color: transparent; background: none; }
-button.plain:hover:not(:disabled) { background: color-mix(in oklab, var(--quiet) 16%, transparent); }
+@media (hover: hover) and (pointer: fine) { button.plain:hover:not(:disabled) { background: color-mix(in oklab, var(--quiet) 16%, transparent); } }
 button.icon { width: 2.5rem; padding: 0; }
 
 input:not([type='radio'], [type='checkbox']), textarea, select {
