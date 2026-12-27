@@ -458,7 +458,7 @@
   .sent-files span { padding: 0.1rem 0.6rem; border: 1px solid var(--edge); border-radius: 8px; overflow-wrap: anywhere; }
   .outgoing p { white-space: pre-wrap; overflow-wrap: anywhere; }
   .fate { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
-  .busy .now { min-height: 2.25rem; padding: 0 0.5rem; color: var(--link); font-size: 0.86rem; }
+  .busy .now { flex: none; min-height: 2.25rem; padding: 0 0.5rem; color: var(--link); font-size: 0.86rem; }
   .fate button { min-height: 2.25rem; padding: 0 0.5rem; color: var(--link); font-size: 0.86rem; }
   .outgoing small { display: flex; align-items: center; gap: 0.3rem; margin-right: 0.35rem; color: var(--quiet); font-size: 0.8rem; }
   .outgoing small.queued { color: var(--link); }
@@ -501,7 +501,7 @@
     h2 { font-size: 1rem; }
     .about p span:nth-child(n + 2) { display: none; }
     .column { gap: 0.75rem; padding-inline: 0.9rem; }
-    .busy { gap: 0.5rem; }
+    .busy { flex-wrap: wrap; gap: 0 0.5rem; }
     footer { gap: 0.25rem; padding: 0 0.75rem 0.35rem; }
     footer.asking { max-height: 85%; }
     /* A question has the room; what was being written comes back after it */
