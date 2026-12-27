@@ -1629,6 +1629,38 @@ folder is opened instead. 404 when the item is not a prompt of the conversation
 (any more), 409 when the conversation is not known for certain (see above),
 502 with the reason when the agent could not do it. The model stays.
 
+### The shelf
+
+`POST /v1/sessions/{id}/shelve` puts a conversation aside: its window is closed
+as by `close`, and the daemon remembers it until somebody goes on with it. That
+works the same for every agent, since it is a resume by the agent's own id
+(`shelf.rs`).
+
+- It answers with the entry: `id` (that of the session, which it has again
+  later), `agent`, `agentId`, `label`, `color`, `title`, `cwd`, `model`,
+  `tmuxSession` (a name), `pinned`, `lastWords` and `shelvedAt`. Name and pin
+  are those the conversation has now.
+- Only what can be opened again is closed: 409, and nothing happens, when it is
+  not known exactly which conversation the pane shows. The entry is on disk
+  before the pane is killed; when it cannot be written the pane stays, and when
+  the pane cannot be killed the entry goes.
+- `GET /v1/shelf` lists them, newest first, as `{"items": [...]}`. The event
+  stream has the list as `shelf` in its `snapshot`, and in `shelf.changed`
+  whenever it changed. A daemon without them knows no shelf.
+- `POST /v1/shelf/{id}/resume` opens it in a new window and answers with the
+  session. It goes into the tmux session of the same name, made if it is gone,
+  at its old index if that is free. One at a time, and one that is open by now
+  is answered with instead of being opened twice. 404 when it is not on the
+  shelf, 409 when its folder is gone.
+- `DELETE /v1/shelf/{id}` takes it off without opening it. The transcript stays
+  where the agent keeps it.
+- One that was opened by other means (`/resume` in the agent, `/v1/history`)
+  leaves the shelf when its session shows up. A task follows the events for
+  that; nothing polls.
+- It is kept in `shelf.json` in the state directory (0600, written by rename).
+  Daemons of several tmux servers may share it, so it is read again under a
+  lock before each change.
+
 ### Names and pins
 
 `POST /v1/sessions/{id}/label {"title": "...", "pinned": true}` names or pins a

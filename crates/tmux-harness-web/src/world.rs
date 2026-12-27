@@ -45,6 +45,8 @@ struct Host {
     /// When one of the three above changed.
     linked: u64,
     usage: (Value, u64),
+    /// Null: its daemon knows no shelf.
+    shelf: (Value, u64),
     panes: BTreeMap<String, Pane>,
     gone: Vec<(String, u64)>,
     /// Up to this change, panes that went are forgotten.
@@ -71,6 +73,7 @@ impl World {
             problem: None,
             linked: 1,
             usage: (Value::Null, 0),
+            shelf: (Value::Null, 0),
             panes: BTreeMap::new(),
             gone: Vec::new(),
             forgotten: 0,
@@ -180,6 +183,13 @@ impl World {
         }
     }
 
+    fn shelf(&mut self, host: usize, shelf: Value) {
+        if self.hosts[host].shelf.0 != shelf {
+            let now = self.change(host, true);
+            self.hosts[host].shelf = (shelf, now);
+        }
+    }
+
     /// Takes one frame of a daemon's `/v1/events`.
     pub fn take(&mut self, host: usize, mut frame: Value) {
         let pane = |v: &Value| v["paneId"].as_str().map(str::to_string);
@@ -192,6 +202,7 @@ impl World {
                     let now = self.change(host, false);
                     (self.hosts[host].label, self.hosts[host].linked) = (label.into(), now);
                 }
+                self.shelf(host, frame["shelf"].take());
                 let Value::Array(sessions) = frame["sessions"].take() else {
                     return;
                 };
@@ -215,6 +226,7 @@ impl World {
                     self.remove(host, &pane);
                 }
             }
+            "shelf.changed" => self.shelf(host, frame["shelf"].take()),
             "usage.updated" => self.usage(host, frame["usage"].take()),
             // `session.replaced`: the pane's `id` changes right after it
             _ => {}
@@ -318,6 +330,10 @@ impl Host {
         }
         if self.usage.1 > seen {
             news.insert("usage".into(), self.usage.0.clone());
+        }
+        if self.shelf.1 > seen && !(full && self.shelf.0.is_null()) {
+            let shelf = Some(self.shelf.0.clone()).filter(|s| !s.is_null());
+            news.insert("shelf".into(), shelf.unwrap_or_else(|| json!([])));
         }
         let panes: Vec<Value> = self
             .panes
@@ -490,6 +506,21 @@ mod tests {
             true,
             "and back, all of it"
         );
+    }
+
+    #[test]
+    fn tells_the_whole_shelf_when_it_changed() {
+        let mut w = world();
+        assert_eq!(w.news(&[0, 0]).unwrap()["hosts"][0].get("shelf"), None);
+        let seen = vec![w.last(); 2];
+        let shelf = json!([{ "id": "claude:a" }]);
+        w.take(0, json!({ "type": "shelf.changed", "shelf": shelf }));
+        assert_eq!(w.waiting(&seen), Some(true));
+        assert_eq!(w.news(&seen).unwrap()["hosts"][0]["shelf"], shelf);
+        assert_eq!(w.news(&[0, 0]).unwrap()["hosts"][0]["shelf"], shelf);
+        let seen = vec![w.last(); 2];
+        w.take(0, json!({ "type": "shelf.changed", "shelf": shelf }));
+        assert_eq!(w.news(&seen), None);
     }
 
     #[test]

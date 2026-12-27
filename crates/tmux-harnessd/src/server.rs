@@ -112,6 +112,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::modes::routes())
         .merge(crate::panels::routes())
         .merge(crate::tasks::routes())
+        .merge(crate::shelf::routes())
         .merge(crate::clients::routes())
         .merge(crate::events_api::routes())
         .merge(crate::history::routes())
@@ -745,24 +746,24 @@ async fn branch_session(
     Ok((headers, Json(opened)))
 }
 
-pub(crate) async fn close(
-    state: AppState,
-    place: Place,
-    target: Target,
-) -> Result<(HeaderMap, Json<CloseResponse>), (StatusCode, String)> {
-    let (_turn, session) = order::admit(&state.hub, place, &target).await?;
-    let label = session
+/// What to call the conversation: its title, else its window's name.
+fn label_of(session: &SessionInfo) -> String {
+    session
         .title
         .as_deref()
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .unwrap_or(&session.window_name)
-        .to_string();
-    // The conversation the pane shows, exactly (see `resume::agent_session_of`
-    // and `tmux::opencode_exact_session`); none when that is not known.
-    let agent_session = exact_conversation(&session).await;
-    let model = resume_model(&session, agent_session.as_deref()).await;
-    let record = agent_session.map(|agent_session| crate::resume::ClosedRecord {
+        .to_string()
+}
+
+/// What starts the conversation the pane shows again. `None` when it is not
+/// known exactly which one that is (see `resume::agent_session_of` and
+/// `tmux::opencode_exact_session`).
+pub(crate) async fn closing_record(session: &SessionInfo) -> Option<crate::resume::ClosedRecord> {
+    let agent_session = exact_conversation(session).await?;
+    let model = resume_model(session, Some(&agent_session)).await;
+    Some(crate::resume::ClosedRecord {
         token: String::new(),
         kind: session.agent,
         agent_id: session.look.agent_id.clone(),
@@ -773,9 +774,19 @@ pub(crate) async fn close(
         tmux_session: session.tmux_session.clone(),
         window_name: session.window_name.clone(),
         window_index: session.window_index,
-        label: label.clone(),
+        label: label_of(session),
         closed_at: 0,
-    });
+    })
+}
+
+pub(crate) async fn close(
+    state: AppState,
+    place: Place,
+    target: Target,
+) -> Result<(HeaderMap, Json<CloseResponse>), (StatusCode, String)> {
+    let (_turn, session) = order::admit(&state.hub, place, &target).await?;
+    let record = closing_record(&session).await;
+    let label = label_of(&session);
     let pane = session.pane_id.clone();
     let saved = tokio::task::spawn_blocking(move || {
         // Persist the recovery record before the destructive call. If the
@@ -3461,7 +3472,7 @@ pub(crate) async fn lookup_session(
     hub.find(id).ok_or(StatusCode::NOT_FOUND)
 }
 
-fn session_lookup_error(status: StatusCode) -> (StatusCode, String) {
+pub(crate) fn session_lookup_error(status: StatusCode) -> (StatusCode, String) {
     let message = if status == StatusCode::NOT_FOUND {
         "session not found"
     } else {
@@ -3472,7 +3483,7 @@ fn session_lookup_error(status: StatusCode) -> (StatusCode, String) {
 
 /// The action already happened. Preserve its successful response while telling
 /// the client the registry may not yet reflect the change.
-fn rescan_headers(complete: bool) -> HeaderMap {
+pub(crate) fn rescan_headers(complete: bool) -> HeaderMap {
     let mut headers = HeaderMap::new();
     if !complete {
         headers.insert(

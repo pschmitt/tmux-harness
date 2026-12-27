@@ -82,6 +82,8 @@ The first message, and one whenever something changes:
   together: without a `problem` there is none. The sessions of a lost host stay
   as they were. The gateway goes on trying; the app has nothing to do.
 - `usage` is the whole list of the accounts' limits.
+- `shelf` is the whole list of shelved conversations, as `GET /v1/shelf`
+  answers. A `full` host without it has a daemon that knows no shelf.
 - A session belongs to its pane. `set` holds the fields that changed, `unset`
   those it no longer has. `new` means that another session had this pane id:
   forget its fields first. When the `id` changes, the pane went on with another

@@ -1,4 +1,6 @@
-// A dialog closes when what is around it is pressed. Set up once, for every dialog there is.
+// A dialog closes when what is around it is pressed, and one can type on after it. Set up once, for every dialog there is.
+
+import { tick } from 'svelte'
 
 /** What asks for a press of its own, or covers everything. */
 const OWN = '.context'
@@ -21,4 +23,13 @@ export function closeOutside(signal: AbortSignal) {
     if (box && box === pressed) box.close()
     pressed = undefined
   }, { signal })
+  // The focus goes back to the field it came from while the dialog is still there. Once that is gone,
+  // Chromium sometimes has no caret in the field: it looks ready and takes no key
+  document.addEventListener('close', () => queueMicrotask(async () => {
+    await tick()
+    const field = document.activeElement
+    if (!(field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) || field.closest('dialog')) return
+    field.blur()
+    field.focus({ preventScroll: true })
+  }), { capture: true, signal })
 }

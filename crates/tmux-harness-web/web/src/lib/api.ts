@@ -32,7 +32,7 @@ export class Down extends Unreachable {
 export const away = (error: unknown) =>
   error instanceof Unreachable || (error instanceof ApiError && ['daemon_unreachable', 'host_unreachable'].includes(error.code ?? ''))
 
-export async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+export async function call<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   let response: Response
   let text: string
   try {

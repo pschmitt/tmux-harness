@@ -192,6 +192,18 @@ pub async fn list(State(config): State<Arc<Config>>, Extension(at): Extension<At
 #[derive(Deserialize)]
 pub struct New {
     session: String,
+    /// Where the shell starts; the home without it.
+    #[serde(default)]
+    cwd: Option<String>,
+}
+
+/// The folder for tmux, which would expand a format in it.
+fn start_in(cwd: Option<&str>) -> String {
+    cwd.filter(|cwd| cwd.starts_with('/')).map_or_else(
+        // Else it is where this service runs, "/". tmux knows the home on any host
+        || "#{HOME}".to_string(),
+        |cwd| cwd.replace('#', "##"),
+    )
 }
 
 /// Opens a shell in a new window; the user's clients stay where they are.
@@ -209,12 +221,12 @@ pub async fn create(
         Err(answer) => return answer,
     };
     let target = format!("{}:", new.session);
+    let folder = start_in(new.cwd.as_deref());
     let args = [
         "new-window",
         "-d",
-        // Else it is where this service runs, "/". tmux knows the home on any host
         "-c",
-        "#{HOME}",
+        &folder,
         "-P",
         "-F",
         "#{window_id}",
@@ -877,6 +889,13 @@ impl Pty {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_is_taken_as_it_is() {
+        assert_eq!(start_in(None), "#{HOME}");
+        assert_eq!(start_in(Some("~/x")), "#{HOME}");
+        assert_eq!(start_in(Some("/w/#(id)")), "/w/##(id)");
+    }
 
     #[test]
     fn a_scroll_finds_its_pane() {

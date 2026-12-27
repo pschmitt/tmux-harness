@@ -51,6 +51,9 @@ pub enum HubEvent {
     /// program, folder or name. Only says so: the web page's gateway lists them.
     #[serde(rename = "windows.changed")]
     WindowsChanged {},
+    /// The shelf changed: the whole list, as `GET /v1/shelf` answers.
+    #[serde(rename = "shelf.changed")]
+    ShelfChanged { shelf: Vec<crate::shelf::ShelfItem> },
     #[serde(rename = "session.replaced")]
     SessionReplaced {
         old: String,
@@ -224,6 +227,7 @@ pub struct Hub {
     pub screens: ScreenCache,
     /// The names and pins the user gave.
     pub labels: crate::labels::Labels,
+    pub shelf: crate::shelf::Shelf,
 }
 
 /// How tmux answered the registry's listings of the panes. While it does not,
@@ -378,6 +382,7 @@ impl Hub {
             pass_failures: Mutex::default(),
             screens: ScreenCache::default(),
             labels: crate::labels::Labels::default(),
+            shelf: crate::shelf::Shelf::default(),
         }
     }
 
@@ -1296,6 +1301,7 @@ mod tests {
                 HubEvent::SessionReplaced { old, new, .. } => format!("replaced {old} {new}"),
                 HubEvent::UsageUpdated { .. } => "usage".into(),
                 HubEvent::WindowsChanged {} => "windows".into(),
+                HubEvent::ShelfChanged { .. } => "shelf".into(),
             });
         }
         out

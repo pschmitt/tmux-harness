@@ -122,6 +122,11 @@ impl Labels {
         all.get(id)?.title.clone()
     }
 
+    pub fn pinned(&self, id: &str) -> bool {
+        let all = self.all.read().unwrap_or_else(|e| e.into_inner());
+        all.get(id).is_some_and(|l| l.pinned)
+    }
+
     /// Puts name, pin and place into a session whose title is the agent's own.
     pub fn apply(&self, session: &mut SessionInfo) {
         let all = self.all.read().unwrap_or_else(|e| e.into_inner());

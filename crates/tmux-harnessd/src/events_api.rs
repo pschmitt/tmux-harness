@@ -184,6 +184,7 @@ fn snapshot(state: &AppState, tracker: &mut SessionTracker) -> Message {
             // by `session.updated`; clients of older daemons poll for them.
             "summaries": true,
             "sessions": sessions,
+            "shelf": state.hub.shelf_items(),
         })
         .to_string()
         .into(),
@@ -300,6 +301,7 @@ mod tests {
         let frame: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
         assert_eq!(frame["type"], "snapshot");
         assert_eq!(frame["summaries"], true);
+        assert_eq!(frame["shelf"], json!([]));
         let session = &frame["sessions"][0];
         assert_eq!(session["title"], "Fix it");
         // The prompt outranks the transcript while the agent waits.

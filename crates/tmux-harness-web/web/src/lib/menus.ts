@@ -1,12 +1,13 @@
 // What the context menu holds for each kind of thing.
 import { words } from './attachment'
 import {
-  ArrowDownUp, Ban, Brain, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, GitBranch, History,
+  ArchiveRestore, ArrowDownUp, Ban, Brain, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, GitBranch, History,
   Link, Maximize, MessageSquare, Square, Palette, Settings, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
   PanelLeft, Pin, PinOff, Search, SlidersHorizontal, TextCursorInput, TextQuote, TextSelect, Trash2, X,
 } from '@lucide/svelte'
 import { call, reason, session as path } from './api'
 import { closing } from './closing.svelte'
+import { shelf, ShelfIcon, shelve } from './shelf.svelte'
 import { choices } from './controls'
 import { controls } from './controls.svelte'
 import { copyImage, copyText } from './copy'
@@ -21,7 +22,7 @@ import { folded, prefs, setSlim } from './prefs.svelte'
 import { unarrange } from './reorder.svelte'
 import { sessions, verdicts } from './sessions.svelte'
 import { toast } from './toasts.svelte'
-import type { Item, Panel, Session, TmuxWindow, ToolItem } from './types'
+import type { Item, Panel, Session, Shelved, TmuxWindow, ToolItem } from './types'
 
 /** What only App and the composer can do; they fill these in. */
 export const app: {
@@ -102,7 +103,17 @@ export function conversationMenu(s: Session, { phase = s.state as string | undef
       copying('Copy link', () => linkTo(chat(s.id)), Link),
     ]),
     [phase === 'working' && { label: 'Stop the agent', icon: Square, run: () => void stopAgent(s) }],
-    [{ label: 'Close conversation', icon: X, danger: true, run: () => (closing.asked = { id: s.id, phase }) }],
+    [shelf.knows(s.host) && { label: 'Shelve', icon: ShelfIcon, run: () => shelve(s, phase) }, { label: 'Close conversation', icon: X, danger: true, run: () => (closing.asked = { id: s.id, phase }) }],
+  )
+}
+
+/** For a conversation on the shelf. */
+export function shelfMenu(s: Shelved): MenuItem[] {
+  return join(
+    [{ heading: s.title, detail: s.lastWords }],
+    [{ label: 'Unshelve', icon: ArchiveRestore, run: () => void shelf.resume(s.id) }],
+    copies(s.title, [copying('Copy title', () => s.title), copying('Copy working directory', () => s.cwd, Folder)]),
+    [{ label: 'Remove from the shelf', icon: Trash2, danger: true, run: () => void shelf.remove(s.id) }],
   )
 }
 

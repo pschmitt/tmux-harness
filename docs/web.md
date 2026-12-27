@@ -191,7 +191,17 @@ embeds a note instead of the page; the Nix package builds both.
 - A prompt has an `operationId`. When the answer to a send is lost, the page
   asks `/v1/operations/{id}` rather than sending again. A prompt that failed
   goes back into the composer, except when it may have arrived.
-- **New conversation** (`NewSession.svelte`) has the folder in one row, with the
+- **The shelf** (`Shelf.svelte`, `lib/shelf.svelte.ts`) holds conversations put
+  aside: *Shelve* is beside *Close* in the menu, in Manage, in the palette and in
+  the question before closing. It asks first when the agent works, waits for an
+  answer or has something running in the background. The section is below the
+  list, folded until one opens it, and in the start page. A press on an entry
+  goes on with it. It is not there for hosts whose daemon knows no shelf, nor
+  while a host is away.
+- **New** (`NewSession.svelte`) is one button for both: the sheet starts a
+  conversation, or opens a shell in a new tmux window (computer, tmux session,
+  folder). Menus and the palette open a terminal without asking.
+- **New conversation** has the folder in one row, with the
   folders in use below it, and under the agents the usage limits of the chosen
   one's account. A press on the folder opens the folder list (`FolderPicker.svelte`)
   over the sheet; back leaves it without a change. The folders in use are those

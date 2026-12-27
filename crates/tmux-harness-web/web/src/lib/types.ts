@@ -59,6 +59,27 @@ export interface Task {
   stream?: boolean
 }
 
+/** A conversation on the shelf: closed, and kept to be gone on with. */
+export interface Shelved {
+  /** Added by the page, as for a session. */
+  host: string
+  /** The one its session had. */
+  id: string
+  agent: string
+  agentId?: string
+  label?: string
+  color?: string
+  title: string
+  cwd: string
+  model?: string
+  /** The name of the tmux session it opens in again. */
+  tmuxSession: string
+  pinned?: boolean
+  lastWords?: string
+  /** Unix seconds. */
+  shelvedAt: number
+}
+
 export interface Session {
   /** The host it is on; empty: the one that serves this page. Added by the page. */
   host: string

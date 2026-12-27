@@ -4,7 +4,7 @@ import { adoptSession, at, daemon } from './hosts'
 import { byRank } from './order'
 import { all } from './store'
 import type { List } from './offline.svelte'
-import type { Dialog, Session, State } from './types'
+import type { Dialog, Session, Shelved, State } from './types'
 import { usage } from './usage.svelte'
 
 export interface Host {
@@ -33,6 +33,8 @@ class Sessions {
   onReplaced: (old: string, now: string) => void = () => {}
   /** The tmux windows of a host are not what they were, or may not be. */
   onWindows: (host: string) => void = () => {}
+  /** What is on the shelf of a host; undefined: its daemon knows none. */
+  onShelf: (host: string, list?: Shelved[]) => void = () => {}
   /** Calls off saying that a host is lost. */
   #doubts = new Map<string, () => void>()
 
@@ -156,6 +158,7 @@ class Sessions {
           this.asOf = undefined
         }
         this.all = [...this.all.filter((s) => s.host !== name), ...frame.sessions.map((s: Session) => adoptSession(name, s))]
+        this.onShelf(name, frame.shelf)
         this.#doubts.get(name)?.()
         this.#doubts.delete(name)
         // What changed in the gap was told to nobody
@@ -164,6 +167,9 @@ class Sessions {
         host.problem = undefined
         globalThis.dispatchEvent?.(new Event(BACK))
         void usage.load(name)
+        break
+      case 'shelf.changed':
+        this.onShelf(name, frame.shelf)
         break
       case 'windows.changed':
         this.onWindows(name)

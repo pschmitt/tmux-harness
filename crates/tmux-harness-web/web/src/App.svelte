@@ -43,6 +43,7 @@
   import { dismiss, toast, toasts } from './lib/toasts.svelte'
   import { hops, says } from './lib/hop.svelte'
   import { closeOutside } from './lib/outside'
+  import { shelf, ShelfIcon, shelve } from './lib/shelf.svelte'
   import { passage } from './lib/passage'
   import { readline } from './lib/readline'
   import { swipe } from './lib/swipe'
@@ -103,15 +104,17 @@
     sheet = undefined
     location.hash = `#/t/${windowKey(id)}`
   }
-  async function newTerminal(on = here) {
+  /** Whether it opened. `where`: of the sheet, which asks for more than the button does. */
+  async function newTerminal(on = here, where: { session?: string; cwd?: string } = {}) {
     const shown = [windows.find(terminal)?.session, sessions.find(current)?.tmuxSession]
     const others = [...windows.all.map((w) => w.session), ...sessions.all.map((s) => s.tmuxSession)]
-    const session = [...shown, ...others].find((s) => s && hostOf(s) === on)
-    if (!session) return toast('tmux is not running')
+    const session = where.session || [...shown, ...others].find((s) => s && hostOf(s) === on)
+    if (!session) return void toast('tmux is not running')
     try {
-      const { id } = await call<{ id: string }>('POST', term(on, 'windows'), { session: split(session)[1] })
+      const { id } = await call<{ id: string }>('POST', term(on, 'windows'), { session: split(session)[1], cwd: where.cwd })
       await windows.refresh()
       openTerminal(at(on, id))
+      return true
     } catch (error) {
       toast(`No new terminal: ${reason(error)}`)
     }
@@ -236,6 +239,7 @@
       ...(s.state === 'working' ? [{ name: 'Stop the agent', hint: 'Interrupt what it does', icon: Square, run: () => void stopAgent(s) }] : []),
       { name: 'Find in this conversation', keys: 'Ctrl F', icon: Search, run: () => (finding.asked = { id: s.id, text: '' }) },
       { name: 'Write a prompt', keys: '/', icon: PencilLine, run: () => prompt()?.focus() },
+      ...(shelf.knows(s.host) ? [{ name: 'Shelve conversation', hint: 'Close its window, keep it for later', icon: ShelfIcon, run: () => shelve(s) }] : []),
       { name: 'Close conversation', hint: 'End it and its pane', icon: X, run: () => (closing.asked = { id: s.id, phase: s.state }) },
     ]
   }
@@ -255,6 +259,7 @@
     ...keyed([{ name: folded() ? 'Expand the sidebar' : 'Collapse the sidebar', keys: 'Alt B', icon: PanelLeft, run: () => void setSlim(!prefs.slim) }]),
     { name: 'Overview', hint: 'What needs you, and what runs', icon: House, run: () => open('') },
     ...(account.user ? [{ name: 'Sign out', hint: `${account.user}, in this browser`, icon: LogOut, run: () => void account.signOut() }] : []),
+    ...shelf.all.map((s) => ({ name: `Unshelve: ${s.title}`, hint: `${s.label ?? s.agent} in ${shortPath(s.cwd)}${sessions.several ? ` on ${sessions.on(s.host)?.label}` : ''}`, key: `shelf:${s.id}`, icon: ShelfIcon, run: () => void shelf.resume(s.id) })),
     ...windows.all.map((w) => ({ name: `Terminal: ${w.name}`, hint: `${w.sessionName}:${w.index} in ${shortPath(w.cwd)}${sessions.several ? ` on ${sessions.on(w.host)?.label}` : ''}`, key: w.id, program: w.command, icon: SquareTerminal, run: () => openTerminal(w.id) })),
     ...keyed([
       { name: 'Next conversation', keys: 'Alt ↓', icon: ArrowDown, run: () => step(1) },
@@ -376,7 +381,7 @@
 </div>
 {/snippet}
 {#snippet list(inside: boolean)}
-  <SessionList {current} {terminal} drawer={inside} onterminal={() => { drawer = false; void newTerminal() }} onnew={() => start('new')} onhistory={() => start('history')} onpalette={() => { drawer = false; sheet = 'palette' }} onbell={bell} />
+  <SessionList {current} {terminal} drawer={inside} onnew={() => start('new')} onhistory={() => start('history')} onpalette={() => { drawer = false; sheet = 'palette' }} onbell={bell} />
 {/snippet}
 
 <div class={["app", shown?.state, { reading: current || terminal }]} {@attach opening} {@attach openingToo}>
@@ -404,7 +409,7 @@
 </div>
 
 {#if sheet === 'new'}
-  <NewSession host={place} agent={withAgent} onclose={() => (sheet = undefined)} onopen={open} onresume={(host) => start('history', host)} />
+  <NewSession host={place} agent={withAgent} onclose={() => (sheet = undefined)} onopen={open} onterminal={newTerminal} onresume={(host) => start('history', host)} />
 {:else if sheet === 'history'}
   <Resume host={place} {said} onclose={() => (sheet = undefined)} onopen={open} />
 {:else if sheet === 'settings'}

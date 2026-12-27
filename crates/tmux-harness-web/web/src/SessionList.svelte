@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { Bell, BellOff, History, House, PanelLeftClose, Pin, Plus, Search, Server, Settings, SquareTerminal, Unplug, Check, X } from '@lucide/svelte'
+  import { Bell, BellOff, History, House, PanelLeftClose, Pin, Plus, Search, Server, Settings, Unplug, Check, X } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import Rail from './Rail.svelte'
+  import Shelf from './Shelf.svelte'
   import TaskCount from './TaskCount.svelte'
   import StateIcon from './StateIcon.svelte'
   import Usage from './Usage.svelte'
@@ -23,12 +24,11 @@
   import type { Session, State } from './lib/types'
   import { windows } from './lib/windows.svelte'
 
-  let { current, terminal, drawer = false, onterminal, onnew, onhistory, onpalette, onbell }: {
+  let { current, terminal, drawer = false, onnew, onhistory, onpalette, onbell }: {
     current: string
     terminal: string
     /** On a phone, where it opens over the page and has the limits as well. */
     drawer?: boolean
-    onterminal: () => void
     onnew: () => void
     onhistory: () => void
     onpalette: () => void
@@ -89,7 +89,7 @@
       {:else}
       <a class="home" href="#/" aria-label="Overview" title="Overview"><img src="/logo.svg" alt="" width="36" height="36" /></a>
       <button class="find" onclick={onpalette}><Search /><span>Go to or do</span><kbd>{command}</kbd></button>
-      <button class="primary icon" aria-label="New" title="New conversation (Alt N)" onclick={onnew}><Plus /></button>
+      <button class="primary icon" aria-label="New" title="New conversation or terminal (Alt N)" onclick={onnew}><Plus /></button>
       {/if}
     </header>
     {#if sessions.link === 'lost'}
@@ -99,8 +99,7 @@
     <div class="scroll" bind:this={scroll} onkeydown={rows}>
       {#if drawer}
         <a class="home go" href="#/" aria-current={beside ? undefined : 'page'}><House />Overview</a>
-        <button class="plain go" onclick={onnew}><Plus />New conversation</button>
-        <button class="plain go" onclick={onterminal}><SquareTerminal />New terminal</button>
+        <button class="plain go" onclick={onnew}><Plus />New</button>
       {/if}
       <!-- One list, so that a row glides to its new group -->
       {#each entries as { key, state, count, s } (key)}
@@ -131,9 +130,10 @@
       {:else}
         <p class="none">{sessions.link === 'live' ? 'No agent is running in tmux.' : 'Connecting.'}</p>
       {/each}
-      {#if drawer ? shells.length : windows.all.length}
+      <div class="shelf"><Shelf {now} /></div>
+      {#if shells.length}
         <section>
-          <div class="heading"><h2>Terminals</h2>{#if !drawer}<button class="plain icon" aria-label="New terminal" title="New terminal" onclick={onterminal}><Plus /></button>{/if}</div>
+          <h2 class="apart">Terminals</h2>
           {#each shells as w (w.id)}
             <a class="row" {@attach context(() => terminalMenu(w))} {@attach sortable('terminals', w.id, (order) => windows.arrange(order))} href="#/t/{windowKey(w.id)}" aria-current={windowKey(w.id) === terminal ? 'page' : undefined}>
               {#if windowKey(w.id) === terminal}<span class="picked"></span>{/if}
@@ -182,7 +182,7 @@
   .scroll { flex: 1; min-height: 0; overflow: hidden auto; padding: 0 0.6rem 0.75rem; }
   .none { padding: 0.75rem; color: var(--quiet); }
   h2 { margin: 0; padding: 0.35rem 0.6rem 0.15rem; color: var(--quiet); font-size: 0.88rem; font-weight: 600; line-height: 1.3; letter-spacing: 0; }
-  .heading { display: flex; align-items: center; justify-content: space-between; margin-top: 0.3rem; }
+  .apart { margin-top: 0.3rem; }
   .glyph { display: grid; grid-row: 1 / 3; place-items: center; width: 2rem; height: 2rem; border-radius: 11px; background: var(--well); color: var(--link); }
   .away { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.4rem; padding: 0.25rem 0.7rem; color: var(--quiet); font-size: 0.875rem; overflow-wrap: anywhere; }
   .away :global(svg) { flex: none; }
@@ -231,7 +231,8 @@
     .lost { margin-inline: 0.9rem; }
     h2 { padding: 0.9rem 0.75rem 0.4rem; }
     .slot:first-child h2 { padding-top: 0.4rem; }
-    .heading { margin-top: 0.6rem; padding-right: 0.25rem; }
+    .apart { margin-top: 0.6rem; }
+    .shelf { --shelf-inset: 0.75rem; --shelf-gap: 0.6rem; }
     .row { row-gap: 0.15rem; column-gap: 0.85rem; margin-bottom: 0.2rem; padding: 0.6rem 0.75rem; }
     .row :global(.mark), .glyph { width: 2.25rem; height: 2.25rem; }
     .slot.waiting .row { padding-bottom: 0.35rem; }

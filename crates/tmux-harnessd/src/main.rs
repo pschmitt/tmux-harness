@@ -28,6 +28,7 @@ mod registry;
 mod screens;
 mod sending;
 mod server;
+mod shelf;
 mod shutdown;
 mod socket;
 mod status;
@@ -117,6 +118,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let images = ImageStore::new(upload_dir);
     let hub = Arc::new(hub::Hub::new());
     hub.labels.open(resume::state_dir().join("labels.json"));
+    hub.shelf.open(resume::state_dir().join("shelf.json"));
     let state = AppState {
         host: host.clone(),
         images: images.clone(),
@@ -130,6 +132,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let registry = registry::spawn(state.hub.clone());
     watchdog::spawn()?;
     let (hub, followers) = (state.hub.clone(), state.followers.clone());
+    let shelf = state.hub.clone();
+    supervise::keep(&state.hub, "shelf", move || {
+        tokio::spawn(shelf::watch(shelf.clone()))
+    });
     supervise::keep(&state.hub, "summaries", move || {
         summaries::spawn(hub.clone(), followers.clone())
     });

@@ -1,6 +1,6 @@
 <script lang="ts">
   import ProgramIcon from './ProgramIcon.svelte'
-  import { CloudOff, Folder, History, ChevronRight, Play, X } from '@lucide/svelte'
+  import { CloudOff, Folder, History, ChevronRight, MessageSquare, Play, SquareTerminal, X } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import FolderPicker from './FolderPicker.svelte'
   import HostPicker from './HostPicker.svelte'
@@ -13,8 +13,9 @@
   import { Starter, draft } from './lib/start.svelte'
   import { shortPath } from './lib/timeline'
   import { usage } from './lib/usage.svelte'
+  import { windows } from './lib/windows.svelte'
 
-  let { host: first, agent: wanted, onclose, onopen, onresume }: { host: string; agent: string; onclose: () => void; onopen: (id: string) => void; onresume: (host: string) => void } = $props()
+  let { host: first, agent: wanted, onclose, onopen, onterminal, onresume }: { host: string; agent: string; onclose: () => void; onopen: (id: string) => void; onterminal: (host: string, where: { session?: string; cwd: string }) => Promise<unknown>; onresume: (host: string) => void } = $props()
 
   let box: HTMLDialogElement
   let form = $state<HTMLFormElement>()
@@ -22,6 +23,11 @@
   const starter = untrack(() => new Starter(first, wanted))
   /** Of the account that the chosen agent runs on. */
   let limits = $derived(usage.of(starter.host, starter.agentId))
+  let kind = $state<'conversation' | 'terminal'>('conversation')
+  let opening = $state(false)
+  /** Those of the host; `starter` only knows the ones with a conversation. */
+  let places = $derived([...new Map(windows.all.filter((w) => w.host === starter.host).map((w) => [w.session, w.sessionName]))])
+  let live = $derived(sessions.on(starter.host)?.link === 'live')
   /** The folder list is over the sheet. */
   let choosing = $state(false)
 
@@ -49,6 +55,13 @@
 
   async function start(event: SubmitEvent) {
     event.preventDefault()
+    if (kind === 'terminal') {
+      opening = true
+      // Opening it closes the sheet
+      await onterminal(starter.host, { session: starter.tmux, cwd: starter.folder })
+      opening = false
+      return
+    }
     const made = await starter.start()
     if (made && 'id' in made) onopen(made.id)
     else if (made) box.close()
@@ -58,10 +71,15 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <dialog bind:this={box} {onclose} oncancel={(e) => { if (choosing && e.target === box) { e.preventDefault(); void leave() } }} onkeydown={keys} tabindex="-1" aria-labelledby={choosing ? 'folder-title' : 'new-title'}>
   {#if choosing}<FolderPicker host={starter.host} folder={starter.folder} onuse={use} onback={leave} />{:else}
-  <div class="top"><h2 id="new-title">New conversation</h2><button type="button" class="plain" onclick={() => onresume(starter.host)}><History />Resume</button></div>
+  <div class="top"><h2 id="new-title">New {kind}</h2>{#if kind === 'conversation'}<button type="button" class="plain" onclick={() => onresume(starter.host)}><History />Resume</button>{/if}</div>
   <form bind:this={form} onsubmit={start}>
     <div class="fields">
+    <div class="which" role="radiogroup" aria-label="What to open">
+      <label><input type="radio" name="kind" value="conversation" bind:group={kind} /><MessageSquare />Conversation</label>
+      <label><input type="radio" name="kind" value="terminal" bind:group={kind} /><SquareTerminal />Terminal</label>
+    </div>
     <HostPicker bind:host={starter.host} onchange={() => starter.moved()} />
+    {#if kind === 'conversation'}
     <fieldset>
       <legend>Agent</legend>
       {#each starter.agents as a (a.id)}
@@ -84,6 +102,11 @@
         </div>
       {/if}
     </div>
+    {:else if places.length > 1}
+      <div class="field"><span aria-hidden="true">tmux session</span>
+        <Select label="tmux session" bind:value={starter.tmux} options={[{ value: '', label: 'Automatic' }, ...places.map(([id, name]) => ({ value: id, label: name }))]} />
+      </div>
+    {/if}
     <div class="folder">
       <span id="new-folder">Folder</span>
       <button type="button" class="where" bind:this={changer} aria-label="Folder, {shortPath(starter.folder)}" title="Choose another folder" onclick={() => (choosing = true)}>
@@ -95,21 +118,28 @@
         </div>
       {/if}
     </div>
-    <label>Prompt
+    {#if kind === 'conversation'}<label>Prompt
       <textarea bind:value={draft.text} rows="2" placeholder="Optional. What should it do?" autocapitalize="sentences"></textarea>
-    </label>
+    </label>{/if}
     </div>
     {#if starter.problem}<p class="problem" role="alert">{starter.problem}</p>{/if}
-    {#if starter.waits && !starter.problem && sessions.on(starter.host)?.link !== 'connecting'}<p class="waits" role="status"><CloudOff />No connection. It starts once there is one.</p>{/if}
+    {#if kind === 'conversation' && starter.waits && !starter.problem && sessions.on(starter.host)?.link !== 'connecting'}<p class="waits" role="status"><CloudOff />No connection. It starts once there is one.</p>{/if}
     <div class="actions">
       <button type="button" onclick={() => box.close()}><X />Cancel</button>
-      <button class="primary" disabled={!starter.ready}><Play />{starter.busy ? 'Starting' : 'Start'}</button>
+      {#if kind === 'terminal'}<button class="primary" disabled={opening || !live || !starter.found}><SquareTerminal />{opening ? 'Opening' : 'Open'}</button>
+      {:else}<button class="primary" disabled={!starter.ready}><Play />{starter.busy ? 'Starting' : 'Start'}</button>{/if}
     </div>
   </form>
   {/if}
 </dialog>
 
 <style>
+  .which { display: grid; grid-template-columns: 1fr 1fr; gap: 0.2rem; padding: 0.2rem; border-radius: 14px; background: var(--well); }
+  .which label { display: flex; align-items: center; justify-content: center; gap: 0.5rem; min-height: 2.4rem; border-radius: 11px; color: var(--quiet); font-weight: 600; cursor: pointer; }
+  .which label:has(:checked) { background: color-mix(in oklab, var(--link) 24%, var(--solid)); color: var(--link); }
+  .which label:focus-within { outline: 2px solid var(--link); outline-offset: 2px; }
+  .which input { position: absolute; width: 1px; height: 1px; min-height: 0; margin: 0; opacity: 0; }
+  @media (pointer: coarse) { .which label { min-height: 44px; } }
   .waits { display: flex; align-items: center; gap: 0.5rem; color: var(--quiet); font-size: 0.93rem; }
   .waits :global(svg) { width: 1.1rem; height: 1.1rem; }
   dialog { outline: none; }

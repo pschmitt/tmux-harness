@@ -2786,6 +2786,11 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
             Some(index) if window_index_free(ts, index)? => {
                 args.push(format!("={ts}:{index}"));
             }
+            // By its name exactly: tmux also looks for a window called that, and for
+            // names that begin with it
+            _ if resume.is_some() && !ts.starts_with(['$', '=', '@', '%']) && !ts.contains(':') => {
+                args.push(format!("={ts}:"));
+            }
             _ => args.push(ts.to_string()),
         }
     }

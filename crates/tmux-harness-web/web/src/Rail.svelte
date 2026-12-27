@@ -39,7 +39,7 @@
 
 <div class="top">
   <a href="#/" aria-label="Overview" title="Overview"><img src="/logo.svg" alt="" width="36" height="36" /></a>
-  <button class="primary icon" aria-label="New" title="New conversation" onclick={onnew}><Plus /></button>
+  <button class="primary icon" aria-label="New" title="New conversation or terminal" onclick={onnew}><Plus /></button>
   <button class="plain icon" aria-label="Go to or do" title="Go to or do" onclick={onpalette}><Search /></button>
 </div>
 <!-- svelte-ignore a11y_no_static_element_interactions -->

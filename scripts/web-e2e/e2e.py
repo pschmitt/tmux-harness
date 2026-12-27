@@ -66,7 +66,7 @@ def background(g):
 
 def new_conversation(g):
     """Opens the sheet on a phone, which has the button in its sidebar."""
-    sidebar(g).get_by_role("button", name="New conversation").click()
+    sidebar(g).get_by_role("button", name="New", exact=True).click()
 
 
 def picture(width, height, colour):
@@ -328,7 +328,7 @@ def layouts(b, url, errs):
 
     g = page(390, 844, True)
     side = sidebar(g)
-    for name in ["New conversation", "New terminal", "Resume", "Bell", "Settings"]:
+    for name in ["New", "Resume", "Bell", "Settings"]:
         expect(side.get_by_role("button", name=name, exact=True)).to_have_count(1)
     side.get_by_role("button", name="Search").tap()
     options = g.get_by_role("option")
@@ -632,7 +632,47 @@ def test(url):
         g.get_by_role("button", name="Reopen").click()
         expect(g.locator(".answer").last).to_contain_text("You pressed 1")
         step("close, reopen")
-        assert g.locator(".answer .hljs-keyword").count() >= 1
+        rows = g.locator("nav a.row").count()
+        shelve = lambda: (g.locator("article header .window").click(), g.get_by_role("dialog", name="Manage conversation").get_by_role("button", name="Shelve", exact=True).click())
+        shelve()
+        expect(g.get_by_text(re.compile("^Shelved "))).to_be_visible()
+        expect(g.locator("nav a.row")).to_have_count(rows - 1)
+        lane = g.locator("nav").get_by_role("region", name="Shelf")
+        head = lane.get_by_role("button", name="Shelf")
+        expect(head).to_have_attribute("aria-expanded", "false")
+        expect(head).to_contain_text("1")
+        head.click()
+        kept = lane.locator(".shelved")
+        expect(kept).to_have_count(1)
+        g.wait_for_timeout(300)
+        shot("shelf.png")
+        g.set_viewport_size({"width": 390, "height": 844})
+        expect(g.locator("nav.phone .shelved")).to_be_visible()
+        shot("shelf-phone.png")
+        g.set_viewport_size({"width": 1280, "height": 860})
+        # It is the daemon that keeps it, and the page that it is unfolded
+        g.reload()
+        kept.click()
+        expect(kept).to_have_count(0)
+        expect(g.locator("nav a.row")).to_have_count(rows)
+        expect(g.locator(".answer").last).to_contain_text("You pressed 1")
+        shelve()
+        g.get_by_role("button", name="Undo", exact=True).click()
+        expect(g.locator(".answer").last).to_contain_text("You pressed 1")
+        expect(kept).to_have_count(0)
+        # Taken off the shelf it is only among the recorded ones
+        shelve()
+        kept.click(button="right")
+        g.get_by_role("menuitem", name="Remove from the shelf").click()
+        expect(kept).to_have_count(0)
+        g.get_by_role("button", name="Resume", exact=True).click()
+        again = g.get_by_role("dialog", name="Resume a conversation")
+        again.locator(".list .row").first.click()
+        again.get_by_role("button", name="Resume", exact=True).click()
+        expect(g.locator(".answer").last).to_contain_text("You pressed 1")
+        expect(g.locator("nav a.row")).to_have_count(rows)
+        step("shelve, go on with it, undo, take it off the shelf")
+        expect(g.locator(".answer .hljs-keyword")).not_to_have_count(0)
         g.keyboard.press("Control+k")
         expect(g.get_by_role("option")).not_to_have_count(0)
         shot("palette.png")
@@ -802,7 +842,14 @@ def test(url):
         g.locator("nav a.row", has_text="shell").click()
         expect(g.locator(".xterm-screen")).to_be_visible()
         step("sidebar folds and unfolds")
-        g.get_by_role("button", name="New terminal").click()
+        g.get_by_role("button", name="New", exact=True).click()
+        sheet = g.get_by_role("dialog")
+        expect(sheet.get_by_role("radio", name="Conversation")).to_be_checked()
+        sheet.get_by_text("Terminal", exact=True).click()
+        shot("new-terminal.png")
+        expect(g.get_by_role("dialog", name="New terminal").get_by_label("Prompt", exact=True)).to_have_count(0)
+        sheet.get_by_role("button", name="Open", exact=True).click()
+        expect(sheet).to_have_count(0)
         expect(g.locator("nav a.row")).to_have_count(3)
         expect(g.locator(".picked")).to_have_count(1)
         g.locator("nav .row").first.click()

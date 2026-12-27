@@ -5,8 +5,8 @@ import { sessions } from './sessions.svelte'
 import { toast } from './toasts.svelte'
 import type { Session } from './types'
 
-/** The conversation whose closing is being asked about; CloseDialog.svelte asks. */
-export const closing = $state<{ asked?: { id: string; phase?: string } }>({})
+/** The conversation whose closing, or shelving, is being asked about; CloseDialog.svelte asks. */
+export const closing = $state<{ asked?: { id: string; phase?: string; shelve?: boolean } }>({})
 
 /** What the page does then; App.svelte says. */
 export const after: { closed: (id: string) => void; opened: (id: string) => void } = { closed: () => {}, opened: () => {} }

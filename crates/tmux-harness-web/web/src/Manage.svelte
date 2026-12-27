@@ -7,6 +7,7 @@
   import StateIcon from './StateIcon.svelte'
   import { call, session as path } from './lib/api'
   import { closing } from './lib/closing.svelte'
+  import { shelf, ShelfIcon, shelve } from './lib/shelf.svelte'
   import { choices, contextPercent, count, effortName, modeLabel, modelName } from './lib/controls'
   import { controls } from './lib/controls.svelte'
   import { copyText } from './lib/copy'
@@ -141,6 +142,7 @@
         <button aria-pressed={!!s.pinned} onclick={() => void label(s!, { pinned: !s!.pinned })}>{#if s.pinned}<PinOff />Unpin{:else}<Pin />Pin{/if}</button>
         {#if s.windowId}<button onclick={terminal}><SquareTerminal />Terminal</button>{/if}
         {#if s.state === 'working'}<button onclick={() => void stopAgent(s!)}><Square />Stop</button>{/if}
+        {#if shelf.knows(s.host)}<button title="Close its window and keep it for later" onclick={() => shelve(s!)}><ShelfIcon />Shelve</button>{/if}
         <button class="danger" aria-label="Close conversation" onclick={() => (closing.asked = { id, phase: s!.state })}><X />Close</button>
       </div>
     {/if}
