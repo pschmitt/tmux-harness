@@ -1363,7 +1363,7 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   | Claude Code | `message.model` of the latest assistant record (not `<synthetic>`, no sidechain records) | subagents (their transcript), background commands (the output file their result names, `backgroundOutputPath`), monitors |
   | Codex | `model` of the latest `turn_context` record | with the app-server: child threads (`Thread.parentThreadId`; their rollout file) and background terminals, whose output the server does not offer; without it none |
   | OpenCode | `modelID` of the latest message | with the server attached: child sessions (`parentID`, in the shared database) and shells (`shell.file`); without it none |
-  | Antigravity | unknown | none: it reports no subagents or background commands |
+  | Antigravity | `model` of the latest `PLANNER_RESPONSE` | from the conversation's transcript: subagents (their transcript), background commands (their log) and timers (`monitor`) |
 
   *Artifacts.* Claude Code sessions also carry `artifacts`
   (`[{url, title, slug, kind?, updatedAt, created}]`, left out when empty):
@@ -1395,6 +1395,33 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   `killed`); a notification without `<status>` is a monitor's event and ends
   nothing. A successful `TaskStop` result kills the task it names. A task that
   ended stays as it ended (a subagent notifies again when it is resumed).
+
+  How agy (1.6.4) tasks start and end, in the conversation's transcript. The
+  result of tool call `n` of step `i` is step `i + 1 + n`. A `GENERIC` step
+  with the status `RUNNING` and `running as a background task with task id:
+  CONVERSATION/task-N` starts a command (labelled by the call's `toolSummary`,
+  else its command) or, for `schedule`, a timer (labelled by its `Prompt`); a
+  command's log is the `.system_generated/tasks/task-N.log` that step names.
+  The result of `invoke_subagent` names the subagent's `conversationId` and
+  `logAbsoluteUri` (its transcript). The end is a `SYSTEM_MESSAGE` of source
+  `SYSTEM` whose `[Message]` has the task or conversation as `sender`: `was
+  canceled with result` kills it, `finished with result` ends a command
+  (`failed` for an exit code other than 0; `output has stabilized` is no end),
+  any message ends a timer or a subagent (the transcript has no other record
+  of a subagent's end, so one that reports before it is done counts as done),
+  and `send_message` to a subagent sets it running again. A successful
+  `manage_task` kill kills too. A task that ended leaves a `system` item in the
+  chat. agy records no end of what ended with its process, so a task that
+  started before the process of the pane counts as killed, except for a window
+  of the [shared server](#agy-shared-server). In a subagent's transcript the
+  parent's message is its first `user` item. Neither agy's server nor OSC 7501
+  is used for this: the server's summaries have one `status` and
+  `notFullyIdle` per conversation and only for windows whose server is known,
+  and OSC 7501's `working` names no task.
+
+  **Finished turn, work running.** For all agents alike the state is that of
+  the turn (`done`, `idle`); what still runs shows as the count in the lists
+  and on the header's background button.
 - **Messages between sessions** and **notices** (Claude only). What another
   Claude session sends is a meta `user` record, or a `queued_command`
   attachment, with `origin.kind = "peer"`, `name`, `msg_id` and `body`: a `system` item
@@ -1470,7 +1497,8 @@ agy tries to save the choice in its `settings.json`, and records the command in
   `/messages` and the same paging parameters (the newest page
   first). Claude Code: `<session>/subagents/agent-<id>.jsonl` next to the
   session's transcript; Codex: the child thread's rollout; OpenCode: the child
-  session in the database. Parsed per request. `404` for anything else.
+  session in the database; agy: the subagent conversation's transcript. Parsed
+  per request. `404` for anything else.
 - **`GET /v1/sessions/{id}/tasks/{task}/stream`**, implemented: a WebSocket
   with what a task does, live. `{task}` is the id of a task, or of the Claude
   tool call that started a subagent: `agent-<id>.meta.json` names that call
@@ -1491,7 +1519,10 @@ agy tries to save the choice in its `settings.json`, and records the command in
   A request never names a file: tasks are looked up in the session, ids of
   subagents may contain only letters, digits, `-` and `_`, and an output is
   opened only when it is a regular file of this user and no link. Claude's
-  output path must be absolute and end in `/tasks/<task id>.output`. A file is
+  output path must be absolute and end in `/tasks/<task id>.output`. agy's log
+  and subagent transcript paths must have the form above, and the daemon reads
+  one only if it lies, not through a link, in the folder of agy's conversations
+  that the session's transcript is in. A file is
   watched (inotify) only while a stream is open and read only when it changed.
 - **File preview highlighting**, implemented: `GET .../file?path=...&highlight=dark|light`
   adds `highlight` to the JSON of a text preview, from `syntect` (pure-Rust
@@ -2817,7 +2848,7 @@ verification status in the Codex and OpenCode sections above.
 | Composer draft, image chips | screen (no channel) | screen (no channel) | screen (no channel) | screen (no channel) |
 | `queueSize`, `queued`, `queue` (the prompts) | transcript `queue-operation` records; screen hint (counts as 1) only without a readable transcript | `thread/queue/*` | `session.inbox.*` | `history.jsonl` has a prompt once it is submitted, the transcript once it is delivered: the difference, by conversation, order and time. That any wait at all is a screen hint (no channel): one taken back to edit it stays in the history. Without a match the hint counts as 1 |
 | `canBackground` | `PreToolUse`/`PostToolUse` of a foreground `Bash`, `Agent` or `Task`; the screen hint without tool hooks | none (no key moves a running command) | tool events, `POST .../background` | screen hint (no channel) |
-| `tasks` | transcript tool results and `task_status` attachments | `thread/backgroundTerminals/list` | `session.shell.*` | none |
+| `tasks` | transcript tool results and `task_status` attachments | `thread/backgroundTerminals/list` | `session.shell.*` | transcript: `run_command` and `schedule` steps, `invoke_subagent` results, `SYSTEM_MESSAGE` ends |
 | `permissionMode` | hook `permission_mode`, transcript `permission-mode` record; footer only as fallback | `thread/settings/updated`, rollout (mapped); set with `thread/settings/update` | `session.agent.selected` (`plan` only) | none |
 | `model` | status line `model.id`, `PostModelSwitch`, then the transcript | `thread/settings/updated`, rollout `turn_context` | `session.model.selected`, `GET /api/session/{id}` | transcript (`model` of each `PLANNER_RESPONSE` step) |
 | Switching model and effort | `/model`, `/effort` typed, between turns | `thread/settings/update` | `POST /api/session/{id}/model` (effort is `variant`) | `/model`, `/effort` typed, also while it works |

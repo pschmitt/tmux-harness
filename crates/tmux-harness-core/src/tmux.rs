@@ -3073,13 +3073,22 @@ fn start_ms_from(pid_stat: &str, system_stat: &str) -> Option<u64> {
     let after_comm = pid_stat.rsplit_once(')')?.1;
     // Field 22 is `starttime`; the fields after the name begin at the 3rd.
     let ticks: u64 = after_comm.split_whitespace().nth(19)?.parse().ok()?;
-    let boot: u64 = system_stat
-        .lines()
-        .find_map(|l| l.strip_prefix("btime "))?
-        .trim()
-        .parse()
-        .ok()?;
-    Some(boot * 1000 + ticks * 10)
+    Some(ticks_ms(boot_time_from(system_stat)?, ticks))
+}
+
+fn boot_time_from(system_stat: &str) -> Option<u64> {
+    let line = system_stat.lines().find_map(|l| l.strip_prefix("btime "))?;
+    line.trim().parse().ok()
+}
+
+/// When the system started, in unix seconds.
+pub(crate) fn boot_time() -> Option<u64> {
+    boot_time_from(&fs::read_to_string("/proc/stat").ok()?)
+}
+
+/// Clock ticks since `boot` in unix milliseconds.
+pub(crate) fn ticks_ms(boot: u64, ticks: u64) -> u64 {
+    boot * 1000 + ticks * 10
 }
 
 fn opencode_tui(pid: u32, pane_title: &str) -> OpencodeTui {

@@ -121,3 +121,69 @@ fn tasks_have_the_wire_shape_clients_read() {
         })
     );
 }
+
+fn agy(fixture: &str) -> TranscriptParser {
+    let path = common::fixtures_dir().join("transcripts/agy").join(fixture);
+    let mut parser = TranscriptParser::new(
+        AgentKind::Agy,
+        tmux_harness_core::images::ImageStore::new(common::scratch_dir("activity-agy")),
+    );
+    for line in fs::read_to_string(path).unwrap().lines() {
+        parser.ingest_value(&serde_json::from_str(line).unwrap(), &mut Vec::new());
+    }
+    parser
+}
+
+#[test]
+fn agy_tasks_start_and_end() {
+    let tasks = agy("tasks.jsonl").activity.snapshot().tasks;
+    let by_label = |label: &str| tasks.iter().find(|t| t.label == label).unwrap();
+    let build = by_label("Build the project");
+    assert_eq!(build.kind, TaskKind::Shell);
+    assert_eq!(build.status, TaskStatus::Completed);
+    assert!(build.stream && build.file.as_ref().unwrap().ends_with("tasks/task-2.log"));
+    assert_eq!(by_label("make test").status, TaskStatus::Failed);
+    assert_eq!(by_label("make serve").status, TaskStatus::Killed);
+    let timer = by_label("Look at the parts again");
+    assert_eq!(timer.kind, TaskKind::Monitor);
+    assert_eq!(timer.status, TaskStatus::Completed);
+    assert!(!timer.stream);
+    let first = by_label("Parts Checker 1");
+    assert_eq!(first.kind, TaskKind::Agent);
+    assert_eq!(first.detail.as_deref(), Some("research"));
+    assert_eq!(first.status, TaskStatus::Completed);
+    assert_eq!(first.transcript.as_deref(), Some(first.id.as_str()));
+    assert!(first.stream);
+    assert_eq!(by_label("Parts Checker 2").status, TaskStatus::Running);
+}
+
+#[test]
+fn agy_takes_no_other_file_for_a_task() {
+    let mut parser = TranscriptParser::new(
+        AgentKind::Agy,
+        tmux_harness_core::images::ImageStore::new(common::scratch_dir("activity-agy")),
+    );
+    let conversation = "11111111-1111-4111-8111-111111111111";
+    let elsewhere = [
+        "file:///etc/passwd",
+        "file:///home/user/.ssh/task-1.log",
+        "file:///b/11111111-1111-4111-8111-111111111111/.system_generated/tasks/../../secret.log",
+        "file:///b/other/.system_generated/tasks/task-1.log",
+    ];
+    for (step, uri) in elsewhere.iter().enumerate() {
+        let record = json!({"type": "GENERIC", "status": "RUNNING", "step_index": step,
+            "content": format!("Tool is running as a background task with task id: \
+                {conversation}/task-{step}\nTask logs are available at: {uri}")});
+        parser.ingest_value(&record, &mut Vec::new());
+    }
+    let tasks = parser.activity.snapshot().tasks;
+    assert_eq!(tasks.len(), elsewhere.len());
+    assert!(tasks.iter().all(|t| !t.stream && t.file.is_none()));
+}
+
+#[test]
+fn agy_kills_what_an_earlier_process_left_running() {
+    let mut tasks = agy("tasks.jsonl").activity.snapshot().tasks;
+    tmux_harness_core::activity::end_before(&mut tasks, u64::MAX);
+    assert!(tasks.iter().all(|t| t.status != TaskStatus::Running));
+}

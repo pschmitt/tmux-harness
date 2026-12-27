@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::activity::{Activity, ActivityFold};
+use crate::activity::{
+    Activity, ActivityFold, Task, TaskKind, TaskStatus, agy_conversation, agy_message,
+};
 use crate::images::ImageStore;
 use crate::model::{
     AgentKind, ChatItem, Dialog, ImageRef, QuickOption, SessionInfo, Step, ToolStatus,
@@ -44,6 +46,8 @@ pub struct TranscriptParser {
     /// The kind of the last Codex compaction record shown (`compacted` or `context_compacted`):
     /// Codex writes both for one compaction.
     codex_compaction: Option<&'static str>,
+    /// agy: the user typed something here, which is never so in a subagent's conversation.
+    agy_typed: bool,
 }
 
 impl TranscriptParser {
@@ -64,6 +68,7 @@ impl TranscriptParser {
             task_notices: std::collections::HashSet::new(),
             compact_boundary_shown: false,
             codex_compaction: None,
+            agy_typed: false,
         }
     }
 
@@ -1466,6 +1471,7 @@ impl TranscriptParser {
                 if is_injected_agy_input(v) {
                     return;
                 }
+                self.agy_typed = true;
                 if let Some(raw) = v.get("content").and_then(Value::as_str) {
                     if is_compaction_summary_text(raw) {
                         self.push_compaction_summary(ts, changed);
@@ -1489,6 +1495,39 @@ impl TranscriptParser {
                 }
             }
             "ERROR_MESSAGE" => self.ingest_agy_error(v, ts, changed),
+            "SYSTEM_MESSAGE" => {
+                let Some((task, code)) = self.activity.agy_ended().cloned() else {
+                    // What the parent asks of a subagent is all its conversation starts with
+                    let asked = agy_message(v).filter(|(from, _)| agy_conversation(from));
+                    if let (false, Some((_, text))) = (self.agy_typed, asked) {
+                        let id = self.next_id("u");
+                        self.push_item(
+                            ChatItem::User {
+                                id,
+                                timestamp: ts,
+                                text: text.to_string(),
+                                images: Vec::new(),
+                                chips: Vec::new(),
+                            },
+                            changed,
+                        );
+                    }
+                    return;
+                };
+                let (text, status) = agy_task_notice(&task, code);
+                let id = self.next_id("sys");
+                self.push_item(
+                    ChatItem::System {
+                        id,
+                        timestamp: ts,
+                        text,
+                        status: Some(status.into()),
+                        code: None,
+                        http_status: None,
+                    },
+                    changed,
+                );
+            }
             "PLANNER_RESPONSE" => {
                 let step_status = match v.get("status").and_then(Value::as_str) {
                     Some("DONE") => Some(ToolStatus::Ok),
@@ -1552,6 +1591,28 @@ impl TranscriptParser {
             _ => {}
         }
     }
+}
+
+/// The line about a task of agy that ended, in the words Claude uses, and its status.
+fn agy_task_notice(task: &Task, code: Option<i32>) -> (String, &'static str) {
+    let what = match task.kind {
+        TaskKind::Shell => "Background command",
+        TaskKind::Monitor => "Timer",
+        TaskKind::Agent => "Agent",
+    };
+    let (how, status) = match (task.status, task.kind) {
+        (TaskStatus::Killed, _) => ("was stopped", "stopped"),
+        (TaskStatus::Failed, _) => ("failed", "failed"),
+        (_, TaskKind::Monitor) => ("fired", "ok"),
+        _ => ("completed", "ok"),
+    };
+    let code = code.map(|c| format!(" (exit code {c})"));
+    let text = format!(
+        "{what} \"{}\" {how}{}",
+        task.label,
+        code.unwrap_or_default()
+    );
+    (text, status)
 }
 
 /// agy tries an API call this many times before the turn fails (its `attempt N` counter).
@@ -2380,6 +2441,14 @@ pub fn apply_summary(session: &mut SessionInfo, summary: Option<&TranscriptSumma
     session.tasks = summary
         .map(|s| s.activity.tasks.clone())
         .unwrap_or_default();
+    // agy records no end of what ended with its process, but a window of the shared server is
+    // only a view of what runs there
+    if session.agent == AgentKind::Agy
+        && let Some(started) = session.process.and_then(|p| p.started_ms())
+        && !crate::agy_log::is_client_conversation(session.id.trim_start_matches("agy:"))
+    {
+        crate::activity::end_before(&mut session.tasks, started);
+    }
     session.artifacts = summary
         .map(|s| s.activity.artifacts.clone())
         .unwrap_or_default();

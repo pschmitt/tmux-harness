@@ -99,6 +99,11 @@ pub fn transcript(session: &SessionInfo, id: &str) -> Option<Transcript> {
             path: task.file.clone().filter(|p| p.is_file())?,
             session: String::new(),
         }),
+        AgentKind::Agy => Some(Transcript {
+            agent: AgentKind::Agy,
+            path: agy_own(session, task.file.as_deref()?)?,
+            session: String::new(),
+        }),
         AgentKind::Opencode => Some(Transcript {
             agent: AgentKind::Opencode,
             path: PathBuf::from(&session.transcript_path),
@@ -106,6 +111,20 @@ pub fn transcript(session: &SessionInfo, id: &str) -> Option<Transcript> {
         }),
         _ => None,
     }
+}
+
+/// `path` if it is a file in the folder of agy's conversations, which `session`'s transcript
+/// (`<folder>/<id>/.system_generated/logs/transcript.jsonl`) lies in: a transcript names these
+/// paths, and nothing it says makes the daemon read elsewhere, by a link either.
+fn agy_own(session: &SessionInfo, path: &Path) -> Option<PathBuf> {
+    let transcript = Path::new(&session.transcript_path);
+    let folder = transcript.ancestors().nth(4)?;
+    if transcript.ancestors().nth(2)?.file_name()? != ".system_generated" {
+        return None;
+    }
+    let below = path.strip_prefix(folder).ok()?;
+    let real = path.canonicalize().ok()?;
+    (real == folder.canonicalize().ok()?.join(below) && real.is_file()).then_some(real)
 }
 
 /// The subagent a tool call started: Claude notes the call's id next to the
@@ -129,7 +148,12 @@ fn started_by(session: &SessionInfo, call: &str) -> Option<String> {
 fn source(session: &SessionInfo, id: &str) -> Option<Source> {
     let task = session.tasks.iter().find(|t| t.id == id);
     if let Some(task) = task.filter(|t| t.kind != TaskKind::Agent) {
-        return task.file.clone().map(Source::Output);
+        let file = task.file.clone()?;
+        return match session.agent {
+            AgentKind::Agy => agy_own(session, &file),
+            _ => Some(file),
+        }
+        .map(Source::Output);
     }
     let named = task
         .and_then(|t| t.transcript.clone())
@@ -506,6 +530,49 @@ mod tests {
         );
         assert_eq!(source(&open, "sh_2"), None);
         assert_eq!(source(&open, "nope"), None);
+    }
+
+    #[test]
+    fn agy_is_read_only_from_its_own_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let brain = dir.path().join("brain");
+        let generated = |id: &str, sub: &str| brain.join(id).join(".system_generated").join(sub);
+        std::fs::create_dir_all(generated("main", "logs")).unwrap();
+        std::fs::create_dir_all(generated("main", "tasks")).unwrap();
+        std::fs::create_dir_all(generated("child", "logs")).unwrap();
+        let child = generated("child", "logs").join("transcript.jsonl");
+        let log = generated("main", "tasks").join("task-1.log");
+        std::fs::write(&child, "").unwrap();
+        std::fs::write(&log, "").unwrap();
+        let outside = dir.path().join("secret");
+        std::fs::write(&outside, "").unwrap();
+        let link = generated("main", "tasks").join("task-2.log");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+
+        let agent = Task {
+            transcript: Some("child".into()),
+            ..Task::running("child", TaskKind::Agent, "Look".into(), 1)
+                .with_file(Some(child.clone()))
+        };
+        let shell = |id: &str, file: &Path| {
+            Task::running(id, TaskKind::Shell, "make".into(), 1).with_file(Some(file.into()))
+        };
+        let s = session(
+            AgentKind::Agy,
+            &generated("main", "logs").join("transcript.jsonl"),
+            vec![
+                agent,
+                shell("main/task-1", &log),
+                shell("main/task-2", &link),
+                shell("main/task-3", &outside),
+            ],
+        );
+        let child = child.canonicalize().unwrap();
+        assert!(matches!(source(&s, "child"), Some(Source::Items(t)) if t.path == child));
+        let log = log.canonicalize().unwrap();
+        assert_eq!(source(&s, "main/task-1"), Some(Source::Output(log)));
+        assert_eq!(source(&s, "main/task-2"), None);
+        assert_eq!(source(&s, "main/task-3"), None);
     }
 
     use futures_util::StreamExt;

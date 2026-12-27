@@ -1,0 +1,314 @@
+{
+  "byteOffset": 7431,
+  "emitted": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Build it, then check the parts",
+      "timestamp": "2026-01-01T00:00:00Z"
+    },
+    {
+      "id": "tc-1",
+      "input": "{\n  \"CommandLine\": \"\\\"make build\\\"\",\n  \"toolSummary\": \"\\\"Build the project\\\"\"\n}",
+      "kind": "tool_call",
+      "name": "run_command",
+      "status": "ok",
+      "summary": "run_command: \"Build the project\"",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "tc-2",
+      "input": "{\n  \"CommandLine\": \"\\\"make test\\\"\"\n}",
+      "kind": "tool_call",
+      "name": "run_command",
+      "status": "ok",
+      "summary": "run_command: \"make test\"",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "tc-3",
+      "input": "{\n  \"CommandLine\": \"\\\"make serve\\\"\"\n}",
+      "kind": "tool_call",
+      "name": "run_command",
+      "status": "ok",
+      "summary": "run_command: \"make serve\"",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "sys-4",
+      "kind": "system",
+      "status": "ok",
+      "text": "Background command \"Build the project\" completed (exit code 0)",
+      "timestamp": "2026-01-01T00:00:06Z"
+    },
+    {
+      "id": "sys-5",
+      "kind": "system",
+      "status": "failed",
+      "text": "Background command \"make test\" failed (exit code 2)",
+      "timestamp": "2026-01-01T00:00:07Z"
+    },
+    {
+      "id": "tc-6",
+      "input": "{\n  \"Action\": \"\\\"kill\\\"\",\n  \"TaskId\": \"\\\"11111111-1111-4111-8111-111111111111/task-4\\\"\"\n}",
+      "kind": "tool_call",
+      "name": "manage_task",
+      "status": "ok",
+      "summary": "manage_task",
+      "timestamp": "2026-01-01T00:00:08Z"
+    },
+    {
+      "id": "sys-7",
+      "kind": "system",
+      "status": "stopped",
+      "text": "Background command \"make serve\" was stopped",
+      "timestamp": "2026-01-01T00:00:10Z"
+    },
+    {
+      "id": "tc-8",
+      "input": "{\n  \"DurationSeconds\": \"\\\"60\\\"\",\n  \"Prompt\": \"\\\"Look at the parts again\\\"\"\n}",
+      "kind": "tool_call",
+      "name": "schedule",
+      "status": "ok",
+      "summary": "schedule",
+      "timestamp": "2026-01-01T00:00:11Z"
+    },
+    {
+      "id": "sys-9",
+      "kind": "system",
+      "status": "ok",
+      "text": "Timer \"Look at the parts again\" fired",
+      "timestamp": "2026-01-01T00:00:13Z"
+    },
+    {
+      "id": "tc-10",
+      "input": "{\n  \"Prompt\": \"\\\"Check part one\\\"\",\n  \"Role\": \"\\\"Parts Checker 1\\\"\",\n  \"TypeName\": \"\\\"research\\\"\"\n}",
+      "kind": "tool_call",
+      "name": "invoke_subagent",
+      "status": "ok",
+      "summary": "invoke_subagent",
+      "timestamp": "2026-01-01T00:00:14Z"
+    },
+    {
+      "id": "tc-11",
+      "input": "{\n  \"Prompt\": \"\\\"Check part two\\\"\",\n  \"Role\": \"\\\"Parts Checker 2\\\"\",\n  \"TypeName\": \"\\\"research\\\"\"\n}",
+      "kind": "tool_call",
+      "name": "invoke_subagent",
+      "status": "ok",
+      "summary": "invoke_subagent",
+      "timestamp": "2026-01-01T00:00:14Z"
+    },
+    {
+      "id": "sys-12",
+      "kind": "system",
+      "status": "ok",
+      "text": "Agent \"Parts Checker 1\" completed",
+      "timestamp": "2026-01-01T00:00:17Z"
+    }
+  ],
+  "fileLen": 7431,
+  "items": [
+    {
+      "id": "u-0",
+      "kind": "user",
+      "text": "Build it, then check the parts",
+      "timestamp": "2026-01-01T00:00:00Z"
+    },
+    {
+      "id": "tc-1",
+      "input": "{\n  \"CommandLine\": \"\\\"make build\\\"\",\n  \"toolSummary\": \"\\\"Build the project\\\"\"\n}",
+      "kind": "tool_call",
+      "name": "run_command",
+      "status": "ok",
+      "summary": "run_command: \"Build the project\"",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "tc-2",
+      "input": "{\n  \"CommandLine\": \"\\\"make test\\\"\"\n}",
+      "kind": "tool_call",
+      "name": "run_command",
+      "status": "ok",
+      "summary": "run_command: \"make test\"",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "tc-3",
+      "input": "{\n  \"CommandLine\": \"\\\"make serve\\\"\"\n}",
+      "kind": "tool_call",
+      "name": "run_command",
+      "status": "ok",
+      "summary": "run_command: \"make serve\"",
+      "timestamp": "2026-01-01T00:00:01Z"
+    },
+    {
+      "id": "sys-4",
+      "kind": "system",
+      "status": "ok",
+      "text": "Background command \"Build the project\" completed (exit code 0)",
+      "timestamp": "2026-01-01T00:00:06Z"
+    },
+    {
+      "id": "sys-5",
+      "kind": "system",
+      "status": "failed",
+      "text": "Background command \"make test\" failed (exit code 2)",
+      "timestamp": "2026-01-01T00:00:07Z"
+    },
+    {
+      "id": "tc-6",
+      "input": "{\n  \"Action\": \"\\\"kill\\\"\",\n  \"TaskId\": \"\\\"11111111-1111-4111-8111-111111111111/task-4\\\"\"\n}",
+      "kind": "tool_call",
+      "name": "manage_task",
+      "status": "ok",
+      "summary": "manage_task",
+      "timestamp": "2026-01-01T00:00:08Z"
+    },
+    {
+      "id": "sys-7",
+      "kind": "system",
+      "status": "stopped",
+      "text": "Background command \"make serve\" was stopped",
+      "timestamp": "2026-01-01T00:00:10Z"
+    },
+    {
+      "id": "tc-8",
+      "input": "{\n  \"DurationSeconds\": \"\\\"60\\\"\",\n  \"Prompt\": \"\\\"Look at the parts again\\\"\"\n}",
+      "kind": "tool_call",
+      "name": "schedule",
+      "status": "ok",
+      "summary": "schedule",
+      "timestamp": "2026-01-01T00:00:11Z"
+    },
+    {
+      "id": "sys-9",
+      "kind": "system",
+      "status": "ok",
+      "text": "Timer \"Look at the parts again\" fired",
+      "timestamp": "2026-01-01T00:00:13Z"
+    },
+    {
+      "id": "tc-10",
+      "input": "{\n  \"Prompt\": \"\\\"Check part one\\\"\",\n  \"Role\": \"\\\"Parts Checker 1\\\"\",\n  \"TypeName\": \"\\\"research\\\"\"\n}",
+      "kind": "tool_call",
+      "name": "invoke_subagent",
+      "status": "ok",
+      "summary": "invoke_subagent",
+      "timestamp": "2026-01-01T00:00:14Z"
+    },
+    {
+      "id": "tc-11",
+      "input": "{\n  \"Prompt\": \"\\\"Check part two\\\"\",\n  \"Role\": \"\\\"Parts Checker 2\\\"\",\n  \"TypeName\": \"\\\"research\\\"\"\n}",
+      "kind": "tool_call",
+      "name": "invoke_subagent",
+      "status": "ok",
+      "summary": "invoke_subagent",
+      "timestamp": "2026-01-01T00:00:14Z"
+    },
+    {
+      "id": "sys-12",
+      "kind": "system",
+      "status": "ok",
+      "text": "Agent \"Parts Checker 1\" completed",
+      "timestamp": "2026-01-01T00:00:17Z"
+    }
+  ],
+  "replay": {
+    "afterOffset": 4033,
+    "byteOffset": 7431,
+    "emitted": [
+      {
+        "id": "sys-7",
+        "kind": "system",
+        "status": "stopped",
+        "text": "Background command \"make serve\" was stopped",
+        "timestamp": "2026-01-01T00:00:10Z"
+      },
+      {
+        "id": "tc-8",
+        "input": "{\n  \"DurationSeconds\": \"\\\"60\\\"\",\n  \"Prompt\": \"\\\"Look at the parts again\\\"\"\n}",
+        "kind": "tool_call",
+        "name": "schedule",
+        "status": "ok",
+        "summary": "schedule",
+        "timestamp": "2026-01-01T00:00:11Z"
+      },
+      {
+        "id": "sys-9",
+        "kind": "system",
+        "status": "ok",
+        "text": "Timer \"Look at the parts again\" fired",
+        "timestamp": "2026-01-01T00:00:13Z"
+      },
+      {
+        "id": "tc-10",
+        "input": "{\n  \"Prompt\": \"\\\"Check part one\\\"\",\n  \"Role\": \"\\\"Parts Checker 1\\\"\",\n  \"TypeName\": \"\\\"research\\\"\"\n}",
+        "kind": "tool_call",
+        "name": "invoke_subagent",
+        "status": "ok",
+        "summary": "invoke_subagent",
+        "timestamp": "2026-01-01T00:00:14Z"
+      },
+      {
+        "id": "tc-11",
+        "input": "{\n  \"Prompt\": \"\\\"Check part two\\\"\",\n  \"Role\": \"\\\"Parts Checker 2\\\"\",\n  \"TypeName\": \"\\\"research\\\"\"\n}",
+        "kind": "tool_call",
+        "name": "invoke_subagent",
+        "status": "ok",
+        "summary": "invoke_subagent",
+        "timestamp": "2026-01-01T00:00:14Z"
+      },
+      {
+        "id": "sys-12",
+        "kind": "system",
+        "status": "ok",
+        "text": "Agent \"Parts Checker 1\" completed",
+        "timestamp": "2026-01-01T00:00:17Z"
+      }
+    ]
+  },
+  "summary": {
+    "idle": {
+      "lastSnippet": "You: Build it, then check the parts",
+      "options": [],
+      "title": "Build it, then check the parts"
+    },
+    "waiting_numbered": {
+      "lastSnippet": "Which one? 1. Keep it simple 2. Do the full thing",
+      "options": [
+        {
+          "action": "send",
+          "label": "1 · Keep it simple",
+          "value": "1"
+        },
+        {
+          "action": "send",
+          "label": "2 · Do the full th…",
+          "value": "2"
+        }
+      ],
+      "title": "Build it, then check the parts"
+    },
+    "waiting_plain": {
+      "lastSnippet": "Allow this command?",
+      "options": [
+        {
+          "action": "respond",
+          "label": "Approve",
+          "value": "approve"
+        },
+        {
+          "action": "respond",
+          "label": "Deny",
+          "value": "deny"
+        }
+      ],
+      "title": "Build it, then check the parts"
+    },
+    "working": {
+      "lastSnippet": "You: Build it, then check the parts",
+      "options": [],
+      "title": "Build it, then check the parts"
+    }
+  }
+}

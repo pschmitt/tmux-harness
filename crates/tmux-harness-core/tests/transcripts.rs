@@ -216,7 +216,7 @@ fn codex_transcripts_match_goldens() {
 
 #[test]
 fn agy_transcripts_match_goldens() {
-    run_agent("agy", AgentKind::Agy, 8);
+    run_agent("agy", AgentKind::Agy, 10);
 }
 
 #[test]

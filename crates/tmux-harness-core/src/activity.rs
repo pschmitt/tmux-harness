@@ -30,8 +30,20 @@
 //!
 //! Codex names its model in the `turn_context` records, OpenCode in the
 //! message data and agy in each `PLANNER_RESPONSE` step (`model`, the id
-//! `agy models` lists, e.g. `gemini-4-neon-high`); none has tasks here. Those
-//! of Codex and OpenCode come with the facts of their servers.
+//! `agy models` lists, e.g. `gemini-4-neon-high`). The tasks of Codex and
+//! OpenCode come with the facts of their servers.
+//!
+//! agy writes, in the transcript of a conversation:
+//!
+//! - `PLANNER_RESPONSE` steps with `tool_calls`; the result of call `n` of step
+//!   `i` is step `i + 1 + n`. The arguments are JSON in strings;
+//! - a `GENERIC` step with the status `RUNNING` for a `run_command` that goes on
+//!   in the background or a timer (`schedule`), naming its task id and log;
+//! - the result of `invoke_subagent`, which names the subagent's conversation and
+//!   its transcript;
+//! - `SYSTEM_MESSAGE` steps with a `[Message]` whose `sender` is the task or the
+//!   subagent: that it finished (with the exit code) or was canceled, or what
+//!   the subagent reports when it is done. `send_message` puts one back to work.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -135,6 +147,16 @@ pub fn keep_latest(tasks: &mut Vec<Task>) {
         drop -= usize::from(gone);
         !gone
     });
+}
+
+/// Ends the tasks that were left running by an earlier process of the agent.
+pub fn end_before(tasks: &mut [Task], started: u64) {
+    for task in tasks {
+        if task.status == TaskStatus::Running && task.started_at < started {
+            task.status = TaskStatus::Killed;
+            task.ended_at = Some(started);
+        }
+    }
 }
 
 /// The output file Claude names in the result of a background command:
@@ -317,6 +339,10 @@ pub struct ActivityFold {
     artifact_calls: HashMap<String, ArtifactCall>,
     /// Codex: the settings the rollout last stated, merged.
     codex_settings: CodexSettings,
+    /// agy: the tool calls of the last step that had any, by the step of their result.
+    agy_calls: HashMap<u64, (String, Value)>,
+    /// agy: the task that the last record ended.
+    agy_ended: Option<(Task, Option<i32>)>,
     /// True once a user-set `custom-title` has been seen (outranks `ai-title` and `summary`).
     title_custom: bool,
     /// True once an `ai-title` (or `custom-title`) has been seen (outranks `summary`).
@@ -462,8 +488,12 @@ impl ActivityFold {
     /// the tokens of that call. What the call put into the context is its fresh input plus the
     /// cached prefix it read; agy states no window size, so there is no percentage, and no cost.
     pub fn observe_agy(&mut self, v: &Value) {
-        if v.get("type").and_then(Value::as_str) != Some("PLANNER_RESPONSE") {
-            return;
+        self.agy_ended = None;
+        match v.get("type").and_then(Value::as_str) {
+            Some("PLANNER_RESPONSE") => self.agy_calls(v),
+            Some("GENERIC") => return self.agy_result(v),
+            Some("SYSTEM_MESSAGE") => return self.agy_message(v),
+            _ => return,
         }
         if let Some(model) = v
             .get("model")
@@ -482,6 +512,143 @@ impl ActivityFold {
                 self.activity.tokens = Some(tokens);
             }
         }
+    }
+
+    /// The task that the last observed record of agy ended, with a command's exit code.
+    pub fn agy_ended(&self) -> Option<&(Task, Option<i32>)> {
+        self.agy_ended.as_ref()
+    }
+
+    fn agy_calls(&mut self, v: &Value) {
+        let calls = v.get("tool_calls").and_then(Value::as_array);
+        let (Some(calls), Some(step)) = (calls, v.get("step_index").and_then(Value::as_u64)) else {
+            return;
+        };
+        self.agy_calls = (step + 1..)
+            .zip(calls)
+            .filter_map(|(at, call)| {
+                let name = call.get("name")?.as_str()?.to_string();
+                Some((at, (name, call.get("args").cloned().unwrap_or_default())))
+            })
+            .collect();
+        for (name, args) in self.agy_calls.values() {
+            // Another message puts a subagent that has reported back to work
+            if name == "send_message"
+                && let Some(to) = agy_arg(args, "Recipient")
+                && let Some(task) = self.activity.tasks.iter_mut().find(|t| t.id == to)
+                && task.kind == TaskKind::Agent
+            {
+                // It runs anew, also for a later process than the one that started it
+                task.status = TaskStatus::Running;
+                task.started_at = agy_time(v);
+                task.ended_at = None;
+            }
+        }
+    }
+
+    fn agy_result(&mut self, v: &Value) {
+        let step = v.get("step_index").and_then(Value::as_u64);
+        let call = step.and_then(|s| self.agy_calls.remove(&s));
+        let (name, args) = call.unwrap_or_default();
+        let text = v.get("content").and_then(Value::as_str).unwrap_or_default();
+        let ts = agy_time(v);
+        if v.get("status").and_then(Value::as_str) == Some("RUNNING") {
+            let after = |mark: &str| {
+                let at = text.find(mark)? + mark.len();
+                text[at..].lines().next().map(str::trim)
+            };
+            let Some(id) = after("running as a background task with task id: ") else {
+                return;
+            };
+            let Some((conversation, number)) = agy_task_id(id) else {
+                return;
+            };
+            let said = |k: &str| agy_arg(&args, k);
+            let (kind, label) = if name == "schedule" {
+                (TaskKind::Monitor, said("Prompt"))
+            } else {
+                let command = || after("Task Description: ").map(str::to_string);
+                (TaskKind::Shell, said("toolSummary").or_else(command))
+            };
+            let label = shorten(label.as_deref().unwrap_or("Background task"));
+            let own = format!("{conversation}/.system_generated/tasks/{number}.log");
+            let log = after("Task logs are available at: ")
+                .and_then(agy_file)
+                .filter(|p| p.ends_with(&own));
+            self.start(id, kind, label, None, ts);
+            if let Some(task) = self.activity.tasks.iter_mut().find(|t| t.id == id)
+                && kind == TaskKind::Shell
+            {
+                *task = task.clone().with_file(log);
+            }
+        } else if name == "invoke_subagent" {
+            let quoted = |mark: &str| {
+                let rest = &text[text.find(mark)? + mark.len()..];
+                rest.split('"').nth(1).map(str::to_string)
+            };
+            let Some(id) = quoted("\"conversationId\":").filter(|id| plain_id(id)) else {
+                return;
+            };
+            let label = agy_arg(&args, "Role").or_else(|| agy_arg(&args, "Prompt"));
+            let label = shorten(label.as_deref().unwrap_or("Subagent"));
+            self.start(&id, TaskKind::Agent, label, agy_arg(&args, "TypeName"), ts);
+            let own = format!("{id}/.system_generated/logs/transcript.jsonl");
+            let file = quoted("\"logAbsoluteUri\":")
+                .and_then(|uri| agy_file(&uri))
+                .filter(|p| p.ends_with(&own));
+            if let Some(task) = self.activity.tasks.iter_mut().find(|t| t.id == id) {
+                *task = task.clone().with_file(file);
+                task.transcript = task.stream.then_some(id);
+            }
+        } else if name == "manage_task"
+            && agy_arg(&args, "Action").as_deref() == Some("kill")
+            && text.contains(" cancelled")
+            && let Some(id) = agy_arg(&args, "TaskId")
+        {
+            self.end(&id, TaskStatus::Killed, ts);
+        }
+    }
+
+    fn agy_message(&mut self, v: &Value) {
+        let Some((sender, body)) = agy_message(v) else {
+            return;
+        };
+        let tasks = &self.activity.tasks;
+        let Some(task) = tasks.iter().find(|t| t.id == sender) else {
+            return;
+        };
+        let mut code = None;
+        let first = body.lines().next().unwrap_or_default();
+        let canceled = first.ends_with("was canceled with result:");
+        let status = if task.kind == TaskKind::Agent {
+            TaskStatus::Completed
+        } else if canceled {
+            TaskStatus::Killed
+        } else if task.kind == TaskKind::Monitor {
+            TaskStatus::Completed
+        } else if first.ends_with("finished with result:") {
+            code = body
+                .lines()
+                .take_while(|l| *l != "Command output:")
+                .find_map(|l| l.split_once("ommand exited with code "))
+                .and_then(|(_, n)| n.trim_end_matches('.').parse().ok());
+            match code {
+                None | Some(0) => TaskStatus::Completed,
+                Some(_) => TaskStatus::Failed,
+            }
+        } else {
+            // What it printed so far
+            return;
+        };
+        // What `manage_task` killed gets its line with this message, which comes after the call
+        let killed = task.status == TaskStatus::Killed && status == TaskStatus::Killed;
+        if task.status != TaskStatus::Running && !killed {
+            return;
+        }
+        let mut ended = task.clone();
+        ended.status = status;
+        self.end(&ended.id, status, agy_time(v));
+        self.agy_ended = Some((ended, code));
     }
 
     fn set_model(&mut self, model: &str) {
@@ -967,6 +1134,64 @@ pub fn parse_rfc3339_ms(s: &str) -> Option<u64> {
     let days = era * 146_097 + doe - 719_468;
     let secs = days * 86_400 + hour * 3600 + minute * 60 + sec - offset;
     u64::try_from(secs * 1000 + millis).ok()
+}
+
+fn agy_time(v: &Value) -> u64 {
+    v.get("created_at")
+        .and_then(Value::as_str)
+        .and_then(parse_rfc3339_ms)
+        .unwrap_or(0)
+}
+
+/// The sender and the text of a message that agy put into a conversation. Those of
+/// `SYSTEM_SDK` come from hooks.
+pub(crate) fn agy_message(v: &Value) -> Option<(&str, &str)> {
+    if v.get("source").and_then(Value::as_str) != Some("SYSTEM") {
+        return None;
+    }
+    let text = v.get("content").and_then(Value::as_str)?;
+    let (head, body) = text.split_once("[Message] ")?.1.split_once("content=")?;
+    let sender = head.split(' ').find_map(|w| w.strip_prefix("sender="))?;
+    let body = body.rsplit_once("</SYSTEM_MESSAGE>").map_or(body, |b| b.0);
+    Some((sender, body.trim_end()))
+}
+
+/// Whether `sender` is a conversation (not a task of one, and not agy itself).
+pub(crate) fn agy_conversation(sender: &str) -> bool {
+    sender.len() == 36 && plain_id(sender)
+}
+
+/// A task id, `<conversation>/task-<step>`.
+fn agy_task_id(id: &str) -> Option<(&str, &str)> {
+    id.split_once('/')
+        .filter(|(conversation, number)| plain_id(conversation) && plain_id(number))
+}
+
+/// An argument of an agy tool call, which is JSON in a string (`"\"kill\""`).
+fn agy_arg(args: &Value, key: &str) -> Option<String> {
+    let raw = args.get(key)?.as_str()?;
+    let text = serde_json::from_str::<String>(raw)
+        // A long one is cut, and is no JSON any more
+        .unwrap_or_else(|_| raw.trim_matches('"').to_string());
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+fn plain_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// A file that agy names as its own: below the `.system_generated` of a conversation. Who
+/// reads it also checks that it lies in agy's own folder.
+fn agy_file(uri: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(uri.trim().strip_prefix("file://")?);
+    let plain = path
+        .components()
+        .all(|c| !matches!(c, std::path::Component::ParentDir));
+    let own = path
+        .components()
+        .any(|c| c.as_os_str() == ".system_generated");
+    (path.is_absolute() && plain && own).then_some(path)
 }
 
 /// The effort of an agy model id: its last `-` word when it is one of agy's levels

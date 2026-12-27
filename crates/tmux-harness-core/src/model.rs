@@ -127,6 +127,15 @@ pub struct Process {
     pub started: u64,
 }
 
+impl Process {
+    /// When it started, in unix milliseconds.
+    pub fn started_ms(&self) -> Option<u64> {
+        static BOOT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+        let boot = (*BOOT.get_or_init(crate::tmux::boot_time))?;
+        Some(crate::tmux::ticks_ms(boot, self.started))
+    }
+}
+
 impl SessionInfo {
     /// A session of which only this much is known.
     pub fn bare(agent: AgentKind, id: &str, pane_id: &str) -> Self {
