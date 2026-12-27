@@ -1,5 +1,6 @@
 // A conversation swiped away in the list or on the board is closed.
 import { closing, end } from './closing.svelte'
+import { phone } from './layout'
 import { motion } from './prefs.svelte'
 import { away, swipe } from './swipe'
 import type { Session } from './types'
@@ -7,8 +8,9 @@ import type { Session } from './types'
 /** In a turn, which reopening would not bring back. */
 const busy = (s: Session) => s.state === 'working' || s.state === 'waiting'
 
-/** The attachment for a row or card; `right`: only that way, as the other one closes the sidebar. It styles itself by the class `going`, `sure` and `--go` (0 to 1). */
-export const swipeAway = (session: () => Session | undefined, right = false) => (node: HTMLElement) => {
+/** The attachment for a row or card. On a phone only to the left: the other way
+ * opens the sidebar. It styles itself by the class `going`, `sure` and `--go` (0 to 1). */
+export const swipeAway = (session: () => Session | undefined) => (node: HTMLElement) => {
   let dx = 0
   let leaving = false
   const glide = (ms: number) => (node.style.transition = ms ? `translate ${ms}ms ease-out, opacity ${ms}ms` : '')
@@ -29,7 +31,7 @@ export const swipeAway = (session: () => Session | undefined, right = false) => 
     within: 350,
     move(by, sure) {
       if (leaving || !session()) return
-      if (right && by < 0) {
+      if (phone.current && by > 0) {
         by = 0
         sure = 0
       }
@@ -43,7 +45,7 @@ export const swipeAway = (session: () => Session | undefined, right = false) => 
     end(sure) {
       const s = session()
       if (leaving || !node.style.translate) return
-      if (!sure || !s || (right && sure > 0)) return back()
+      if (!sure || !s || (phone.current && sure < 0)) return back()
       if (busy(s)) {
         back()
         closing.asked = { id: s.id, phase: s.state }

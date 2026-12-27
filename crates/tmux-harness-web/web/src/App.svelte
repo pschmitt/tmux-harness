@@ -43,6 +43,7 @@
   import { dismiss, toast, toasts } from './lib/toasts.svelte'
   import { hops, says } from './lib/hop.svelte'
   import { closeOutside } from './lib/outside'
+  import { swipe } from './lib/swipe'
   import { windows } from './lib/windows.svelte'
   import type { Recorded } from './lib/types'
 
@@ -63,6 +64,15 @@
   /** The sidebar on a phone. */
   let drawer = $state(false)
   $effect(() => { void [current, terminal]; drawer = false })
+  let side = $state<Drawer>()
+  /** On a phone a swipe to the right opens it, wherever it begins; held first, a finger means something else. */
+  const opening = swipe({
+    on: (target) => phone.current && !drawer && !target.closest('dialog, textarea, [contenteditable], .below'),
+    edge: 0,
+    within: 350,
+    move: (dx) => side?.pull(dx),
+    end: (by) => side?.letGo(by === -1),
+  })
 
   function start(what: 'new' | 'history' | 'settings', on = here, agent = '') {
     place = on
@@ -359,10 +369,10 @@
   <SessionList {current} {terminal} drawer={inside} onterminal={() => { drawer = false; void newTerminal() }} onnew={() => start('new')} onhistory={() => start('history')} onpalette={() => { drawer = false; sheet = 'palette' }} onbell={bell} />
 {/snippet}
 
-<div class={["app", shown?.state, { reading: current || terminal }]}>
+<div class={["app", shown?.state, { reading: current || terminal }]} {@attach opening}>
   {#if phone.current}
     {@render home()}
-    <Drawer bind:open={drawer}>
+    <Drawer bind:this={side} bind:open={drawer}>
       {@render list(true)}
       <!-- Nothing outside of a dialog can be pressed, as Reopen has to be -->
       {#if drawer}{@render notices()}{/if}

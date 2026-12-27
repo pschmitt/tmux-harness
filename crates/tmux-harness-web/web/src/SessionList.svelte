@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Bell, BellOff, History, House, PanelLeftClose, Pin, Plus, Search, Settings, Unplug, Check, X } from '@lucide/svelte'
+  import { Bell, BellOff, History, House, PanelLeftClose, Pin, Plus, Search, Settings, SquareTerminal, Unplug, Check, X } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
@@ -86,10 +86,11 @@
       {#if drawer}
         <a class="home go" href="#/" aria-current={beside ? undefined : 'page'}><House />Overview</a>
         <button class="plain go" onclick={onnew}><Plus />New conversation</button>
+        <button class="plain go" onclick={onterminal}><SquareTerminal />New terminal</button>
       {/if}
       <!-- One list, so that a row glides to its new group -->
       {#each entries as { key, state, count, s } (key)}
-        <div class={["slot", state]} animate:flip={{ duration: motion(450) }} in:fade={{ duration: motion(250) }} {@attach context(() => s && conversationMenu(s))} {@attach swipeAway(() => s, drawer)}>
+        <div class={["slot", state]} animate:flip={{ duration: motion(450) }} in:fade={{ duration: motion(250) }} {@attach context(() => s && conversationMenu(s))} {@attach drawer ? undefined : swipeAway(() => s)}>
           {#if s}
             {#if s.id === current}<span class="picked"></span>{/if}
             <a href="#/s/{encodeURIComponent(s.id)}" class="row" {@attach movable(() => s!, false)} {@attach takesFiles(() => s!.id)} aria-current={s.id === current ? 'page' : undefined} title="{s.label ?? s.agent} in {shortPath(s.cwd)}, {s.tmuxSessionName || s.tmuxSession}:{s.windowIndex}">
@@ -116,9 +117,9 @@
       {:else}
         <p class="none">{sessions.link === 'live' ? 'No agent is running in tmux.' : 'Connecting.'}</p>
       {/each}
-      {#if windows.all.length}
+      {#if drawer ? shells.length : windows.all.length}
         <section>
-          <div class="heading"><h2>Terminals</h2><button class="plain icon" aria-label="New terminal" title="New terminal" onclick={onterminal}><Plus /></button></div>
+          <div class="heading"><h2>Terminals</h2>{#if !drawer}<button class="plain icon" aria-label="New terminal" title="New terminal" onclick={onterminal}><Plus /></button>{/if}</div>
           {#each shells as w (w.id)}
             <a class="row" {@attach context(() => terminalMenu(w))} href="#/t/{windowKey(w.id)}" aria-current={windowKey(w.id) === terminal ? 'page' : undefined}>
               {#if windowKey(w.id) === terminal}<span class="picked"></span>{/if}

@@ -1,4 +1,4 @@
-// A swipe to the side: to the conversation before or after.
+// A swipe to the side: to the conversation before or after, on a phone to the sidebar and back.
 
 /** How far a finger goes for it, in px, unless it is quick. */
 const FAR = 90
@@ -42,9 +42,13 @@ export interface Swipe {
   far?: typeof verdict
   /** It has to set off within this many ms: held longer, a finger means something else. */
   within?: number
+  /** Whether a finger that comes down there is meant at all. */
+  on?: (target: Element) => boolean
+  /** How near the edges it may begin, px. */
+  edge?: number
 }
 
-export const swipe = ({ move, end, far = verdict, within = Infinity }: Swipe) => (node: HTMLElement) => {
+export const swipe = ({ move, end, far = verdict, within = Infinity, on, edge = EDGE }: Swipe) => (node: HTMLElement) => {
   let from: { x: number; y: number; at: number } | undefined
   let side = false
   let target: EventTarget | null = null
@@ -61,7 +65,7 @@ export const swipe = ({ move, end, far = verdict, within = Infinity }: Swipe) =>
     off(0)
     const [touch] = event.touches
     if (!touch || event.touches.length > 1) return
-    if (touch.clientX < EDGE || touch.clientX > innerWidth - EDGE) return
+    if (touch.clientX < edge || touch.clientX > innerWidth - edge || on?.(event.target as Element) === false) return
     if (scrolls(event.target as Element, node) || getSelection()?.isCollapsed === false) return
     from = { x: touch.clientX, y: touch.clientY, at: event.timeStamp }
     target = event.target
