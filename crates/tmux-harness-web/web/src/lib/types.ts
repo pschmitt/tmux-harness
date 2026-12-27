@@ -122,7 +122,13 @@ export interface TmuxWindow {
   name: string
 }
 
-export interface ImageRef { id: string; url: string; alt?: string }
+export interface ImageRef {
+  id: string
+  url: string
+  alt?: string
+  /** Of one that is not sent yet: puts this in its place. */
+  replace?: (file: File) => Promise<void> | void
+}
 type ToolStatus = 'running' | 'ok' | 'error'
 interface Base { id: string; timestamp?: string }
 

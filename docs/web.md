@@ -549,7 +549,10 @@ have that switched off, unless `chrome://flags/#enable-android-media-insertion`
 is on; the share menu (see *Installing*) needs no flag. An iPhone's text
 field takes text only: there the `+` also has *Paste image*. A file dropped anywhere else is
 ignored. They are uploaded at once, three at a time, and go with the next
-prompt; up to 20, of 250 MiB each. A click on an image opens it, before it is sent as well. They stay with their conversation while
+prompt; up to 20, of 250 MiB each. A click on an image opens it, before it is sent and while it waits
+in the agent's queue as well (`lib/queued.ts` keeps it for that). Until it goes out, *Edit* there
+draws lines, rectangles and arrows on it, or crops it (`Annotate.svelte`); the result
+is uploaded in its place, in the image's own size. They stay with their conversation while
 others are shown, but not over a reload, which the text of the prompt does.
 Thumbnails are `data:` URLs drawn in the page, so the policy is as before.
 The gateway streams an upload through and holds it to the same limit; a reverse

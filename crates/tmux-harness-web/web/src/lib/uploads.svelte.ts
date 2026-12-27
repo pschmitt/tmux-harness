@@ -65,6 +65,17 @@ export class Tray {
     requests.get(a.key)?.abort()
   }
 
+  /** Another version of it in its place. False when it is on its way already. */
+  replace(a: Attachment, file: File) {
+    const at = this.items.findIndex((other) => other.key === a.key)
+    if (at < 0) return false
+    this.items[at] = { key: ++keys, file, name: file.name, thumb: a.thumb, progress: 0, state: 'queued', error: '' }
+    requests.get(a.key)?.abort()
+    void thumbnail(file, this.items[at]!)
+    pump()
+    return true
+  }
+
   /** For sending; `restore` brings them back. */
   take(): Attachment[] {
     const taken = this.items
@@ -136,15 +147,18 @@ function upload(conversation: string, a: Attachment) {
 }
 
 /** Decoded from the file itself, so the policy needs no blob: images. */
+export async function thumbOf(file: Blob): Promise<string> {
+  const bitmap = await createImageBitmap(file)
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = THUMB
+  const side = Math.min(bitmap.width, bitmap.height)
+  canvas.getContext('2d')!.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, THUMB, THUMB)
+  bitmap.close()
+  return canvas.toDataURL('image/webp', 0.8)
+}
 async function thumbnail(file: File, a: Attachment) {
   try {
-    const bitmap = await createImageBitmap(file)
-    const canvas = document.createElement('canvas')
-    canvas.width = canvas.height = THUMB
-    const side = Math.min(bitmap.width, bitmap.height)
-    canvas.getContext('2d')!.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, THUMB, THUMB)
-    bitmap.close()
-    a.thumb = canvas.toDataURL('image/webp', 0.8)
+    a.thumb = await thumbOf(file)
   } catch {
     // A format the browser cannot read gets the icon of a file
   }

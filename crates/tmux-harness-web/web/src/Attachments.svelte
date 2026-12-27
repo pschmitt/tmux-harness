@@ -7,6 +7,7 @@
   import { attachmentMenu } from './lib/menus'
   import { canPaste, pastedImages } from './lib/paste'
   import { rich } from './lib/rich'
+  import { toast } from './lib/toasts.svelte'
   import type { Tray } from './lib/uploads.svelte'
 
   // Its parts are children of the composer's form: the chips on a line of their own, then the button
@@ -36,7 +37,7 @@
   <ul aria-label="Attachments">
     {#each tray.items as a (a.key)}
       <li class={a.state} aria-label={a.name} {@attach context(() => attachmentMenu(a, { retry: () => tray.retry(a), remove: () => tray.remove(a) }))}>
-        {#if a.thumb}<button type="button" class="plain look" aria-label="Open {a.name}" onclick={async () => view({ id: `${a.key}`, url: await dataUrl(a.file), alt: a.name })}><img src={a.thumb} alt="" /></button>{:else}<span class="kind"><FileIcon /></span>{/if}
+        {#if a.thumb}<button type="button" class="plain look" aria-label="Open {a.name}" onclick={async () => view({ id: `${a.key}`, url: await dataUrl(a.file), alt: a.name, replace: (file) => { if (!tray.replace(a, file)) toast('It was sent already, as it was.') } })}><img src={a.thumb} alt="" /></button>{:else}<span class="kind"><FileIcon /></span>{/if}
         <span class="about">
           <span class="name" title={a.name}>{a.name}</span>
           {#if a.state === 'failed'}

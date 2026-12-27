@@ -1,6 +1,7 @@
 import { ApiError, Down, away, backoff, call, listen, pause, reason, session } from './api'
 import type { Entry, Kept } from './deliver'
 import { inOrder, Taken, type Pending } from './queue'
+import { forget, keep, queuedFor, type Queued } from './queued'
 import { sameUpload } from './attachment'
 import { adoptItem, at, hostOf } from './hosts'
 import { clock, offline } from './offline.svelte'
@@ -58,6 +59,8 @@ export class Conversation {
   /** The prompts that wait in the agent's own queue, whoever sent them. */
   #queue = $state.raw<string[]>([])
   #taken = new Taken(samePrompt)
+  /** Those of an earlier visit, until the agent tells whether they still wait. */
+  #earlier: Queued[] = []
   /** What the agent has not got to yet, in the order it will. */
   pending: Pending<Outgoing>[] = $derived.by(() => [
     ...inOrder(this.#queue, this.outgoing, isSent),
@@ -88,6 +91,10 @@ export class Conversation {
     this.id = id
     this.#host = hostOf(id)
     outbox.views.set(id, this.#shows)
+    void queuedFor(id).then((found) => {
+      this.#earlier = found
+      if (this.pane) this.#queued(this.#queue, this.pane.state === 'working')
+    })
     if (sessions.on(this.#host)?.link !== 'live') void this.#recall()
     void this.#follow()
   }
@@ -251,14 +258,24 @@ export class Conversation {
   #queued(queue: string[], working: boolean) {
     this.#queue = queue
     const left = [...queue]
+    if (this.pane) {
+      for (const e of this.#earlier) {
+        if (this.outgoing.some((o) => o.id === e.id)) continue
+        if (queue.some((q) => isSent(e, q))) this.outgoing.push({ ...e, state: 'queued', held: true })
+        else void forget(e.id)
+      }
+      this.#earlier = []
+    }
     for (const o of this.outgoing) {
       const at = left.findIndex((q) => isSent(o, q))
       if (at >= 0) {
         left.splice(at, 1)
         Object.assign(o, { state: 'queued', note: undefined, held: true })
+        if (o.files?.length) void keep(this.id, { id: o.id, text: o.text, files: o.files })
       } else if (o.state === 'queued' && (o.held || !working)) {
         // Taken up: the transcript shows it in a moment
         o.state = 'sent'
+        void forget(o.id)
         this.#fade(o.id)
       }
     }
@@ -286,7 +303,7 @@ export class Conversation {
       const when = item.timestamp ? Date.parse(item.timestamp) : live ? Date.now() : 0
       if (ours.some((e) => isSent(e, item.text) && outbox.seen(e, when))) continue
       const i = this.outgoing.findIndex((o) => isSent(o, item.text))
-      if (i >= 0) this.outgoing.splice(i, 1)
+      if (i >= 0) for (const { id } of this.outgoing.splice(i, 1)) void forget(id)
     }
   }
 
@@ -309,6 +326,7 @@ export class Conversation {
   }
 
   drop(id: string) {
+    void forget(id)
     this.outgoing = this.outgoing.filter((o) => o.id !== id)
   }
 

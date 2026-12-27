@@ -70,14 +70,15 @@ class Outbox {
     return entry
   }
 
-  /** As another send: the user says that the first one did not arrive. */
-  async again(id: string) {
+  /** As another send: the user says that the first one did not arrive, or has changed its files. False when it is gone. */
+  async again(id: string, files?: Kept[]) {
     const old = await this.take(id)
-    if (!old) return
-    const entry: Entry = { ...old, id: newId(), state: 'waiting', note: undefined, tried: undefined }
+    if (!old) return false
+    const entry: Entry = { ...old, files: files ?? old.files, id: newId(), state: 'waiting', note: undefined, tried: undefined }
     this.entries = [...this.entries, entry].sort((a, b) => a.at - b.at)
     await put('outbox', entry)
     this.wake()
+    return true
   }
 
   /** The transcript shows a prompt with these words. `at`: when, in Unix milliseconds. */

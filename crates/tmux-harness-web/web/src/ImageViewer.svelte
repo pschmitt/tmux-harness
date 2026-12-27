@@ -16,8 +16,9 @@
 </script>
 
 <script lang="ts">
-  import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Maximize, X, ZoomIn, ZoomOut } from '@lucide/svelte'
+  import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Maximize, Pencil, X, ZoomIn, ZoomOut } from '@lucide/svelte'
   import { onMount } from 'svelte'
+  import Annotate from './Annotate.svelte'
   import { closer, fit, held, paired, strays, zoomed, type Tap, type View } from './lib/zoom'
   import { copyImage } from './lib/copy'
   import { context } from './lib/menu.svelte'
@@ -35,6 +36,7 @@
   let room = $state.raw([0, 0])
   let failed = $state(false)
   let moving = $state(false)
+  let editing = $state(false)
 
   let at = $derived(Math.max(0, images.findIndex((i) => i.url === picked)))
   let image = $derived(images[at])
@@ -136,7 +138,12 @@
     zoom(Math.exp(-Math.max(-150, Math.min(150, step)) * (event.ctrlKey ? 0.01 : 0.0025)), ...inStage(event))
   }
 
+  async function save(file: File) {
+    await image!.replace!(file)
+    box.close()
+  }
   function onkeydown(event: KeyboardEvent) {
+    if (editing) return
     if (event.ctrlKey || event.metaKey || event.altKey) return
     const run = {
       ArrowLeft: () => go(-1), ArrowRight: () => go(1), Home: () => pick(images[0]!), End: () => pick(images.at(-1)!),
@@ -149,9 +156,11 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<dialog bind:this={box} {onclose} {onkeydown} aria-label="Images">
+<dialog bind:this={box} {onclose} {onkeydown} oncancel={(e) => { if (editing) { e.preventDefault(); editing = false } }} aria-label="Images">
+  <div class="viewer" inert={editing}>
   <header>
     <p>{#if images.length > 1}<b>{at + 1} of {images.length}</b>{/if}<span>{image?.alt ?? ''}</span>{#if own[0]}<span>{own[0]} × {own[1]}</span>{/if}</p>
+    {#if image?.replace && own[0]}<button onclick={() => (editing = true)}><Pencil />Edit</button>{/if}
     <button class="plain icon wide" aria-label="Zoom out" title="Zoom out" disabled={view.scale <= 1} onclick={() => zoom(1 / 1.4)}><ZoomOut /></button>
     <span class="percent">{percent} %</span>
     <button class="plain icon wide" aria-label="Zoom in" title="Zoom in" onclick={() => zoom(1.4)}><ZoomIn /></button>
@@ -185,11 +194,13 @@
       {/each}
     </div>
   {/if}
+  </div>
+  {#if editing && image}<Annotate {image} onclose={() => (editing = false)} onsave={save} />{/if}
 </dialog>
 
 <style>
   dialog { width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; padding: 0; overflow: hidden; border: 0; border-radius: 0; background: color-mix(in oklab, var(--ground) 93%, transparent); }
-  dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+  .viewer { position: relative; display: grid; height: 100%; grid-template-rows: auto minmax(0, 1fr) auto; }
   header { display: flex; align-items: center; gap: 0.25rem; padding: 0.6rem 0.75rem 0.6rem 1.25rem; }
   header p { display: flex; flex: 1; gap: 1rem; min-width: 0; color: var(--quiet); white-space: nowrap; }
   header p b { color: var(--text); }

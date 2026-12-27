@@ -7,6 +7,8 @@ const STORES: Store[] = ['outbox', 'talks', 'lists']
 
 /** In the local storage: the conversations that are yet to be started. */
 export const STARTS = 'starts'
+/** There, and a cache: prompts that wait in an agent's queue with their files (lib/queued.ts). */
+export const QUEUED = 'queued'
 
 /** The cache with the images of the kept conversations. */
 export const IMAGES = 'images'
@@ -74,8 +76,10 @@ export async function wipe(stores: Store[] = STORES) {
   }
   if (stores.includes('outbox') && 'localStorage' in globalThis) {
     localStorage.removeItem(STARTS)
+    localStorage.removeItem(QUEUED)
     // The browser tells only the other tabs
     dispatchEvent(new Event('storage'))
   }
+  if (stores.includes('outbox') && 'caches' in globalThis) await caches.delete(QUEUED).catch(() => {})
   if (stores.includes('talks') && 'caches' in globalThis) await caches.delete(IMAGES).catch(() => {})
 }

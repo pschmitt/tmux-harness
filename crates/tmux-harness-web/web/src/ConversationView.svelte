@@ -26,7 +26,7 @@
   import { context } from './lib/menu.svelte'
   import { composer, conversationMenu } from './lib/menus'
   import { outbox } from './lib/outbox.svelte'
-  import { Conversation } from './lib/conversation.svelte'
+  import { Conversation, type Outgoing } from './lib/conversation.svelte'
   import { manage } from './lib/manage.svelte'
   import { PanelDock } from './lib/panels.svelte'
   import { motion } from './lib/prefs.svelte'
@@ -36,7 +36,7 @@
   import { setTasks, taskOf } from './lib/tasks'
   import { outcome, blocks, lasting, shortPath } from './lib/timeline'
   import { toast } from './lib/toasts.svelte'
-  import { tray } from './lib/uploads.svelte'
+  import { thumbOf, tray } from './lib/uploads.svelte'
   import type { ImageRef, Session } from './lib/types'
 
   let { id, turn, onreplaced, neighbour, onstep }: {
@@ -81,11 +81,16 @@
   /** The images of a prompt on its way, which the conversation does not have yet. */
   let going = $state.raw<ImageRef[]>()
   setViewer((image) => { going = undefined; viewed = image })
-  async function viewSent(files: Kept[], file: Kept) {
+  async function viewSent({ id: entry, files = [], state }: Outgoing, file: Kept) {
     const all = files.filter((f) => f.thumb)
+    /** Until it goes out, it can be another one. */
+    const replacing = (old: Kept) => async (now: File) => {
+      const other: Kept = { name: now.name, type: now.type, data: await now.arrayBuffer(), thumb: await thumbOf(now) }
+      if (!(await outbox.again(entry, files.map((f) => (f === old ? other : f))))) toast('It was sent already, as it was.')
+    }
     try {
       const urls = await Promise.all(all.map((f) => dataUrl(new Blob([f.data], { type: f.type }))))
-      going = urls.map((url, n) => ({ id: `${n}`, url, alt: all[n]!.name }))
+      going = urls.map((url, n) => ({ id: `${n}`, url, alt: all[n]!.name, replace: state === 'waiting' || state === 'failed' ? replacing(all[n]!) : undefined }))
       viewed = going[all.indexOf(file)]
     } catch (error) {
       toast(reason(error))
@@ -331,7 +336,7 @@
           {#if out?.files?.length}
             <div class="sent-files">
               {#each out.files as file, n (n)}
-                {#if file.thumb}<button class="plain" aria-label="Open {file.name}" onclick={() => void viewSent(out.files!, file)}><img src={file.thumb} alt="" /></button>{:else}<span>{file.name}</span>{/if}
+                {#if file.thumb}<button class="plain" aria-label="Open {file.name}" onclick={() => void viewSent(out, file)}><img src={file.thumb} alt="" /></button>{:else}<span>{file.name}</span>{/if}
               {/each}
             </div>
           {/if}
