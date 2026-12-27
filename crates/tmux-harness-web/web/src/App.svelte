@@ -43,6 +43,7 @@
   import { dismiss, toast, toasts } from './lib/toasts.svelte'
   import { hops, says } from './lib/hop.svelte'
   import { closeOutside } from './lib/outside'
+  import { passage } from './lib/passage'
   import { swipe } from './lib/swipe'
   import { windows } from './lib/windows.svelte'
   import type { Recorded } from './lib/types'
@@ -166,6 +167,9 @@
     if (next === headed.current && nextTerminal === headed.terminal) return
     headed = { current: next, terminal: nextTerminal }
     turn = 0
+    const order = grouped(sessions.all).flatMap((g) => g.sessions.map((s) => s.id))
+    const shows = (id: string, key: string) => id || (key && (sessions.all.find((s) => s.windowId === windowId(key))?.id ?? key))
+    document.documentElement.dataset.go = passage(shows(current, terminal), shows(next, nextTerminal), order)
     const show = () => { current = next; terminal = nextTerminal; return tick() }
     if (!document.startViewTransition || !motion(1)) void show()
     // One that is skipped or times out still shows the new view; only its animation is lost

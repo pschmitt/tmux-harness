@@ -156,8 +156,14 @@ embeds a note instead of the page; the Nix package builds both.
   a turn it is asked first, as reopening does not bring the turn back. It takes
   a longer swipe than the one between conversations.
 - On a touch screen, a swipe to the side in a conversation goes to the one before or after it in
-  the list, in place (`lib/swipe.ts`). What scrolls to the side itself, and the
-  edges, where the system's back gesture begins, are left out.
+  the list, in place (`lib/swipe.ts`). The page follows the finger with the next
+  one beside it (`Beside.svelte`: its name, state and last words, as its messages
+  are not loaded yet) and settles or goes back when it is let go. What scrolls to
+  the side itself, and the edges, where the system's back gesture begins, are left out.
+- Another conversation opened in any other way comes from where it stands in the
+  list, from below or from above (`lib/passage.ts`). On a phone a conversation
+  slides over the start page and away from it again. None of it moves with
+  `prefers-reduced-motion`.
 - Prompts in the agent's own queue (`queue` of the `state` frame) are shown
   below the messages in the agent's order, whichever client sent them, each
   with a *Queued* mark; the working line counts them (`queueSize`).

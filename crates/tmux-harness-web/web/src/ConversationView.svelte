@@ -1,6 +1,6 @@
 <script lang="ts">
   import { ArrowDown, ArrowDownToLine, ChevronRight, CloudOff, Folder, Server, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X } from '@lucide/svelte'
-  import { onMount, tick, untrack } from 'svelte'
+  import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import AgentMark from './AgentMark.svelte'
   import StateIcon from './StateIcon.svelte'
@@ -14,11 +14,13 @@
   import Message from './Message.svelte'
   import QuoteButton from './QuoteButton.svelte'
   import NextAsking from './NextAsking.svelte'
+  import Beside from './Beside.svelte'
   import BackgroundButton from './BackgroundButton.svelte'
   import PanelDrawer from './PanelDrawer.svelte'
   import ViewSwitch from './ViewSwitch.svelte'
   import Work from './Work.svelte'
   import { reason } from './lib/api'
+  import { says } from './lib/board'
   import { dataUrl, words } from './lib/attachment'
   import { LOST, type Kept } from './lib/deliver'
   import { finding } from './lib/finding.svelte'
@@ -50,15 +52,34 @@
   } = $props()
 
   const arrived = untrack(() => turn)
-  /** A finger that goes to the side, and which way it would leave. */
-  let slide = $state.raw<{ dx: number; by: number; to?: Session }>()
-  const sliding = swipe({
-    move: (dx, by) => (slide = { dx, by, to: neighbour(dx < 0 ? 1 : -1) }),
-    end: (by) => {
-      const go = by && slide?.to
+  /** The page under a finger that goes to the side, with the one next to it; then on its way there, or back. */
+  let slide = $state.raw<{ dx: number; to?: Session; then?: 'go' | 'back' }>()
+  let settling: ReturnType<typeof setTimeout> | undefined
+  let head = $state() as HTMLElement
+  const SETTLE = 240
+  function settle(by: number) {
+    const go = by && slide?.to
+    if (!slide) return
+    slide = { ...slide, then: go ? 'go' : 'back' }
+    settling = setTimeout(() => {
       slide = undefined
       if (go) onstep(by)
+    }, motion(SETTLE))
+  }
+  const sliding = swipe({
+    // On its way there nothing holds it any more
+    on: () => slide?.then !== 'go',
+    move: (dx) => {
+      clearTimeout(settling)
+      slide = { dx, to: neighbour(dx < 0 ? 1 : -1) }
     },
+    end: settle,
+  })
+  onDestroy(() => clearTimeout(settling))
+  let shift = $derived.by(() => {
+    if (!slide || slide.then === 'back') return '0px'
+    if (slide.then === 'go') return slide.dx < 0 ? 'calc(-100% - var(--gap))' : 'calc(100% + var(--gap))'
+    return `${slide.to ? slide.dx : slide.dx * 0.15}px`
   })
 
   // The parent makes a new view for each id
@@ -246,9 +267,10 @@
 
 {#if viewed}<ImageViewer {images} first={viewed.url} onclose={() => (viewed = undefined)} />{/if}
 
-<article>
+<article class={{ sliding: slide, settling: slide?.then }} style:translate={slide ? shift : undefined} style:--head={slide ? `${head.offsetHeight}px` : undefined} style:--foot={slide ? `${foot?.offsetHeight ?? 0}px` : undefined}>
+  {#if slide?.to}<Beside s={slide.to} before={slide.dx > 0} />{/if}
   {#if session}<DropTarget tray={tray(id)} />{/if}
-  <header class={phase} {@attach context(() => session && conversationMenu(session, { phase }))}>
+  <header bind:this={head} class={phase} {@attach context(() => session && conversationMenu(session, { phase }))}>
     <MenuButton current={id} />
     {#if session}<AgentMark agent={session.agent} color={session.color} />{/if}
     <div class="about">
@@ -270,11 +292,8 @@
 
   {#if find}<FindBar bind:this={bar} {talk} {scroller} text={find.text} onolder={() => older(300)} onshow={() => (follow.atEnd = false)} onclose={endFind} />{/if}
 
-  {#if slide?.to}
-    <div class={['peek', { left: slide.dx > 0, ready: slide.by }]} aria-hidden="true"><StateIcon state={slide.to.state} /><span>{slide.to.title || slide.to.windowName}</span></div>
-  {/if}
-  <div class={['scroll', { slide, next: arrived > 0, before: arrived < 0 }]} style:translate={slide ? `${slide.to ? slide.dx * 0.6 : slide.dx * 0.12}px` : undefined} {@attach sliding} bind:this={scroller} {@attach follow.attach}>
-    <div class="column">
+  <div class="scroll" {@attach sliding} bind:this={scroller} {@attach follow.attach}>
+    <div class={['column', { waiting: talk.loading && !list.length, came: arrived }]}>
       {#if talk.older !== undefined}
         <button class="plain older" disabled={talk.loadingOlder} onclick={() => older()}><ChevronUp />{talk.loadingOlder ? 'Loading' : 'Show earlier messages'}</button>
       {/if}
@@ -300,7 +319,7 @@
           </svelte:boundary>
         </div>
       {:else}
-        {#if !talk.problem}<p class="quiet">{talk.loading ? 'Loading the conversation.' : 'Nothing said yet. Write the first prompt below.'}</p>{/if}
+        {#if !talk.problem}{#if !talk.loading}<p class="quiet">Nothing said yet. Write the first prompt below.</p>{:else if arrived && session}<p>{says(session).text}</p>{:else}<p class="quiet">Loading the conversation.</p>{/if}{/if}
       {/each}
       {#each talk.pending as { key, text, out } (key)}
         {const queued = $derived(!out || out.state === 'queued')}
@@ -408,17 +427,13 @@
   .notes details div { display: grid; gap: 0.3rem; margin-top: 0.3rem; }
   .older { justify-self: center; color: var(--link); }
   /* Up and down is the browser's, to the side ours */
-  .scroll { touch-action: pan-y pinch-zoom; transition: translate 0.25s ease-out; }
-  .scroll.slide { transition: none; }
-  .scroll.next { animation: arrive 0.22s ease-out; }
-  .scroll.before { --from: -5rem; animation: arrive 0.22s ease-out; }
-  @keyframes arrive { from { translate: var(--from, 5rem); opacity: 0; } }
-  @media (prefers-reduced-motion: reduce) { .scroll { transition: none; } .scroll.next, .scroll.before { animation: none; } }
-  .peek { --shift: 0.9rem; position: absolute; z-index: 1; top: 45%; right: var(--shift); display: flex; align-items: center; gap: 0.5rem; max-width: 60%; padding: 0.6rem 0.9rem; border: 1px solid var(--edge); border-radius: 999px; background: var(--raised); box-shadow: var(--shadow); font-weight: 600; opacity: 0.6; pointer-events: none; }
-  .peek.left { right: auto; left: var(--shift); }
-  .peek.ready { border-color: var(--link); opacity: 1; }
-  .peek span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .peek :global(svg) { flex: none; width: 1.2rem; height: 1.2rem; }
+  .scroll { touch-action: pan-y pinch-zoom; }
+  /* The pages lie side by side, with a gap */
+  article { --gap: 0.75rem; }
+  article.sliding { will-change: translate; }
+  article.settling { transition: translate 0.24s cubic-bezier(0.2, 0.7, 0.2, 1); }
+  /* What the swipe already showed stands where the end will be, until that is there */
+  .column.waiting.came { align-content: end; min-height: 100%; }
   /* As what was said, with its mark below: it only waits */
   .outgoing { display: grid; justify-items: end; justify-self: end; gap: 0.25rem; max-width: 85%; }
   .bubble { max-width: 100%; padding: 0.45rem 0.8rem; border: 1px solid var(--bubble-edge); border-radius: 20px 20px 6px 20px; background: var(--bubble); color: var(--bubble-text); }

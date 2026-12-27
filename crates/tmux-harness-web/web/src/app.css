@@ -4,6 +4,8 @@
 :root {
   color-scheme: dark light;
   --list: 22rem;
+  /* Off at once, and long in coming to rest */
+  --glide: cubic-bezier(0.2, 0.7, 0.2, 1);
   --spring: linear(0, 0.35 12%, 0.78 26%, 1.03 42%, 1.05 52%, 1.01 72%, 1);
   --sans: 'Atkinson Hyperlegible Next Variable', system-ui, sans-serif;
   --mono: 'Atkinson Hyperlegible Mono Variable', ui-monospace, monospace;
@@ -170,11 +172,26 @@ dialog h2 { margin-bottom: 1rem; font-size: 1.4rem; }
 ::view-transition { pointer-events: none; }
 ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
 ::view-transition-old(root) { display: none; }
-::view-transition-old(talk) { animation: leave 0.14s ease-in both; }
-::view-transition-new(talk) { animation: arrive 0.42s var(--spring) both; }
+/* It goes the way that the other one stands in the list (lib/passage.ts) */
+::view-transition-old(talk) { animation: leave 0.12s ease-in both; }
+::view-transition-new(talk) { animation: arrive 0.3s var(--glide) both; }
 ::view-transition-group(picked) { animation-duration: 0.42s; animation-timing-function: var(--spring); }
-@keyframes leave { to { opacity: 0; } }
-@keyframes arrive { from { opacity: 0; transform: translateY(1.2rem) scale(0.985); } }
+@keyframes leave { to { opacity: 0; translate: calc(var(--go-x, 0px) / -2) calc(var(--go-y, 0px) / -2); } }
+@keyframes arrive { from { opacity: 0; translate: var(--go-x, 0px) var(--go-y, 0px); } }
+:root[data-go='down'] { --go-y: 2.5rem; }
+:root[data-go='up'] { --go-y: -2.5rem; }
+:root[data-go='in'] { --go-x: 2.5rem; }
+:root[data-go='out'] { --go-x: -2.5rem; }
+/* On a phone the whole page comes in over the start page, and goes again */
+:root[data-phone][data-go='in']::view-transition-old(root) { display: block; animation: aside 0.32s var(--glide) both; }
+:root[data-phone][data-go='in']::view-transition-new(root) { display: none; }
+:root[data-phone][data-go='in']::view-transition-new(talk) { animation: over 0.32s var(--glide) both; }
+:root[data-phone][data-go='out']::view-transition-new(root) { animation: aside 0.26s var(--glide) reverse both; }
+:root[data-phone][data-go='out']::view-transition-old(talk) { animation: over 0.26s cubic-bezier(0.4, 0, 1, 1) reverse both; }
+/* The page is see-through, and the other one would stand between its lines */
+:root[data-phone][data-go='in']::view-transition-new(talk), :root[data-phone][data-go='out']::view-transition-old(talk) { background: var(--ground); }
+@keyframes over { from { translate: 100% 0; } }
+@keyframes aside { to { opacity: 0.5; translate: -20% 0; } }
 
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after, ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; transition: none !important; }
