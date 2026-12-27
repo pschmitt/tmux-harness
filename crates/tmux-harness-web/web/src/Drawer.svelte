@@ -36,6 +36,8 @@
     if (!stay) box!.close()
   }
   const away = swipe({
+    // Held first, a row in it is dragged
+    within: 350,
     move: (dx) => (pulled = Math.min(0, dx)),
     end: (by) => {
       pulled = undefined

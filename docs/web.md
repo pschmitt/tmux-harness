@@ -239,7 +239,7 @@ daemon shows the last thing said instead.
 | `Alt` `U` | attach files to the prompt |
 | `/` | the prompt, on the start page the box to start one; `Esc` leaves it while it is empty |
 | `1` to `9` | the choice of an open dialog, unless one is writing |
-| `↑` / `↓` | from row to row, once one in the list has the focus |
+| `↑` / `↓` | from row to row, once one in the list has the focus; with `Shift` the row itself moves |
 | `?` | these shortcuts |
 | `Ctrl` `Enter` | start, in the new conversation sheet |
 
@@ -334,12 +334,28 @@ them, what runs in the background, and its folder.
 The pencil beside the name renames it. The dialog opens from the name or the tmux window at the top of a conversation, with
 *Manage* or *Rename* in the context menu, with `m` on a focused row, and from the palette.
 
+## Your own order
+
+Rows of the sidebar drag to another place: with a mouse at once, with a finger
+after holding it for 0.4 s. Held and let go without moving, a finger gets the
+menu instead. A conversation stays in the group of its state, and pinned ones
+among themselves (`lib/reorder.svelte.ts`, `lib/order.ts`).
+
+- **Conversations** keep their place in all browsers and after a restart, as
+  their daemon has it (`rank`, see [Names and pins](design.md#names-and-pins)),
+  and take it along to other groups. One without a place is sorted by time: before
+  the others, or after them among those that wait or work. A host with an older
+  daemon cannot keep it, and a note says so.
+- **Terminals** are in an order of their own in each browser; tmux does not know.
+- While a row is held the list stands still: what changed shows when it is let go.
+- *Sort all by time again* in the menu of a conversation undoes it.
+
 ## Moving conversations
 
 A conversation's tmux window can be reordered, and taken into another tmux
 session of its host, with all other windows of its panes:
 
-- **By dragging** a row (on the start page with a finger as well, after a long
+- **By dragging** a row onto its name (on the start page with a finger as well, after a long
   press). The other tmux sessions of its host are offered below, to move to
   their end; `Esc` cancels.
 - ***Move*** in the [dialog that manages it](#managing-a-conversation) has the

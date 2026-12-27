@@ -24,6 +24,8 @@ struct Label {
     title: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rank: Option<i64>,
     /// Unix seconds of the last change.
     #[serde(default)]
     at: u64,
@@ -38,6 +40,9 @@ pub struct LabelRequest {
     pub title: Option<String>,
     #[serde(default)]
     pub pinned: Option<bool>,
+    /// Its place in the user's own order; 0 takes it out of that.
+    #[serde(default)]
+    pub rank: Option<i64>,
 }
 
 /// Empty and in memory only until [`Labels::open`].
@@ -86,14 +91,18 @@ impl Labels {
         if let Some(pinned) = change.pinned {
             label.pinned = pinned;
         }
+        if let Some(rank) = change.rank {
+            label.rank = (rank != 0).then_some(rank);
+        }
         label.at = now;
-        if label.title.is_none() && !label.pinned {
+        if label.title.is_none() && !label.pinned && label.rank.is_none() {
             next.remove(id);
         }
         while next.len() > MAX_LABELS {
             let Some(oldest) = next
                 .iter()
-                .min_by_key(|(_, l)| l.at)
+                // A name or a pin is worth more than a place
+                .min_by_key(|(_, l)| (l.title.is_some() || l.pinned, l.at))
                 .map(|(k, _)| k.clone())
             else {
                 break;
@@ -113,11 +122,12 @@ impl Labels {
         all.get(id)?.title.clone()
     }
 
-    /// Puts name and pin into a session whose title is the agent's own.
+    /// Puts name, pin and place into a session whose title is the agent's own.
     pub fn apply(&self, session: &mut SessionInfo) {
         let all = self.all.read().unwrap_or_else(|e| e.into_inner());
         let label = all.get(&session.id);
         session.live.pinned = label.is_some_and(|l| l.pinned);
+        session.live.rank = label.and_then(|l| l.rank);
         let title = label.and_then(|l| l.title.clone());
         session.live.renamed = title.is_some();
         if title.is_some() {
@@ -154,7 +164,31 @@ mod tests {
         LabelRequest {
             title: title.map(str::to_string),
             pinned,
+            rank: None,
         }
+    }
+
+    #[test]
+    fn a_place_is_kept_until_it_is_taken_back() {
+        let labels = Labels::default();
+        let rank = |rank| LabelRequest {
+            rank: Some(rank),
+            ..Default::default()
+        };
+        let mut s = SessionInfo::bare(AgentKind::Codex, "codex:1", "%1");
+        labels.set("codex:1", &rank(-5), 1).unwrap();
+        labels.set("codex:1", &change(None, Some(true)), 2).unwrap();
+        labels.apply(&mut s);
+        assert_eq!((s.live.rank, s.live.pinned), (Some(-5), true));
+        labels
+            .set("codex:1", &change(None, Some(false)), 3)
+            .unwrap();
+        labels.apply(&mut s);
+        assert_eq!(s.live.rank, Some(-5));
+        labels.set("codex:1", &rank(0), 4).unwrap();
+        labels.apply(&mut s);
+        assert_eq!(s.live.rank, None);
+        assert!(labels.all.read().unwrap().is_empty());
     }
 
     #[test]

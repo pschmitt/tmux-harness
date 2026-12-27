@@ -1146,6 +1146,7 @@ impl Hub {
             };
             // The user's, not the pane's
             (live.pinned, live.renamed) = (s.live.pinned, s.live.renamed);
+            live.rank = s.live.rank;
             // The transcript's, which may have moved on since the caller read them
             (live.step, live.last_words) = (s.live.step.clone(), s.live.last_words.clone());
             if s.live == live {

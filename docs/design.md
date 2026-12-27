@@ -1395,6 +1395,13 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   `killed`); a notification without `<status>` is a monitor's event and ends
   nothing. A successful `TaskStop` result kills the task it names. A task that
   ended stays as it ended (a subagent notifies again when it is resumed).
+- **Messages between sessions** and **notices** (Claude only). What another
+  Claude session sends is a meta `user` record, or a `queued_command`
+  attachment, with `origin.kind = "peer"`, `name`, `msg_id` and `body`: a `system` item
+  with `status: "peer"`, `Message from NAME: TEXT`, once per `msg_id`. What Claude Code
+  itself tells the user is a `system` record `informational`: `status: "notice"`; the
+  one about a compaction is left out, as that has its own. Codex, OpenCode and agy record
+  neither.
 - **`GET /v1/agents`**, implemented: `{"agents": [...]}`, the configured
   agents a client can start (id, kind, label, optional icon and colour,
   command, optional `models`: the entry's, else Claude's aliases, else the
@@ -1572,11 +1579,13 @@ folder is opened instead. 404 when the item is not a prompt of the conversation
 ### Names and pins
 
 `POST /v1/sessions/{id}/label {"title": "...", "pinned": true}` names or pins a
-conversation, whatever its agent; a field that is left out stays as it is, and
-an empty `title` gives the agent's own title back. It answers with the session.
-Sessions carry the name as `title`, with `renamed: true`, and `pinned: true`;
-both are left out when false. The daemon keeps them itself, by conversation id
-(`labels.json` in its state directory, mode 0600, the latest 1000): only some
+conversation, whatever its agent; `"rank": 5` gives it a place in the user's own
+order of the conversations, smallest first, and 0 takes it out again. A field
+that is left out stays as it is, and an empty `title` gives the agent's own
+title back. It answers with the session.
+Sessions carry the name as `title`, with `renamed: true`, `pinned: true`
+and `rank`; each is left out when it has none. The daemon keeps them itself, by
+conversation id (`labels.json` in its state directory, mode 0600, the latest 1000): only some
 agents can rename a conversation and none knows a pin, and this way they
 survive closing and resuming. `/v1/history` shows and searches the names too.
 The agent's own title does not change, and neither moves to another host with

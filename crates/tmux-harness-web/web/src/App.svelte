@@ -436,15 +436,15 @@
   /* The light in the room is the state of the conversation one reads */
   .app {
     --glow: color-mix(in oklab, var(--state, var(--link)) 30%, transparent);
-    display: grid; grid-template-columns: var(--list) minmax(0, 1fr); gap: 0.75rem; height: 100dvh;
+    display: grid; grid-template-columns: var(--list) minmax(0, 1fr); height: 100dvh;
     /* An installed page reaches under the system's bars */
-    padding: max(0.75rem, env(safe-area-inset-top)) max(0.75rem, env(safe-area-inset-right)) max(0.75rem, env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left));
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
     background:
       radial-gradient(60rem 40rem at 100% -10%, var(--glow), transparent 70%),
       radial-gradient(45rem 35rem at -10% 110%, color-mix(in oklab, var(--link) 20%, transparent), transparent 70%);
     transition: --glow 1.2s;
   }
-  main { min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--edge); border-radius: 22px; background: var(--pane); box-shadow: var(--shadow); view-transition-name: talk; }
+  main { min-width: 0; min-height: 0; overflow: hidden; background: var(--pane); view-transition-name: talk; }
   .toasts { position: fixed; bottom: var(--below, 1.5rem); left: 50%; z-index: 2; display: grid; gap: 0.5rem; width: max-content; max-width: calc(100vw - 2rem); translate: -50% 0; }
   .toast { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.4rem 0.5rem 0.4rem 1.25rem; min-height: 3.25rem; border: 1px solid var(--edge); border-radius: 999px; background: var(--raised); box-shadow: var(--shadow); overflow-wrap: anywhere; }
   .toast span { padding-right: 0.75rem; }
@@ -456,8 +456,7 @@
   .keys div { padding: 1.25rem 1.5rem; }
   .keys dl { display: grid; grid-template-columns: auto 1fr; gap: 0.4rem 1rem; margin: 0; }
   .keys dd { margin: 0; }
-  :global(:root[data-phone]) .app { grid-template-columns: minmax(0, 1fr); gap: 0; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-  :global(:root[data-phone]) main { border: 0; border-radius: 0; }
+  :global(:root[data-phone]) .app { grid-template-columns: minmax(0, 1fr); }
   :global(:root[data-phone]) .app:not(.reading) main, :global(:root[data-phone]) .app.reading > :global(nav) { display: none; }
   /* The start page's header and bar take the safe area themselves */
   :global(:root[data-phone]) .app:not(.reading) { padding-block: 0; }

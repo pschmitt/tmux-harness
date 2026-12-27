@@ -1,6 +1,7 @@
 import { ApiError, BACK, backoff, call, listen, pause } from './api'
 import { grace } from './grace'
 import { adoptSession, at, daemon } from './hosts'
+import { byRank } from './order'
 import { all } from './store'
 import type { List } from './offline.svelte'
 import type { Dialog, Session, State } from './types'
@@ -200,12 +201,12 @@ export interface Group { state: State; sessions: Session[] }
 
 const states: State[] = ['waiting', 'error', 'working', 'done', 'idle']
 
-/** By state, what needs the user first. A row that joins those that wait or work goes to their end, so that none above it moves. */
+/** By state, what needs the user first, each in the user's own order. A row that joins those that wait or work goes to their end, so that none above it moves. */
 export function grouped(all: Session[]): Group[] {
   const by = Map.groupBy(all, (s) => s.state ?? 'idle')
   return states.flatMap((state) => {
     const newest = state === 'waiting' || state === 'working' ? 1 : -1
-    const list = by.get(state)?.toSorted((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || newest * ((a.since ?? 0) - (b.since ?? 0)) || a.id.localeCompare(b.id))
+    const list = by.get(state)?.toSorted((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || byRank(a, b, newest > 0) || newest * ((a.since ?? 0) - (b.since ?? 0)) || a.id.localeCompare(b.id))
     return list ? [{ state, sessions: list }] : []
   })
 }

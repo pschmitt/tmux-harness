@@ -16,6 +16,7 @@
   import { folded, motion, prefs, setSlim } from './lib/prefs.svelte'
   import { context } from './lib/menu.svelte'
   import { app, conversationMenu, pageMenu, terminalMenu } from './lib/menus'
+  import { arrange, nudge, reorder, sortable } from './lib/reorder.svelte'
   import { swipeAway } from './lib/swipeaway'
   import { grouped, sessions, stateLabel, verdicts } from './lib/sessions.svelte'
   import { ago, shortPath } from './lib/timeline'
@@ -39,12 +40,21 @@
     const timer = setInterval(() => (now = Date.now() / 1000), 30_000)
     return () => clearInterval(timer)
   })
-  let shells = $derived(windows.plain(sessions.all))
   interface Entry { key: string; state: State; count?: number; s?: Session }
-  let entries = $derived(grouped(sessions.all).flatMap(({ state, sessions: list }): Entry[] => [
+  let live = $derived(grouped(sessions.all).flatMap(({ state, sessions: list }): Entry[] => [
     { key: state, state, count: list.length },
     ...list.map((s) => ({ key: s.id, state, s })),
   ]))
+  let terminals = $derived(windows.plain(sessions.all))
+  /** As they are; while a row is dragged, as they were. */
+  function steady<T>(now: () => T) {
+    let last: T
+    return () => (reorder.on && last ? last : (last = now()))
+  }
+  const steadyEntries = steady(() => live)
+  const steadyShells = steady(() => terminals)
+  let entries = $derived(steadyEntries())
+  let shells = $derived(steadyShells())
 
   const asking = new Asking()
   /** The start page has the commands and answers itself. */
@@ -55,7 +65,11 @@
   let scroll = $state<HTMLElement>()
   /** Arrows go from row to row once one has the focus. */
   function rows(event: KeyboardEvent) {
-    const by = { ArrowDown: 1, ArrowUp: -1 }[event.key]
+    const by = ({ ArrowDown: 1, ArrowUp: -1 } as const)[event.key as 'ArrowDown']
+    if (by && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault()
+      return nudge(event.target as HTMLElement, by)
+    }
     if (!by || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
     const all = [...scroll!.querySelectorAll<HTMLElement>('a.row')]
     const at = all.indexOf(event.target as HTMLElement)
@@ -90,7 +104,7 @@
       {/if}
       <!-- One list, so that a row glides to its new group -->
       {#each entries as { key, state, count, s } (key)}
-        <div class={["slot", state]} animate:flip={{ duration: motion(450) }} in:fade={{ duration: motion(250) }} {@attach context(() => s && conversationMenu(s))} {@attach drawer ? undefined : swipeAway(() => s)}>
+        <div class={["slot", state]} animate:flip={{ duration: reorder.settling ? 0 : motion(450) }} in:fade={{ duration: motion(250) }} {@attach context(() => s && conversationMenu(s))} {@attach sortable(s && `${state}${s.pinned ? ' pinned' : ''}`, key, arrange)} {@attach drawer ? undefined : swipeAway(() => s)}>
           {#if s}
             {#if s.id === current}<span class="picked"></span>{/if}
             <a href="#/s/{encodeURIComponent(s.id)}" class="row" {@attach movable(() => s!, false)} {@attach takesFiles(() => s!.id)} aria-current={s.id === current ? 'page' : undefined} title="{s.label ?? s.agent} in {shortPath(s.cwd)}, {s.tmuxSessionName || s.tmuxSession}:{s.windowIndex}">
@@ -121,7 +135,7 @@
         <section>
           <div class="heading"><h2>Terminals</h2>{#if !drawer}<button class="plain icon" aria-label="New terminal" title="New terminal" onclick={onterminal}><Plus /></button>{/if}</div>
           {#each shells as w (w.id)}
-            <a class="row" {@attach context(() => terminalMenu(w))} href="#/t/{windowKey(w.id)}" aria-current={windowKey(w.id) === terminal ? 'page' : undefined}>
+            <a class="row" {@attach context(() => terminalMenu(w))} {@attach sortable('terminals', w.id, (order) => windows.arrange(order))} href="#/t/{windowKey(w.id)}" aria-current={windowKey(w.id) === terminal ? 'page' : undefined}>
               {#if windowKey(w.id) === terminal}<span class="picked"></span>{/if}
               <span class="glyph"><ProgramIcon of={w.command} /></span>
               <span class="title">{w.name}</span>
@@ -153,7 +167,7 @@
 </nav>
 
 <style>
-  nav { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--edge); border-radius: 22px; background: var(--pane); box-shadow: var(--shadow); overflow: hidden; }
+  nav { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--edge); background: var(--pane); overflow: hidden; }
   header { display: flex; align-items: center; gap: 0.5rem; padding: 0.6rem 0.6rem 0.4rem 0.8rem; }
   .home { display: grid; flex: none; border-radius: 10px; }
   .home img { width: 2rem; height: 2rem; transition: rotate 0.6s var(--spring); }
@@ -188,6 +202,9 @@
   .slot h2 small { margin-left: auto; color: var(--quiet); font-weight: 400; }
   .slot.waiting .snippet { color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 10; line-clamp: 10; }
   .slot { position: relative; isolation: isolate; }
+  /* Held by a finger or the mouse */
+  .slot:global(.lifted), .row:global(.lifted) { z-index: 3; border-radius: 13px; background: var(--raised); box-shadow: var(--shadow); cursor: grabbing; }
+  .slot, .row { -webkit-touch-callout: none; user-select: none; }
   /* Swiped: what it does comes in from the side it leaves free */
   .slot:has(> .row) { touch-action: pan-y pinch-zoom; }
   .slot:global(.going)::before, .slot:global(.going)::after {
@@ -207,7 +224,7 @@
   .slot.idle .title { color: var(--quiet); font-weight: 400; }
   .slot.idle .row[aria-current] .title { color: var(--text); }
   /* Over the page: the dialog has the frame, and the system's bars are its own to mind */
-  nav.drawer { height: 100%; border: 0; border-radius: 0; background: none; box-shadow: none; }
+  nav.drawer { height: 100%; border: 0; background: none; }
   .drawer header { padding: calc(0.75rem + env(safe-area-inset-top)) 0.75rem 0.35rem; }
   .drawer .find { min-height: 2.75rem; font-weight: 400; }
   .drawer footer { padding-bottom: calc(0.35rem + env(safe-area-inset-bottom)); }

@@ -77,6 +77,8 @@ export interface Session {
   /** The title is a name given by hand. */
   renamed?: boolean
   pinned?: boolean
+  /** Its place in the user's own order, smallest first. */
+  rank?: number
   lastSnippet?: string
   /** How the last answer ends, when the snippet does not say it all. */
   lastWords?: string

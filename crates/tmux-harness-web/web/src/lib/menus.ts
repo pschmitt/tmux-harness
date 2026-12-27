@@ -1,7 +1,7 @@
 // What the context menu holds for each kind of thing.
 import { words } from './attachment'
 import {
-  Ban, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, GitBranch, History,
+  ArrowDownUp, Ban, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, GitBranch, History,
   Link, Maximize, MessageSquare, Square, Palette, Settings, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
   PanelLeft, Pin, PinOff, Search, SlidersHorizontal, TextCursorInput, TextQuote, TextSelect, Trash2, X,
 } from '@lucide/svelte'
@@ -18,6 +18,7 @@ import { manage } from './manage.svelte'
 import { join, type MenuItem } from './menu'
 import { menu, type At } from './menu.svelte'
 import { folded, prefs, setSlim } from './prefs.svelte'
+import { unarrange } from './reorder.svelte'
 import { sessions, verdicts } from './sessions.svelte'
 import { toast } from './toasts.svelte'
 import type { Item, Panel, Session, TmuxWindow, ToolItem } from './types'
@@ -85,6 +86,7 @@ export function conversationMenu(s: Session, { phase = s.state as string | undef
     ],
     [
       { label: s.pinned ? 'Unpin' : 'Pin', icon: s.pinned ? PinOff : Pin, run: () => void label(s, { pinned: !s.pinned }) },
+      s.rank !== undefined && { label: 'Sort all by time again', icon: ArrowDownUp, run: () => void unarrange() },
       { label: 'Rename', icon: TextCursorInput, run: () => manage(s, 'name') },
       // All of this, move, and what there is to know about it
       { label: 'Manage', icon: SlidersHorizontal, keys: 'M', run: () => manage(s) },

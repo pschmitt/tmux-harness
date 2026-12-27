@@ -3,10 +3,21 @@ import { adoptWindow, term, windowId } from './hosts'
 import { sessions } from './sessions.svelte'
 import type { Session, TmuxWindow } from './types'
 
+function kept(): string[] {
+  try {
+    return JSON.parse(localStorage.getItem('terminals') ?? '[]') as string[]
+  } catch {
+    return []
+  }
+}
+
 /** All tmux windows. The daemons tell when they change; older ones do not, so they are also read when one may look at them. */
 class Windows {
   #of = $state.raw<Record<string, TmuxWindow[]>>({})
   all = $derived(sessions.hosts.flatMap((h) => (h.name && h.link !== 'live' ? [] : (this.#of[h.name] ?? []))))
+
+  /** The ids of those the user put in an order, in this browser. */
+  #order = $state.raw<string[]>(kept())
 
   #again = 0
   #failures = 0
@@ -64,7 +75,13 @@ class Windows {
   /** Those without an agent: they have no conversation to open. */
   plain(sessions: Session[]) {
     const taken = new Set(sessions.map((s) => s.windowId))
-    return this.all.filter((w) => !taken.has(w.id))
+    const place = (w: TmuxWindow) => (this.#order.includes(w.id) ? this.#order.indexOf(w.id) : Infinity)
+    // Both at the end: as tmux has them
+    return this.all.filter((w) => !taken.has(w.id)).toSorted((a, b) => (place(a) === place(b) ? 0 : place(a) - place(b)))
+  }
+  arrange(ids: string[]) {
+    this.#order = ids
+    localStorage.setItem('terminals', JSON.stringify(ids))
   }
 }
 
