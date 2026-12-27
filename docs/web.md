@@ -164,6 +164,8 @@ embeds a note instead of the page; the Nix package builds both.
 - *Overview* goes back in the history when the start page is the entry before,
   and else takes the conversation's place.
 - With a mouse the page's base size is 15px, on touch 16px.
+- A conversation stays at its end whatever changes its height, the prompt box
+  included, until the user goes up (`lib/follow.svelte.ts`, also for a subagent).
 - The list follows `GET /v1/events`. An open conversation loads its latest page
   from `/messages` and follows `/ws` from that offset, so a reconnect loses
   nothing; items change in place by id.

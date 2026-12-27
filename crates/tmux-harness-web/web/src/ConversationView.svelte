@@ -38,6 +38,7 @@
   import { toast } from './lib/toasts.svelte'
   import { thumbOf, tray } from './lib/uploads.svelte'
   import type { ImageRef, Session } from './lib/types'
+  import { Follow } from './lib/follow.svelte'
 
   let { id, turn, onreplaced, neighbour, onstep }: {
     id: string
@@ -66,13 +67,7 @@
   // The parent makes a new view for each id
   const talk = untrack(() => new Conversation(id, (now) => onreplaced(now)))
   onMount(() => {
-    // The dialog card and the keyboard of a phone take room from the messages
-    const resized = new ResizeObserver(() => { if (atEnd) toEnd() })
-    resized.observe(scroller)
-    return () => {
-      resized.disconnect()
-      talk.close()
-    }
+    return () => talk.close()
   })
 
   const panels = new PanelDock()
@@ -125,31 +120,11 @@
   let scroller = $state() as HTMLElement
   let foot = $state<HTMLElement>()
   const fine = matchMedia('(pointer: fine)').matches
-  let atEnd = $state.raw(true)
+  const follow = new Follow(80)
+  const { toEnd } = follow
 
   /** An answer is on its way; the session still says it waits for one. */
   let answered = $state.raw(false)
-
-  function toEnd() {
-    atEnd = true
-    scroller?.scrollTo({ top: scroller.scrollHeight })
-  }
-  let top = 0
-  /** Only going up leaves the end: an image that grew below may be noticed here first. */
-  function scrolled() {
-    // A scroll can still be on its way when the view is gone
-    if (!scroller) return
-    const up = scroller.scrollTop < top
-    top = scroller.scrollTop
-    if (up || !atEnd) measure()
-  }
-  function measure() {
-    atEnd = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80
-  }
-  $effect(() => {
-    void [talk.items, talk.pending, dialog, talk.pane, phase]
-    if (untrack(() => atEnd)) void tick().then(toEnd)
-  })
 
   let now = $state(Date.now() / 1000)
   $effect(() => {
@@ -167,7 +142,7 @@
     return () => clearTimeout(timer)
   })
   const rise = (_: Element) => ({
-    duration: settled && atEnd && !talk.loadingOlder ? motion(380) : 0,
+    duration: settled && follow.atEnd && !talk.loadingOlder ? motion(380) : 0,
     easing: cubicOut,
     css: (t: number, u: number) => `opacity: ${t}; transform: translateY(${u * 18}px)`,
   })
@@ -180,6 +155,7 @@
 
   let prompts = $derived(list.flatMap((b) => (b.type === 'item' && b.item.kind === 'user' ? [{ id: b.id, text: words(b.item.text, b.item.images?.length) }] : [])).slice(-40))
   function jump(to: string) {
+    follow.leaving()
     scroller.querySelector(`[data-block="${CSS.escape(to)}"]`)?.scrollIntoView({ block: 'start', behavior: motion(1) ? 'smooth' : 'auto' })
   }
   /** Of the ticks, the one that Tab reaches; the arrows walk the rest. */
@@ -295,12 +271,12 @@
     {#if session}<ViewSwitch {session} view="chat" />{/if}
   </header>
 
-  {#if find}<FindBar bind:this={bar} {talk} {scroller} text={find.text} onolder={() => older(300)} onshow={() => (atEnd = false)} onclose={endFind} />{/if}
+  {#if find}<FindBar bind:this={bar} {talk} {scroller} text={find.text} onolder={() => older(300)} onshow={() => (follow.atEnd = false)} onclose={endFind} />{/if}
 
   {#if slide?.to}
     <div class={['peek', { left: slide.dx > 0, ready: slide.by }]} aria-hidden="true"><StateIcon state={slide.to.state} /><span>{slide.to.title || slide.to.windowName}</span></div>
   {/if}
-  <div class={['scroll', { slide, next: arrived > 0, before: arrived < 0 }]} style:translate={slide ? `${slide.to ? slide.dx * 0.6 : slide.dx * 0.12}px` : undefined} {@attach sliding} bind:this={scroller} onscroll={scrolled} ontogglecapture={measure} onloadcapture={() => { if (atEnd) toEnd() }}>
+  <div class={['scroll', { slide, next: arrived > 0, before: arrived < 0 }]} style:translate={slide ? `${slide.to ? slide.dx * 0.6 : slide.dx * 0.12}px` : undefined} {@attach sliding} bind:this={scroller} {@attach follow.attach}>
     <div class="column">
       {#if talk.older !== undefined}
         <button class="plain older" disabled={talk.loadingOlder} onclick={() => older()}><ChevronUp />{talk.loadingOlder ? 'Loading' : 'Show earlier messages'}</button>
@@ -383,7 +359,7 @@
 
   {#if session}
     <footer bind:this={foot} class={{ asking: dialog, menu: !dialog && talk.pane?.modal }}>
-      {#if !atEnd}<button class="latest icon" aria-label="Go to latest" title="Go to latest" onclick={toEnd}><ArrowDown /></button>{/if}
+      {#if !follow.atEnd}<button class="latest icon" aria-label="Go to latest" title="Go to latest" onclick={toEnd}><ArrowDown /></button>{/if}
       {#if dialog}
         {#key dialog.id ?? dialog.question}
           <DialogCard {dialog} onrespond={answer} />

@@ -1,9 +1,10 @@
 <script lang="ts">
   import { ArrowDown, ChevronUp } from '@lucide/svelte'
-  import { onMount, tick, untrack } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import Message from './Message.svelte'
   import Work from './Work.svelte'
   import { backoff, call, listen, pause, reason } from './lib/api'
+  import { Follow } from './lib/follow.svelte'
   import { adoptItem, hostOf } from './lib/hosts'
   import { taskPath, type TaskFrame } from './lib/tasks'
   import { blocks, merge } from './lib/timeline'
@@ -26,34 +27,18 @@
   let list = $derived(blocks(items))
 
   let scroller: HTMLElement
-  let atEnd = $state(true)
-  let top = 0
-  function toEnd() {
-    atEnd = true
-    scroller?.scrollTo({ top: scroller.scrollHeight })
-  }
-  function scrolled() {
-    if (!scroller) return
-    const up = scroller.scrollTop < top
-    top = scroller.scrollTop
-    if (up || !atEnd) atEnd = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48
-  }
-  onMount(() => {
-    const resized = new ResizeObserver(() => { if (atEnd) toEnd() })
-    resized.observe(scroller)
-    return () => resized.disconnect()
-  })
+  const follow = new Follow(48)
 
   const take = (list: Item[]) => list.map((item) => adoptItem(hostOf(conversation), item))
   async function show(next: Item[]) {
     // The event of a scroll comes a frame later: do not take back what it started
-    scrolled()
+    follow.scrolled()
     // Earlier messages came in above: what one reads stays in place
-    const below = atEnd ? undefined : scroller.scrollHeight - scroller.scrollTop
+    const below = follow.atEnd ? undefined : scroller.scrollHeight - scroller.scrollTop
     const older = next.length && items.length && next[0]!.id !== items[0]!.id
     items = next
     await tick()
-    if (atEnd) toEnd()
+    if (follow.atEnd) follow.toEnd()
     else if (older && below !== undefined) scroller.scrollTop = scroller.scrollHeight - below
   }
 
@@ -103,23 +88,26 @@
 
 <div class="wrap">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <div class="talk" bind:this={scroller} onscroll={scrolled} onloadcapture={() => { if (atEnd) toEnd() }} tabindex="0" role="log" aria-label="What the subagent does" aria-live="off">
-    {#if earlier}<button class="plain older" onclick={() => { atEnd = false; last += 1000 }}><ChevronUp />Show earlier messages</button>{/if}
-    {#each list as block, n (block.id)}
-      <div class="block">
-        {#if block.type === 'work'}<Work items={block.items} {conversation} whole />
-        {:else if block.type === 'notes'}{#each block.items as item (item.id)}<Message {item} />{/each}
-        {:else}<Message item={block.item} closing={n === list.length - 1 && task?.status !== 'running'} />{/if}
-      </div>
-    {/each}
-    {#if note}<p class="quiet">{note}</p>{/if}
+  <div class="talk" bind:this={scroller} {@attach follow.attach} tabindex="0" role="log" aria-label="What the subagent does" aria-live="off">
+    <div class="all">
+      {#if earlier}<button class="plain older" onclick={() => { follow.atEnd = false; last += 1000 }}><ChevronUp />Show earlier messages</button>{/if}
+      {#each list as block, n (block.id)}
+        <div class="block">
+          {#if block.type === 'work'}<Work items={block.items} {conversation} whole />
+          {:else if block.type === 'notes'}{#each block.items as item (item.id)}<Message {item} />{/each}
+          {:else}<Message item={block.item} closing={n === list.length - 1 && task?.status !== 'running'} />{/if}
+        </div>
+      {/each}
+      {#if note}<p class="quiet">{note}</p>{/if}
+    </div>
   </div>
-  {#if !atEnd}<button class="follow" onclick={toEnd}><ArrowDown />Follow</button>{/if}
+  {#if !follow.atEnd}<button class="follow" onclick={follow.toEnd}><ArrowDown />Follow</button>{/if}
 </div>
 
 <style>
   .wrap { position: relative; display: flex; flex: 1; min-height: 0; }
-  .talk { flex: 1; display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; padding: 0.9rem 1rem; overflow-y: auto; overflow-anchor: none; background: var(--solid); line-height: 1.45; }
+  .all { display: flex; flex-direction: column; gap: 0.75rem; }
+  .talk { flex: 1; min-width: 0; padding: 0.9rem 1rem; overflow-y: auto; overflow-anchor: none; background: var(--solid); line-height: 1.45; }
   .talk:focus-visible { outline-offset: -2px; }
   .block { position: relative; flex: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.4rem; }
   .older { align-self: center; flex: none; color: var(--link); }
