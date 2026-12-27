@@ -66,7 +66,8 @@
 {#snippet pictures(images?: ImageRef[])}
   {#if images?.length}
     <div class="images">
-      {#each images as image (image.id)}
+      <!-- The same one may be there twice -->
+      {#each images as image, n (n)}
         <a href={image.url} target="_blank" rel="noopener" onclick={viewing(view, image)} {@attach context(() => imageMenu(image.url, () => view(image)))}><img src={image.url} alt={image.alt ?? 'Attached image'} /></a>
       {/each}
     </div>

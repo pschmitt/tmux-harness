@@ -297,20 +297,24 @@
       {/if}
       {#each list as block, n (block.id)}
         <div class={['block', block.type]} data-block={block.id} data-items={block.type === 'item' ? block.id : block.items.map((i) => i.id).join(' ')} in:rise>
-          {#if block.type === 'work'}
-            <Work items={block.items} conversation={id} />
-          {:else if block.type === 'notes'}
-            {#if block.items.length < 3}
-              {#each block.items as item (item.id)}<Message {item} {session} />{/each}
+          <!-- One that cannot be drawn must not take the others with it -->
+          <svelte:boundary onerror={(error) => console.error(error)}>
+            {#if block.type === 'work'}
+              <Work items={block.items} conversation={id} />
+            {:else if block.type === 'notes'}
+              {#if block.items.length < 3}
+                {#each block.items as item (item.id)}<Message {item} {session} />{/each}
+              {:else}
+                <details>
+                  <summary><ChevronRight /><b>{block.items.length} notices</b><span>{block.items.at(-1)!.text}</span></summary>
+                  <div>{#each block.items as item (item.id)}<Message {item} {session} />{/each}</div>
+                </details>
+              {/if}
             {:else}
-              <details>
-                <summary><ChevronRight /><b>{block.items.length} notices</b><span>{block.items.at(-1)!.text}</span></summary>
-                <div>{#each block.items as item (item.id)}<Message {item} {session} />{/each}</div>
-              </details>
+              <Message item={block.item} closing={closes(n)} {session} />
             {/if}
-          {:else}
-            <Message item={block.item} closing={closes(n)} {session} />
-          {/if}
+            {#snippet failed()}<p class="problem">This message cannot be shown here. The terminal has it.</p>{/snippet}
+          </svelte:boundary>
         </div>
       {:else}
         {#if !talk.problem}<p class="quiet">{talk.loading ? 'Loading the conversation.' : 'Nothing said yet. Write the first prompt below.'}</p>{/if}

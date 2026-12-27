@@ -72,7 +72,7 @@
       {#if shown.kind === 'tool_call'}
         {#if shown.input}<pre>{command(shown.name, shown.input)}</pre>{/if}
         {#if shown.output}<pre class="output">{shown.output}</pre>{/if}
-        {#each shown.images ?? [] as image (image.id)}
+        {#each shown.images ?? [] as image, n (n)}
           <a href={image.url} target="_blank" rel="noopener" onclick={viewing(view, image)} {@attach context(() => imageMenu(image.url, () => view(image)))}><img src={image.url} alt={image.alt ?? 'Image of this step'} /></a>
         {/each}
       {:else if shown.kind === 'diff'}

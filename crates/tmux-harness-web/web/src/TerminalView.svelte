@@ -88,7 +88,9 @@
       terminal.onSwitch = onswitch
       const mine = terminal
       void ownFont().then((font) => { if (terminal === mine) mine.font = font })
-      if (matchMedia('(pointer: fine)').matches) terminal.focus()
+      // A phone brings up its keyboard with it, but only soon after a tap. Without one the field would have the focus
+      // and no keyboard, and the key for the keyboard would take two taps
+      if (fine() || navigator.userActivation?.isActive) terminal.focus()
     }, () => { if (!gone) problem = 'The terminal did not load. Reload the page.' })
     return () => {
       gone = true

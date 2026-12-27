@@ -601,7 +601,8 @@ On a touch screen:
 - A drag scrolls, two fingers change the size of the text, and a long press
   opens *Select text*: the visible screen as text, to select from or copy whole.
 - Rows of keys have what the keyboard lacks. They look and work as TermuxPP's
-  and stay as they are while the keyboard is up. A key brings up no keyboard.
+  and stay as they are while the keyboard is up. A key brings up no keyboard;
+  opening a terminal does, as it has the focus then.
   *Terminal options* has Paste, and a way to change the keys.
 
 ### Keys on a touch screen
