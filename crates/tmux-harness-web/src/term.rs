@@ -12,8 +12,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -258,6 +258,148 @@ enum Control {
     Bottom(bool),
     /// On to the next window of the session, or back to the one before.
     Next(bool),
+    Scroll(Scroll),
+}
+
+/// The page scrolls by lines: a turn of the wheel is five of them to tmux,
+/// which is too coarse to follow a finger.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Scroll {
+    /// Down, or up when negative.
+    lines: i32,
+    /// The cell of the terminal it is at.
+    x: u32,
+    y: u32,
+    /// A new movement: another pane may be there by now.
+    #[serde(default)]
+    start: bool,
+}
+
+impl Scroll {
+    /// While tmux is busy, what comes in is added up.
+    fn add(&mut self, more: Self) {
+        *self = Self {
+            lines: self.lines.saturating_add(more.lines),
+            start: self.start || more.start,
+            ..more
+        };
+    }
+}
+
+/// How many lines a program scrolls for one turn of the wheel, more or less.
+const WHEEL: i32 = 3;
+/// More at once is of no use: it is several screens.
+const MAX_LINES: i32 = 1000;
+
+/// What takes a scroll.
+#[derive(Debug, PartialEq, Eq)]
+enum Under {
+    /// The history of that pane.
+    History(String),
+    /// A program that wants the wheel, or tmux's status line.
+    Wheel,
+}
+
+/// The mark, a line for each client and one for each pane of the window that
+/// the session shows, which is the one its clients show.
+fn parse_under(out: &str, x: u32, y: u32) -> Option<Under> {
+    let (mark, lines) = out.split_once('\n')?;
+    let client = lines.lines().find_map(|line| {
+        let mut fields = line.split('\t');
+        (fields.next()? == mark).then(|| fields.collect::<Vec<_>>())
+    })?;
+    let [left, top, height, status, position] = client[..] else {
+        return None;
+    };
+    // Both are empty when the window fits
+    let left: u32 = left.parse().unwrap_or(0);
+    let top: u32 = top.parse().unwrap_or(0);
+    let height: u32 = height.parse().ok()?;
+    let status: u32 = match status {
+        "off" => 0,
+        "on" => 1,
+        lines => lines.parse().ok()?,
+    };
+    let above = if position == "top" { status } else { 0 };
+    if y < above || y >= (height + above).saturating_sub(status) {
+        return Some(Under::Wheel);
+    }
+    let (x, y) = (x + left, y - above + top);
+    let panes: Vec<_> = lines
+        .lines()
+        .filter(|line| line.starts_with('%'))
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            let id = fields.next()?;
+            let mut number = || fields.next()?.parse::<u32>().ok();
+            let (left, top, right, bottom) = (number()?, number()?, number()?, number()?);
+            let active = fields.next()? == "1";
+            let wants = fields.next()? == "1";
+            let under = match fields.next()? {
+                "copy-mode" | "view-mode" => Under::History(id.into()),
+                "" if !wants => Under::History(id.into()),
+                _ => Under::Wheel,
+            };
+            let inside = (left..=right).contains(&x) && (top..=bottom).contains(&y);
+            Some((inside, active, under))
+        })
+        .collect();
+    // On a border it is the active one
+    let at = panes
+        .iter()
+        .position(|(inside, ..)| *inside)
+        .or_else(|| panes.iter().position(|(_, active, _)| *active))?;
+    panes.into_iter().nth(at).map(|(_, _, under)| under)
+}
+
+async fn under(
+    config: &Config,
+    at: &At,
+    session: &str,
+    mark: &str,
+    x: u32,
+    y: u32,
+) -> Result<Option<Under>, String> {
+    let shown = format!("{session}:");
+    #[rustfmt::skip]
+    let args = [
+        "show-options", "-sqv", mark,
+        ";", "list-clients", "-F",
+        "#{client_name} #{client_pid}\t#{window_offset_x}\t#{window_offset_y}\t#{client_height}\t#{status}\t#{status-position}",
+        // Of a zoomed window only one is to be seen
+        ";", "list-panes", "-t", &shown, "-f", "#{?window_zoomed_flag,#{pane_active},1}", "-F",
+        "#{pane_id}\t#{pane_left}\t#{pane_top}\t#{pane_right}\t#{pane_bottom}\t#{pane_active}\t#{||:#{alternate_on},#{mouse_any_flag}}\t#{pane_mode}",
+    ];
+    let out = run(tmux(config, at, false, &args)).await?;
+    Ok(parse_under(&out, x, y))
+}
+
+/// Scrolls the history of a pane, as tmux's own bindings of the wheel do.
+async fn scroll_history(config: &Config, at: &At, pane: &str, lines: i32) -> Result<(), String> {
+    let count = lines
+        .unsigned_abs()
+        .min(MAX_LINES.unsigned_abs())
+        .to_string();
+    if lines < 0 {
+        #[rustfmt::skip]
+        let args = [
+            "select-pane", "-t", pane,
+            ";", "copy-mode", "-e", "-t", pane,
+            ";", "send-keys", "-t", pane, "-X", "-N", &count, "scroll-up",
+        ];
+        return run(tmux(config, at, false, &args)).await.map(drop);
+    }
+    // At its end already there is nothing to leave
+    let down = format!("send-keys -t {pane} -X -N {count} scroll-down");
+    let args = ["if-shell", "-F", "-t", pane, "#{pane_in_mode}", &down];
+    run(tmux(config, at, false, &args)).await.map(drop)
+}
+
+/// Turns of the wheel as a terminal tells them.
+fn wheel(turns: i32, x: u32, y: u32) -> String {
+    let button = if turns < 0 { 64 } else { 65 };
+    let turns = turns.unsigned_abs().min(MAX_LINES.unsigned_abs()) as usize;
+    format!("\x1b[<{button};{};{}M", x + 1, y + 1).repeat(turns)
 }
 
 pub async fn attach(
@@ -448,6 +590,7 @@ async fn serve(
     let mut attached = viewer(config, at, window, mark, asked, &mut pty)?;
     let drawn = Notify::new();
     let (follow, mut followed) = mpsc::channel(1);
+    let (wound, turned) = (Mutex::new(Scroll::default()), Notify::new());
     let (mut to_page, mut from_page) = socket.split();
 
     let output = async {
@@ -510,6 +653,39 @@ async fn serve(
             }
         }
     };
+    let scroll = async {
+        let mut over = None;
+        let mut rest = 0;
+        loop {
+            turned.notified().await;
+            let Scroll { lines, x, y, start } =
+                std::mem::take(&mut *wound.lock().expect("never poisoned"));
+            if start || over.is_none() {
+                rest = 0;
+                over = under(config, at, &window.session, mark, x, y)
+                    .await
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(error, "list-panes");
+                        None
+                    });
+            }
+            match &over {
+                Some(Under::History(pane)) if lines != 0 => {
+                    if let Err(error) = scroll_history(config, at, pane, lines).await {
+                        tracing::debug!(error, "copy-mode");
+                        over = None;
+                    }
+                }
+                Some(Under::Wheel) => {
+                    rest += lines.clamp(-MAX_LINES, MAX_LINES);
+                    let turns = rest / WHEEL;
+                    rest %= WHEEL;
+                    let _ = pty.write_all(wheel(turns, x, y).as_bytes()).await;
+                }
+                _ => {}
+            }
+        }
+    };
     let input = async {
         while let Ok(Some(Ok(message))) = timeout(SILENCE, from_page.next()).await {
             match message {
@@ -535,6 +711,10 @@ async fn serve(
                             tracing::debug!(error, "next-window");
                         }
                     }
+                    Ok(Control::Scroll(more)) => {
+                        wound.lock().expect("never poisoned").add(more);
+                        turned.notify_one();
+                    }
                     Err(error) => tracing::debug!(%error, "control message"),
                 },
                 Message::Close(_) => break,
@@ -546,6 +726,7 @@ async fn serve(
     tokio::select! {
         () = output => {}
         () = watch => {}
+        () = scroll => {}
         result = input => return result,
     }
     // Hanging up on something unread can cost the page the reason it was just
@@ -670,6 +851,34 @@ impl Pty {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scroll_finds_its_pane() {
+        let out = |position: &str, zoom: &str| {
+            format!(
+                "/dev/pts/2 22\n/dev/pts/1 11\t\t\t10\toff\tbottom\n\
+                 /dev/pts/2 22\t\t\t25\ton\t{position}\n\
+                 %1\t0\t0\t79\t11\t1\t0\t\n%2\t0\t13\t79\t23\t0\t{zoom}\t\n"
+            )
+        };
+        let history = |id: &str| Some(Under::History(id.into()));
+        let bottom = out("bottom", "0");
+        assert_eq!(parse_under(&bottom, 5, 0), history("%1"));
+        assert_eq!(parse_under(&bottom, 5, 13), history("%2"));
+        // The border, and the status line
+        assert_eq!(parse_under(&bottom, 5, 12), history("%1"));
+        assert_eq!(parse_under(&bottom, 5, 24), Some(Under::Wheel));
+        let top = out("top", "1");
+        assert_eq!(parse_under(&top, 5, 0), Some(Under::Wheel));
+        assert_eq!(parse_under(&top, 5, 1), history("%1"));
+        assert_eq!(parse_under(&top, 5, 24), Some(Under::Wheel));
+        // In its history even the pane of a program scrolls by lines
+        let scrolled = top.replace("\t1\t\n", "\t1\tcopy-mode\n");
+        assert_eq!(parse_under(&scrolled, 5, 24), history("%2"));
+        assert_eq!(parse_under("/dev/pts/9 1\n", 0, 0), None);
+        assert_eq!(wheel(-2, 0, 4), "\x1b[<64;1;5M\x1b[<64;1;5M");
+        assert_eq!(wheel(0, 0, 0), "");
+    }
 
     #[test]
     fn windows_once_each() {

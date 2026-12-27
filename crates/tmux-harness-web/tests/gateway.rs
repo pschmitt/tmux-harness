@@ -458,6 +458,38 @@ async fn a_terminal_is_a_client_of_the_users_session() {
     let bottom = tungstenite::Message::text(r#"{"bottom":true}"#);
     ws.send(bottom).await.unwrap();
     wait(&|| mode().trim() == "0").await;
+    // Scrolled by lines, not by turns of the wheel, and out of it at the end
+    tmux.run(&["send-keys", "-t", "@0", "seq 300", "Enter"]);
+    let position = || {
+        let format = "#{pane_in_mode} #{scroll_position}";
+        tmux.run(&["display-message", "-p", "-t", "@0", format])
+    };
+    let screen = || tmux.run(&["capture-pane", "-p", "-t", "@0"]);
+    wait(&|| screen().contains("300")).await;
+    for (lines, at) in [(-3, "1 3"), (-4, "1 7"), (2, "1 5"), (9, "0")] {
+        let message = format!(r#"{{"scroll":{{"lines":{lines},"x":2,"y":3,"start":true}}}}"#);
+        ws.send(tungstenite::Message::text(message)).await.unwrap();
+        wait(&|| position().trim() == at).await;
+    }
+    // A program that takes the wheel gets turns of it
+    let wants = r"printf '\033[?1000h\033[?1006h'; cat -v";
+    tmux.run(&["send-keys", "-t", "@0", wants, "Enter"]);
+    let mouse = || {
+        tmux.run(&[
+            "display-message",
+            "-p",
+            "-t",
+            "@0",
+            "#{mouse_any_flag} #{pane_current_command}",
+        ])
+    };
+    wait(&|| mouse().trim() == "1 cat").await;
+    tmux.run(&["set-option", "-g", "mouse", "on"]);
+    let message = r#"{"scroll":{"lines":-7,"x":2,"y":3,"start":true}}"#;
+    ws.send(tungstenite::Message::text(message)).await.unwrap();
+    tmux.run(&["send-keys", "-t", "@0", "Enter"]);
+    wait(&|| screen().matches("^[[<64;3;4M").count() == 2).await;
+    tmux.run(&["send-keys", "-t", "@0", "C-c"]);
     // A window wider than the client, whose rest is out of reach
     tmux.run(&["set-option", "-w", "-t", "@0", "window-size", "manual"]);
     tmux.run(&["resize-window", "-t", "@0", "-x", "160", "-y", "14"]);

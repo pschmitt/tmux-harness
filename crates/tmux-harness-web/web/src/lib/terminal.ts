@@ -162,6 +162,7 @@ export class WindowTerminal {
     }, { capture: true, signal: this.#stop.signal })
     this.#resized = new ResizeObserver(() => this.#fill())
     this.#resized.observe(box)
+    this.#wheel()
     this.#touch()
     this.#fill()
     void this.#follow()
@@ -365,11 +366,45 @@ export class WindowTerminal {
     })
   }
 
-  /** A finger scrolls as the wheel does, which tmux takes for its history; held, or two, ask the page. */
+  #wound = { pixels: 0, x: 0, y: 0, at: 0, frame: 0 }
+  /** Scrolls by so many pixels, told once a frame and in whole lines. */
+  #scroll(pixels: number, x: number, y: number) {
+    const wound = this.#wound
+    Object.assign(wound, { pixels: wound.pixels + pixels, x, y })
+    wound.frame ||= requestAnimationFrame((now) => {
+      wound.frame = 0
+      const screen = this.box.querySelector('.xterm-screen')?.getBoundingClientRect()
+      const { cols, rows } = this.#term
+      if (!screen?.height) return
+      const lines = Math.trunc((wound.pixels * rows) / screen.height)
+      if (!lines) return
+      wound.pixels -= (lines * screen.height) / rows
+      const cell = (at: number, size: number, count: number) => Math.min(count - 1, Math.max(0, Math.floor((at / size) * count)))
+      this.#tell({ scroll: { lines, x: cell(wound.x - screen.left, screen.width, cols), y: cell(wound.y - screen.top, screen.height, rows), start: now - wound.at > 300 } })
+      wound.at = now
+    })
+  }
+
+  /** xterm.js tells tmux of turns of the wheel, and each is five lines there: too coarse. */
+  #wheel() {
+    this.box.addEventListener('wheel', (event) => {
+      if (event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return
+      event.preventDefault()
+      event.stopPropagation()
+      const line = this.box.clientHeight / this.#term.rows
+      this.#scroll(event.deltaY * [1, line, this.box.clientHeight][event.deltaMode]!, event.clientX, event.clientY)
+    }, { capture: true, passive: false, signal: this.#stop.signal })
+  }
+
+  /** A finger scrolls, and gives it a swing; held, or two, ask the page. */
   #touch() {
     const HOLD = 450
-    let last = 0
-    let rest = 0
+    let last = { y: 0, at: 0 }
+    /** Pixels in a millisecond. */
+    let speed = 0
+    let swing = 0
+    /** The touch only stopped the swing. */
+    let caught = false
     let start = { x: 0, y: 0 }
     let timer = 0
     let held = false
@@ -385,17 +420,32 @@ export class WindowTerminal {
       held = true
       this.onHold()
     }
-    signal.addEventListener('abort', drop)
+    signal.addEventListener('abort', () => {
+      drop()
+      cancelAnimationFrame(swing)
+      cancelAnimationFrame(this.#wound.frame)
+    })
+    const roll = (before: number) => {
+      swing = requestAnimationFrame((now) => {
+        this.#scroll(speed * (now - before), start.x, start.y)
+        speed *= Math.exp((before - now) / 325)
+        if (Math.abs(speed) > 0.03) roll(now)
+        else swing = 0
+      })
+    }
     this.box.addEventListener('touchstart', (event) => {
       drop()
+      caught = !!swing
+      cancelAnimationFrame(swing)
+      swing = speed = 0
       if (event.touches.length > 1) {
         pinch = { apart: apart(event), size: this.#term.options.fontSize! }
         return
       }
       const { clientX, clientY } = event.touches[0]!
       start = { x: clientX, y: clientY }
-      last = clientY
-      rest = 0
+      last = { y: clientY, at: event.timeStamp }
+      this.#wound.pixels = 0
       held = false
       pinch = undefined
       timer = window.setTimeout(hold, HOLD)
@@ -411,18 +461,17 @@ export class WindowTerminal {
       if (held) return
       const { clientX, clientY } = event.touches[0]!
       if (Math.hypot(clientX - start.x, clientY - start.y) > 10) drop()
-      const line = this.box.clientHeight / this.#term.rows
-      rest += last - clientY
-      last = clientY
-      const target = this.box.querySelector('.xterm-screen')
-      for (; Math.abs(rest) >= line; rest -= Math.sign(rest) * line) {
-        target?.dispatchEvent(new WheelEvent('wheel', { deltaY: Math.sign(rest) * line, clientX, clientY, bubbles: true, cancelable: true }))
-      }
+      const moved = last.y - clientY
+      speed = 0.6 * (moved / Math.max(1, event.timeStamp - last.at)) + 0.4 * speed
+      last = { y: clientY, at: event.timeStamp }
+      this.#scroll(moved, start.x, start.y)
     }, { signal, passive: false })
     const lifted = (event: TouchEvent) => {
       drop()
       // Or the lift would count as a tap, and bring up the keyboard
-      if ((held || pinch) && event.cancelable) event.preventDefault()
+      if ((held || pinch || caught) && event.cancelable) event.preventDefault()
+      const still = matchMedia('(prefers-reduced-motion: reduce)').matches
+      if (event.type === 'touchend' && !held && !pinch && !still && Math.abs(speed) > 0.25 && event.timeStamp - last.at < 60) roll(performance.now())
     }
     this.box.addEventListener('touchend', lifted, { signal, passive: false })
     this.box.addEventListener('touchcancel', lifted, { signal, passive: false })

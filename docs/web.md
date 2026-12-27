@@ -595,10 +595,14 @@ pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
 - A window wider than the terminal shows its left part only. The page says how
   many columns are shown, with a button for *Fit window*.
 - After scrolling back, a round button leaves tmux's history.
+- Scrolling goes line by line: the page says by how many, once a frame, and the
+  gateway scrolls the history of the pane under the pointer by as many. A turn of
+  the wheel would be five lines to tmux. A program that takes the wheel itself gets
+  one turn for three lines.
 
 On a touch screen:
 
-- A drag scrolls, two fingers change the size of the text, and a long press
+- A drag scrolls, with a swing, two fingers change the size of the text, and a long press
   opens *Select text*: the visible screen as text, to select from or copy whole.
 - Rows of keys have what the keyboard lacks. They look and work as TermuxPP's
   and stay as they are while the keyboard is up. A key brings up no keyboard;
