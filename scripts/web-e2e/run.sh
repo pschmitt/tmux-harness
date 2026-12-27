@@ -26,7 +26,9 @@ far=$dir/far
 pids=()
 # ONLY="move menus": just these tests
 chosen() { [[ -z ${ONLY:-} || " $ONLY " == *" $1 "* ]]; }
-run() { ! chosen "$2" || timeout "$1" python3 "$here/e2e.py" "${@:2}"; }
+# PACE=2: twice the time for each, on a small machine
+pace=${PACE:-1}
+run() { ! chosen "$2" || timeout $(($1 * pace)) python3 "$here/e2e.py" "${@:2}"; }
 cleanup() {
   ((${#pids[@]})) && kill "${pids[@]}" 2>/dev/null
   tmux -S "$dir/tmux.sock" kill-server 2>/dev/null
@@ -296,6 +298,10 @@ pids+=($!)
 cd "$out"
 status=0
 looks=()
+# On a slow machine the gateways take a moment
+for sock in "$dir"/{,ctl/,panels/,comp/,move/,menus/,tasks/,hop/,push/,start/,look/}w.sock "$dir/w2.sock"; do
+  for _ in {1..150}; do [[ -S $sock ]] && break; sleep 0.2; done
+done
 for part in talk layouts finding; do
   run 150 "$part" "http://127.0.0.1:$((port + 12))/" &
   looks+=($!)
@@ -313,13 +319,13 @@ run 120 tasks "http://127.0.0.1:$((port + 8))/" "$tasks" &
 tasked=$!
 run 150 move "http://127.0.0.1:$((port + 7))/" "$mv/tmux.sock" &
 moves=$!
-! chosen menus || "${menusenv[@]}" TMUX="$menus/tmux.sock,0,0" timeout 120 python3 "$here/e2e.py" menus "http://127.0.0.1:$((port + 6))/" "$menus" "$target/debug/tmux-harness" &
+! chosen menus || "${menusenv[@]}" TMUX="$menus/tmux.sock,0,0" timeout $((120 * pace)) python3 "$here/e2e.py" menus "http://127.0.0.1:$((port + 6))/" "$menus" "$target/debug/tmux-harness" &
 menued=$!
 run 100 composer "http://127.0.0.1:$((port + 5))/" &
 composer=$!
 run 140 controls "http://127.0.0.1:$((port + 3))/" "$ctl/d.sock" &
 controls=$!
-! chosen panels || "${penv[@]}" TMUX="$panels/tmux.sock,0,0" FAR="$far" timeout 150 python3 "$here/e2e.py" panels "http://127.0.0.1:$((port + 4))/" "$panels" "$target/debug/tmux-harness" "${gateway[@]}" &
+! chosen panels || "${penv[@]}" TMUX="$panels/tmux.sock,0,0" FAR="$far" timeout $((150 * pace)) python3 "$here/e2e.py" panels "http://127.0.0.1:$((port + 4))/" "$panels" "$target/debug/tmux-harness" "${gateway[@]}" &
 shown=$!
 run 200 hosts "http://127.0.0.1:$((port + 1))/" "$far" &
 hosts=$!

@@ -719,8 +719,9 @@ list, or an object:
 
 `npm run check` and `npm test` check the page, and `scripts/web-e2e/run.sh`
 drives all of it in a browser against a stub agent. Its parts run side by
-side, about two minutes in all; `ONLY="move menus"` runs just those. CI does not
-run it.
+side, about two minutes in all; `ONLY="move menus"` runs just those. In CI
+the parts are spread over several jobs; a failed one keeps its screenshots and
+logs as an artifact.
 
 ## Panels
 

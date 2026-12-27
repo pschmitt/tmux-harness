@@ -28,6 +28,58 @@ jobs:
       - run: nix develop --accept-flake-config -c cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: nix develop --accept-flake-config -c cargo test --locked --workspace --all-targets
 
+  web:
+    name: Web page
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/tmux-harness-web/web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pschmitt/ci-workflows/.github/actions/nix-setup@main
+      - run: nix develop --accept-flake-config -c npm ci
+      - run: nix develop --accept-flake-config -c npm run check
+      - run: nix develop --accept-flake-config -c npm test
+
+  # The real daemon and gateway in headless Chromium. A runner is too small for
+  # all parts at once
+  web-e2e:
+    name: Web end-to-end (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: basics
+            parts: test push blank
+          - name: chat
+            parts: talk layouts finding composer
+          - name: hosts
+            parts: hosts hop start tasks
+          - name: panels
+            parts: panels controls
+          - name: lists
+            parts: board move menus
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pschmitt/ci-workflows/.github/actions/nix-setup@main
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: web-e2e
+      - run: nix develop --accept-flake-config .#web-e2e -c bash -c 'cd crates/tmux-harness-web/web && npm ci && npm run build'
+      - run: nix develop --accept-flake-config .#web-e2e -c scripts/web-e2e/run.sh
+        env:
+          ONLY: ${{ matrix.parts }}
+          PACE: 2
+          OUT: web-e2e-out
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: web-e2e-${{ matrix.name }}
+          path: web-e2e-out
+          retention-days: 7
+
   # What the hosts build: its source is a selection of files, and its tests run
   # in the sandbox
   package:
