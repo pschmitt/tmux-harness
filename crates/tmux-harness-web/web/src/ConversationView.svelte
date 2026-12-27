@@ -137,7 +137,7 @@
     atEnd = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80
   }
   $effect(() => {
-    void [talk.items, talk.outgoing.length, dialog, talk.pane, phase]
+    void [talk.items, talk.pending, dialog, talk.pane, phase]
     if (untrack(() => atEnd)) void tick().then(toEnd)
   })
 
