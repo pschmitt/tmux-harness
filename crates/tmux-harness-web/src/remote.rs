@@ -27,6 +27,8 @@ const CONNECT: Duration = Duration::from_secs(20);
 const RETRY: Duration = Duration::from_secs(3);
 /// Long enough to put the phone away and come back to a host that is there.
 const IDLE: Duration = Duration::from_secs(3600);
+/// For a host that is there to say so.
+const DOUBT: Duration = Duration::from_secs(5);
 const LOOK: Duration = Duration::from_secs(60);
 /// Tells our line from what a login shell may print.
 const HELLO: &str = "tmux-harness-web ";
@@ -62,6 +64,11 @@ pub type Lease = Arc<()>;
 pub struct At(pub Option<Arc<Remote>>);
 
 impl At {
+    /// For the log.
+    pub fn name(&self) -> &str {
+        self.0.as_ref().map_or("this one", |remote| &remote.name)
+    }
+
     pub async fn ready(&self) -> Result<Option<Lease>, Response> {
         let Some(remote) = &self.0 else {
             return Ok(None);
@@ -224,6 +231,34 @@ impl Remote {
                 Err(why)
             }
         }
+    }
+
+    /// Something over there did not answer. A connection to a host that left
+    /// the network stays open until ssh notices, for 45 seconds: ask over it,
+    /// and give it up if nothing comes back.
+    pub async fn doubt(self: Arc<Self>) {
+        let Some(lease) = self.lease().await else {
+            return;
+        };
+        let answer = timeout(DOUBT, self.command(false, "exit 0").output()).await;
+        if answer.is_ok() {
+            return;
+        }
+        let mut state = self.state.lock().await;
+        // Not one that was made meanwhile
+        if state
+            .open
+            .as_ref()
+            .is_some_and(|open| Arc::ptr_eq(&open.lease, &lease))
+        {
+            tracing::warn!(host = self.name, "the connection is dead");
+            state.open = None;
+        }
+    }
+
+    async fn lease(&self) -> Option<Lease> {
+        let state = self.state.lock().await;
+        state.open.as_ref().map(|open| open.lease.clone())
     }
 
     async fn connect(&self) -> Result<Child, String> {

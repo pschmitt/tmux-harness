@@ -95,10 +95,17 @@ fn opener(config: &Config, at: &At, args: &[&str]) -> Command {
     remote.command(false, &format!("exec /bin/sh {}", line.join(" ")))
 }
 
-async fn run(mut command: Command) -> Result<String, String> {
+async fn run(at: &At, mut command: Command) -> Result<String, String> {
     let output = timeout(Duration::from_secs(5), command.output())
         .await
-        .map_err(|_| "tmux does not answer".to_string())?
+        .map_err(|_| {
+            tracing::warn!(host = at.name(), "tmux does not answer");
+            if let Some(remote) = &at.0 {
+                // The host may have left the network
+                tokio::spawn(remote.clone().doubt());
+            }
+            "tmux does not answer".to_string()
+        })?
         .map_err(|error| format!("tmux: {error}"))?;
     if !output.status.success() {
         let error = String::from_utf8_lossy(&output.stderr);
@@ -160,7 +167,7 @@ fn parse_windows(out: &str) -> Vec<Window> {
 
 async fn windows(config: &Config, at: &At) -> Result<Vec<Window>, String> {
     let args = ["list-windows", "-a", "-f", NOT_VIEWERS, "-F", FORMAT];
-    match run(tmux(config, at, false, &args)).await {
+    match run(at, tmux(config, at, false, &args)).await {
         Ok(out) => Ok(parse_windows(&out)),
         Err(error)
             if error.starts_with("no server running") || error.starts_with("error connecting") =>
@@ -214,7 +221,7 @@ pub async fn create(
         "-t",
         &target,
     ];
-    match run(opener(&config, &at, &args)).await {
+    match run(&at, opener(&config, &at, &args)).await {
         Ok(id) => Json(serde_json::json!({ "id": id.trim() })).into_response(),
         Err(error) => failed(error),
     }
@@ -259,6 +266,20 @@ enum Control {
     /// On to the next window of the session, or back to the one before.
     Next(bool),
     Scroll(Scroll),
+    /// Its picture stayed empty.
+    Blank(Blank),
+}
+
+/// Why a page shows nothing, for the log: only the browser can tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Blank {
+    /// Nothing arrived there.
+    Silent,
+    /// Text arrived, and nothing was drawn.
+    Undrawn,
+    /// It was drawn, and the GPU's picture is empty.
+    Unpainted,
 }
 
 /// The page scrolls by lines: a turn of the wheel is five of them to tmux,
@@ -370,7 +391,7 @@ async fn under(
         ";", "list-panes", "-t", &shown, "-f", "#{?window_zoomed_flag,#{pane_active},1}", "-F",
         "#{pane_id}\t#{pane_left}\t#{pane_top}\t#{pane_right}\t#{pane_bottom}\t#{pane_active}\t#{||:#{alternate_on},#{mouse_any_flag}}\t#{pane_mode}",
     ];
-    let out = run(tmux(config, at, false, &args)).await?;
+    let out = run(at, tmux(config, at, false, &args)).await?;
     Ok(parse_under(&out, x, y))
 }
 
@@ -387,12 +408,12 @@ async fn scroll_history(config: &Config, at: &At, pane: &str, lines: i32) -> Res
             ";", "copy-mode", "-e", "-t", pane,
             ";", "send-keys", "-t", pane, "-X", "-N", &count, "scroll-up",
         ];
-        return run(tmux(config, at, false, &args)).await.map(drop);
+        return run(at, tmux(config, at, false, &args)).await.map(drop);
     }
     // At its end already there is nothing to leave
     let down = format!("send-keys -t {pane} -X -N {count} scroll-down");
     let args = ["if-shell", "-F", "-t", pane, "#{pane_in_mode}", &down];
-    run(tmux(config, at, false, &args)).await.map(drop)
+    run(at, tmux(config, at, false, &args)).await.map(drop)
 }
 
 /// Turns of the wheel as a terminal tells them.
@@ -433,15 +454,17 @@ pub async fn attach(
             if at.0.as_ref().is_some_and(|remote| remote.mosh)
                 && let Ok(Some(client)) = client(&config, &at, &mark).await
             {
-                let _ = run(tmux(
-                    &config,
+                let _ = run(
                     &at,
-                    false,
-                    &["detach-client", "-t", &client.name],
-                ))
+                    tmux(&config, &at, false, &["detach-client", "-t", &client.name]),
+                )
                 .await;
             }
-            let _ = run(tmux(&config, &at, false, &["set-option", "-su", &mark])).await;
+            let _ = run(
+                &at,
+                tmux(&config, &at, false, &["set-option", "-su", &mark]),
+            )
+            .await;
         })
 }
 
@@ -530,14 +553,14 @@ async fn client(config: &Config, at: &At, mark: &str) -> Result<Option<Client>, 
         ";", "list-clients", "-F",
         "#{client_name} #{client_pid}\t#{window_id}\t#{client_width}\t#{window_width}\t#{pane_mode}",
     ];
-    let out = run(tmux(config, at, false, &args)).await?;
+    let out = run(at, tmux(config, at, false, &args)).await?;
     Ok(parse_client(&out))
 }
 
 /// The key that starts tmux's own bindings in that session, as tmux names it.
 async fn prefix(config: &Config, at: &At, session: &str) -> Result<String, String> {
     let args = ["show-options", "-Aqv", "-t", session, "prefix"];
-    let out = run(tmux(config, at, false, &args)).await?;
+    let out = run(at, tmux(config, at, false, &args)).await?;
     Ok(out.trim().into())
 }
 
@@ -549,7 +572,7 @@ async fn to_bottom(config: &Config, at: &At, mark: &str) -> Result<(), String> {
         .window;
     let cancel = format!("send-keys -t {window} -X cancel");
     let args = ["if-shell", "-F", "-t", &window, "#{pane_in_mode}", &cancel];
-    run(tmux(config, at, false, &args)).await.map(drop)
+    run(at, tmux(config, at, false, &args)).await.map(drop)
 }
 
 /// The next window, or the one before. Over the connection there is: a second
@@ -561,7 +584,7 @@ async fn step(config: &Config, at: &At, session: &str, next: bool) -> Result<(),
         "previous-window"
     };
     let args = [command, "-t", session];
-    run(tmux(config, at, false, &args)).await.map(drop)
+    run(at, tmux(config, at, false, &args)).await.map(drop)
 }
 
 /// Whether the viewer's size counts for the size of the window.
@@ -569,7 +592,7 @@ async fn set_fit(config: &Config, at: &At, mark: &str, fit: bool) -> Result<(), 
     let client = client(config, at, mark).await?.ok_or("no such client")?;
     let flag = if fit { "!ignore-size" } else { "ignore-size" };
     let args = ["refresh-client", "-t", &client.name, "-f", flag];
-    run(tmux(config, at, false, &args)).await.map(drop)
+    run(at, tmux(config, at, false, &args)).await.map(drop)
 }
 
 async fn serve(
@@ -714,6 +737,9 @@ async fn serve(
                     Ok(Control::Scroll(more)) => {
                         wound.lock().expect("never poisoned").add(more);
                         turned.notify_one();
+                    }
+                    Ok(Control::Blank(why)) => {
+                        tracing::warn!(host = at.name(), ?why, "a terminal stayed blank");
                     }
                     Err(error) => tracing::debug!(%error, "control message"),
                 },
@@ -922,6 +948,10 @@ mod tests {
         assert!(matches!(
             serde_json::from_str(r#"{"bottom":true}"#),
             Ok(Control::Bottom(true))
+        ));
+        assert!(matches!(
+            serde_json::from_str(r#"{"blank":"unpainted"}"#),
+            Ok(Control::Blank(Blank::Unpainted))
         ));
         assert!(matches!(
             serde_json::from_str(r#"{"fit":true}"#),

@@ -21,8 +21,8 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <dialog class="look" aria-labelledby="look" {@attach (box) => box.showModal()} {onclose}>
+  <h2 id="look">Settings</h2>
   <div class="all">
-    <h2 id="look">Settings</h2>
     <h3>Appearance</h3>
     <fieldset class="schemes">
       <legend class="sr">Light or dark</legend>
@@ -81,8 +81,11 @@
 </dialog>
 
 <style>
-  .look { width: min(34rem, calc(100vw - 2rem)); padding: 0; }
-  .all { padding: 1.25rem; }
+  .look { width: min(34rem, calc(100vw - 2rem)); padding: 0; overflow: hidden; }
+  .look[open] { display: flex; flex-direction: column; }
+  .look h2 { margin: 0; padding: 1.25rem 1.25rem 0.75rem; }
+  /* Its scrollbar ends before the round corners, and stands off the edge */
+  .all { min-height: 0; margin: 0 0.35rem 1.1rem 0; padding: 0.15rem 0.9rem 0.15rem 1.25rem; overflow-y: auto; overscroll-behavior: contain; }
   fieldset { margin: 0; padding: 0; border: 0; }
   .sr, input[type='radio'] { position: absolute; width: 1px; height: 1px; min-height: 0; margin: 0; overflow: hidden; opacity: 0; clip-path: inset(50%); }
   label { position: relative; cursor: pointer; }
@@ -90,7 +93,7 @@
   .schemes label { display: flex; flex: 1; align-items: center; justify-content: center; gap: 0.5rem; min-height: 2.75rem; border-radius: 11px; color: var(--quiet); transition: background 0.15s; }
   .schemes label:has(:checked) { background: var(--raised); color: var(--text); font-weight: 650; }
   h3 { margin: 1.5rem 0 0.6rem; color: var(--quiet); font-size: 0.93rem; font-weight: 600; }
-  h2 + h3 { margin-top: 0.75rem; }
+  .all > h3:first-child { margin-top: 0; }
   .note { margin: 0; color: var(--quiet); font-size: 0.93rem; }
   .account { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 2.75rem; }
   .account button { flex: none; }

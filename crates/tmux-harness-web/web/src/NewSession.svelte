@@ -4,6 +4,7 @@
   import { onMount, tick, untrack } from 'svelte'
   import FolderPicker from './FolderPicker.svelte'
   import HostPicker from './HostPicker.svelte'
+  import Meters from './Meters.svelte'
   import Select from './Select.svelte'
   import { nameOf } from './lib/folders'
   import { touch } from './lib/layout'
@@ -11,6 +12,7 @@
   import { sessions } from './lib/sessions.svelte'
   import { Starter, draft } from './lib/start.svelte'
   import { shortPath } from './lib/timeline'
+  import { usage } from './lib/usage.svelte'
 
   let { host: first, agent: wanted, onclose, onopen, onresume }: { host: string; agent: string; onclose: () => void; onopen: (id: string) => void; onresume: (host: string) => void } = $props()
 
@@ -18,6 +20,8 @@
   let form = $state<HTMLFormElement>()
   let changer = $state<HTMLButtonElement>()
   const starter = untrack(() => new Starter(first, wanted))
+  /** Of the account that the chosen agent runs on. */
+  let limits = $derived(usage.of(starter.host, starter.agentId))
   /** The folder list is over the sheet. */
   let choosing = $state(false)
 
@@ -67,6 +71,7 @@
         </label>
       {/each}
     </fieldset>
+    {#if limits}<div class="limits" role="group" aria-label="Usage limits"><Meters usage={limits} /></div>{/if}
     <div class="pair">
       {#if starter.agent?.models?.length}
         <div class="field"><span aria-hidden="true">Model</span>
@@ -121,6 +126,7 @@
   .actions { flex: none; margin-top: 0; }
   .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.6rem; }
   .pair:empty { display: none; }
+  .limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.35rem 1.25rem; font-size: 0.93rem; }
   label, .field { display: grid; gap: 0.25rem; min-width: 0; }
   fieldset { display: flex; flex-wrap: wrap; gap: 0.45rem; margin: 0; padding: 0; border: 0; }
   textarea { width: 100%; max-height: 14rem; padding: 0.6rem 0.9rem; border-radius: 16px; line-height: 1.45; resize: none; field-sizing: content; }

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Bell, BellOff, History, House, PanelLeftClose, Pin, Plus, Search, Settings, SquareTerminal, Unplug, Check, X } from '@lucide/svelte'
+  import { Bell, BellOff, History, House, PanelLeftClose, Pin, Plus, Search, Server, Settings, SquareTerminal, Unplug, Check, X } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
@@ -155,7 +155,7 @@
       {#if drawer}<div class="limits"><Usage compact /></div>{/if}
     </div>
     <footer>
-      <span title="The computer that serves this page">{sessions.host || 'tmux-harness'}</span>
+      <span title="The computer that serves this page"><Server />{sessions.host || 'tmux-harness'}</span>
       <button class="plain icon" aria-label="Resume" title="Resume a conversation (Alt H)" onclick={onhistory}><History /></button>
       <button class="plain icon" aria-label="Bell" aria-pressed={prefs.bell} title={prefs.bell ? 'The bell is on' : 'The bell is off'} onclick={onbell}>
         {#if prefs.bell}<Bell />{:else}<BellOff />{/if}
@@ -177,6 +177,7 @@
   .find span { flex: 1; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
   footer { display: flex; align-items: center; gap: 0.1rem; padding: 0.35rem 0.5rem 0.35rem 1.1rem; border-top: 1px solid var(--edge); }
   footer span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--quiet); }
+  footer span :global(svg) { width: 1rem; height: 1rem; margin-right: 0.45rem; vertical-align: -0.15em; }
   .lost { margin: 0 0.6rem 0.4rem; padding: 0.5rem 0.8rem; border-radius: 12px; background: color-mix(in oklab, var(--failed) 20%, transparent); font-size: 0.9rem; }
   .scroll { flex: 1; min-height: 0; overflow: hidden auto; padding: 0 0.6rem 0.75rem; }
   .none { padding: 0.75rem; color: var(--quiet); }

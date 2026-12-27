@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowDownToLine, ChevronRight, CloudOff, Folder, SendHorizontal, Server, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X } from '@lucide/svelte'
+  import { ArrowDown, ChevronRight, CloudOff, Folder, SendHorizontal, SendToBack, Server, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X } from '@lucide/svelte'
   import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import AgentMark from './AgentMark.svelte'
@@ -366,7 +366,7 @@
           <span>{talk.pane?.compacting ? 'Compacting' : 'Working'}{since ? ` for ${lasting(now - since)}` : ''}</span>
           {#if talk.pane?.queued}<span class="held">· {talk.pane.queued} queued</span>{/if}
           {#if talk.pane?.sendNow?.scope === 'all' && talk.lastQueued === undefined}{@render sendAll()}{/if}
-          {#if talk.pane?.canBackground}<button class="plain icon" aria-label="Send to background" title="Send the running command to the background (Ctrl B)" disabled={leaving} onclick={background}><ArrowDownToLine /></button>{/if}
+          {#if talk.pane?.canBackground}<button class="plain now" title="Send the running command to the background (Ctrl B)" disabled={leaving} onclick={background}><SendToBack />Background</button>{/if}
         </div>
       {/if}
       {#snippet sendAll()}
@@ -472,7 +472,6 @@
   .busy b { width: 0.4rem; height: 0.4rem; border-radius: 50%; background: currentColor; animation: hop 1.2s ease-in-out infinite; }
   .busy b:nth-child(2) { animation-delay: 0.15s; }
   .busy b:nth-child(3) { animation-delay: 0.3s; }
-  .busy button.icon { flex: none; width: 2.25rem; min-height: 2.25rem; margin-block: -0.5rem; padding: 0; color: var(--link); }
   @keyframes hop { 0%, 60%, 100% { opacity: 0.45; } 30% { translate: 0 -0.3rem; opacity: 1; } }
 
   /* One tick for each prompt; it says which when pointed at */

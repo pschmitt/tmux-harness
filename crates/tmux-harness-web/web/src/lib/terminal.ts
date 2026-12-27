@@ -95,10 +95,12 @@ export class WindowTerminal {
   #tells = false
   /** Its client shows another window now: tmux's `@3`. */
   onTurned: (window: string) => void = () => {}
+  /** It shows nothing though it should: another one is needed, without the GPU. */
+  onBlank: () => void = () => {}
   /** The keys for the other view of this window. */
   onSwitch: () => void = () => {}
 
-  constructor(readonly box: HTMLElement, public window: string, look: { size: number; font: string; fit: boolean }, readonly onLink: (link: Link) => void) {
+  constructor(readonly box: HTMLElement, public window: string, look: { size: number; font: string; fit: boolean; gpu: boolean }, readonly onLink: (link: Link) => void) {
     this.#fit = look.fit
     this.#term = new Terminal({
       fontFamily: family(look.font), fontSize: look.size, theme: colours(), cursorBlink: true, scrollback: 0, allowProposedApi: true, macOptionIsMeta: true,
@@ -116,10 +118,12 @@ export class WindowTerminal {
       field.setAttribute('enterkeyhint', 'enter')
     }
     try {
-      const gpu = new WebglAddon()
-      gpu.onContextLoss(() => { this.#gpu = false; gpu.dispose(); this.#fill() })
-      this.#term.loadAddon(gpu)
-      this.#gpu = true
+      if (look.gpu) {
+        const gpu = new WebglAddon()
+        gpu.onContextLoss(() => { this.#gpu = false; gpu.dispose(); this.#fill() })
+        this.#term.loadAddon(gpu)
+        this.#gpu = true
+      }
     } catch {
       // Then it draws with elements
     }
@@ -339,6 +343,7 @@ export class WindowTerminal {
       this.#socket = socket
       socket.binaryType = 'arraybuffer'
       let opened = false
+      let got = false
       socket.onopen = () => {
         opened = true
         this.#starting = true
@@ -347,12 +352,16 @@ export class WindowTerminal {
           if (!this.#stop.signal.aborted) this.#fill()
         })
         this.onLink('live')
+        got = false
+        void this.#watch(socket, () => got)
         // The box may have changed since the address was made
         this.#resize()
       }
       socket.onmessage = ({ data }) => {
-        if (data instanceof ArrayBuffer) this.#graphics.write(new Uint8Array(data))
-        else {
+        if (data instanceof ArrayBuffer) {
+          got = true
+          this.#graphics.write(new Uint8Array(data))
+        } else {
           const news = JSON.parse(data as string) as { window?: string; prefix?: string; view?: View }
           if (news.window) this.onTurned(news.window)
           if (news.view) this.onView(news.view)
@@ -364,6 +373,75 @@ export class WindowTerminal {
       }
       socket.onclose = ({ reason }) => resolve({ opened, ended: reason === 'ended' })
     })
+  }
+
+  /**
+   * Some browsers left a terminal blank now and then, with all of its text there. So this looks, once for each
+   * connection, whether there is a picture, and tells the gateway's log if not.
+   */
+  async #watch(socket: WebSocket, got: () => boolean) {
+    const { signal } = this.#stop
+    const over = () => signal.aborted || this.#socket !== socket || socket.readyState !== WebSocket.OPEN
+    // A page that is not looked at draws nothing
+    const seen = async () => { while (document.hidden && !over()) await pause(1000, signal) }
+    for (let i = 0; i < 20 && !got() && !over(); i++) await pause(500, signal)
+    if (over()) return
+    if (!got()) {
+      this.#tell({ blank: 'silent' })
+      // Connects again
+      return socket.close()
+    }
+    await pause(1000, signal)
+    await seen()
+    if (over() || !this.screen) return
+    let found = await this.#painted(signal)
+    // It may have been hidden meanwhile, or in the middle of a change
+    if (found !== true && !over()) {
+      await pause(1000, signal)
+      await seen()
+      if (!over() && this.screen) found = await this.#painted(signal)
+    }
+    if (found === true || over() || document.hidden) return
+    this.#tell({ blank: found })
+    this.onBlank()
+  }
+
+  /** Draws all of it once more and looks at the result. */
+  #painted(signal: AbortSignal): Promise<true | 'undrawn' | 'unpainted'> {
+    return new Promise((resolve) => {
+      const done = (found: true | 'undrawn' | 'unpainted') => {
+        drawn.dispose()
+        clearTimeout(timer)
+        signal.removeEventListener('abort', stop)
+        resolve(found)
+      }
+      const stop = () => done(true)
+      const timer = setTimeout(() => done('undrawn'), 2000)
+      signal.addEventListener('abort', stop)
+      // Only right after it was drawn can the GPU's picture be read
+      const drawn = this.#term.onRender(() => done(!this.#gpu || this.#inked() ? true : 'unpainted'))
+      this.#term.refresh(0, this.#term.rows - 1)
+    })
+  }
+
+  /** Whether the GPU's picture has anything but one colour in the lines with text. */
+  #inked() {
+    const gl = [...this.box.querySelectorAll<HTMLCanvasElement>('.xterm-screen canvas')].map((c) => c.getContext('webgl2')).find(Boolean)
+    if (!gl) return true
+    const { rows, buffer: { active } } = this.#term
+    const { drawingBufferWidth: width, drawingBufferHeight: height } = gl
+    const line = Math.floor(height / rows)
+    if (!width || !line) return false
+    const pixels = new Uint8Array(width * line * 4)
+    let looked = 0
+    for (let y = 0; y < rows && looked < 4; y++) {
+      if (!active.getLine(active.viewportY + y)?.translateToString(true).trim()) continue
+      looked++
+      gl.readPixels(0, height - (y + 1) * line, width, line, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+      const all = new Uint32Array(pixels.buffer)
+      if (all.some((pixel) => pixel !== all[0])) return true
+    }
+    return !looked
   }
 
   #wound = { pixels: 0, x: 0, y: 0, at: 0, frame: 0 }

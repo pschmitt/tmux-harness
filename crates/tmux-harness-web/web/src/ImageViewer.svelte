@@ -161,7 +161,7 @@
 <dialog bind:this={box} {onclose} {onkeydown} oncancel={(e) => { if (editing) { e.preventDefault(); editing = false } }} aria-label="Images">
   <div class="viewer" inert={editing}>
   <header>
-    <p>{#if images.length > 1}<b>{at + 1} of {images.length}</b>{/if}<span>{image?.alt ?? ''}</span>{#if own[0]}<span>{own[0]} × {own[1]}</span>{/if}</p>
+    <p>{#if images.length > 1}<b>{at + 1} of {images.length}</b>{/if}<span>{image?.alt ?? ''}</span>{#if own[0]}<span class="wide">{own[0]} × {own[1]}</span>{/if}</p>
     {#if own[0] && (image?.replace || composer.attach)}<button title={image?.replace ? 'Edit (E)' : 'Edit a copy for your next message (E)'} onclick={() => (editing = true)}><Pencil />Edit</button>{/if}
     <button class="plain icon wide" aria-label="Zoom out" title="Zoom out" disabled={view.scale <= 1} onclick={() => zoom(1 / 1.4)}><ZoomOut /></button>
     <span class="percent">{percent} %</span>
@@ -202,11 +202,13 @@
 
 <style>
   dialog { width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; padding: 0; overflow: hidden; border: 0; border-radius: 0; background: color-mix(in oklab, var(--ground) 93%, transparent); }
-  .viewer { position: relative; display: grid; height: 100%; grid-template-rows: auto minmax(0, 1fr) auto; }
+  /* A long name must not make it wider than the screen */
+  .viewer { position: relative; display: grid; height: 100%; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; }
   header { display: flex; align-items: center; gap: 0.25rem; padding: 0.6rem 0.75rem 0.6rem 1.25rem; }
   header p { display: flex; flex: 1; gap: 1rem; min-width: 0; color: var(--quiet); white-space: nowrap; }
   header p b { color: var(--text); }
   header p span { overflow: hidden; text-overflow: ellipsis; }
+  header button { flex: none; }
   a.icon { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; border-radius: 12px; color: inherit; }
   a.icon:hover { background: color-mix(in oklab, var(--quiet) 14%, transparent); }
   .percent { min-width: 3.6rem; text-align: center; color: var(--quiet); font-variant-numeric: tabular-nums; }

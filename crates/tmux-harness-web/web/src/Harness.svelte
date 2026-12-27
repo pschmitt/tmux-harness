@@ -1,4 +1,4 @@
-<!-- The start page: what needs the user, then what runs. On a phone the sidebar has the rest. -->
+<!-- The start page: what needs the user, then what runs, then the rest. -->
 <script lang="ts">
   import { Plus, Server } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
@@ -34,6 +34,7 @@
   let failed = $derived(of('error'))
   let working = $derived(of('working'))
   let done = $derived(of('done'))
+  let idle = $derived(of('idle'))
   /** What there is to do or to watch. */
   let quiet = $derived(!waiting.length && !failed.length && !working.length)
   let news = $derived(done.filter((s) => seen.isNew(s)))
@@ -115,6 +116,8 @@
       {@render group('error', failed)}
       {@render group('working', working)}
       {#if empty}<p class="none">{empty}</p>{/if}
+      {@render group('done', done)}
+      {@render group('idle', idle)}
     </div>
     {#if live}<div class="dock" {@attach below}><StartBox {onopen} slim onmore={onnew} /></div>{/if}
   </nav>

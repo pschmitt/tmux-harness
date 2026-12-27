@@ -145,8 +145,8 @@ embeds a note instead of the page; the Nix package builds both.
   closes it. The button counts the other conversations that need the user, but not on
   the start page, which shows them. Without a count, a dot says that there are answers
   not read yet.
-- The start page on a phone has only what waits, failed or works, and at its
-  bottom the box that starts a conversation; the agent's menu there leads to the
+- The start page on a phone lists all conversations, what waits, failed or works
+  before what is done or idle, and at its bottom has the box that starts a conversation; the agent's menu there leads to the
   dialog with the model and the rest.
 - The list says of a host that is away that it is offline, refused the login or
   is not connected; what ssh said is in the tooltip, and on a phone below that
@@ -190,7 +190,8 @@ embeds a note instead of the page; the Nix package builds both.
   asks `/v1/operations/{id}` rather than sending again. A prompt that failed
   goes back into the composer, except when it may have arrived.
 - **New conversation** (`NewSession.svelte`) has the folder in one row, with the
-  folders in use below it. A press on it opens the folder list (`FolderPicker.svelte`)
+  folders in use below it, and under the agents the usage limits of the chosen
+  one's account. A press on the folder opens the folder list (`FolderPicker.svelte`)
   over the sheet; back leaves it without a change. The folders in use are those
   just chosen, that of the last start, and then where an agent did something last. The field filters, or takes a
   path (`~/src/ap`). By keyboard: the arrows and `Enter` go into a folder,
@@ -466,7 +467,7 @@ daemon can:
 | OpenCode | with its server | shown only |
 | Antigravity | any time, also while it works | no |
 
-The effort picker lists the levels of the current model; a model without any
+The effort picker is a slider over the levels of the current model; a model without any
 has no picker. A new model or effort is marked `next:` until the agent reports
 it. A refused switch says why. A mode is chosen once a conversation runs
 (`sessions/new` takes a model only).
@@ -643,6 +644,14 @@ pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
 - On Android the field says it is for an e-mail address: the only kind for which
   Gboard neither corrects nor suggests other words and still has all keys. So
   there is an `@` where the comma was; the comma is on the page with symbols.
+- **A blank terminal:** once for each connection the page looks whether the text
+  that arrived is also on the screen. If not, it opens the terminal again without
+  WebGL, and the gateway logs `a terminal stayed blank` with the host and the
+  reason: `Silent` (no output arrived), `Undrawn` (xterm.js did not draw) or
+  `Unpainted` (the GPU's picture is empty).
+- When tmux on another host does not answer, the gateway asks over the shared ssh
+  connection and gives it up after 5 seconds without an answer, so that a host
+  that changed its network is back sooner than ssh would notice (45 seconds).
 - The page's shortcuts are off while a terminal has the keyboard, but for
   `Alt` `T` (the chat) and `Ctrl` `Shift` `Space` (the palette).
 - A window wider than the terminal shows its left part only. The page says how

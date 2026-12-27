@@ -47,6 +47,8 @@
   let more = $state(false)
   let size = $state(Number(localStorage.getItem('terminal-size')) || 14)
   let round = $state(0)
+  /** Drawn without the GPU, whose picture stayed empty. */
+  let plain = false
 
   /** What our tmux client shows. It is one of the session's, so that can change anywhere. */
   let showing = untrack(() => key)
@@ -76,7 +78,7 @@
     const font = Promise.race([ownFont(), pause(2500, new AbortController().signal).then(() => '')])
     void Promise.all([import('./lib/terminal'), font, document.fonts.load("14px 'Atkinson Hyperlegible Mono Variable'").catch(() => [])]).then(([{ WindowTerminal }, font]) => {
       if (gone) return
-      terminal = new WindowTerminal(box, untrack(() => key), untrack(() => ({ size, font, fit })), (now) => {
+      terminal = new WindowTerminal(box, untrack(() => key), untrack(() => ({ size, font, fit, gpu: !plain })), (now) => {
         link = now
         if (now !== 'live') view = undefined
       })
@@ -88,6 +90,11 @@
       terminal.onPalette = onpalette
       terminal.onTurned = turned
       terminal.onSwitch = onswitch
+      terminal.onBlank = () => {
+        if (plain) return
+        plain = true
+        round++
+      }
       const mine = terminal
       void ownFont().then((font) => { if (terminal === mine) mine.font = font })
       // A phone brings up its keyboard with it, but only soon after a tap. Without one the field would have the focus
@@ -195,6 +202,7 @@
     {#if keysHidden}
       <button class="bring" aria-label="Show the keys" title="Show the keys" onpointerdown={stay} onclick={() => (keysHidden = false)}><Keyboard /></button>
     {/if}
+    {#if link === 'connecting' && !problem}<div class="over soon" role="status"><p>Connecting.</p></div>{/if}
     {#if problem || link === 'lost' || link === 'ended'}
       <div class="over" role="status">
         <p>{problem || (link === 'lost' ? 'Connection lost. Trying again. If it stays away, reload to sign in.' : 'This terminal has ended or was detached.')}</p>
@@ -236,6 +244,9 @@
   .box { height: 100%; overflow: hidden; touch-action: none; }
   .box :global(.pictures) { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
   /* Above the layers of xterm.js */
+  /* Most are there before one could read it */
+  .soon { animation: late 0.2s 0.8s backwards; }
+  @keyframes late { from { opacity: 0; } }
   .over { position: absolute; z-index: 5; inset: auto 0 1.5rem; display: flex; align-items: center; justify-content: center; gap: 1rem; width: max-content; max-width: calc(100% - 2rem); margin-inline: auto; padding: 0.6rem 0.7rem 0.6rem 1.25rem; border: 1px solid var(--edge); border-radius: 18px; background: var(--solid); box-shadow: var(--shadow); }
   .wide { position: absolute; z-index: 5; top: 0.4rem; right: 0.4rem; display: flex; align-items: center; gap: 0.4rem; max-width: calc(100% - 0.8rem); padding: 0.15rem 0.2rem 0.15rem 0.8rem; border: 1px solid var(--edge); border-radius: 999px; background: var(--solid); box-shadow: var(--shadow); color: var(--quiet); font-size: 0.85rem; white-space: nowrap; }
   .wide button { position: relative; min-height: 2rem; padding: 0 0.8rem; border-radius: 999px; }

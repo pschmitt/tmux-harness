@@ -33,7 +33,7 @@ export function choices(agent: string): { model: boolean; effort: boolean; modes
 export function busy(agent: string, phase: string | undefined): string | undefined {
   if (agent === 'agy') return phase === 'waiting' ? 'Answer the agent first.' : undefined
   if (agent !== 'claude') return
-  if (phase === 'working') return 'Claude switches only while it is idle. Open this again when it is done.'
+  if (phase === 'working') return 'Claude is working. It switches once it is done.'
   if (phase === 'waiting' || phase === 'error') return 'Answer the agent first.'
 }
 

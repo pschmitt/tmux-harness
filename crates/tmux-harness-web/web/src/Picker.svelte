@@ -34,6 +34,11 @@
       : (list ?? []).map((m) => ({ id: m.id, label: modelOption(m), hint: m.label.toLowerCase() === m.id.toLowerCase() ? '' : m.id, current: isCurrent(session.model, m.id), risky: false })),
   )
 
+  // The levels have an order, so they are a slider
+  let slid = $state<number>()
+  let at = $derived(Math.min(slid ?? Math.max(0, rows.findIndex((r) => r.current)), rows.length - 1))
+  let level = $derived(what === 'effort' ? rows[at] : undefined)
+
   /** Up and down go through the choices. */
   function keys(event: KeyboardEvent) {
     const by = { ArrowDown: 1, ArrowUp: -1 }[event.key]
@@ -75,6 +80,17 @@
     {:else}
       {#if held}<p class="quiet">{held}</p>{/if}
       {#if change?.state === 'failed'}<p class="problem" role="alert">{change.problem}</p>{:else if problem}<p class="problem" role="alert">{problem}</p>{/if}
+      {#if level}
+        <form class="levels" onsubmit={(e) => { e.preventDefault(); if (!held && !level.current) void pick(level.id) }}>
+          <p aria-hidden="true"><b>{level.label}</b>{#if level.current}<small>now</small>{:else if level.hint}<small>{level.hint}</small>{/if}</p>
+          <div class="slider" style:--at={rows.length > 1 ? at / (rows.length - 1) : 0}>
+            <span class="stops" aria-hidden="true">{#each rows as row, n (row.id)}<i class={{ past: n <= at }}></i>{/each}</span>
+            <input type="range" min="0" max={rows.length - 1} step="1" value={at} aria-label={title[what]} aria-valuetext={level.label} disabled={rows.length < 2 || change?.state === 'sending'} oninput={(e) => (slid = e.currentTarget.valueAsNumber)} />
+          </div>
+          <p class="ends" aria-hidden="true"><span>{rows[0]!.label}</span><span>{rows.at(-1)!.label}</span></p>
+          <button class="primary" disabled={level.current || !!held || change?.state === 'sending'}>{#if change?.state === 'sending'}<LoaderCircle class="spin" />{:else}<Check />{/if}Switch to {level.label.toLowerCase()}</button>
+        </form>
+      {:else}
       <div class="rows">
         {#each rows as row (row.id)}
           <button class={["plain", { current: row.current, risky: row.risky }]} aria-pressed={row.current} disabled={!!held || change?.state === 'sending'} onclick={() => pick(row.id, row.current)}>
@@ -85,6 +101,7 @@
           <p class="quiet">{!list ? 'Loading the models.' : what === 'effort' ? 'This model has no effort levels to choose.' : 'The host lists no models for this agent.'}</p>
         {/each}
       </div>
+      {/if}
       {#if what === 'model'}
         <form onsubmit={(e) => { e.preventDefault(); if (other.trim() && !held) void pick(other.trim()) }}>
           <input bind:value={other} aria-label="Other model" placeholder={session.agent === 'opencode' ? 'provider/model#variant' : 'Another model by name'} autocapitalize="off" autocomplete="off" spellcheck="false" />
@@ -112,6 +129,27 @@
   .rows span { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
   small { display: block; color: var(--quiet); font-size: 0.83rem; font-weight: 400; }
   form { display: flex; gap: 0.4rem; }
+  .levels { display: grid; gap: 0.35rem; }
+  .levels p { margin: 0; }
+  .levels b { font-size: 1.35rem; }
+  .levels small { display: inline; margin-left: 0.6rem; }
+  .levels .primary { margin-top: 0.75rem; }
+  .slider { --thumb: 1.6rem; position: relative; height: 2.75rem; }
+  .slider::before, .slider::after { content: ''; position: absolute; top: calc(50% - 0.25rem); left: 0; height: 0.5rem; border-radius: 1rem; }
+  .slider::before { width: 100%; background: var(--well); }
+  .slider::after { width: calc(var(--thumb) / 2 + (100% - var(--thumb)) * var(--at)); background: var(--link); }
+  .stops { position: absolute; z-index: 1; inset: 0 calc(var(--thumb) / 2 - 0.1rem); display: flex; align-items: center; justify-content: space-between; }
+  .stops i { width: 0.2rem; height: 0.2rem; border-radius: 50%; background: var(--quiet); }
+  .stops i.past { background: var(--pane); }
+  .slider input { position: relative; z-index: 2; width: 100%; height: 100%; min-height: 0; margin: 0; padding: 0; border: 0; background: none; appearance: none; cursor: grab; outline: none; touch-action: pan-y; }
+  .slider input:active { cursor: grabbing; }
+  .slider input::-webkit-slider-runnable-track { background: none; }
+  .slider input::-moz-range-track { background: none; }
+  .slider input::-webkit-slider-thumb { appearance: none; width: var(--thumb); height: var(--thumb); border: 3px solid var(--link); border-radius: 50%; background: var(--text); }
+  .slider input::-moz-range-thumb { box-sizing: border-box; width: var(--thumb); height: var(--thumb); border: 3px solid var(--link); border-radius: 50%; background: var(--text); }
+  .slider input:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--text); outline-offset: 2px; }
+  .slider input:focus-visible::-moz-range-thumb { outline: 2px solid var(--text); outline-offset: 2px; }
+  .ends { display: flex; justify-content: space-between; color: var(--quiet); font-size: 0.83rem; }
   .note { font-size: 0.83rem; }
   dl { display: grid; grid-template-columns: 1fr auto; gap: 0.15rem 1rem; margin: 0; }
   dt { color: var(--quiet); }
