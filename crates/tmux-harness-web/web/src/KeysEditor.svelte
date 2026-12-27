@@ -1,9 +1,12 @@
 <script lang="ts">
-  import { ChevronLeft, ChevronRight, Plus, RotateCcw, Trash2 } from '@lucide/svelte'
+  import { ChevronLeft, ChevronRight, Copy, Plus, RotateCcw, Trash2 } from '@lucide/svelte'
   import { onMount } from 'svelte'
+  import JsonField from './JsonField.svelte'
   import Keycap from './Keycap.svelte'
+  import { copyText } from './lib/copy'
   import { parse } from './lib/extrakeys'
   import { extraKeys } from './lib/extrakeys.svelte'
+  import { pretty, wrongLine } from './lib/json'
 
   type Raw = string | Record<string, unknown>
 
@@ -17,7 +20,10 @@
   let at = $state<{ y: number; x: number }>()
   let picked = $derived(at && rows[at.y]?.[at.x])
   let problem = $state('')
+  /** The JSON as it is being typed, and the line that is wrong in it. */
   let text = $state<string>()
+  let wrong = $state<number>()
+  let written = $derived(text ?? pretty(extraKeys.config))
 
   /** Keeps it when it can be read. */
   function save(config: unknown) {
@@ -31,7 +37,7 @@
   }
   function keep(next: Raw[][]) {
     const config = extraKeys.config
-    text = undefined
+    text = wrong = undefined
     save(Array.isArray(config) ? next : { ...(config as object), keys: next })
   }
   const put = (key: Raw) => keep(rows.map((row, y) => (y === at!.y ? row.map((k, x) => (x === at!.x ? key : k)) : row)))
@@ -83,7 +89,7 @@
   }
   function reset() {
     extraKeys.reset()
-    at = text = undefined
+    at = text = wrong = undefined
     problem = ''
   }
   /** A key the page leaves out still shows, by its name. */
@@ -94,8 +100,13 @@
       return { label: raw === '' ? '' : String(shape(raw).display ?? shape(raw).action ?? shape(raw).command ?? '?') }
     }
   }
-  /** One key a line. */
-  const written = (config: unknown) => JSON.stringify(config, null, 2)
+  function write(next: string) {
+    text = next
+    at = undefined
+    wrong = wrongLine(next)
+    if (wrong) problem = `Not JSON yet: look at line ${wrong}.`
+    else save(JSON.parse(next))
+  }
 </script>
 
 <div class="rows">
@@ -122,18 +133,13 @@
 {:else}<p class="quiet">Tap a key to change it.</p>{/if}
 {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
 {#if extraKeys.layout.skipped.length}<p class="quiet">Left out, as this page cannot do it: {extraKeys.layout.skipped.join(', ')}.</p>{/if}
-<details ontoggle={(e) => { if (!e.currentTarget.open) text = undefined }}>
-  <summary>As text</summary>
-  <p class="quiet">The <code>extra-keys.keys</code> of TermuxPP, as JSON.</p>
-  <textarea aria-label="The keys as JSON" rows="10" autocapitalize="off" spellcheck="false" value={text ?? written(extraKeys.config)} oninput={(e) => {
-    text = e.currentTarget.value
-    at = undefined
-    try {
-      save(JSON.parse(text))
-    } catch (error) {
-      problem = `Not JSON yet: ${(error as Error).message}`
-    }
-  }}></textarea>
+<details ontoggle={(e) => { if (!e.currentTarget.open && text !== undefined) text = wrong = undefined, problem = '' }}>
+  <summary>JSON</summary>
+  <div class="about">
+    <p class="quiet">The same as <code>extra-keys.keys</code> in TermuxPP.</p>
+    <button class="plain" onclick={() => copyText(written)}><Copy />Copy</button>
+  </div>
+  <JsonField label="The keys as JSON" value={written} {wrong} oninput={write} />
 </details>
 {#if extraKeys.own !== undefined}<button class="plain" onclick={reset}><RotateCcw />Back to the usual keys</button>{/if}
 
@@ -150,5 +156,6 @@
   p { margin-top: 0.5rem; font-size: 0.9rem; }
   details { margin-top: 0.5rem; }
   summary { min-height: 2.5rem; line-height: 2.5rem; cursor: pointer; }
-  textarea { margin-top: 0.4rem; font: 0.85rem/1.45 var(--mono); resize: vertical; }
+  .about { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+  .about p { margin: 0; }
 </style>

@@ -604,7 +604,9 @@ On a touch screen:
 
 They are described as TermuxPP's `extra-keys.keys`, a list of rows. What
 *Settings* keeps in a browser goes before the file of `--terminal-keys`, and
-that before TermuxPP's usual two rows. The file has that list, or an object:
+that before TermuxPP's usual two rows. *Settings* edits them key by key, or all of
+them under *JSON*, in colour and with the line that is wrong. The file has that
+list, or an object:
 
 ```json
 {"keys": [["ESC", {"key": "CTRL", "hold": "SHIFT"}, {"key": "|", "double-tap": "/", "menu": ["~", {"key": "-", "default": true}]}],

@@ -1072,7 +1072,7 @@ def terminal_keys(phone, touch, tmux, soon, pane, docs):
     one.get_by_label("Label").blur()
     expect(row.get_by_role("button", name="Run", exact=True)).to_be_visible()
     phone.screenshot(path="phone-terminal-editor.png")
-    sheet.get_by_text("As text").tap()
+    sheet.get_by_text("JSON", exact=True).tap()
     text = sheet.get_by_label("The keys as JSON")
     assert '"F5"' in text.input_value()
     text.fill("[[")
