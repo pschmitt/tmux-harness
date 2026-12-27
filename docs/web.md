@@ -131,7 +131,8 @@ embeds a note instead of the page; the Nix package builds both.
   or no whose command is there in full (`verdicts` in
   `lib/sessions.svelte.ts`). On the start page they are on its cards.
 - The list folds to a rail of icons (`Alt B`), which still says by symbol who
-  needs the user. On a tablet (50 to 64 rem) the rail is the default until one
+  needs the user, with resume, the bell, settings and unfolding at its bottom, as in
+  the list. On a tablet (50 to 64 rem) the rail is the default until one
   chooses otherwise.
 - A narrow screen, or a phone on its side, has one column (`lib/layout.ts` has
   the breakpoints). The list is a drawer there (`Drawer.svelte`), which the menu

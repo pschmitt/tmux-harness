@@ -81,7 +81,7 @@
 
 <nav class={{ drawer }} aria-label="Conversations" {@attach context(pageMenu)}>
   {#if folded()}
-    <Rail {current} {terminal} {shells} {onnew} {onpalette} />
+    <Rail {current} {terminal} {shells} {onnew} {onpalette} {onhistory} {onbell} />
   {:else}
     <header>
       {#if drawer}
