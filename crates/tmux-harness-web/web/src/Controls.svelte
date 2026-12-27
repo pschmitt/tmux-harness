@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Cpu, LoaderCircle, Shield, ShieldAlert, Gauge, TriangleAlert } from '@lucide/svelte'
   import Picker from './Picker.svelte'
-  import { account, choices, contextPercent, isCurrent, modeLabel, modelName } from './lib/controls'
+  import { account, choices, contextPercent, effortName, isCurrent, modeLabel, modelName } from './lib/controls'
   import { controls } from './lib/controls.svelte'
   import type { Session } from './lib/types'
   import { level, meters, resetText } from './lib/usage'
@@ -29,11 +29,11 @@
   {#if session.model || can.model}
     <button class="plain chip model" disabled={!can.model} title={can.model ? `Model: ${session.model ?? 'not reported'}. Switch` : `Model: ${session.model}. This agent cannot switch it from here`} onclick={() => open('model')}>
       {#if model?.state === 'sending'}<LoaderCircle class="spin" />{:else}<Cpu />{/if}
-      <span>{session.model ? modelName(session.model) : 'Model'}</span>
+      <span>{session.model ? modelName(session.model, session.effort) : 'Model'}</span>
       {#if next}<em title="Requested; shows with the next answer">next: {modelName(next)}</em>{/if}
     </button>
   {/if}
-  {#if session.effort}<span class="chip effort" title="Reasoning effort">{session.effort}</span>{/if}
+  {#if session.effort}<span class="chip effort" title="Reasoning effort">{effortName(session.effort)}</span>{/if}
   {#if session.permissionMode || can.modes.length}
     <button class={["plain chip mode", session.permissionMode]} disabled={!can.modes.length} title={can.modes.length ? 'Permission mode. Switch' : 'This agent cannot switch its mode from here'} onclick={() => open('mode')}>
       {#if mode?.state === 'sending'}<LoaderCircle class="spin" />{:else if session.permissionMode === 'bypassPermissions'}<ShieldAlert />{:else}<Shield />{/if}

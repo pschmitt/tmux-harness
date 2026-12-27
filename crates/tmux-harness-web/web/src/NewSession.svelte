@@ -7,6 +7,7 @@
   import Select from './Select.svelte'
   import { nameOf } from './lib/folders'
   import { touch } from './lib/layout'
+  import { modelOption } from './lib/controls'
   import { sessions } from './lib/sessions.svelte'
   import { Starter, draft } from './lib/start.svelte'
   import { shortPath } from './lib/timeline'
@@ -69,7 +70,7 @@
     <div class="pair">
       {#if starter.agent?.models?.length}
         <div class="field"><span aria-hidden="true">Model</span>
-          <Select label="Model" bind:value={starter.model} options={[{ value: '', label: 'Default' }, ...starter.agent.models.map((m) => ({ value: m.id, label: m.label }))]} />
+          <Select label="Model" bind:value={starter.model} options={[{ value: '', label: 'Default' }, ...starter.agent.models.map((m) => ({ value: m.id, label: modelOption(m) }))]} />
         </div>
       {/if}
       {#if starter.tmuxSessions.length > 1}

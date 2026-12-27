@@ -32,9 +32,31 @@ export function busy(agent: string, phase: string | undefined): string | undefin
   if (phase === 'waiting' || phase === 'error') return 'Answer the agent first.'
 }
 
-/** Short enough for a chip: without the provider, the vendor prefix and the date. */
-export const modelName = (model: string) =>
-  model.slice(model.lastIndexOf('/') + 1).split('#')[0]!.replace(/^claude-/, '').replace(/-\d{8}(?=$|\[)/, '')
+const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1)
+
+export const effortName = (effort: string) => (effort === 'xhigh' ? 'Extra high' : capital(effort))
+
+/**
+ * An id as people say it: `claude-opus-5-6` is Opus 5.6. Without the provider, the date and the
+ * `effort`, which agy has in the id (`gemini-4-neon-high`) and which is shown on its own.
+ */
+export function modelName(model: string, effort?: string): string {
+  let id = model.slice(model.lastIndexOf('/') + 1).split('#')[0]!.replace(/^claude-/, '').replace(/-\d{8}(?=$|\[)/, '')
+  if (effort && id.endsWith(`-${effort}`)) id = id.slice(0, -effort.length - 1)
+  return id
+    .replace(/(?<=(?:^|-)\d{1,2})-(?=\d{1,2}(?:$|[-[]))/g, '.')
+    .replace(/\[(\w+)\]$/, (_, size: string) => `-(${size.toUpperCase()})`)
+    .split('-')
+    .map((word) => (/^(gpt|glm)$/.test(word) || /^\d+[bm]$/.test(word) ? word.toUpperCase() : capital(word)))
+    .join(' ')
+    .replace(/^GPT (?=\d)/, 'GPT-')
+}
+
+/** A model in a list. agy lists each once per effort, and leaves the version out of some names. */
+export function modelOption({ id, label }: { id: string; label: string }): string {
+  const effort = /-(low|medium|high|xhigh)$/.exec(id)?.[1]
+  return effort && /\(\w+\)$/.test(label) ? `${modelName(id, effort)} (${effortName(effort).toLowerCase()})` : label
+}
 
 /** Whether `option` is the model in use; aliases such as `opus` stand for a full id. */
 export function isCurrent(current: string | undefined, option: string) {

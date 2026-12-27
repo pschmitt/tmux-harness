@@ -218,7 +218,7 @@
     if (!s) return []
     const can = choices(s.agent)
     return [
-      ...(can.model ? [{ name: 'Switch model', hint: s.model ? `Now ${modelName(s.model)}` : 'Of this conversation', icon: Cpu, run: () => (controls.picking = { id: s.id, what: 'model' }) }] : []),
+      ...(can.model ? [{ name: 'Switch model', hint: s.model ? `Now ${modelName(s.model, s.effort)}` : 'Of this conversation', icon: Cpu, run: () => (controls.picking = { id: s.id, what: 'model' }) }] : []),
       ...can.modes.filter((m) => m.id !== s.permissionMode).map((m) => ({ name: `Permission mode: ${m.label}`, hint: m.hint, icon: Shield, run: () => void controls.to(s, 'mode', m.id) })),
     ]
   }

@@ -436,7 +436,8 @@ A press outside of a dialog closes it, whichever it is (`lib/outside.ts`).
 
 ## Model, mode and usage
 
-Under the composer: the model, the reasoning effort, the permission mode, how
+Under the composer: the model by the name people use (`gemini-4-neon-medium` is
+*Gemini 4 Neon*, the id is in the tooltip), the reasoning effort, the permission mode, how
 full the context is and the account's usage limits. Model and mode are
 switched there or from the palette, as far as the daemon can:
 

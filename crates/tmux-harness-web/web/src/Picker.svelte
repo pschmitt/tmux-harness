@@ -3,7 +3,7 @@
   import { onMount } from 'svelte'
   import Meters from './Meters.svelte'
   import { reason } from './lib/api'
-  import { busy, choices, contextPercent, isCurrent, tokenLines } from './lib/controls'
+  import { busy, choices, contextPercent, isCurrent, modelOption, tokenLines } from './lib/controls'
   import { controls, models, type What } from './lib/controls.svelte'
   import type { Session } from './lib/types'
   import { usage } from './lib/usage.svelte'
@@ -29,7 +29,7 @@
   let rows = $derived(
     what === 'mode'
       ? can.modes.map((m) => ({ ...m, current: session.permissionMode === m.id, risky: 'risky' in m }))
-      : (list ?? []).map((m) => ({ id: m.id, label: m.label, hint: m.label.toLowerCase() === m.id.toLowerCase() ? '' : m.id, current: isCurrent(session.model, m.id), risky: false })),
+      : (list ?? []).map((m) => ({ id: m.id, label: modelOption(m), hint: m.label.toLowerCase() === m.id.toLowerCase() ? '' : m.id, current: isCurrent(session.model, m.id), risky: false })),
   )
 
   /** Up and down go through the choices. */

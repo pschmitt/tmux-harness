@@ -7,7 +7,7 @@
   import StateIcon from './StateIcon.svelte'
   import { call, session as path } from './lib/api'
   import { closing } from './lib/closing.svelte'
-  import { choices, contextPercent, count, modeLabel, modelName } from './lib/controls'
+  import { choices, contextPercent, count, effortName, modeLabel, modelName } from './lib/controls'
   import { controls } from './lib/controls.svelte'
   import { copyText } from './lib/copy'
   import { windowKey, windowPlace } from './lib/hosts'
@@ -122,7 +122,7 @@
 
       <div class="picks">
         {#if s.model || can.model}
-          <button disabled={!can.model} onclick={() => (controls.picking = { id, what: 'model' })}><span><small>Model</small>{s.model ? modelName(s.model) : 'Not reported'}{#if s.effort}<em>{s.effort}</em>{/if}</span>{#if can.model}<ChevronDown />{/if}</button>
+          <button disabled={!can.model} onclick={() => (controls.picking = { id, what: 'model' })}><span><small>Model</small>{s.model ? modelName(s.model, s.effort) : 'Not reported'}{#if s.effort}<em>{effortName(s.effort)}</em>{/if}</span>{#if can.model}<ChevronDown />{/if}</button>
         {/if}
         {#if s.permissionMode || can.modes.length}
           <button disabled={!can.modes.length} onclick={() => (controls.picking = { id, what: 'mode' })}><span class={{ risky: s.permissionMode === 'bypassPermissions' }}><small>Permissions</small>{s.permissionMode ? modeLabel(s.permissionMode) : 'Not reported'}</span>{#if can.modes.length}<ChevronDown />{/if}</button>

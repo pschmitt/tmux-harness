@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { busy, choices, contextPercent, isCurrent, modelName } from './controls'
+import { busy, choices, contextPercent, effortName, isCurrent, modelName, modelOption } from './controls'
 import { accounts, bars, level, meters, paceText, resetText } from './usage'
 
 describe('controls', () => {
@@ -14,9 +14,19 @@ describe('controls', () => {
     expect(busy('claude', 'done')).toBeUndefined()
     expect(busy('codex', 'working')).toBeUndefined()
   })
-  it('names models shortly and knows aliases', () => {
-    expect(modelName('claude-opus-5-5-20260101')).toBe('opus-5-5')
-    expect(modelName('provider/some-model#high')).toBe('some-model')
+  it('names models as people do', () => {
+    const named = {
+      'claude-opus-5-5-20260101': 'Opus 5.5', 'claude-opus-5-6[1m]': 'Opus 5.6 (1M)', 'claude-sonnet-5': 'Sonnet 5', opus: 'Opus',
+      'gpt-6.3-astra': 'GPT-6.3 Astra', 'provider/some-model#high': 'Some Model', 'qwen3.8-27b': 'Qwen3.8 27B', 'gemini-4-neon': 'Gemini 4 Neon',
+    }
+    for (const [id, name] of Object.entries(named)) expect(modelName(id)).toBe(name)
+    expect(modelName('gemini-4-neon-xhigh', 'xhigh')).toBe('Gemini 4 Neon')
+    expect(modelName('some-max', 'high')).toBe('Some Max')
+    expect(effortName('xhigh')).toBe('Extra high')
+    expect(modelOption({ id: 'gemini-4-neon-xhigh', label: 'Gemini Neon (XHigh)' })).toBe('Gemini 4 Neon (extra high)')
+    expect(modelOption({ id: 'opus', label: 'Opus 5.6' })).toBe('Opus 5.6')
+  })
+  it('knows aliases', () => {
     expect(isCurrent('claude-opus-5-5', 'opus')).toBe(true)
     expect(isCurrent('claude-opus-5-5', 'sonnet')).toBe(false)
     expect(isCurrent(undefined, 'opus')).toBe(false)
