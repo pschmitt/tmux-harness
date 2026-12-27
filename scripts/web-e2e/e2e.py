@@ -1685,7 +1685,8 @@ def hosts(url):
         # Here, and twice the machine that goes by two names
         expect(g.locator("nav a.row[href^='#/s/']")).to_have_count(3)
         expect(g.locator("nav .away")).to_have_count(1)
-        expect(g.locator("nav .away")).to_contain_text("No route to host")
+        expect(g.locator("nav .away")).to_have_text("asleep is offline")
+        expect(g.locator("nav .away")).to_have_attribute("title", re.compile("No route to host"))
         expect(g.locator("nav a.row[href^='#/t/']")).to_have_count(3)
         expect(g.locator("[data-plug]")).to_have_count(4)
         time.sleep(0.8)

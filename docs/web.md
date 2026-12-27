@@ -140,6 +140,9 @@ embeds a note instead of the page; the Nix package builds both.
   pinned. The bell is in the settings. Hosts that are away
   are one line at the end, and each account's usage limits are a line that opens on a
   tap (`lib/layout.ts` has the breakpoints).
+- The list says of a host that is away that it is offline, refused the login or
+  is not connected; what ssh said is in the tooltip, and on a phone below that
+  line at the end.
 - A row or a question, swiped away to either side closes
   that conversation (`lib/swipeaway.ts`). *Reopen* brings it back for 15 s. In
   a turn it is asked first, as reopening does not bring the turn back. It takes

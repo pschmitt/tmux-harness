@@ -9,7 +9,7 @@
   import StateIcon from './StateIcon.svelte'
   import { Asking } from './lib/asking.svelte'
   import { takesFiles } from './lib/filedrop'
-  import { windowKey, windowPlace } from './lib/hosts'
+  import { awayText, windowKey, windowPlace } from './lib/hosts'
   import { offline } from './lib/offline.svelte'
   import { movable } from './lib/move.svelte'
   import { folded, motion, prefs, setSlim } from './lib/prefs.svelte'
@@ -120,7 +120,7 @@
         </section>
       {/if}
       {#each away as h (h.name)}
-        <p class="away" title={h.problem}><Unplug />{h.link === 'connecting' ? `Connecting to ${h.label}` : (h.problem ?? `Lost ${h.label}. Trying again.`)}</p>
+        <p class="away" title={h.problem}><Unplug />{awayText(h)}</p>
       {/each}
     </div>
     <footer>

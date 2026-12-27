@@ -49,3 +49,12 @@ export function windowId(key: string) {
 
 /** Where a window is in tmux: nearly every one is in `main`, so only another session is named. */
 export const windowPlace = (session: string, index: number) => (session === 'main' ? `${index}` : `${session}:${index}`)
+
+/** Why a host is away, in a few words. What ssh said is for those who ask. */
+export function awayText({ label, link, problem }: { label: string; link: string; problem?: string }): string {
+  if (link === 'connecting') return `Connecting to ${label}`
+  if (!problem) return `Lost ${label}. Trying again.`
+  if (/permission denied|host key/i.test(problem)) return `${label} refused the login`
+  if (/no route|timed out|too long|unreachable|not resolve|host is down/i.test(problem)) return `${label} is offline`
+  return `${label} is not connected`
+}
