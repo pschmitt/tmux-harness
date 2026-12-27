@@ -26,9 +26,10 @@ use std::time::{Duration, Instant};
 use claude_codes::{ClaudeOutput, ControlRequestMessage, ControlResponsePayload};
 use serde_json::Value;
 
+use crate::activity::agy_effort;
 use crate::config::ModelOption;
 use crate::model::AgentKind;
-use crate::tmux::valid_model;
+use crate::tmux::{valid_effort, valid_model};
 
 /// How long a list is kept.
 pub const TTL: Duration = Duration::from_secs(600);
@@ -59,7 +60,12 @@ pub fn parse_codex(json: &str) -> Vec<ModelOption> {
                 .get("priority")
                 .and_then(Value::as_i64)
                 .unwrap_or(i64::MAX);
-            Some((priority, ModelOption { id, label }))
+            let efforts = words(m.get("supported_reasoning_levels"), "effort");
+            let model = ModelOption {
+                efforts,
+                ..ModelOption::new(&id, &label)
+            };
+            Some((priority, model))
         })
         .collect();
     rows.sort_by_key(|(priority, _)| *priority);
@@ -72,23 +78,56 @@ pub fn parse_opencode(text: &str) -> Vec<ModelOption> {
         text.lines()
             .map(str::trim)
             .filter(|l| l.contains('/') && !l.contains(char::is_whitespace))
-            .map(|id| ModelOption {
-                id: id.into(),
-                label: String::new(),
-            }),
+            .map(|id| ModelOption::new(id, "")),
     )
 }
 
 /// The output of `agy models`: `id<TAB>label` per line, after a progress
 /// line that has no tab.
 pub fn parse_agy(text: &str) -> Vec<ModelOption> {
-    clean(text.lines().filter_map(|l| {
+    let mut models = clean(text.lines().filter_map(|l| {
         let (id, label) = l.split_once('\t')?;
-        Some(ModelOption {
-            id: id.trim().into(),
-            label: label.trim().into(),
-        })
-    }))
+        Some(ModelOption::new(id.trim(), label.trim()))
+    }));
+    // It lists a model once for each effort
+    let family = |id: &str| {
+        let effort = agy_effort(id)?;
+        Some((
+            id[..id.len() - effort.len()].to_string(),
+            effort.to_string(),
+        ))
+    };
+    let all: Vec<_> = models.iter().filter_map(|m| family(&m.id)).collect();
+    for m in &mut models {
+        let Some((name, _)) = family(&m.id) else {
+            continue;
+        };
+        m.efforts = all
+            .iter()
+            .filter(|(n, _)| *n == name)
+            .map(|(_, e)| e.clone())
+            .collect();
+        m.efforts.sort_by_key(|e| effort_rank(e));
+    }
+    models
+}
+
+/// Where an effort stands among the known ones; words not known come last.
+pub fn effort_rank(effort: &str) -> usize {
+    const ORDER: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+    let at = ORDER.iter().position(|e| *e == effort);
+    at.unwrap_or(ORDER.len())
+}
+
+/// The plain words of a list, or those in `field` of its entries.
+fn words(list: Option<&Value>, field: &str) -> Vec<String> {
+    list.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.as_str().or_else(|| e.get(field)?.as_str()))
+        .filter(|e| valid_effort(e))
+        .map(str::to_string)
+        .collect()
 }
 
 /// Drops ids a launch command or `/model` could not carry, and repeats.
@@ -236,8 +275,9 @@ fn parse_claude(answer: &Value) -> Vec<ModelOption> {
             .into_iter()
             .flatten()
             .map(|m| ModelOption {
-                id: text(m, "value"),
-                label: text(m, "displayName"),
+                resolved: Some(text(m, "resolvedModel")).filter(|r| !r.is_empty()),
+                efforts: words(m.get("supportedEffortLevels"), ""),
+                ..ModelOption::new(&text(m, "value"), &text(m, "displayName"))
             })
             .filter(|m| m.id != "default"),
     )
@@ -442,6 +482,28 @@ mod tests {
     }
 
     #[test]
+    fn efforts_come_from_each_catalog() {
+        let codex = parse_codex(
+            r#"{"models":[{"slug":"a","visibility":"list","priority":1,
+                "supported_reasoning_levels":[{"effort":"low"},{"effort":"xhigh"}]}]}"#,
+        );
+        assert_eq!(codex[0].efforts, ["low", "xhigh"]);
+        let claude = parse_claude(&serde_json::json!({"models": [
+            {"value": "opus", "resolvedModel": "claude-opus-9",
+             "supportedEffortLevels": ["low", "max"]},
+            {"value": "haiku", "supportedEffortLevels": null},
+        ]}));
+        assert_eq!(claude[0].resolved.as_deref(), Some("claude-opus-9"));
+        assert_eq!(claude[0].efforts, ["low", "max"]);
+        assert!(claude[1].efforts.is_empty());
+        let agy = parse_agy("g-neon-high\tH\ng-neon-low\tL\ng-orchestrator\tO\ng-carbon-low\tC\n");
+        assert_eq!(agy[0].efforts, ["low", "high"]);
+        assert_eq!(agy[1].efforts, ["low", "high"]);
+        assert!(agy[2].efforts.is_empty());
+        assert_eq!(agy[3].efforts, ["low"]);
+    }
+
+    #[test]
     fn opencode_lists_provider_slash_model() {
         let text = "opencode/big-pickle\nopencode/deepseek-v4.1-flash-free\n\
                     subscriptions/qwen3.8-27b\nopenrouter/anthropic/claude-sonnet-4.5\n\
@@ -474,12 +536,7 @@ mod tests {
     fn lists_are_cached_and_failures_retried_sooner() {
         let cache = Cache::default();
         let t0 = Instant::now();
-        let one = || {
-            vec![ModelOption {
-                id: "a".into(),
-                label: "A".into(),
-            }]
-        };
+        let one = || vec![ModelOption::new("a", "A")];
         assert_eq!(cache.get(&key(AgentKind::Codex, ""), t0, one).len(), 1);
         // within the TTL the loader is not asked again
         let later = t0 + TTL - Duration::from_secs(1);
@@ -506,12 +563,7 @@ mod tests {
     #[test]
     fn a_stale_list_is_served_while_one_load_runs() {
         let cache = Cache::default();
-        let one = || {
-            vec![ModelOption {
-                id: "a".into(),
-                label: "A".into(),
-            }]
-        };
+        let one = || vec![ModelOption::new("a", "A")];
         assert_eq!(
             cache.peek(&key(AgentKind::Codex, ""), Instant::now()),
             Cached::Missing

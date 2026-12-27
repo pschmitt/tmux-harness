@@ -122,7 +122,10 @@
 
       <div class="picks">
         {#if s.model || can.model}
-          <button disabled={!can.model} onclick={() => (controls.picking = { id, what: 'model' })}><span><small>Model</small>{s.model ? modelName(s.model, s.effort) : 'Not reported'}{#if s.effort}<em>{effortName(s.effort)}</em>{/if}</span>{#if can.model}<ChevronDown />{/if}</button>
+          <button disabled={!can.model} onclick={() => (controls.picking = { id, what: 'model' })}><span><small>Model</small>{s.model ? modelName(s.model, s.effort) : 'Not reported'}</span>{#if can.model}<ChevronDown />{/if}</button>
+        {/if}
+        {#if s.effort || can.effort}
+          <button disabled={!can.effort} onclick={() => (controls.picking = { id, what: 'effort' })}><span><small>Effort</small>{s.effort ? effortName(s.effort) : 'Not reported'}</span>{#if can.effort}<ChevronDown />{/if}</button>
         {/if}
         {#if s.permissionMode || can.modes.length}
           <button disabled={!can.modes.length} onclick={() => (controls.picking = { id, what: 'mode' })}><span class={{ risky: s.permissionMode === 'bypassPermissions' }}><small>Permissions</small>{s.permissionMode ? modeLabel(s.permissionMode) : 'Not reported'}</span>{#if can.modes.length}<ChevronDown />{/if}</button>
@@ -174,7 +177,6 @@
   .picks button:disabled { opacity: 1; }
   .picks span { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
   .picks small { display: block; }
-  .picks em { margin-left: 0.4rem; color: var(--quiet); font-size: 0.9rem; font-style: normal; font-weight: 400; }
   .risky { color: var(--yellow); }
   .picks :global(svg), .place :global(svg) { flex: none; width: 1.1rem; height: 1.1rem; color: var(--quiet); }
   .place { display: grid; margin-inline: -0.6rem; }

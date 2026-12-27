@@ -156,7 +156,16 @@ export interface Agent {
   kind: string
   label: string
   color?: string
-  models?: { id: string; label: string }[]
+  models?: Model[]
+}
+
+export interface Model {
+  id: string
+  label: string
+  /** The id that sessions report when `id` is an alias. */
+  resolved?: string
+  /** The reasoning efforts it takes, the least first. */
+  efforts?: string[]
 }
 
 export interface Dirs {

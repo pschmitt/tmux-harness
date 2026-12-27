@@ -447,18 +447,20 @@ A press outside of a dialog closes it, whichever it is (`lib/outside.ts`).
 
 Under the composer: the model by the name people use (`gemini-4-neon-medium` is
 *Gemini 4 Neon*, the id is in the tooltip), the reasoning effort, the permission mode, how
-full the context is and the account's usage limits. Model and mode are
-switched there or from the palette, as far as the daemon can:
+full the context is and the account's usage limits. Model, effort and mode are
+switched there, from the palette or the conversation's menu, as far as the
+daemon can:
 
-| Agent | Model | Mode |
+| Agent | Model and effort | Mode |
 | --- | --- | --- |
-| Claude Code | while idle | while idle, those in its Shift-Tab cycle |
-| Codex | with the app-server | with the app-server, all but Auto |
-| OpenCode | with its server (effort: `provider/model#variant`) | shown only |
-| Antigravity | no | no |
+| Claude Code | while idle (the picker says so) | while idle, those in its Shift-Tab cycle |
+| Codex | with the app-server, any time, for the next turn | with the app-server, all but Auto |
+| OpenCode | with its server | shown only |
+| Antigravity | any time, also while it works | no |
 
-A new model is marked `next:` until an answer names it. A refused switch says
-why. The effort is read-only, and a mode is chosen once a conversation runs
+The effort picker lists the levels of the current model; a model without any
+has no picker. A new model or effort is marked `next:` until the agent reports
+it. A refused switch says why. A mode is chosen once a conversation runs
 (`sessions/new` takes a model only).
 
 The start page shows the limits of each host's

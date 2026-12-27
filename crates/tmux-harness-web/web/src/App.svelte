@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowLeftRight, SlidersHorizontal, ArrowUp, Bell, BellOff, BellRing, Cog, Cpu, Download, History as Clock, Keyboard, LogOut, House, Palette as Paint, PanelLeft, PencilLine, Plus, Search, Shield, Square, SquareTerminal, SunMoon, TextCursorInput, X, Check, LogIn } from '@lucide/svelte'
+  import { ArrowDown, ArrowLeftRight, SlidersHorizontal, ArrowUp, Bell, BellOff, BellRing, Brain, Cog, Cpu, Download, History as Clock, Keyboard, LogOut, House, Palette as Paint, PanelLeft, PencilLine, Plus, Search, Shield, Square, SquareTerminal, SunMoon, TextCursorInput, X, Check, LogIn } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import { fly } from 'svelte/transition'
   import CloseDialog from './CloseDialog.svelte'
@@ -20,7 +20,7 @@
   import { call, reason } from './lib/api'
   import { ring, toggleBell } from './lib/bell'
   import { push } from './lib/push.svelte'
-  import { choices, modelName } from './lib/controls'
+  import { choices, effortName, modelName } from './lib/controls'
   import { controls } from './lib/controls.svelte'
   import { keepDraft } from './lib/drafts'
   import { offline } from './lib/offline.svelte'
@@ -214,13 +214,14 @@
     ] : []
   }
 
-  /** Model and mode of the conversation that is open. */
+  /** Model, effort and mode of the conversation that is open. */
   function settings(): Command[] {
     const s = sessions.find(current)
     if (!s) return []
     const can = choices(s.agent)
     return [
       ...(can.model ? [{ name: 'Switch model', hint: s.model ? `Now ${modelName(s.model, s.effort)}` : 'Of this conversation', icon: Cpu, run: () => (controls.picking = { id: s.id, what: 'model' }) }] : []),
+      ...(can.effort ? [{ name: 'Switch reasoning effort', hint: s.effort ? `Now ${effortName(s.effort)}` : 'Of this conversation', icon: Brain, run: () => (controls.picking = { id: s.id, what: 'effort' }) }] : []),
       ...can.modes.filter((m) => m.id !== s.permissionMode).map((m) => ({ name: `Permission mode: ${m.label}`, hint: m.hint, icon: Shield, run: () => void controls.to(s, 'mode', m.id) })),
     ]
   }

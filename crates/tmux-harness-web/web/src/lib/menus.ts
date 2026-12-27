@@ -1,7 +1,7 @@
 // What the context menu holds for each kind of thing.
 import { words } from './attachment'
 import {
-  ArrowDownUp, Ban, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, GitBranch, History,
+  ArrowDownUp, Ban, Brain, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, GitBranch, History,
   Link, Maximize, MessageSquare, Square, Palette, Settings, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
   PanelLeft, Pin, PinOff, Search, SlidersHorizontal, TextCursorInput, TextQuote, TextSelect, Trash2, X,
 } from '@lucide/svelte'
@@ -69,7 +69,7 @@ export function conversationMenu(s: Session, { phase = s.state as string | undef
   const can = choices(s.agent)
   const dialog = s.state === 'waiting' ? s.dialog : undefined
   const verdict = verdicts(dialog)
-  const pick = (what: 'model' | 'mode') => () => (controls.picking = { id: s.id, what })
+  const pick = (what: 'model' | 'mode' | 'effort') => () => (controls.picking = { id: s.id, what })
   const title = s.title || s.windowName
   return join(
     [{ heading: title }],
@@ -93,6 +93,7 @@ export function conversationMenu(s: Session, { phase = s.state as string | undef
     ],
     [
       can.model && { label: 'Switch model', icon: Cpu, run: pick('model') },
+      can.effort && { label: 'Switch effort', icon: Brain, run: pick('effort') },
       can.modes.length > 0 && { label: 'Permission mode', icon: Shield, run: pick('mode') },
     ],
     copies(title, [

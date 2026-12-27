@@ -21,13 +21,20 @@ pub struct ModelOption {
     pub id: String,
     /// Shown to the user; the id when empty.
     pub label: String,
+    /// The id that sessions report when `id` is an alias.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<String>,
+    /// The reasoning efforts it can be told to use, the least first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
 }
 
 impl ModelOption {
-    fn new(id: &str, label: &str) -> Self {
+    pub fn new(id: &str, label: &str) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
+            ..Default::default()
         }
     }
 }
@@ -811,12 +818,12 @@ impl AgentConfig {
                     e.models
                         .iter()
                         .map(|m| ModelOption {
-                            id: m.id.clone(),
                             label: if m.label.is_empty() {
                                 m.id.clone()
                             } else {
                                 m.label.clone()
                             },
+                            ..m.clone()
                         })
                         .filter(|m| !m.id.is_empty())
                         .collect()

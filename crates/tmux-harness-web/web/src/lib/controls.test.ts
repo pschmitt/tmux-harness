@@ -1,18 +1,41 @@
 import { describe, expect, it } from 'vitest'
-import { busy, choices, contextPercent, effortName, isCurrent, modelName, modelOption } from './controls'
+import { busy, choices, contextPercent, effortName, effortNow, efforts, isCurrent, modelName, modelOption } from './controls'
 import { accounts, bars, level, meters, paceText, resetText } from './usage'
 
 describe('controls', () => {
   it('offers what the daemon switches for each agent', () => {
     expect(choices('claude').modes.map((m) => m.id)).toContain('auto')
     expect(choices('codex').modes.map((m) => m.id)).not.toContain('auto')
-    expect(choices('opencode')).toEqual({ model: true, modes: [] })
-    expect(choices('agy')).toEqual({ model: false, modes: [] })
+    for (const agent of ['claude', 'codex', 'opencode', 'agy']) expect(choices(agent)).toMatchObject({ model: true, effort: true })
+    expect(choices('agy').modes).toEqual([])
+    expect(choices('other')).toEqual({ model: false, effort: false, modes: [] })
   })
   it('holds Claude back while it is busy, not Codex', () => {
     expect(busy('claude', 'working')).toBeTruthy()
     expect(busy('claude', 'done')).toBeUndefined()
     expect(busy('codex', 'working')).toBeUndefined()
+    expect(busy('agy', 'working')).toBeUndefined()
+    expect(busy('agy', 'waiting')).toBeTruthy()
+  })
+  it('finds the efforts of the current model', () => {
+    const list = [
+      { id: 'opus', label: '', resolved: 'claude-opus-9', efforts: ['low', 'max'] },
+      { id: 'claude-opus-8', label: '', efforts: ['high'] },
+      { id: 'haiku', label: '' },
+      { id: 'p/some-model', label: '', efforts: ['default', 'low'] },
+      { id: 'g-neon-low', label: '', efforts: ['low', 'high'] },
+    ]
+    expect(efforts(list, 'claude-opus-9[1m]')).toEqual(['low', 'max'])
+    expect(efforts(list, 'claude-opus-8')).toEqual(['high'])
+    expect(efforts(list, 'claude-opus-7')).toEqual(['low', 'max'])
+    expect(efforts(list, 'claude-haiku-9')).toEqual([])
+    expect(efforts(list, 'p/some-model#low')).toEqual(['default', 'low'])
+    expect(efforts(list, 'some-model')).toEqual(['default', 'low'])
+    expect(efforts(list, 'g-neon-low')).toEqual(['low', 'high'])
+    expect(efforts(list, 'unknown')).toEqual([])
+    expect(efforts(list, undefined)).toEqual([])
+    expect(effortNow({ agent: 'opencode' })).toBe('default')
+    expect(effortNow({ agent: 'claude' })).toBeUndefined()
   })
   it('names models as people do', () => {
     const named = {

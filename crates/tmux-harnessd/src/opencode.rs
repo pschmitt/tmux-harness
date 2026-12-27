@@ -37,7 +37,7 @@
 //! new, empty conversation: it follows nothing, however busy the other
 //! sessions of its directory are.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -45,6 +45,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use tmux_harness_core::model::{AgentKind, QuestionAnswer, SessionInfo};
+use tmux_harness_core::model_lists;
 use tmux_harness_core::opencode::{
     ChunkDecoder, Event, FormRequest, PermissionRequest, Service, SessionTrack, SseParser, Tracker,
     decision_for_key, parse_event, parse_inbox, parse_response_head, parse_session_info,
@@ -117,6 +118,103 @@ pub async fn respond_answers(
 /// attached to the server.
 pub async fn set_model(pane_id: &str, model: &str) -> Option<Result<(), String>> {
     BACKEND.get()?.set_model(pane_id, model).await
+}
+
+/// Switches the variant (the reasoning effort) of the pane's model; `default`
+/// is none. `None` when the pane is not attached to the server.
+pub async fn set_effort(pane_id: &str, effort: &str) -> Option<Result<(), String>> {
+    let backend = BACKEND.get()?;
+    let (_, session, _) = backend.target(pane_id)?;
+    let Some(model) = session_model(&session).await else {
+        return Some(Err(
+            "OpenCode has not said which model this session uses".into()
+        ));
+    };
+    backend
+        .set_model(pane_id, &with_variant(&model, effort))
+        .await
+}
+
+/// `provider/model[#variant]` with another variant.
+fn with_variant(model: &str, variant: &str) -> String {
+    let base = model.rsplit_once('#').map_or(model, |(base, _)| base);
+    if variant == "default" {
+        base.to_string()
+    } else {
+        format!("{base}#{variant}")
+    }
+}
+
+type Variants = Arc<HashMap<String, Vec<String>>>;
+
+/// The variants of each model (`provider/model`, `default` first), from the
+/// server's `GET /api/model`. Kept like the model lists and asked again only
+/// when a client wants `/v1/agents` and the answer is old.
+pub async fn variants() -> Variants {
+    static CACHE: tokio::sync::Mutex<Option<(Instant, Variants)>> =
+        tokio::sync::Mutex::const_new(None);
+    let mut cache = CACHE.lock().await;
+    if let Some((until, variants)) = cache.as_ref()
+        && Instant::now() < *until
+    {
+        return variants.clone();
+    }
+    let fetched = match Service::discover() {
+        Some(service) => match http(&service, "GET", "/api/model", None).await {
+            Ok((200, body)) => parse_variants(&body),
+            _ => HashMap::new(),
+        },
+        None => HashMap::new(),
+    };
+    // A failure keeps what was known
+    let (ttl, variants) = match cache.take() {
+        Some((_, old)) if fetched.is_empty() => (model_lists::RETRY, old),
+        _ if fetched.is_empty() => (model_lists::RETRY, Variants::default()),
+        _ => (model_lists::TTL, Arc::new(fetched)),
+    };
+    *cache = Some((Instant::now() + ttl, variants.clone()));
+    variants
+}
+
+/// Reads `providerID`, `id` and the variants' ids, and nothing else: the
+/// settings and headers next to them can hold keys.
+fn parse_variants(body: &[u8]) -> HashMap<String, Vec<String>> {
+    #[derive(serde::Deserialize)]
+    struct List {
+        data: Vec<Row>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Row {
+        #[serde(rename = "providerID")]
+        provider: String,
+        id: String,
+        #[serde(default)]
+        variants: Vec<Variant>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Variant {
+        id: String,
+    }
+    let Ok(list) = serde_json::from_slice::<List>(body) else {
+        return HashMap::new();
+    };
+    list.data
+        .into_iter()
+        .filter_map(|row| {
+            let mut levels: Vec<String> = row
+                .variants
+                .into_iter()
+                .map(|v| v.id)
+                .filter(|v| v != "default" && tmux::valid_effort(v))
+                .collect();
+            if levels.is_empty() {
+                return None;
+            }
+            levels.sort_by_key(|v| model_lists::effort_rank(v));
+            levels.insert(0, "default".into());
+            Some((format!("{}/{}", row.provider, row.id), levels))
+        })
+        .collect()
 }
 
 /// The model of OpenCode session `session` as `provider/model[#variant]`
@@ -1052,6 +1150,25 @@ mod tests {
         track.running = true;
         track.prompt = Some("hi".into());
         assert_eq!(action_for_track(&track, None), Action::Begin("hi".into()));
+    }
+
+    #[test]
+    fn a_variant_is_exchanged_and_default_is_none() {
+        assert_eq!(with_variant("p/a/b#low", "high"), "p/a/b#high");
+        assert_eq!(with_variant("p/m", "high"), "p/m#high");
+        assert_eq!(with_variant("p/m#high", "default"), "p/m");
+    }
+
+    #[test]
+    fn variants_are_read_without_their_settings() {
+        let body = br#"{"data":[
+            {"providerID":"p","id":"m","settings":{"apiKey":"x"},
+             "variants":[{"id":"max","settings":{}},{"id":"low"},{"id":"Odd one"}]},
+            {"providerID":"p","id":"plain","variants":[]}]}"#;
+        let found = parse_variants(body);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found["p/m"], ["default", "low", "max"]);
+        assert!(parse_variants(b"nonsense").is_empty());
     }
 
     #[test]

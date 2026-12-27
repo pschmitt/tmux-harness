@@ -2312,6 +2312,12 @@ pub fn valid_model(model: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "._:/@+-[]#".contains(c))
 }
 
+/// A reasoning effort (`high`, `xhigh`) or OpenCode model variant: one plain
+/// lowercase word, safe to type after `/effort`.
+pub fn valid_effort(effort: &str) -> bool {
+    (2..=20).contains(&effort.len()) && effort.bytes().all(|c| c.is_ascii_lowercase())
+}
+
 pub fn create_session(
     agent: AgentKind,
     command: Option<&str>,
@@ -3791,6 +3797,39 @@ mod tests {
             include_str!("../tests/fixtures/agy/trust-1.6.1.txt"),
         ] {
             assert!(detect_open_modal_from_capture(screen).is_some());
+        }
+    }
+
+    #[test]
+    fn a_typed_command_with_agys_completions_open_is_the_composer() {
+        let screen = include_str!("../tests/fixtures/agy/model-completion-1.6.4.txt");
+        let composer = read_composer(screen, None, 40).unwrap();
+        assert_eq!(composer.text, "/model gemini-pro-orchestrator");
+        assert_eq!(
+            detect_open_modal_from_capture(&strip_ansi_lines(screen)),
+            None
+        );
+    }
+
+    fn strip_ansi_lines(text: &str) -> String {
+        text.lines().map(strip_ansi).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn an_effort_is_one_plain_word() {
+        for ok in ["low", "xhigh", "max", "default"] {
+            assert!(valid_effort(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "a",
+            "High",
+            "very high",
+            "low;rm",
+            "--help",
+            &"x".repeat(21),
+        ] {
+            assert!(!valid_effort(bad), "{bad}");
         }
     }
 

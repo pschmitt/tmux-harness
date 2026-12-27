@@ -3,22 +3,22 @@
   import { onMount } from 'svelte'
   import Meters from './Meters.svelte'
   import { reason } from './lib/api'
-  import { busy, choices, contextPercent, isCurrent, modelOption, tokenLines } from './lib/controls'
+  import { busy, choices, contextPercent, effortName, effortNow, efforts, isCurrent, modelOption, tokenLines } from './lib/controls'
   import { controls, models, type What } from './lib/controls.svelte'
-  import type { Session } from './lib/types'
+  import type { Model, Session } from './lib/types'
   import { usage } from './lib/usage.svelte'
 
   let { session, phase, what }: { session: Session; phase?: string; what: What | 'usage' } = $props()
 
   let box: HTMLDialogElement
-  let list = $state.raw<{ id: string; label: string }[]>()
+  let list = $state.raw<Model[]>()
   let problem = $state('')
   let other = $state('')
   onMount(() => {
     box.showModal()
     // Not on the close button, which would be ringed
     box.focus()
-    if (what === 'model') models(session).then((all) => (list = all), (error) => ((list = []), (problem = reason(error))))
+    if (what === 'model' || what === 'effort') models(session).then((all) => (list = all), (error) => ((list = []), (problem = reason(error))))
   })
 
   let change = $derived(what === 'usage' ? undefined : controls.get(session.id, what))
@@ -29,6 +29,8 @@
   let rows = $derived(
     what === 'mode'
       ? can.modes.map((m) => ({ ...m, current: session.permissionMode === m.id, risky: 'risky' in m }))
+      : what === 'effort'
+      ? efforts(list ?? [], session.model).map((id) => ({ id, label: effortName(id), hint: id === 'default' ? 'As the model decides' : '', current: effortNow(session) === id, risky: false }))
       : (list ?? []).map((m) => ({ id: m.id, label: modelOption(m), hint: m.label.toLowerCase() === m.id.toLowerCase() ? '' : m.id, current: isCurrent(session.model, m.id), risky: false })),
   )
 
@@ -54,7 +56,7 @@
     if (what !== 'usage' && change?.state === 'failed') controls.set(session.id, what, undefined)
     controls.picking = undefined
   }
-  const title = { model: 'Model', mode: 'Permission mode', usage: 'Context and limits' }
+  const title = { model: 'Model', mode: 'Permission mode', effort: 'Reasoning effort', usage: 'Context and limits' }
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -80,7 +82,7 @@
             {#if change?.state === 'sending' && change.target === row.id}<LoaderCircle class="spin" />{:else if row.current}<Check />{/if}
           </button>
         {:else}
-          <p class="quiet">{list ? 'The host lists no models for this agent.' : 'Loading the models.'}</p>
+          <p class="quiet">{!list ? 'Loading the models.' : what === 'effort' ? 'This model has no effort levels to choose.' : 'The host lists no models for this agent.'}</p>
         {/each}
       </div>
       {#if what === 'model'}
@@ -88,10 +90,11 @@
           <input bind:value={other} aria-label="Other model" placeholder={session.agent === 'opencode' ? 'provider/model#variant' : 'Another model by name'} autocapitalize="off" autocomplete="off" spellcheck="false" />
           <button class="primary" disabled={!other.trim() || !!held || change?.state === 'sending'}><Check />Switch</button>
         </form>
-        <p class="quiet note">
-          {session.agent === 'opencode' ? 'The reasoning effort is the variant after the #.' : 'The daemon cannot change the reasoning effort of this agent.'}
-          The new name shows with the agent's next answer.
-        </p>
+        <p class="quiet note">The new name shows with the agent's next answer.</p>
+      {:else if what === 'effort' && session.agent === 'claude'}
+        <p class="quiet note">Claude also saves it as the default for new sessions.</p>
+      {:else if what === 'effort' && session.agent === 'agy'}
+        <p class="quiet note">The new effort shows with the agent's next answer.</p>
       {/if}
     {/if}
   </div>

@@ -1,0 +1,8 @@
+[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[94m>[39m [94m/model[39m gemini-pro-orchestrator
+[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m  Orchestrator (Neon)    [2mgemini-pro-orchestrator-neon[0m
+[94m> Orchestrator (Carbon)[39m  [2mgemini-pro-orchestrator[0m
+
+  [1m[94m↑/↓[0m[90m Navigate · [1m[94menter[0m[90m Select · [1m[94mtab[0m[90m Complete[39m
+[90mesc to cancel[39m                                                                               [33mauto[2m[39m · Gemini Neon · medium · 1 task(s) · /tasks

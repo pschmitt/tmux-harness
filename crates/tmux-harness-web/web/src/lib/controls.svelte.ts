@@ -1,14 +1,14 @@
 import { ApiError, call, reason, session as path } from './api'
-import { modeLabel, modelName } from './controls'
+import { effortName, effortNow, modeLabel, modelName } from './controls'
 import { daemon } from './hosts'
 import { toast } from './toasts.svelte'
-import type { Agent, Session } from './types'
+import type { Agent, Model, Session } from './types'
 
-export type What = 'model' | 'mode'
+export type What = 'model' | 'mode' | 'effort'
 export interface Switch {
   target: string
   state: 'sending' | 'requested' | 'failed'
-  /** The model before: the daemon reports the new one with the agent's next answer. */
+  /** The model or effort before: the daemon reports the new one when the agent says it. */
   from?: string
   problem?: string
 }
@@ -28,26 +28,27 @@ class Controls {
   }
 
   async to(session: Session, what: What, target: string) {
-    const { id, model: from } = session
+    const { id } = session
+    const from = what === 'effort' ? effortNow(session) : session.model
     if (this.get(id, what)?.state === 'sending') return
     this.set(id, what, { target, from, state: 'sending' })
     try {
       await call('POST', `${path(id)}/${what}`, { [what]: target })
-      this.set(id, what, what === 'model' ? { target, from, state: 'requested' } : undefined)
+      this.set(id, what, what === 'mode' ? undefined : { target, from, state: 'requested' })
     } catch (error) {
       // The mode route says why in `error`, which `ApiError` keeps as the code
       const problem = what === 'mode' && error instanceof ApiError && error.code ? error.code : reason(error)
       this.set(id, what, { target, from, state: 'failed', problem })
       // An open sheet says it itself
       if (this.picking?.id !== id || this.picking.what !== what)
-        toast(`Not switched to ${what === 'mode' ? modeLabel(target) : modelName(target)}: ${problem}`)
+        toast(`Not switched to ${{ mode: modeLabel, model: modelName, effort: effortName }[what](target)}: ${problem}`)
     }
   }
 }
 
 export const controls = new Controls()
 
-export async function models(session: Session): Promise<{ id: string; label: string }[]> {
+export async function models(session: Session): Promise<Model[]> {
   const answer = await call<Agent[] | { agents: Agent[] }>('GET', daemon(session.host, 'agents'))
   const agents = Array.isArray(answer) ? answer : answer.agents
   return (agents.find((a) => a.id === session.agentId) ?? agents.find((a) => a.kind === session.agent))?.models ?? []

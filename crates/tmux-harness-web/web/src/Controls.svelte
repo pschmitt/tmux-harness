@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { Cpu, LoaderCircle, Shield, ShieldAlert, Gauge, TriangleAlert } from '@lucide/svelte'
+  import { Brain, Cpu, LoaderCircle, Shield, ShieldAlert, Gauge, TriangleAlert } from '@lucide/svelte'
+  import { untrack } from 'svelte'
   import Picker from './Picker.svelte'
-  import { account, choices, contextPercent, effortName, isCurrent, modeLabel, modelName } from './lib/controls'
-  import { controls } from './lib/controls.svelte'
-  import type { Session } from './lib/types'
+  import { account, choices, contextPercent, effortName, effortNow, efforts, isCurrent, modeLabel, modelName } from './lib/controls'
+  import { controls, models, type What } from './lib/controls.svelte'
+  import type { Model, Session } from './lib/types'
   import { level, meters, resetText } from './lib/usage'
   import { usage } from './lib/usage.svelte'
 
@@ -14,6 +15,16 @@
   let mode = $derived(controls.get(session.id, 'mode'))
   // The daemon reports the new model only with the next answer
   let next = $derived(model?.state === 'requested' && session.model === model.from && !isCurrent(session.model, model.target) ? model.target : undefined)
+  // Which efforts there are depends on the model
+  let list = $state.raw<Model[]>([])
+  let asked = $derived(`${session.host} ${session.agentId ?? session.agent} ${session.model}`)
+  $effect(() => {
+    void asked
+    untrack(() => models(session)).then((all) => (list = all), () => (list = []))
+  })
+  let levels = $derived(can.effort ? efforts(list, session.model) : [])
+  let effort = $derived(controls.get(session.id, 'effort'))
+  let nextEffort = $derived(effort?.state === 'requested' && effortNow(session) === effort.from && effortNow(session) !== effort.target ? effort.target : undefined)
   let percent = $derived(contextPercent(session.tokens))
   let limits = $derived(usage.of(session.host, account(session)))
   let shown = $derived(limits ? meters(limits) : [])
@@ -21,7 +32,7 @@
   // A phone has room for one
   let worst = $derived(shown.slice(0, 2).sort((a, b) => b.percent - a.percent)[0])
 
-  const open = (what: 'model' | 'mode' | 'usage') => (controls.picking = { id: session.id, what })
+  const open = (what: What | 'usage') => (controls.picking = { id: session.id, what })
   $effect(() => () => (controls.picking = undefined))
 </script>
 
@@ -33,7 +44,15 @@
       {#if next}<em title="Requested; shows with the next answer">next: {modelName(next)}</em>{/if}
     </button>
   {/if}
-  {#if session.effort}<span class="chip effort" title="Reasoning effort">{effortName(session.effort)}</span>{/if}
+  {#if levels.length}
+    <button class="plain chip effort" title="Reasoning effort. Switch" onclick={() => open('effort')}>
+      {#if effort?.state === 'sending'}<LoaderCircle class="spin" />{:else}<Brain />{/if}
+      <span>{session.effort ? effortName(session.effort) : 'Effort'}</span>
+      {#if nextEffort}<em title="Requested; shows when the agent reports it">next: {effortName(nextEffort)}</em>{/if}
+    </button>
+  {:else if session.effort}
+    <span class="chip effort" title="Reasoning effort">{effortName(session.effort)}</span>
+  {/if}
   {#if session.permissionMode || can.modes.length}
     <button class={["plain chip mode", session.permissionMode]} disabled={!can.modes.length} title={can.modes.length ? 'Permission mode. Switch' : 'This agent cannot switch its mode from here'} onclick={() => open('mode')}>
       {#if mode?.state === 'sending'}<LoaderCircle class="spin" />{:else if session.permissionMode === 'bypassPermissions'}<ShieldAlert />{:else}<Shield />{/if}

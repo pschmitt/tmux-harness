@@ -2178,6 +2178,16 @@ impl ClientCore {
         Plan::Rpc(id, frame)
     }
 
+    /// Plans `thread/settings/update` with another reasoning effort for the pane's thread.
+    pub fn set_effort(&mut self, pane: &str, effort: &str) -> Plan {
+        let Some(thread_id) = self.bindings.get(pane) else {
+            return Plan::Fallback;
+        };
+        let params = json!({"threadId": thread_id, "effort": effort});
+        let (id, frame) = self.rpc("thread/settings/update", params, None);
+        Plan::Rpc(id, frame)
+    }
+
     /// The mode the pane's thread is in (see [`CodexSettings::permission_mode`]).
     pub fn mode(&self, pane: &str) -> Option<PermissionMode> {
         self.thread_of(pane)?.1.settings.permission_mode()

@@ -154,6 +154,16 @@ pub async fn set_model(pane_id: &str, model: &str) -> Option<Result<(), String>>
     Some(done.unwrap_or(Ok(())).map_err(|e| e.to_string()))
 }
 
+/// Switches the reasoning effort of the pane's thread for the turns to come.
+/// `None` when the pane has no attached thread or the server does not take it.
+pub async fn set_effort(pane_id: &str, effort: &str) -> Option<Result<(), String>> {
+    let backend = BACKEND.get()?;
+    backend
+        .rpc(pane_id, false, |core| core.set_effort(pane_id, effort))
+        .await
+        .map(|r| r.map_err(|e| e.to_string()))
+}
+
 /// Switches the approval policy, sandbox and collaboration mode of the pane's thread to what
 /// `mode` stands for, from the next turn on. `None` when the pane has no attached thread or the
 /// server refuses.

@@ -54,7 +54,7 @@ const session = (more: Partial<Session> = {}) =>
 
 test('a conversation offers only what its agent can switch', () => {
   expect(labels(conversationMenu(session()))).toEqual([
-    '# app', '-', 'Open', 'Open in a new tab', 'Open terminal', '-', 'Pin', 'Rename', 'Manage', '-', 'Switch model', 'Permission mode', '-',
+    '# app', '-', 'Open', 'Open in a new tab', 'Open terminal', '-', 'Pin', 'Rename', 'Manage', '-', 'Switch model', 'Switch effort', 'Permission mode', '-',
     'Copy title', 'Copy working directory', 'Copy link', '-', 'Close conversation',
   ])
   expect(labels(conversationMenu(session({ agent: 'opencode' })))).not.toContain('Permission mode')

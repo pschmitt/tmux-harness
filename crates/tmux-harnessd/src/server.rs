@@ -96,6 +96,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::status::routes())
         .route("/v1/sessions/{id}/respond", post(respond_session))
         .route("/v1/sessions/{id}/model", post(set_model))
+        .route("/v1/sessions/{id}/effort", post(set_effort))
         .route(
             "/v1/sessions/{id}/tasks/{transcript}/items",
             get(get_task_items),
@@ -382,6 +383,8 @@ async fn list_sessions(
 }
 
 async fn agents_response() -> AgentsResponse {
+    // OpenCode's variants come from its server, not from a CLI.
+    let variants = crate::opencode::variants().await;
     // One stat; the registry's poll normally keeps the copy current.
     tmux_harness_core::config::refresh(false);
     // The model lists come from the agents' CLIs: loaded at startup and served
@@ -402,6 +405,14 @@ async fn agents_response() -> AgentsResponse {
     })
     .await
     .unwrap_or_default();
+    let mut agents = agents;
+    for agent in agents.iter_mut().filter(|a| a.kind == "opencode") {
+        for model in &mut agent.models {
+            if let Some(levels) = variants.get(&model.id) {
+                model.efforts = levels.clone();
+            }
+        }
+    }
     AgentsResponse { agents }
 }
 
@@ -2606,72 +2617,129 @@ async fn switch_model(
 ) -> Result<StatusCode, (StatusCode, String)> {
     let (_turn, session) = order::admit(&state.hub, place, &target).await?;
     match session.agent {
-        AgentKind::Claude => {
-            // `/model <id>` typed into the composer: only while the agent
-            // waits for a prompt, and without trampling a draft.
-            let busy = |why: &str| (StatusCode::CONFLICT, why.to_string());
-            if session.dialog.is_some() {
-                return Err(busy("a dialog is open in the terminal"));
-            }
-            match session.state.as_deref() {
-                Some("working") => {
-                    return Err(busy("the agent is working; try again when it is idle"));
-                }
-                Some("waiting" | "error") => {
-                    return Err(busy("the agent is waiting for an answer"));
-                }
-                _ => {}
-            }
-            let pane_id = session.pane_id.clone();
-            if let Some(view) = state.panes.peek(&pane_id)
-                && view.draft.as_deref().is_some_and(|d| !d.trim().is_empty())
-            {
-                return Err(busy("the composer holds a draft"));
-            }
-            let p = pane_id.clone();
-            if let Ok(Some(label)) =
-                tokio::task::spawn_blocking(move || tmux::detect_open_modal(&p)).await
-            {
-                return Err(busy(&format!(
-                    "interactive menu open in terminal ({label})"
-                )));
-            }
-            let line = format!("/model {model}");
-            state.hub.nudge();
-            tokio::task::spawn_blocking(move || {
-                tmux::send_text_opts(&pane_id, AgentKind::Claude, &line, true, false)
-            })
-            .await
-            .map_err(|_| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "worker join error".into(),
-                )
-            })?
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            Ok(StatusCode::NO_CONTENT)
+        AgentKind::Claude | AgentKind::Agy => {
+            type_command(&state, &session, format!("/model {model}")).await
         }
-        AgentKind::Codex => match crate::codex::set_model(&session.pane_id, &model).await {
-            Some(Ok(())) => Ok(StatusCode::NO_CONTENT),
-            Some(Err(why)) => Err((StatusCode::BAD_GATEWAY, why)),
-            None => Err((
-                StatusCode::NOT_IMPLEMENTED,
-                "not supported without the Codex app-server; start Codex with --model".into(),
-            )),
-        },
-        AgentKind::Opencode => match crate::opencode::set_model(&session.pane_id, &model).await {
-            Some(Ok(())) => Ok(StatusCode::NO_CONTENT),
-            Some(Err(why)) => Err((StatusCode::BAD_GATEWAY, why)),
-            None => Err((
-                StatusCode::NOT_IMPLEMENTED,
-                "not supported without the OpenCode server; start OpenCode with a model".into(),
-            )),
-        },
-        AgentKind::Agy => Err((
-            StatusCode::NOT_IMPLEMENTED,
-            "agy cannot switch its model from here; start a new session with a model".into(),
-        )),
+        AgentKind::Codex => backend_answer(
+            crate::codex::set_model(&session.pane_id, &model).await,
+            "not supported without the Codex app-server; start Codex with --model",
+        ),
+        AgentKind::Opencode => backend_answer(
+            crate::opencode::set_model(&session.pane_id, &model).await,
+            "not supported without the OpenCode server; start OpenCode with a model",
+        ),
     }
+}
+
+#[derive(Deserialize)]
+struct EffortRequest {
+    effort: String,
+}
+
+/// Switches the reasoning effort of a running session (see `docs/design.md`).
+async fn set_effort(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<EffortRequest>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let effort = req.effort.trim().to_string();
+    if !tmux::valid_effort(&effort) {
+        return Err((StatusCode::BAD_REQUEST, "invalid effort".into()));
+    }
+    let session = lookup_session(&state.hub, &id)
+        .await
+        .map_err(session_lookup_error)?;
+    let place = order::queue(&session.pane_id);
+    let target = Target::named(session, &id);
+    order::complete(switch_effort(state, place, target, effort))
+        .await
+        .unwrap_or_else(|| {
+            let message = "worker join error".to_string();
+            Err((StatusCode::INTERNAL_SERVER_ERROR, message))
+        })
+}
+
+async fn switch_effort(
+    state: AppState,
+    place: Place,
+    target: Target,
+    effort: String,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let (_turn, session) = order::admit(&state.hub, place, &target).await?;
+    match session.agent {
+        AgentKind::Claude | AgentKind::Agy => {
+            type_command(&state, &session, format!("/effort {effort}")).await
+        }
+        AgentKind::Codex => backend_answer(
+            crate::codex::set_effort(&session.pane_id, &effort).await,
+            "not supported without the Codex app-server",
+        ),
+        AgentKind::Opencode => backend_answer(
+            crate::opencode::set_effort(&session.pane_id, &effort).await,
+            "not supported without the OpenCode server",
+        ),
+    }
+}
+
+/// What a structured backend answered; `None` when it does not have the pane.
+fn backend_answer(
+    answer: Option<Result<(), String>>,
+    without: &str,
+) -> Result<StatusCode, (StatusCode, String)> {
+    match answer {
+        Some(Ok(())) => Ok(StatusCode::NO_CONTENT),
+        Some(Err(why)) => Err((StatusCode::BAD_GATEWAY, why)),
+        None => Err((StatusCode::NOT_IMPLEMENTED, without.into())),
+    }
+}
+
+/// Types a slash command into the composer and submits it, for an agent with no
+/// call for it, without trampling a draft or answering a question. Claude Code
+/// takes one only between turns; agy also while it works.
+async fn type_command(
+    state: &AppState,
+    session: &SessionInfo,
+    line: String,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let busy = |why: &str| (StatusCode::CONFLICT, why.to_string());
+    let agent = session.agent;
+    if session.dialog.is_some() {
+        return Err(busy("a dialog is open in the terminal"));
+    }
+    match session.state.as_deref() {
+        Some("working") if agent == AgentKind::Claude => {
+            return Err(busy("the agent is working; try again when it is idle"));
+        }
+        Some("waiting") => return Err(busy("the agent is waiting for an answer")),
+        Some("error") if agent == AgentKind::Claude => {
+            return Err(busy("the agent is waiting for an answer"));
+        }
+        _ => {}
+    }
+    let pane_id = session.pane_id.clone();
+    if let Some(view) = state.panes.peek(&pane_id)
+        && view.draft.as_deref().is_some_and(|d| !d.trim().is_empty())
+    {
+        return Err(busy("the composer holds a draft"));
+    }
+    let p = pane_id.clone();
+    if let Ok(Some(label)) = tokio::task::spawn_blocking(move || tmux::detect_open_modal(&p)).await
+    {
+        return Err(busy(&format!(
+            "interactive menu open in terminal ({label})"
+        )));
+    }
+    state.hub.nudge();
+    tokio::task::spawn_blocking(move || tmux::send_text_opts(&pane_id, agent, &line, true, false))
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "worker join error".into(),
+            )
+        })?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -3981,11 +4049,7 @@ pub(crate) mod activity_tests {
         tmux(&["kill-session", "-t", "t"]);
 
         // Agents that cannot switch from here say so.
-        for (agent, pane) in [
-            (AgentKind::Codex, "%90"),
-            (AgentKind::Opencode, "%91"),
-            (AgentKind::Agy, "%92"),
-        ] {
+        for (agent, pane) in [(AgentKind::Codex, "%90"), (AgentKind::Opencode, "%91")] {
             let s = session(agent, pane, "");
             let id = s.id.clone();
             state.hub.upsert_session(s);
@@ -3994,7 +4058,99 @@ pub(crate) mod activity_tests {
                 StatusCode::NOT_IMPLEMENTED,
                 "{id}"
             );
+            assert_eq!(
+                effort(&state, &id, "high").await.unwrap_err().0,
+                StatusCode::NOT_IMPLEMENTED,
+                "{id}"
+            );
         }
+    }
+
+    async fn effort(
+        state: &AppState,
+        id: &str,
+        effort: &str,
+    ) -> Result<StatusCode, (StatusCode, String)> {
+        set_effort(
+            State(state.clone()),
+            AxumPath(id.to_string()),
+            Json(EffortRequest {
+                effort: effort.into(),
+            }),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn agy_switches_while_it_works_claude_does_not() {
+        isolate_tmux();
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        for bad in ["", "High", "low; rm", "--help"] {
+            let status = effort(&state, "claude:x", bad).await.unwrap_err().0;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        }
+        let tmux = |args: &[&str]| {
+            std::process::Command::new("tmux")
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        std::process::Command::new("tmux")
+            .args([
+                "new-session",
+                "-d",
+                "-s",
+                "e",
+                "-x",
+                "100",
+                "-y",
+                "20",
+                "cat",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        let out = tmux(&["list-panes", "-t", "e", "-F", "#{pane_id}"]).stdout;
+        let pane = String::from_utf8(out).unwrap().trim().to_string();
+
+        let with = |agent, name: &str, now: &str| {
+            let mut s = session(agent, &pane, "");
+            s.id = format!("s:{name}");
+            s.state = Some(now.into());
+            state.hub.upsert_session(s);
+            format!("s:{name}")
+        };
+        let id = with(AgentKind::Claude, "working", "working");
+        let (status, why) = effort(&state, &id, "low").await.unwrap_err();
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(why.contains("working"), "{why}");
+        let id = with(AgentKind::Agy, "asking", "waiting");
+        let status = effort(&state, &id, "low").await.unwrap_err().0;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        let id = with(AgentKind::Agy, "busy", "working");
+        assert_eq!(
+            effort(&state, &id, "high").await,
+            Ok(StatusCode::NO_CONTENT)
+        );
+        assert_eq!(
+            switch(&state, &id, "gemini-neon-low").await,
+            Ok(StatusCode::NO_CONTENT)
+        );
+        let mut typed = String::new();
+        for _ in 0..40 {
+            typed = String::from_utf8(tmux(&["capture-pane", "-p", "-t", &pane]).stdout).unwrap();
+            if typed.contains("/model gemini-neon-low") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(typed.contains("/effort high"), "{typed}");
+        assert!(typed.contains("/model gemini-neon-low"), "{typed}");
+        tmux(&["kill-session", "-t", "e"]);
     }
 
     fn write_lines(path: &std::path::Path, lines: &[&str]) {

@@ -1409,10 +1409,9 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
 - **`POST /v1/sessions/{id}/model`**, implemented: `{"model": "<id>"}`
   switches the model of a running session; `204` when requested. The session's
   `model` changes when the agent's next assistant record names it (nothing is
-  reported optimistically). Claude Code: `/model <id>` is typed into the
-  composer and submitted, only while the agent is idle with an empty
-  composer and no dialog open, else `409` with the reason as text. Codex:
-  through the app-server, only when a thread is attached:
+  reported optimistically). Claude Code and Antigravity: `/model <id>` is typed
+  into the composer and submitted (see [typed commands](#typed-commands)).
+  Codex: through the app-server, only when a thread is attached:
   `thread/settings/update` changes it for the following turns, whoever starts
   them, and the TUI shows it. The next `turn/start` from here carries it too, for
   a server without that call, until the thread reports a model of its own;
@@ -1422,9 +1421,28 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   `{"model": {"providerID", "id", "variant"?}}` (the id is
   `provider/model[#variant]`, the provider what precedes the first `/`; the
   new model applies from the session's next model call), else `501`; a
-  name without a provider is `502` with the reason. Antigravity: `501`, it
-  has no API for it (start a new session with `model`). `400` for an invalid
-  id.
+  name without a provider is `502` with the reason. `400` for an invalid id.
+- **`POST /v1/sessions/{id}/effort`**, implemented: `{"effort": "<level>"}`
+  (one lowercase word, 2 to 20 letters, else `400`) switches the reasoning
+  effort, with the turn queue, refusals and answers of `/model`. Claude Code and
+  Antigravity: `/effort <level>` typed ([typed commands](#typed-commands));
+  Claude asks in an `effort-change` dialog at times, and saves the level as the
+  default for new sessions. Codex: `thread/settings/update` with `effort`, for
+  the following turns; `501` without the app-server. OpenCode: the effort is
+  the model variant, so the session's model (`GET /api/session/{id}`) is set
+  again with it, `default` meaning none; `501` without the server. Which levels
+  a model takes is in its `efforts` in `GET /v1/agents`; the daemon does not
+  check the level against it, the agent does.
+
+<a id="typed-commands"></a>**Typed commands.** Claude Code and agy have no call
+for these, so the command goes into the composer as a prompt does. `409` with
+the reason as text while a dialog or menu is open, the composer holds a draft
+or the agent asks something. Claude Code takes them only between turns, so
+`409` while it works. agy (checked with 1.6.4) takes `/model` and `/effort`
+during a turn too; its completion list is open when Enter arrives and has the
+exact id selected (`gemini-pro-orchestrator`, not `...-neon` listed above it).
+agy tries to save the choice in its `settings.json`, and records the command in
+`history.jsonl` as a `slash_command`, which the prompt queue skips.
 - **`POST /v1/sessions/{id}/mode`**, implemented: `{"mode": "<mode>"}` with
   `default`, `acceptEdits`, `plan`, `bypassPermissions` or `auto` switches the
   permission mode. For Codex see [its section](#codex-app-server-01790-schema-generated-with-generate-json-schema---experimental).
@@ -1938,16 +1956,19 @@ stands in for an empty one, the new session gets the entry's look, and a
 `pane-agent` is set as the pane's `@agent` option.
 
 **Models.** An entry's `models` are listed in `GET /v1/agents` as
-`"models": [{"id": "opus", "label": "Opus"}]` (left out when empty). An entry
+`"models": [{"id": "opus", "label": "Opus", "resolved": "claude-opus-5-6",
+"efforts": ["low", "high"]}]` (left out when empty; `resolved` is the id
+sessions report for an alias, `efforts` the levels the model takes, the least
+first; an entry of the config may give both). An entry
 that lists none is asked its CLI, since the names depend on the provider and
 the account:
 
-| Kind | Source | Ids (label) |
-|---|---|---|
-| Claude Code | the control request `initialize` over `--input-format stream-json`, as the Agent SDK's `supportedModels()` does: the rows of `/model` without `default` (messages typed by the crate `claude-codes`) | `value` (`displayName`) |
-| Codex | `codex debug models`: the catalog entries with `visibility` `list`, by `priority` | `slug` (`display_name`) |
-| OpenCode | `opencode models` | `provider/model` |
-| Antigravity | `agy models` | the id before the tab (the label after it) |
+| Kind | Source | Ids (label) | `efforts` |
+|---|---|---|---|
+| Claude Code | the control request `initialize` over `--input-format stream-json`, as the Agent SDK's `supportedModels()` does: the rows of `/model` without `default` (messages typed by the crate `claude-codes`) | `value` (`displayName`) | `supportedEffortLevels` (`resolved` is `resolvedModel`) |
+| Codex | `codex debug models`: the catalog entries with `visibility` `list`, by `priority` | `slug` (`display_name`) | `supported_reasoning_levels[].effort` |
+| OpenCode | `opencode models` | `provider/model` | the variants of the server's `GET /api/model` (only `providerID`, `id` and `variants[].id` are read), with `default` first; none without a server |
+| Antigravity | `agy models` | the id before the tab (the label after it) | from the ids: it lists a model once for each effort |
 
 Claude Code is asked through each entry's own command, because a wrapper may
 use another account, with hooks and MCP servers off: about 0.2 s, no prompt
@@ -2799,6 +2820,7 @@ verification status in the Codex and OpenCode sections above.
 | `tasks` | transcript tool results and `task_status` attachments | `thread/backgroundTerminals/list` | `session.shell.*` | none |
 | `permissionMode` | hook `permission_mode`, transcript `permission-mode` record; footer only as fallback | `thread/settings/updated`, rollout (mapped); set with `thread/settings/update` | `session.agent.selected` (`plan` only) | none |
 | `model` | status line `model.id`, `PostModelSwitch`, then the transcript | `thread/settings/updated`, rollout `turn_context` | `session.model.selected`, `GET /api/session/{id}` | transcript (`model` of each `PLANNER_RESPONSE` step) |
+| Switching model and effort | `/model`, `/effort` typed, between turns | `thread/settings/update` | `POST /api/session/{id}/model` (effort is `variant`) | `/model`, `/effort` typed, also while it works |
 | `effort` | status line `effort.level`, else the hook payloads | `thread/settings/updated`, rollout | model variant of `session.model.selected` | transcript: the last word of the `PLANNER_RESPONSE` `model` id (`gemini-4-neon-high` gives `high`; `low`, `medium`, `high`, `xhigh`, `max`, `minimal`; an id without one, such as `gemini-pro-orchestrator`, gives none); `model` stays the full id |
 | `agentName` | - | - | `session.agent.selected` | - |
 | `tokens.contextPercent`, `tokens.window` | status line `context_window`; the window also from the hook payloads | `thread/tokenUsage/updated` (`last` over `modelContextWindow`), rollout `token_count` | none (the event carries no window) | none: agy states no window size, so no percentage is computed (`tokens.context` is set, see below) |

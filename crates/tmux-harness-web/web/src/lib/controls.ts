@@ -1,5 +1,5 @@
 // What the daemon can switch per agent (docs/design.md) and how to say it.
-import type { Session, Tokens } from './types'
+import type { Model, Session, Tokens } from './types'
 
 export const modes = [
   { id: 'default', label: 'Default', hint: 'Asks before edits and commands' },
@@ -11,30 +11,55 @@ export const modes = [
 
 export const modeLabel = (id: string) => modes.find((m) => m.id === id)?.label ?? id
 
-/** `model`: whether it switches; `modes`: those it can be told to take. */
-export function choices(agent: string): { model: boolean; modes: (typeof modes)[number][] } {
+/** `model`, `effort`: whether they switch; `modes`: those it can be told to take. */
+export function choices(agent: string): { model: boolean; effort: boolean; modes: (typeof modes)[number][] } {
   switch (agent) {
     case 'claude':
-      return { model: true, modes: [...modes] }
+      return { model: true, effort: true, modes: [...modes] }
     case 'codex':
-      return { model: true, modes: modes.filter((m) => m.id !== 'auto') }
+      return { model: true, effort: true, modes: modes.filter((m) => m.id !== 'auto') }
     case 'opencode':
-      return { model: true, modes: [] }
+    case 'agy':
+      return { model: true, effort: true, modes: [] }
     default:
-      return { model: false, modes: [] }
+      return { model: false, effort: false, modes: [] }
   }
 }
 
-/** Why the daemon would refuse now. Claude is switched by keys, which only an idle one takes. */
+/**
+ * Why the daemon would refuse to switch the model or effort now. Claude and agy are switched by
+ * keys: agy takes them while it works, Claude only between turns.
+ */
 export function busy(agent: string, phase: string | undefined): string | undefined {
+  if (agent === 'agy') return phase === 'waiting' ? 'Answer the agent first.' : undefined
   if (agent !== 'claude') return
-  if (phase === 'working') return 'Claude switches only while it is idle.'
+  if (phase === 'working') return 'Claude switches only while it is idle. Open this again when it is done.'
   if (phase === 'waiting' || phase === 'error') return 'Answer the agent first.'
 }
 
 const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1)
 
 export const effortName = (effort: string) => (effort === 'xhigh' ? 'Extra high' : capital(effort))
+
+const unsized = (id: string) => id.split('#')[0]!.replace(/\[\w+\]$/, '')
+
+/**
+ * The efforts the current model takes, from the agent's list: by its id, the id an alias stands
+ * for, the alias, or (OpenCode, whose sessions may leave it out) without the provider.
+ */
+export function efforts(list: Model[], current: string | undefined): string[] {
+  if (!current) return []
+  const now = unsized(current)
+  const found =
+    list.find((m) => unsized(m.id) === now) ??
+    list.find((m) => m.resolved && unsized(m.resolved) === now) ??
+    list.find((m) => isCurrent(now, unsized(m.id))) ??
+    list.find((m) => m.id.slice(m.id.indexOf('/') + 1) === now)
+  return found?.efforts ?? []
+}
+
+/** The effort a session is at. OpenCode reports none for its `default` variant. */
+export const effortNow = (s: Pick<Session, 'agent' | 'effort'>) => s.effort ?? (s.agent === 'opencode' ? 'default' : undefined)
 
 /**
  * An id as people say it: `claude-opus-5-6` is Opus 5.6. Without the provider, the date and the
