@@ -1,6 +1,6 @@
 <!-- The start page: what needs the user, then what runs, then the rest. -->
 <script lang="ts">
-  import { Plus, Server } from '@lucide/svelte'
+  import { Gauge, Plus, Server } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
@@ -9,6 +9,7 @@
   import MenuButton from './MenuButton.svelte'
   import Queued from './Queued.svelte'
   import Shelf from './Shelf.svelte'
+  import StateIcon from './StateIcon.svelte'
   import StartBox from './StartBox.svelte'
   import Usage from './Usage.svelte'
   import { says } from './lib/board'
@@ -89,7 +90,7 @@
 {#snippet group(state: State, list: Session[], title = stateLabel[state])}
   {#if list.length}
     <section data-group={state} class={state} aria-label={title}>
-      <h2>{title}</h2>
+      <h2><StateIcon {state} label="" />{title}</h2>
       {@render rows(list)}
     </section>
   {/if}
@@ -97,7 +98,7 @@
 {#snippet asks()}
   {#if waiting.length}
     <section data-group="waiting" class="waiting" aria-label={stateLabel.waiting}>
-      <h2>{stateLabel.waiting}</h2>
+      <h2><StateIcon state="waiting" label="" />{stateLabel.waiting}</h2>
       <div class="asks">
         {#each waiting as s (s.id)}<div animate:flip={{ duration: motion(350) }} in:fade={{ duration: motion(250) }}><Ask {s} {asking} {now} touch={!phone.current} /></div>{/each}
       </div>
@@ -134,7 +135,7 @@
         {@render group('working', working)}
         {#if answers.length}
           <section class="done" aria-label="Latest answers">
-            <h2>Latest answers</h2>
+            <h2><StateIcon state="done" label="" />Latest answers</h2>
             <div class="answers">
               {#each answers as s (s.id)}
                 <a class="answer" href="#/s/{encodeURIComponent(s.id)}" animate:flip={{ duration: motion(350) }} in:fade={{ duration: motion(250) }} {@attach context(() => conversationMenu(s))}>
@@ -148,10 +149,10 @@
           </section>
         {/if}
         <div class="shelf"><Shelf now={now / 1000} /></div>
-        <section class="usage" aria-label="Usage"><h2>Usage</h2><Usage strip /></section>
+        <section class="usage" aria-label="Usage"><h2><Gauge />Usage</h2><Usage strip /></section>
         {#if sessions.several}
           <section aria-label="Computers">
-            <h2>Computers</h2>
+            <h2><Server />Computers</h2>
             <div class="hosts">
               {#each sessions.hosts as h (h.name)}
                 {const off = $derived(!!h.name && h.link !== 'live')}
@@ -172,7 +173,8 @@
 <style>
   .scroll { overflow: hidden auto; }
   section { margin-top: 1.6rem; scroll-margin-top: 0.25rem; }
-  h2 { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.35rem; color: var(--quiet); font-size: 0.93rem; font-weight: 650; letter-spacing: 0; }
+  h2 { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.35rem; color: var(--quiet); font-size: 0.93rem; font-weight: 650; letter-spacing: 0; }
+  h2 :global(svg) { flex: none; width: 1.1rem; height: 1.1rem; }
   /* In the colour of what it lists */
   :is(.waiting, .error, .working, .done) > h2 { color: var(--state); }
   .item + .item { border-top: 1px solid var(--edge); }

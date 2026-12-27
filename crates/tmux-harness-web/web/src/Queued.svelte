@@ -21,7 +21,7 @@
 
 {#if starts.entries.length}
   <section aria-label="Not started yet">
-    <h2>Not started yet</h2>
+    <h2><CloudOff />Not started yet</h2>
     <ul>
       {#each starts.entries as s (s.id)}
         {const busy = $derived(starts.busy.includes(s.id))}
@@ -50,7 +50,8 @@
 
 <style>
   section { margin-top: 1.1rem; }
-  h2 { margin-bottom: 0.35rem; color: var(--quiet); font-size: 0.93rem; font-weight: 650; letter-spacing: 0; }
+  h2 :global(svg) { flex: none; width: 1.1rem; height: 1.1rem; }
+  h2 { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.35rem; color: var(--quiet); font-size: 0.93rem; font-weight: 650; letter-spacing: 0; }
   ul { display: grid; gap: 0.6rem; margin: 0; padding: 0; list-style: none; }
   li { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 0.75rem; align-items: center; padding: 0.7rem 0.8rem 0.35rem; border: 1px dashed var(--edge); border-radius: 16px; background: var(--solid); }
   li :global(.mark) { grid-row: 1 / 3; width: 2.25rem; height: 2.25rem; border-radius: 12px; }
