@@ -426,7 +426,8 @@ export class WindowTerminal {
 
   /** Whether the GPU's picture has anything but one colour in the lines with text. */
   #inked() {
-    const gl = [...this.box.querySelectorAll<HTMLCanvasElement>('.xterm-screen canvas')].map((c) => c.getContext('webgl2')).find(Boolean)
+    // Not the layers of images: asked for this, one that is not drawn on yet would never take its own kind again
+    const gl = [...this.box.querySelectorAll<HTMLCanvasElement>('.xterm-screen canvas:not([class])')].map((c) => c.getContext('webgl2')).find(Boolean)
     if (!gl) return true
     const { rows, buffer: { active } } = this.#term
     const { drawingBufferWidth: width, drawingBufferHeight: height } = gl
