@@ -11,8 +11,15 @@
   import { accounts, meters } from './lib/usage'
   import { usage } from './lib/usage.svelte'
 
-  /** `compact`: one line for each account, which opens on a tap. `strip`: small cards side by side, which say when a limit resets once it is close. */
+  /** `compact`: one line for each account, and a tap opens all of them. `strip`: small cards side by side, which say when a limit resets once it is close. */
   let { compact = false, strip = false }: { compact?: boolean; strip?: boolean } = $props()
+
+  /** All together: cards that stand side by side would leave holes. */
+  let open = $state(false)
+  function toggle(event: MouseEvent) {
+    event.preventDefault()
+    open = !open
+  }
 
   const kind = (id: string) => ['claude', 'codex', 'opencode', 'agy'].find((k) => id === k || id.startsWith(`${k}-`)) ?? id
   const names: Record<string, string> = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode', agy: 'Antigravity' }
@@ -40,8 +47,8 @@
         <ProgramIcon of={kind(card.usage.agentId)} />{card.label}{#if card.on}<small>{card.on}</small>{/if}
       {/snippet}
       {#if compact}
-        <details style:--agent={card.color} {@attach context(() => agentMenu(card.host, card.usage.agentId, card.label))}>
-          <summary>{@render name()}<span class="now">{#if prefs.usage === 'text'}{meters(card.usage).map((m) => `${m.short} ${m.percent}%`).join(' · ')}{:else}<UsageBars usage={card.usage} style={prefs.usage} numbers={prefs.usageNumbers} />{/if}</span></summary>
+        <details {open} style:--agent={card.color} {@attach context(() => agentMenu(card.host, card.usage.agentId, card.label))}>
+          <summary onclick={toggle}>{@render name()}<span class="now">{#if prefs.usage === 'text'}{meters(card.usage).map((m) => `${m.short} ${m.percent}%`).join(' · ')}{:else}<UsageBars usage={card.usage} style={prefs.usage} numbers={prefs.usageNumbers} />{/if}</span></summary>
           <div class="full"><Meters usage={card.usage} /></div>
         </details>
       {:else}

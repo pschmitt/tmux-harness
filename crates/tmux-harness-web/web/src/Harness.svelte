@@ -9,7 +9,6 @@
   import ProgramIcon from './ProgramIcon.svelte'
   import Queued from './Queued.svelte'
   import StartBox from './StartBox.svelte'
-  import StateIcon from './StateIcon.svelte'
   import Usage from './Usage.svelte'
   import { says } from './lib/board'
   import { Asking } from './lib/asking.svelte'
@@ -64,14 +63,11 @@
     return () => { clearInterval(timer); document.removeEventListener('visibilitychange', tick) }
   })
 
-  let scroll = $state<HTMLElement>()
   /** The height of what floats over the list. */
-  let top = $state(60)
+  let top = $state(0)
   let terminals = $state<HTMLElement>()
-  const toGroup = (state: State) => scroll?.querySelector(`[data-group="${state}"]`)?.scrollIntoView({ block: 'start', behavior: motion(1) ? 'smooth' : 'auto' })
   /** To the terminals; with none to jump to, a new one. */
   const toTerminals = () => (terminals ? terminals.scrollIntoView({ block: 'start', behavior: motion(1) ? 'smooth' : 'auto' }) : onterminal())
-  const counted: Partial<Record<State, (n: number) => string>> = { waiting: (n) => `${n} ${n === 1 ? 'needs' : 'need'} you`, error: (n) => `${n} failed`, working: (n) => `${n} working`, done: (n) => `${n} done` }
   function runs(h: Host) {
     if (h.name && h.link !== 'live') return h.link === 'connecting' ? 'Connecting' : 'No answer'
     const n = sessions.all.filter((s) => s.host === h.name).length
@@ -104,7 +100,7 @@
 {#snippet asks()}
   {#if waiting.length}
     <section data-group="waiting" class="waiting" aria-label={stateLabel.waiting}>
-      {#if !phone.current}<h2>{stateLabel.waiting}</h2>{/if}
+      <h2>{stateLabel.waiting}</h2>
       <div class="asks">
         {#each waiting as s (s.id)}<div animate:flip={{ duration: motion(350) }} in:fade={{ duration: motion(250) }}><Ask {s} {asking} {now} touch={!phone.current} /></div>{/each}
       </div>
@@ -115,20 +111,10 @@
 {#if phone.current}
   <nav class="phone" aria-label="Conversations" {@attach context(pageMenu)}>
     <div class="top" bind:clientHeight={top}>
-    <header>
-      <div class="chips" role="status">
-        {#each groups.filter((g) => counted[g.state]) as g (g.state)}
-          {const count = $derived(counted[g.state]!(g.sessions.length))}
-          <button class={g.state} aria-label={count} title={count} onclick={() => toGroup(g.state)}><StateIcon state={g.state} label="" />{g.sessions.length}</button>
-        {:else}
-          <strong>{sessions.all.length ? 'All quiet' : sessions.link === 'live' ? 'No agents' : 'Connecting'}</strong>
-        {/each}
-      </div>
-      <button class="plain icon" aria-label="Settings" title="Settings" onclick={() => app.start('settings')}><Settings /></button>
-    </header>
     {#if sessions.link === 'lost'}<p class="lost" role="status">{offline.says}</p>{/if}
     </div>
-    <div class="scroll" bind:this={scroll} style:--top="{top}px">
+    <div class="scroll" style:--top="{top}px">
+      <button class="plain icon gear" aria-label="Settings" title="Settings" onclick={() => app.start('settings')}><Settings /></button>
       <Queued onedit={onnew} />
       {@render asks()}
       {@render group('error', failed)}
@@ -253,19 +239,15 @@
   .host.off { color: var(--quiet); }
 
   .phone { position: relative; display: flex; flex-direction: column; min-height: 0; overflow: hidden; background: var(--page); }
-  header { display: flex; align-items: center; gap: 0.5rem; min-height: 3.75rem; padding: 0.4rem 0.6rem 0.4rem 0.9rem; }
   /* The list goes on behind it, up to the edge of the screen */
   .top { position: absolute; inset: 0 0 auto; z-index: 1; padding-top: env(safe-area-inset-top); pointer-events: none; }
-  .top :is(button, .lost, strong) { pointer-events: auto; backdrop-filter: blur(14px); }
-  header > button { border-radius: 50%; background: color-mix(in srgb, var(--page) 60%, transparent); }
-  .chips { display: flex; flex: 1; gap: 0.45rem; min-width: 0; }
-  .chips button { min-height: 2.75rem; padding: 0 0.85rem; border-color: transparent; border-radius: 999px; background: color-mix(in srgb, color-mix(in oklab, var(--state) 14%, var(--page)) 78%, transparent); color: var(--state); font-size: 1.05rem; font-weight: 700; font-variant-numeric: tabular-nums; }
-  .chips :is(.waiting, .error) { background: color-mix(in srgb, color-mix(in oklab, var(--state) 28%, var(--page)) 84%, transparent); }
-  .chips strong { padding: 0.35rem 0.9rem; margin-left: -0.5rem; border-radius: 999px; background: color-mix(in srgb, var(--page) 60%, transparent); font-size: 1.3rem; letter-spacing: -0.01em; }
+  .top .lost { pointer-events: auto; backdrop-filter: blur(14px); }
   .lost { margin: 0 0.9rem 0.5rem; padding: 0.5rem 0.8rem; border-radius: 12px; background: color-mix(in srgb, color-mix(in oklab, var(--failed) 22%, var(--page)) 88%, transparent); font-size: 0.9rem; }
-  .phone .scroll { flex: 1; min-height: 0; padding: calc(var(--top) + 0.25rem) 0.9rem 1rem; mask: linear-gradient(transparent, #000 calc(var(--top) + 0.25rem)); }
+  .phone .scroll { flex: 1; min-height: 0; padding: calc(var(--top) + 0.75rem) 0.9rem 1rem; mask: linear-gradient(transparent, #000 calc(var(--top) + 0.25rem)); }
   .phone section { margin-top: 1.1rem; scroll-margin-top: calc(var(--top) + 0.25rem); }
-  .phone .scroll > :global(section:first-child) { margin-top: 0; }
+  /* On the line of the first heading, whichever that is */
+  .gear { float: right; margin: -0.6rem -0.5rem -0.8rem 0.5rem; }
+  .gear + :global(section) { margin-top: 0; }
   .fold { margin-top: 0.8rem; }
   summary { display: flex; align-items: center; gap: 0.6rem; min-height: 2.75rem; color: var(--quiet); list-style: none; cursor: pointer; }
   summary::-webkit-details-marker { display: none; }

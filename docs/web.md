@@ -135,11 +135,10 @@ embeds a note instead of the page; the Nix package builds both.
   chooses otherwise.
 - A narrow screen, or a phone on its side, has one column, and the start
   page is the list. At its bottom are New conversation, Search, Terminals and
-  Resume. Its header counts what needs the user, failed, works and is done; a
-  tap goes to that group. Idle ones are folded away, but for those that are
-  pinned. The bell is in the settings. Hosts that are away
-  are one line at the end, and each account's usage limits are a line that opens on a
-  tap (`lib/layout.ts` has the breakpoints).
+  Resume; the settings are at the end of the first heading. Idle ones are folded
+  away, but for those that are pinned. The bell is in the settings. Hosts that are
+  away are one line at the end, and each account's usage limits are a line; a tap
+  on one opens all of them (`lib/layout.ts` has the breakpoints).
 - The list says of a host that is away that it is offline, refused the login or
   is not connected; what ssh said is in the tooltip, and on a phone below that
   line at the end.
@@ -159,6 +158,9 @@ embeds a note instead of the page; the Nix package builds both.
 - The list follows `GET /v1/events`. An open conversation loads its latest page
   from `/messages` and follows `/ws` from that offset, so a reconnect loses
   nothing; items change in place by id.
+- The tmux windows are read again when a daemon says that they changed
+  (`windows.changed`), at once or when the page is looked at again. A daemon
+  notices within 2 seconds, 5 when all has been quiet.
 - Tool bodies arrive shortened (`compact=1`) and are fetched when opened.
 - A prompt has an `operationId`. When the answer to a send is lost, the page
   asks `/v1/operations/{id}` rather than sending again. A prompt that failed
