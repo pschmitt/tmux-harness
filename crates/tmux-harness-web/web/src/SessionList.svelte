@@ -224,6 +224,23 @@
   .slot.idle .row :global(.mark svg) { width: 0.95rem; height: 0.95rem; }
   .slot.idle .title { color: var(--quiet); font-weight: 400; }
   .slot.idle .row[aria-current] .title { color: var(--text); }
+  /* Beside the page there is room: between the groups most, then between the rows, then in them */
+  nav:not(.drawer) {
+    header { gap: 0.65rem; padding: 0.9rem 0.9rem 0.7rem 1.1rem; }
+    .scroll { padding: 0 0.75rem 1.25rem; }
+    .lost { margin-inline: 0.9rem; }
+    h2 { padding: 0.9rem 0.75rem 0.4rem; }
+    .slot:first-child h2 { padding-top: 0.4rem; }
+    .heading { margin-top: 0.6rem; padding-right: 0.25rem; }
+    .row { row-gap: 0.15rem; column-gap: 0.85rem; margin-bottom: 0.2rem; padding: 0.6rem 0.75rem; }
+    .row :global(.mark), .glyph { width: 2.25rem; height: 2.25rem; }
+    .slot.waiting .row { padding-bottom: 0.35rem; }
+    .verdicts { padding: 0.15rem 0.75rem 0.6rem 3.85rem; }
+    .slot.idle .row { padding-block: 0.45rem; }
+    .slot.idle .row :global(.mark) { width: 1.6rem; height: 1.6rem; margin-inline: 0.325rem; }
+    .away { padding-inline: 0.85rem; }
+    footer { padding: 0.55rem 0.75rem 0.55rem 1.35rem; }
+  }
   /* Over the page: the dialog has the frame, and the system's bars are its own to mind */
   nav.drawer { height: 100%; border: 0; background: none; }
   .drawer header { padding: calc(0.75rem + env(safe-area-inset-top)) 0.75rem 0.35rem; }
