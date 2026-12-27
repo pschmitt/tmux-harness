@@ -5,6 +5,7 @@
 pub mod activity;
 pub mod agy_log;
 pub mod agy_question;
+pub mod agy_queue;
 pub mod agy_server;
 pub mod branch;
 pub mod bypass_bash;

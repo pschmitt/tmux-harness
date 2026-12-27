@@ -810,8 +810,8 @@ fn publish(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub, tx: &watch::Send
 
 /// The queue and `canBackground` of a pane: Claude's structured channels first (the
 /// transcript's `queue-operation` records; the hooks' `PreToolUse` and `PostToolUse` of a
-/// foreground call), the screen's hints (`snap`) for what has none (agy, a session without
-/// hooks or transcript).
+/// foreground call), agy's files (`agy_queue`), the screen's hints (`snap`) for what has none (a
+/// session without hooks or transcript).
 /// The screen's error line, where no structured channel has it. Claude's API errors and usage
 /// limits come from its transcript and the `StopFailure` hook, Codex's from its rollout,
 /// OpenCode's from its database, agy's from the `ERROR_MESSAGE` steps of its transcript (the
@@ -842,10 +842,16 @@ fn structured_flags(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub) -> Flag
         queue: Vec::new(),
         can_background: snap.can_background,
     };
-    let session = hub
-        .find(pane_id)
-        .filter(|s| s.agent == tmux_harness_core::model::AgentKind::Claude);
-    let Some(session) = session else {
+    use tmux_harness_core::model::AgentKind;
+    let session = hub.find(pane_id);
+    if let Some(s) = session.as_ref().filter(|s| s.agent == AgentKind::Agy) {
+        let queue = hub.agy.queued(pane_id, &s.transcript_path, snap.queued);
+        let mut flags = screen();
+        flags.queue_size = flags.queue_size.max(queue.len() as u32);
+        flags.queue = queue;
+        return flags;
+    }
+    let Some(session) = session.filter(|s| s.agent == AgentKind::Claude) else {
         // Codex's queue and OpenCode's inbox and foreground tools, through the facts laid over
         // the session (see `AgentFacts`)
         if let Some(facts) = hub.pane_facts(pane_id) {
@@ -855,7 +861,7 @@ fn structured_flags(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub) -> Flag
                 can_background: facts.can_background,
             };
         }
-        // Screen fallback: no channel for this agent (agy), or its backend is not attached
+        // Screen fallback: the agent's backend is not attached
         return screen();
     };
     let mut flags = screen();

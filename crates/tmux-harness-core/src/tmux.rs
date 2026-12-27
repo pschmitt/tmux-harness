@@ -523,7 +523,7 @@ const INPUT_HINTS: &[&str] = &["Press up to edit queued messages"];
 
 // Screen fallback: Claude's transcript counts the queue (`queue-operation` records, see
 // `claude_facts`); this hint is read only for a session whose transcript cannot be read, and for
-// agents that have no queue channel here.
+// agy, whose files say what may wait but not whether it still does (`agy_queue`).
 /// Whether the agent shows queued prompts: its input line's hint says so.
 pub(crate) fn detect_queued(plain_pane: &str) -> bool {
     // The pane's last lines that show something: below a short screen are empty rows.
@@ -533,7 +533,11 @@ pub(crate) fn detect_queued(plain_pane: &str) -> bool {
         .collect();
     lines[lines.len().saturating_sub(15)..]
         .iter()
-        .any(|l| l.contains("Press up to edit queued messages"))
+        // The second is agy's, after the queued prompt itself
+        .any(|l| {
+            l.contains("Press up to edit queued messages")
+                || l.trim_end().ends_with("(alt+m to send immediately)")
+        })
 }
 
 /// Capture any unsubmitted prompt text and pending attachments currently staged in a tmux pane.

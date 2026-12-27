@@ -1735,13 +1735,13 @@ pub fn last_agy_prompt(path: &std::path::Path) -> Option<String> {
 
 /// Whether an SDK or the system wrote this input (Concord's watcher, a background task's
 /// wake-up).
-fn is_injected_agy_input(v: &Value) -> bool {
+pub(crate) fn is_injected_agy_input(v: &Value) -> bool {
     v.get("source")
         .and_then(Value::as_str)
         .is_some_and(|source| source != "USER_EXPLICIT")
 }
 
-fn clean_agy_user_input(raw: &str) -> String {
+pub(crate) fn clean_agy_user_input(raw: &str) -> String {
     if let (Some(start), Some(end)) = (raw.find("<USER_REQUEST>"), raw.find("</USER_REQUEST>")) {
         let inner = &raw[start + "<USER_REQUEST>".len()..end];
         return inner.trim().to_string();

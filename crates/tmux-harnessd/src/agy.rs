@@ -13,6 +13,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use tmux_harness_core::agy_question::{self, Port};
+use tmux_harness_core::agy_queue::AgyQueue;
 use tmux_harness_core::model::{Dialog, QuestionAnswer};
 use tmux_harness_core::send::paste_text;
 
@@ -34,6 +35,7 @@ struct Pane {
 #[derive(Default)]
 pub struct Agy {
     panes: Mutex<HashMap<String, Pane>>,
+    queues: Mutex<HashMap<String, AgyQueue>>,
 }
 
 /// The dialog of a `blocked` report: its message, without options (the screen has those).
@@ -113,8 +115,23 @@ impl Agy {
         self.lock().get(pane)?.block.clone()
     }
 
+    fn queues(&self) -> std::sync::MutexGuard<'_, HashMap<String, AgyQueue>> {
+        self.queues.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The prompts in agy's queue; `waiting`: the screen says that there are some.
+    pub fn queued(&self, pane: &str, transcript: &str, waiting: bool) -> Vec<String> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let mut queues = self.queues();
+        let queue = queues.entry(pane.to_string()).or_default();
+        queue.poll(transcript, waiting, now)
+    }
+
     pub fn retain(&self, live: &std::collections::HashSet<String>) {
         self.lock().retain(|pane, _| live.contains(pane));
+        self.queues().retain(|pane, _| live.contains(pane));
     }
 }
 
