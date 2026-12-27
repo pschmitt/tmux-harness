@@ -4,6 +4,9 @@
 //! prompt that was taken back to edit it stays in the history.
 //!
 //! Both files are read only while something waits, and then only what was added.
+//!
+//! The history also has the slash commands: a `/model` or `/effort` shows there at once, in the
+//! transcript only with the first answer of the next turn ([`AgyChoice`]).
 
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
@@ -11,8 +14,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::activity::parse_rfc3339_ms;
+use crate::activity::{agy_effort, parse_rfc3339_ms};
 use crate::facts::queue_texts;
+use crate::model::SessionInfo;
+use crate::tmux::{valid_effort, valid_model};
 use crate::transcript::{clean_agy_user_input, is_injected_agy_input};
 
 /// How much of the end of a file is read at first.
@@ -118,6 +123,102 @@ fn delivery(line: &str) -> Option<Prompt> {
     })
 }
 
+/// The conversation of a transcript, and agy's directory:
+/// `…/antigravity-cli/brain/<conversation>/.system_generated/logs/transcript.jsonl`
+fn place(transcript: &Path) -> Option<(&str, &Path)> {
+    let mut above = transcript.ancestors().skip(3);
+    let id = above.next()?.file_name()?.to_str()?;
+    Some((id, above.nth(1)?))
+}
+
+/// The model and effort last chosen in a conversation with `/model` or `/effort`, until an answer
+/// comes from another model than before. The turn that runs goes on with the old one.
+#[derive(Default)]
+pub struct AgyChoice {
+    history: Lines,
+    model: Option<String>,
+    effort: Option<String>,
+    /// The model that answered last when the choice was made.
+    before: Option<String>,
+}
+
+impl AgyChoice {
+    /// Reads what was added to the history; `answered`: the model of the last answer. True when
+    /// the choice is another one now.
+    pub fn poll(&mut self, transcript: &str, answered: Option<&str>) -> bool {
+        let Some((id, home)) = place(Path::new(transcript)) else {
+            return false;
+        };
+        let Ok((another, lines)) = self.history.added(&home.join("history.jsonl")) else {
+            return false;
+        };
+        let old = (self.model.clone(), self.effort.clone());
+        if another || self.before.as_deref() != answered {
+            self.model = None;
+            self.effort = None;
+        }
+        self.before = answered.map(str::to_string);
+        // Which of the older commands still count is not known once something has answered
+        if !another || answered.is_none() {
+            for line in lines.lines() {
+                self.command(line, id);
+            }
+        }
+        old != (self.model.clone(), self.effort.clone())
+    }
+
+    fn command(&mut self, line: &str, id: &str) {
+        if !line.contains("slash_command") || !line.contains(id) {
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        if v["conversationId"] != id || v["type"] != "slash_command" {
+            return;
+        }
+        let mut said = v["display"].as_str().unwrap_or_default().split_whitespace();
+        match (said.next(), said.next()) {
+            (Some("/model"), Some(model)) if valid_model(model) => {
+                self.model = Some(model.to_string());
+                self.effort = agy_effort(model).map(str::to_string);
+            }
+            (Some("/effort"), Some(effort)) if valid_effort(effort) => {
+                self.effort = Some(effort.to_string());
+                // agy has a model id for each effort
+                let model = self.model.as_deref().or(self.before.as_deref());
+                self.model = model.map(|m| match agy_effort(m) {
+                    Some(level) => format!("{}{effort}", &m[..m.len() - level.len()]),
+                    None => m.to_string(),
+                });
+            }
+            // A menu, which does not say what was chosen
+            (Some("/model" | "/effort"), _) => {
+                self.model = None;
+                self.effort = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Lays the choice over a session that has the model of its last answer.
+    pub fn apply(&self, session: &mut SessionInfo) {
+        self.lay_over(&mut session.model, &mut session.live.effort);
+    }
+
+    fn lay_over(&self, model: &mut Option<String>, effort: &mut Option<String>) {
+        if *model != self.before {
+            return;
+        }
+        if self.model.is_some() {
+            *model = self.model.clone();
+        }
+        if self.model.is_some() || self.effort.is_some() {
+            *effort = self.effort.clone();
+        }
+    }
+}
+
 impl AgyQueue {
     /// The prompts that wait, oldest first. `waiting`: the screen says that some do; `now` in Unix
     /// milliseconds. Empty also when the files do not tell.
@@ -126,14 +227,8 @@ impl AgyQueue {
             self.empty_at = now.saturating_sub(LATE);
             return Vec::new();
         }
-        // …/antigravity-cli/brain/<conversation>/.system_generated/logs/transcript.jsonl
         let transcript = Path::new(transcript);
-        let mut above = transcript.ancestors().skip(3);
-        let id = above
-            .next()
-            .and_then(Path::file_name)
-            .and_then(|n| n.to_str());
-        let (Some(id), Some(home)) = (id, above.nth(1)) else {
+        let Some((id, home)) = place(transcript) else {
             return Vec::new();
         };
         let Ok((another, lines)) = self.transcript.added(transcript) else {
@@ -253,6 +348,59 @@ mod tests {
         // Several at once
         home.deliver("USER_EXPLICIT", "hi\nAnd the docs", 10);
         assert!(home.poll(&mut q, true, 10).is_empty());
+    }
+
+    #[test]
+    fn a_chosen_model_counts_until_another_one_answers() {
+        let home = Home::new();
+        let path = home.0.path().join(Home::LOG);
+        let path = path.to_str().unwrap();
+        let say = |id: &str, text: &str| {
+            let v = json!({"display": text, "timestamp": 1_798_397_834_590_u64,
+                "workspace": "/w", "conversationId": id, "type": "slash_command"});
+            home.add("history.jsonl", &format!("{v}\n"));
+        };
+        let shown = |c: &AgyChoice, model: Option<&str>| {
+            let mut effort = model.and_then(agy_effort).map(str::to_string);
+            let mut model = model.map(str::to_string);
+            c.lay_over(&mut model, &mut effort);
+            (model, effort)
+        };
+        let is = |m: &str, e: &str| (Some(m.to_string()), Some(e.to_string()));
+        let low = Some("claude-sonnet-5-5-low");
+
+        // Before the first answer: what was chosen so far counts
+        say("c1", "/effort high");
+        let mut c = AgyChoice::default();
+        assert!(c.poll(path, None));
+        assert_eq!(shown(&c, None), (None, Some("high".into())));
+        assert!(c.poll(path, low));
+        assert_eq!(shown(&c, low), is("claude-sonnet-5-5-low", "low"));
+
+        // The running turn answers on with the old one
+        say("c2", "/effort max");
+        say("c1", "/effort medium");
+        assert!(c.poll(path, low));
+        assert!(!c.poll(path, low));
+        assert_eq!(shown(&c, low), is("claude-sonnet-5-5-medium", "medium"));
+        let medium = Some("claude-sonnet-5-5-medium");
+        // The summary may be ahead of the poll
+        assert_eq!(shown(&c, medium), is("claude-sonnet-5-5-medium", "medium"));
+        c.poll(path, medium);
+        assert_eq!(shown(&c, medium), is("claude-sonnet-5-5-medium", "medium"));
+
+        say("c1", "/model gemini-pro-orchestrator");
+        c.poll(path, medium);
+        let orchestrator = (Some("gemini-pro-orchestrator".to_string()), None);
+        assert_eq!(shown(&c, medium), orchestrator);
+        say("c1", "/model");
+        c.poll(path, medium);
+        assert_eq!(shown(&c, medium), is("claude-sonnet-5-5-medium", "medium"));
+
+        // After a restart of the daemon the old commands say nothing about a later answer
+        let mut c = AgyChoice::default();
+        assert!(!c.poll(path, low));
+        assert_eq!(shown(&c, low), is("claude-sonnet-5-5-low", "low"));
     }
 
     #[test]

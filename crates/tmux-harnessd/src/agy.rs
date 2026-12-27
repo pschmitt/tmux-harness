@@ -13,8 +13,8 @@ use std::time::Duration;
 use serde_json::Value;
 
 use tmux_harness_core::agy_question::{self, Port};
-use tmux_harness_core::agy_queue::AgyQueue;
-use tmux_harness_core::model::{Dialog, QuestionAnswer};
+use tmux_harness_core::agy_queue::{AgyChoice, AgyQueue};
+use tmux_harness_core::model::{Dialog, QuestionAnswer, SessionInfo};
 use tmux_harness_core::send::paste_text;
 
 use crate::hub::Hub;
@@ -36,6 +36,7 @@ struct Pane {
 pub struct Agy {
     panes: Mutex<HashMap<String, Pane>>,
     queues: Mutex<HashMap<String, AgyQueue>>,
+    choices: Mutex<HashMap<String, AgyChoice>>,
 }
 
 /// The dialog of a `blocked` report: its message, without options (the screen has those).
@@ -129,9 +130,28 @@ impl Agy {
         queue.poll(transcript, waiting, now)
     }
 
+    fn choices(&self) -> std::sync::MutexGuard<'_, HashMap<String, AgyChoice>> {
+        self.choices.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Reads which model and effort were chosen; true when that is another one now.
+    pub fn chosen(&self, pane: &str, transcript: &str, answered: Option<&str>) -> bool {
+        let mut choices = self.choices();
+        let choice = choices.entry(pane.to_string()).or_default();
+        choice.poll(transcript, answered)
+    }
+
+    /// Lays the choice over the session, which has the model of its last answer.
+    pub fn apply_choice(&self, session: &mut SessionInfo) {
+        if let Some(choice) = self.choices().get(&session.pane_id) {
+            choice.apply(session);
+        }
+    }
+
     pub fn retain(&self, live: &std::collections::HashSet<String>) {
         self.lock().retain(|pane, _| live.contains(pane));
         self.queues().retain(|pane, _| live.contains(pane));
+        self.choices().retain(|pane, _| live.contains(pane));
     }
 }
 

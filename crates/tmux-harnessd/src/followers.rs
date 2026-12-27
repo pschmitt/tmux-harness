@@ -861,6 +861,7 @@ fn structured_flags(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub) -> Flag
     };
     let session = hub.find(pane_id);
     if let Some(s) = session.as_ref().filter(|s| s.agent == AgentKind::Agy) {
+        hub.follow_agy_choice(pane_id, &s.transcript_path);
         let queue = hub.agy.queued(pane_id, &s.transcript_path, snap.queued);
         let mut flags = screen();
         flags.queue_size = flags.queue_size.max(queue.len() as u32);

@@ -886,6 +886,9 @@ impl Hub {
         {
             session.model = Some(model);
         }
+        if session.agent == AgentKind::Agy {
+            self.agy.apply_choice(session);
+        }
         let facts = self.facts.read().unwrap_or_else(|e| e.into_inner());
         if let Some(facts) = facts.get(&session.pane_id) {
             facts.apply(session);
@@ -991,6 +994,38 @@ impl Hub {
             };
             self.publish(HubEvent::SessionUpdated { session: updated });
         }
+    }
+
+    /// Looks whether another model or effort was chosen in an agy pane, whose transcript names it
+    /// only with the next answer.
+    pub fn follow_agy_choice(&self, pane_id: &str, transcript: &str) {
+        let answered = self
+            .summaries
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(pane_id)
+            .and_then(|s| s.activity.model.clone());
+        if !self.agy.chosen(pane_id, transcript, answered.as_deref()) {
+            return;
+        }
+        let updated = {
+            let mut current = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            let Some(s) = current.iter_mut().find(|s| s.pane_id == pane_id) else {
+                return;
+            };
+            let mut next = s.clone();
+            // Without an answer the transcript does not say it, and would leave the old one
+            if answered.is_none() {
+                next.live.effort = None;
+            }
+            self.decorate(&mut next);
+            if next == *s {
+                return;
+            }
+            *s = next.clone();
+            next
+        };
+        self.publish(HubEvent::SessionUpdated { session: updated });
     }
 
     /// What the pane's structured source says, `None` before it said anything
