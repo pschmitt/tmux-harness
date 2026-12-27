@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { inOrder, Taken } from './queue'
+import { idsFor, inOrder, Taken } from './queue'
 
 const sent = (id: string, text: string, state = 'queued') => ({ id, text, state })
 const list = (queue: string[], ours: ReturnType<typeof sent>[]) =>
@@ -32,4 +32,10 @@ it('takes one of two that are the same', () => {
   taken.add('yes', ['yes', 'yes'])
   expect(taken.without(['yes', 'yes'], true)).toEqual(['yes'])
   expect(taken.without(['yes'], true)).toEqual(['yes'])
+})
+
+it('gives each prompt its id, also when one before it was taken up', () => {
+  expect(idsFor(['b', 'a'], ['a', 'b', 'a'], ['1', null, '3'])).toEqual([undefined, '1'])
+  expect(idsFor(['a', 'a'], ['a', 'b', 'a'], ['1', null, '3'])).toEqual(['1', '3'])
+  expect(idsFor(['x'], [], [])).toEqual([undefined])
 })

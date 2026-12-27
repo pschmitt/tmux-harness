@@ -855,6 +855,9 @@ pub struct SendRequest {
     /// Refuse with `not_ready` while the agent still starts (see `SendOptions::when_ready`).
     #[serde(default)]
     pub when_ready: bool,
+    /// Into the turn that runs, not after it (see "Sending now" in `docs/design.md`).
+    #[serde(default)]
+    pub now: bool,
     /// The client's id of this prompt: with the same id it is sent only once.
     #[serde(default)]
     pub operation_id: Option<String>,

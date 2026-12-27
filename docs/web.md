@@ -167,6 +167,13 @@ embeds a note instead of the page; the Nix package builds both.
 - Prompts in the agent's own queue (`queue` of the `state` frame) are shown
   below the messages in the agent's order, whichever client sent them, each
   with a *Queued* mark; the working line counts them (`queueSize`).
+- *Send now* hands queued prompts to the running turn (`sendNow` of the frame):
+  one button on each where the agent can choose (Codex, OpenCode), else one for
+  all of them (Claude, agy). Claude may interrupt what it is writing; the button's
+  tooltip says so. In the prompt, Alt M sends the text into the running turn, and
+  with an empty prompt what is queued.
+- Alt J goes to the next conversation that needs you, and when there is none to
+  the question or approval open in this one (a subagent's asks there too).
 - *Overview* goes back in the history when the start page is the entry before,
   and else takes the conversation's place.
 - With a mouse the page's base size is 15px, on touch 16px.
@@ -240,12 +247,13 @@ daemon shows the last thing said instead.
 | --- | --- |
 | `Ctrl`/`⌘` `K` | the palette: go to a conversation (what needs you first), stop or close the open one, change the theme, turn the bell on |
 | `Alt` `↑` / `↓` | the conversation above or below |
-| `Alt` `J` | the next conversation that waits for an answer |
+| `Alt` `J` | the next conversation that waits for an answer, else the question in this one |
 | `Ctrl`/`⌘` `F` | find in the open conversation; again in its field, the browser's own search |
 | `Alt` `T` | the terminal of the open conversation, and back |
 | `Alt` `N`, `Alt` `H` | a new conversation, resume one |
 | `Alt` `V` | paste the image of the clipboard into the prompt |
 | `Alt` `U` | attach files to the prompt |
+| `Alt` `M` | send into the running turn: the prompt, or what is queued |
 | `/` | the prompt, on the start page the box to start one; `Esc` leaves it while it is empty |
 | `1` to `9` | the choice of an open dialog, unless one is writing |
 | `↑` / `↓` | from row to row, once one in the list has the focus; with `Shift` the row itself moves |

@@ -30,8 +30,8 @@ use serde_json::{Map, Value, json};
 
 use crate::activity::{Task, TaskKind, TaskStatus, keep_latest};
 use crate::facts::{
-    AgentFacts, CodexSettings, TokenInfo, codex_queue_len, codex_queue_texts, codex_terminals,
-    codex_tokens, merge_rate_limits,
+    AgentFacts, CodexSettings, PROMPTS, TokenInfo, codex_queue_items, codex_queue_len,
+    codex_queue_texts, codex_terminals, codex_tokens, merge_rate_limits,
 };
 use crate::mode::PermissionMode;
 use crate::model::{Dialog, DialogOption, DialogQuestion, QuestionAnswer, QuestionOption};
@@ -1276,6 +1276,8 @@ struct Thread {
     /// Prompts in the thread's queue; `None` until listed.
     queue: Option<u32>,
     queued: Vec<String>,
+    /// The same with their ids and input, to send one right away.
+    queue_items: Vec<(String, Value)>,
     queue_inflight: bool,
     /// A `thread/queue/changed` came while a list was in flight.
     queue_stale: bool,
@@ -1339,6 +1341,7 @@ impl Thread {
             settings: CodexSettings::default(),
             queue: None,
             queued: Vec::new(),
+            queue_items: Vec::new(),
             queue_inflight: false,
             queue_stale: false,
             tokens: None,
@@ -1658,6 +1661,7 @@ impl ClientCore {
                     if let Ok(v) = result {
                         t.queue = Some(codex_queue_len(&v));
                         t.queued = codex_queue_texts(&v);
+                        t.queue_items = codex_queue_items(&v);
                     }
                 }
             }
@@ -1982,6 +1986,12 @@ impl ClientCore {
             let facts = AgentFacts {
                 queue: t.queue,
                 queued: t.queued.clone(),
+                queued_ids: t
+                    .queue_items
+                    .iter()
+                    .take(PROMPTS)
+                    .map(|(id, _)| Some(id.clone()))
+                    .collect(),
                 permission_mode: t.settings.permission_mode(),
                 model: t.settings.model.clone(),
                 effort: t.settings.effort.clone(),
@@ -2164,6 +2174,74 @@ impl ClientCore {
             // A running turn we do not know the id of, or an unloaded thread
             _ => Plan::Fallback,
         }
+    }
+
+    /// The queued submissions of the pane's thread: `only` that one, else all, oldest first.
+    /// Fails when a dialog is open or nothing (such) waits.
+    pub fn queued_for_now(
+        &self,
+        pane: &str,
+        only: Option<&str>,
+    ) -> Option<Result<Vec<(String, Value)>, String>> {
+        let (thread_id, t) = self.thread_of(pane)?;
+        if self.approvals.iter().any(|a| a.thread_id == *thread_id) {
+            return Some(Err("an approval is open in the terminal".into()));
+        }
+        let items = t.queue_items.iter();
+        Some(Ok(items
+            .filter(|(id, _)| only.is_none_or(|o| o == id))
+            .cloned()
+            .collect()))
+    }
+
+    /// Whether a turn of the pane's thread runs, which a prompt can be steered into.
+    pub fn turn_runs(&self, pane: &str) -> bool {
+        self.thread_of(pane)
+            .is_some_and(|(_, t)| t.status.is_active())
+    }
+
+    /// Plans `thread/queue/start`: an idle thread takes a queued submission now.
+    pub fn start_queued(&mut self, pane: &str, submission: &str) -> Plan {
+        let Some((thread_id, _)) = self.thread_of(pane) else {
+            return Plan::Fallback;
+        };
+        let params = json!({"threadId": thread_id, "queuedSubmissionId": submission});
+        let (id, frame) = self.rpc("thread/queue/start", params, None);
+        Plan::Rpc(id, frame)
+    }
+
+    /// Plans `thread/queue/delete`, before the submission is steered into the turn.
+    pub fn delete_queued(&mut self, pane: &str, submission: &str) -> Plan {
+        let Some((thread_id, _)) = self.thread_of(pane) else {
+            return Plan::Fallback;
+        };
+        let params = json!({"threadId": thread_id, "queuedSubmissionId": submission});
+        let (id, frame) = self.rpc("thread/queue/delete", params, None);
+        Plan::Rpc(id, frame)
+    }
+
+    /// Plans `turn/steer` with what a queued submission held.
+    pub fn steer_input(&mut self, pane: &str, input: &Value) -> Plan {
+        let Some((thread_id, t)) = self.thread_of(pane) else {
+            return Plan::Fallback;
+        };
+        let Some(turn) = t.active_turn.clone() else {
+            return Plan::Refuse("which turn runs is not known".into());
+        };
+        let params = json!({"threadId": thread_id, "input": input, "expectedTurnId": turn});
+        let (id, frame) = self.rpc("turn/steer", params, None);
+        Plan::Rpc(id, frame)
+    }
+
+    /// Plans `thread/queue/add`: what could not be steered goes back into the queue.
+    pub fn requeue(&mut self, pane: &str, client_id: &str, input: &Value) -> Plan {
+        let Some((thread_id, _)) = self.thread_of(pane) else {
+            return Plan::Fallback;
+        };
+        let params =
+            json!({"threadId": thread_id, "clientUserMessageId": client_id, "input": input});
+        let (id, frame) = self.rpc("thread/queue/add", params, None);
+        Plan::Rpc(id, frame)
     }
 
     /// Plans `thread/settings/update` with another model for the pane's thread; the TUI follows.
@@ -3208,6 +3286,50 @@ mod tests {
             unknown,
             ["item/newKind/requestApproval", "thread/teleported"]
         );
+    }
+
+    #[test]
+    fn a_queued_prompt_is_steered_into_the_turn() {
+        let (mut c, out) = subscribed();
+        let q = method_ids(&out, "thread/queue/list")[0].clone();
+        let out = c.on_frame(&frame(json!({"id": q, "result": {"data": [
+            {"id": "s1", "clientUserMessageId": "c1", "input": [{"type": "text", "text": "one"}]},
+            {"id": "s2", "clientUserMessageId": "c2", "input": [{"type": "text", "text": "two"}]}],
+            "nextCursor": null}})));
+        let f = facts_of(&out).unwrap();
+        assert_eq!(f.queued_ids, [Some("s1".into()), Some("s2".into())]);
+        let all = c.queued_for_now("%3", None).unwrap().unwrap();
+        assert_eq!(all.len(), 2);
+        let one = c.queued_for_now("%3", Some("s2")).unwrap().unwrap();
+        assert_eq!(one[0].1, json!([{"type": "text", "text": "two"}]));
+        assert!(c.queued_for_now("%9", None).is_none());
+
+        assert!(!c.turn_runs("%3"));
+        let Plan::Rpc(_, f) = c.start_queued("%3", "s2") else {
+            panic!("start")
+        };
+        assert_eq!(f["method"], "thread/queue/start");
+        assert_eq!(f["params"]["queuedSubmissionId"], "s2");
+
+        c.on_frame(&frame(json!({"method": "thread/status/changed", "params": {"threadId": "main", "status": {"type": "active", "activeFlags": []}}})));
+        c.on_frame(&frame(
+            json!({"method": "turn/started", "params": {"threadId": "main", "turn": {"id": "u9"}}}),
+        ));
+        assert!(c.turn_runs("%3"));
+        let Plan::Rpc(_, f) = c.delete_queued("%3", "s2") else {
+            panic!("delete")
+        };
+        assert_eq!(f["method"], "thread/queue/delete");
+        let Plan::Rpc(_, f) = c.steer_input("%3", &one[0].1) else {
+            panic!("steer")
+        };
+        assert_eq!(f["method"], "turn/steer");
+        assert_eq!(f["params"]["expectedTurnId"], "u9");
+        assert_eq!(f["params"]["input"], one[0].1);
+        let Plan::Rpc(_, f) = c.requeue("%3", "c2", &one[0].1) else {
+            panic!("add")
+        };
+        assert_eq!(f["method"], "thread/queue/add");
     }
 
     #[test]

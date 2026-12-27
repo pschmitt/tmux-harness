@@ -6,6 +6,7 @@
 #
 # Knobs, as environment variables: SWALLOW_ENTER=once|always ignores Enter, NOECHO=1 drops
 # pastes. The file LOG.working makes it "generate": Enter then queues the prompt instead.
+# Ctrl-X Ctrl-S sends the draft and the queue right away; the log gets `[send now]`.
 log=$1
 export LC_ALL=C
 nl='
@@ -27,7 +28,8 @@ while [ $i -lt 60 ]; do
 done
 
 render() {
-  printf '\033[2J\033[H'
+  # Also the scrollback, where an old queue banner would linger
+  printf '\033[2J\033[3J\033[H'
   if [ -f "$log.working" ]; then
     printf '✻ Cogitating… (3s · esc to interrupt)\r\n'
   else
@@ -161,6 +163,14 @@ while :; do
       last=${real##*"$nl"}
       real=${real%"$last"}
       shown=${shown%"$last"}
+      ;;
+    18)
+      rd
+      if [ "$byte" = 13 ]; then
+        submit
+        queued=""
+        printf '[send now]\n---\n' >> "$log"
+      fi
       ;;
     0[0-8] | 1[0-9a]) ;;
     *)

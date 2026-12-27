@@ -69,6 +69,9 @@ pub struct AgentFacts {
     pub queue: Option<u32>,
     /// What they say, oldest first (see [`queue_texts`]).
     pub queued: Vec<String>,
+    /// The ids of `queued`, in its order, where the agent can send one of them by itself;
+    /// `None` for one that goes into the running turn anyway.
+    pub queued_ids: Vec<Option<String>>,
     pub permission_mode: Option<PermissionMode>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -384,9 +387,20 @@ pub fn codex_queue_texts(result: &Value) -> Vec<String> {
     queue_texts(data.into_iter().flatten().map(text))
 }
 
+/// The ids of a `thread/queue/list` result and what each holds, in its order.
+pub fn codex_queue_items(result: &Value) -> Vec<(String, Value)> {
+    let data = result.get("data").and_then(Value::as_array);
+    data.into_iter()
+        .flatten()
+        .filter_map(|s| Some((s.get("id")?.as_str()?.to_string(), s.get("input")?.clone())))
+        .collect()
+}
+
+/// How many queued prompts clients get.
+pub const PROMPTS: usize = 20;
+
 /// Queued prompts as clients get them: the first ones, none longer than a screen or two.
 pub fn queue_texts(prompts: impl Iterator<Item = String>) -> Vec<String> {
-    const PROMPTS: usize = 20;
     const LENGTH: usize = 4000;
     prompts
         .take(PROMPTS)

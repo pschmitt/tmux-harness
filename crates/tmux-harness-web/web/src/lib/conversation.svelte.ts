@@ -1,6 +1,6 @@
 import { ApiError, Down, away, backoff, call, listen, pause, reason, session } from './api'
 import type { Entry, Kept } from './deliver'
-import { inOrder, Taken, type Pending } from './queue'
+import { idsFor, inOrder, Taken, type Pending } from './queue'
 import { forget, keep, queuedFor, type Queued } from './queued'
 import { sameUpload } from './attachment'
 import { adoptItem, at, hostOf } from './hosts'
@@ -39,7 +39,12 @@ interface Pane {
   canBackground: boolean
   /** How many prompts wait, also where the agent does not tell which. */
   queued: number
+  /** Whether what waits can be handed to the running turn, and how. */
+  sendNow?: SendNow
 }
+
+/** `all`: one key sends them all; `each`: one by one, by their ids in the order of the queue. */
+export type SendNow = { scope: 'all'; interrupts?: boolean } | { scope: 'each'; ids: (string | null)[] }
 
 /** One open conversation: its items, what its pane shows, and what we sent. */
 export class Conversation {
@@ -58,17 +63,27 @@ export class Conversation {
   outgoing = $state<Outgoing[]>([])
   /** The prompts that wait in the agent's own queue, whoever sent them. */
   #queue = $state.raw<string[]>([])
+  /** The queue as told, which the ids of `sendNow` are in the order of. */
+  #told = $state.raw<string[]>([])
   #taken = new Taken(samePrompt)
   /** Those of an earlier visit, until the agent tells whether they still wait. */
   #earlier: Queued[] = []
   /** What the agent has not got to yet, in the order it will. */
   pending: Pending<Outgoing>[] = $derived.by(() => [
-    ...inOrder(this.#queue, this.outgoing, isSent),
+    ...this.#withIds(inOrder(this.#queue, this.outgoing, isSent)),
     ...outbox.of(this.id).map(({ id, text, state, note, files }) => {
       const out: Outgoing = { id, text, files, note, state: outbox.busy.includes(id) ? 'sending' : state }
       return { key: id, text, out }
     }),
   ])
+  #withIds(list: Pending<Outgoing>[]) {
+    const sendNow = this.pane?.sendNow
+    if (sendNow?.scope !== 'each') return list
+    const ids = idsFor(this.#queue, this.#told, sendNow.ids)
+    return list.map((p, n) => ({ ...p, send: ids[n] }))
+  }
+  /** The row that the one button for all of them goes on: the last of the agent's own queue. */
+  get lastQueued() { return this.pane?.sendNow?.scope === 'all' && this.#queue.length ? this.#queue.length - 1 : undefined }
   /** What is shown was kept in this browser: there is no connection yet. */
   asOf = $state<number>()
 
@@ -248,7 +263,9 @@ export class Conversation {
           compacting: frame.compacting === true,
           canBackground: frame.canBackground === true,
           queued: frame.queueSize ?? frame.queue?.length ?? 0,
+          sendNow: frame.sendNow,
         }
+        this.#told = frame.queue ?? []
         this.#queued(this.#taken.without(frame.queue ?? [], true), frame.state === 'working')
         break
     }
@@ -308,14 +325,14 @@ export class Conversation {
   }
 
   /** Resolves to a problem when the agent did not take it, so that the text can go back into the composer. */
-  async send(text: string, replaces?: string, files: Attachment[] = []): Promise<string | undefined> {
+  async send(text: string, replaces?: string, files: Attachment[] = [], now?: boolean): Promise<string | undefined> {
     const kept: Kept[] = []
     for (const { name, file, thumb, id, path } of files) {
       const data = await file.arrayBuffer().catch(() => undefined)
       if (!data) return `Not sent: ${name} cannot be read any more. Attach it again.`
       kept.push({ name, type: file.type, data, thumb, id, path, up: id ? Date.now() : undefined })
     }
-    return outbox.add(this.id, text, replaces, kept)
+    return outbox.add(this.id, text, replaces, kept, now)
   }
 
   /** It is out of the outbox; until the transcript shows it, it stands here. */
@@ -323,6 +340,15 @@ export class Conversation {
     this.outgoing.push({ id, text, files, state: delivery.queued ? 'queued' : 'sent' })
     this.#queued(this.#queue, delivery.queued || this.pane?.state === 'working')
     this.#fade(id)
+  }
+
+  /** Hands what waits in the agent's queue to the running turn: that one, or all. Resolves to why not. */
+  async sendQueued(id?: string): Promise<string | undefined> {
+    try {
+      await call('POST', `${session(this.id)}/queue/send`, id ? { id } : {})
+    } catch (error) {
+      return reason(error)
+    }
   }
 
   drop(id: string) {

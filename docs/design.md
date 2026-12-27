@@ -105,6 +105,7 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | `POST /sessions/{id}/send` | send a prompt (with uploaded images); 200 with the delivery (below), or the error JSON of [Sending a prompt](#sending-a-prompt) |
 | `POST /sessions/{id}/upload` | upload an image or file from the phone: the raw body, `Content-Type` and `X-Filename`; limited to 250 MiB (axum's default of 2 MB refused photos), over it 413 `upload exceeds the 250 MiB limit`. The body is read once into one buffer, hashed and written from the blocking pool |
 | `POST /sessions/{id}/respond` | approvals and quick options as keys |
+| `POST /sessions/{id}/queue/send` `{id?}` | hand queued prompts to the running turn, see [Sending now](#sending-now) |
 | `POST /sessions/{id}/focus` | switch tmux to the session's window |
 | `GET /sessions/{id}/file` | a file the transcript mentions (`path:line` allowed) |
 | `GET /panes/{pane}/file` | the same for any tmux pane, agent or not (`%` of the pane id URL-encoded as `%25`); relative paths resolve against the pane's current directory, `~/` against the daemon's home |
@@ -153,7 +154,8 @@ camelCase keys.
   for the codes, the phases and what `duplicateRisk` means. The `state`
   frame also carries `queued` (the agent holds prompts sent while it works) and,
   when it holds some, `queue`: what they say, oldest first (at most 20, each cut
-  after 4000 characters; not for agy, which has no channel for it).
+  after 4000 characters), and `sendNow` when they can be handed to the running
+  turn (see [Sending now](#sending-now)).
 - `{"type":"sent","delivered":B,"confirmedBy":S,"queued":B,"steered":B,"verified":B}`:
   answer to a `send` that went through (additive: older clients ignore it).
   The answer to a `send` with an `operationId`, this one or the `error`, has it too.
@@ -2847,6 +2849,7 @@ verification status in the Codex and OpenCode sections above.
 | Errors | typed records, `StopFailure`; the in-flight retry line stays on the screen (no channel) | `error` notification | `session.error`, `session.retry.scheduled` | transcript `ERROR_MESSAGE` steps (see Errors above); the retry line stays on the screen (no channel); agy's log `errorreport.go` lines serve `limitHit` only |
 | Composer draft, image chips | screen (no channel) | screen (no channel) | screen (no channel) | screen (no channel) |
 | `queueSize`, `queued`, `queue` (the prompts) | transcript `queue-operation` records; screen hint (counts as 1) only without a readable transcript | `thread/queue/*` | `session.inbox.*` | `history.jsonl` has a prompt once it is submitted, the transcript once it is delivered: the difference, by conversation, order and time. That any wait at all is a screen hint (no channel): one taken back to edit it stays in the history. Without a match the hint counts as 1 |
+| `sendNow` | keybindings.json; the queue as above (see [Sending now](#sending-now)) | `thread/queue/list` ids | inbox items with `delivery: queue` | keybindings.json and settings.json; the queue as above |
 | `canBackground` | `PreToolUse`/`PostToolUse` of a foreground `Bash`, `Agent` or `Task`; the screen hint without tool hooks | none (no key moves a running command) | tool events, `POST .../background` | screen hint (no channel) |
 | `tasks` | transcript tool results and `task_status` attachments | `thread/backgroundTerminals/list` | `session.shell.*` | transcript: `run_command` and `schedule` steps, `invoke_subagent` results, `SYSTEM_MESSAGE` ends |
 | `permissionMode` | hook `permission_mode`, transcript `permission-mode` record; footer only as fallback | `thread/settings/updated`, rollout (mapped); set with `thread/settings/update` | `session.agent.selected` (`plan` only) | none |
@@ -3087,6 +3090,40 @@ true.
 A successful `POST /sessions/{id}/send` answers 200 with `{"delivered":B,
 "confirmedBy":"transcript"|"hook"|"api","queued":B,"steered":B,"verified":B}`
 (a draft, `submit: false`, answers 204).
+
+### Sending now
+
+A prompt that waits for the end of a turn can be handed to the running one
+instead. `"now": true` of a `send` (HTTP and WebSocket) does that for a new
+prompt, `POST /v1/sessions/{id}/queue/send` for those that wait. The `state`
+frame says what the second can do: `sendNow` is absent when nothing waits or
+nothing can be done, else `{"scope":"all","interrupts":B}` (one call for all of
+them) or `{"scope":"each","ids":[S|null, …]}` (the ids in the order of `queue`,
+`null` for one that goes into the turn anyway; `{"id"}` picks one, without it
+all go). The call goes through the pane's queue of actions and answers 204, or
+the error JSON of a send: `nothing_queued`, `modal_open`, `foreign_draft` (the
+composer holds text, which the agent's key would send along), `unsupported`
+(all 409, nothing written).
+
+| Agent | A queued prompt | A new prompt with `now` |
+| --- | --- | --- |
+| Claude (2.1.275 and later) | `chat:sendNow`, all of them at once. It moves a running command or subagent to the background, or **interrupts** the answer being written, so `interrupts` is true. Claude also passes queued messages on by itself once the running tool calls end | the text is pasted and `chat:sendNow` pressed instead of Enter |
+| Codex (app-server) | one by one: `thread/queue/delete`, then `turn/steer` with its input, back with `thread/queue/add` when the server refuses the steer; on an idle thread `thread/queue/start`. Without the app-server there is no queue to read and nothing is offered | Enter and `turn/start`/`turn/steer` do it already |
+| OpenCode | one by one: `PATCH /api/session/{s}/inbox/{id}` `{"delivery":"steer"}`, which the server delivers before the next model call. One that steers already has no id | the server's `prompt` steers by default |
+| agy (1.6.4) | `prompt.submit_alternate` (Alt M) on the empty composer: all of them at once, as one message, into the running turn | the text is pasted and that key pressed instead of Enter; what waits goes with it |
+
+The key is read from the agent's own configuration, the one that the session's
+transcript lies in (`keybindings.json`; Claude's default is `ctrl+x ctrl+s`,
+as a terminal cannot send Ctrl Enter apart from Enter), again only when the
+file changes. No key a terminal can send means no offer. agy's setting
+`queuedMessages: "send-immediately"` turns its two keys around: Enter sends at
+once then, so `now` presses Enter and nothing is offered for what waits.
+Commands (`/…`, `!…`) are sent with Enter whatever `now` says. The key is
+pressed only when no dialog or menu is open.
+
+agy 1.6.4 has nothing on Alt U (its input's upper-case-word key at most); its
+Alt J jumps to a subagent that waits, which the web answers with its own Alt J
+([web.md](web.md)).
 
 ### Sending twice
 

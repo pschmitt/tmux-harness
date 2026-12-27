@@ -56,7 +56,7 @@ use tmux_harness_core::tmux;
 use crate::followers::raw_session_id;
 use crate::hub::Hub;
 use crate::registry::{apply_backend_state, release_backend};
-use crate::sending::ApiFailure;
+use crate::sending::{ApiFailure, QueueError};
 
 /// How often the derived state is applied again, which also repairs races
 /// with the registry's own syncs.
@@ -89,6 +89,12 @@ pub fn spawn(hub: Arc<Hub>) -> tokio::task::JoinHandle<()> {
 /// which may hold the draft the prompt replaces.
 pub async fn send(pane_id: &str, text: &str, clear_first: bool) -> Option<Result<(), ApiFailure>> {
     BACKEND.get()?.send(pane_id, text, clear_first).await
+}
+
+/// Changes the queued prompts of the pane's session to `steer` (`only` that one): the server
+/// then delivers them before the agent's next model call. `None` when the pane is not attached.
+pub async fn send_queued(pane_id: &str, only: Option<&str>) -> Option<Result<(), QueueError>> {
+    BACKEND.get()?.send_queued(pane_id, only).await
 }
 
 /// Answers a permission request (`approve`, `deny`, `option:N`) or interrupts
@@ -692,6 +698,48 @@ impl Backend {
         Some(Ok(()))
     }
 
+    pub async fn send_queued(
+        &self,
+        pane_id: &str,
+        only: Option<&str>,
+    ) -> Option<Result<(), QueueError>> {
+        let (service, session, track) = self.target(pane_id)?;
+        if track.dialog().is_some() {
+            return Some(Err(QueueError::Dialog(
+                "a question is open in the terminal".into(),
+            )));
+        }
+        let waiting: Vec<&str> = track
+            .inbox
+            .iter()
+            .filter(|w| w.delivery == "queue" && only.is_none_or(|o| o == w.id))
+            .map(|w| w.id.as_str())
+            .collect();
+        if waiting.is_empty() {
+            return Some(Err(QueueError::Nothing));
+        }
+        for inbox in waiting {
+            let path = format!("/api/session/{session}/inbox/{}", percent_encode(inbox));
+            let body = r#"{"delivery":"steer"}"#;
+            let failed = match http_sent(&service, "PATCH", &path, Some(body)).await {
+                Ok((200..=299, _)) => None,
+                Ok((status, _)) => Some(ApiFailure::Refused(format!("opencode answered {status}"))),
+                Err(e) => Some(e),
+            };
+            if let Some(e) = failed {
+                return Some(Err(QueueError::Api(e)));
+            }
+            // Show it at once; the stream says the same in a moment
+            self.lock().tracker.apply(&Event::InboxDelivery {
+                session: session.clone(),
+                inbox: inbox.to_string(),
+                delivery: "steer".into(),
+            });
+        }
+        self.show_now(pane_id).await;
+        Some(Ok(()))
+    }
+
     pub async fn set_model(&self, pane_id: &str, model: &str) -> Option<Result<(), String>> {
         let (service, session, _) = self.target(pane_id)?;
         let Some(model) = model_ref(model) else {
@@ -1292,7 +1340,10 @@ mod tests {
                         let form: serde_json::Value = serde_json::from_str(FORM_EVENT).unwrap();
                         let body = serde_json::json!({"data": [form["data"]["form"]]}).to_string();
                         let _ = writer.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
-                    } else if path.ends_with("/reply") || path.ends_with("/model") {
+                    } else if path.ends_with("/reply")
+                        || path.ends_with("/model")
+                        || path.contains("/inbox/")
+                    {
                         let _ = writer
                             .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
                             .await;
@@ -1490,6 +1541,43 @@ mod tests {
             .cloned()
             .unwrap();
         assert_eq!(prompt.2, r#"{"text":"and then?"}"#);
+        // A queued prompt is made to steer the running turn; one that steers already is left
+        assert_eq!(
+            backend.send_queued("%9", None).await.unwrap(),
+            Err(QueueError::Nothing)
+        );
+        fake.events
+            .send(r#"{"type":"session.inbox.enqueued","data":{"sessionID":"ses_1","inboxID":"msg_1","item":{"type":"user","payload":{"text":"later"},"delivery":"queue"}}}"#.into())
+            .unwrap();
+        until("the queued prompt", || {
+            backend
+                .lock()
+                .tracker
+                .get("ses_1")
+                .is_some_and(|t| t.inbox.iter().any(|w| w.id == "msg_1"))
+        })
+        .await;
+        backend
+            .send_queued("%9", Some("msg_1"))
+            .await
+            .unwrap()
+            .unwrap();
+        let steered = fake
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, p, _)| p == "/api/session/ses_1/inbox/msg_1")
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            (steered.0.as_str(), steered.2.as_str()),
+            ("PATCH", r#"{"delivery":"steer"}"#)
+        );
+        assert_eq!(
+            backend.send_queued("%9", Some("msg_1")).await.unwrap(),
+            Err(QueueError::Nothing)
+        );
         backend.respond("%9", "escape").await.unwrap().unwrap();
 
         // The model of the next call: provider/model#variant as a Model.Ref.

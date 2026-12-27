@@ -18,6 +18,7 @@ use tokio::task::AbortHandle;
 use tokio::time::MissedTickBehavior;
 
 use tmux_harness_core::gate::CaptureGate;
+use tmux_harness_core::send_now::{self, SendNow};
 
 use crate::activity::Activity;
 use crate::hub::{Hub, HubEvent};
@@ -603,6 +604,8 @@ pub struct PaneView {
     pub queue_size: u32,
     /// What the queued prompts say, oldest first, as far as a structured source tells.
     pub queue: Vec<String>,
+    /// How queued prompts can be handed to the running turn, when some can.
+    pub send_now: Option<SendNow>,
     /// A foreground command can be moved to the background (Claude).
     pub can_background: bool,
     /// The agent compacts the conversation (Claude: the `PreCompact` hook; the spinner line only
@@ -799,6 +802,7 @@ fn publish(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub, tx: &watch::Send
             queued: flags.queue_size > 0,
             queue_size: flags.queue_size,
             queue: flags.queue,
+            send_now: flags.send_now,
             can_background: flags.can_background,
             compacting: hub.compaction.compacting(pane_id, snap.compacting),
         };
@@ -833,22 +837,35 @@ fn screen_pane_error(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub) -> Opt
 struct Flags {
     queue_size: u32,
     queue: Vec<String>,
+    send_now: Option<SendNow>,
     can_background: bool,
+}
+
+/// What the agent's own key does with its queue: nothing when none is bound or Enter sends at
+/// once anyway. Reads the configuration only while something waits, and only when it changed.
+fn keyed_send_now(agent: AgentKind, transcript: &str, waiting: u32) -> Option<SendNow> {
+    if waiting == 0 || !send_now::now_key(agent, transcript).is_ok_and(|k| !k.immediate) {
+        return None;
+    }
+    Some(SendNow::All {
+        interrupts: agent == AgentKind::Claude,
+    })
 }
 
 fn structured_flags(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub) -> Flags {
     let screen = || Flags {
         queue_size: u32::from(snap.queued),
         queue: Vec::new(),
+        send_now: None,
         can_background: snap.can_background,
     };
-    use tmux_harness_core::model::AgentKind;
     let session = hub.find(pane_id);
     if let Some(s) = session.as_ref().filter(|s| s.agent == AgentKind::Agy) {
         let queue = hub.agy.queued(pane_id, &s.transcript_path, snap.queued);
         let mut flags = screen();
         flags.queue_size = flags.queue_size.max(queue.len() as u32);
         flags.queue = queue;
+        flags.send_now = keyed_send_now(s.agent, &s.transcript_path, flags.queue_size);
         return flags;
     }
     let Some(session) = session.filter(|s| s.agent == AgentKind::Claude) else {
@@ -858,6 +875,13 @@ fn structured_flags(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub) -> Flag
             return Flags {
                 queue_size: facts.queue.unwrap_or_else(|| u32::from(snap.queued)),
                 queue: facts.queued,
+                send_now: facts
+                    .queued_ids
+                    .iter()
+                    .any(Option::is_some)
+                    .then_some(SendNow::Each {
+                        ids: facts.queued_ids,
+                    }),
                 can_background: facts.can_background,
             };
         }
@@ -870,6 +894,7 @@ fn structured_flags(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub) -> Flag
         flags.queue_size = queue.len() as u32;
         flags.queue = queue;
     }
+    flags.send_now = keyed_send_now(session.agent, &session.transcript_path, flags.queue_size);
     // The hooks say when a command runs; its hint may be scrolled away, cut off or folded into
     // "Running 4 commands". One that still waits for its approval does not run yet. Without tool
     // hooks (`None`) the screen alone decides

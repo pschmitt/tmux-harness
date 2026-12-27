@@ -23,6 +23,8 @@ export interface Entry {
   to: string
   text: string
   replaces?: string
+  /** Into the turn that runs, not after it. */
+  now?: boolean
   files: Kept[]
   /** When it was written, in Unix milliseconds. */
   at: number
@@ -109,8 +111,8 @@ export async function deliver(entry: Entry, keep: (entry: Entry) => Promise<unkn
 
   entry.tried = Date.now()
   await keep(entry)
-  const { text, replaces, id } = entry
-  const body = JSON.stringify({ text, images: entry.files.map((f) => f.id), operationId: id, clearFirst: true, replaces })
+  const { text, replaces, now, id } = entry
+  const body = JSON.stringify({ text, images: entry.files.map((f) => f.id), operationId: id, clearFirst: true, replaces, now })
   const answer = await ask(`${path(entry.to)}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal })
   if (!answer) return { later: LOST }
   if (ok(answer)) return { sent: answer.json ?? { delivered: true, queued: false, verified: false } }

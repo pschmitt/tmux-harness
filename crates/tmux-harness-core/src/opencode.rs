@@ -780,6 +780,12 @@ impl SessionTrack {
         AgentFacts {
             queue: self.inbox_synced.then_some(self.inbox.len() as u32),
             queued: crate::facts::queue_texts(self.inbox.iter().map(|w| w.text.clone())),
+            queued_ids: self
+                .inbox
+                .iter()
+                .take(crate::facts::PROMPTS)
+                .map(|w| (w.delivery == "queue").then(|| w.id.clone()))
+                .collect(),
             permission_mode: (self.agent.as_deref() == Some("plan"))
                 .then_some(PermissionMode::Plan),
             model: self.model.as_ref().map(|m| m.0.clone()),

@@ -76,7 +76,7 @@
 
 <svelte:window onkeydown={digit} />
 
-<section bind:this={box} aria-label="The agent asks" in:fly={{ y: 30, duration: motion(320) }}>
+<section bind:this={box} data-question aria-label="The agent asks" in:fly={{ y: 30, duration: motion(320) }}>
   {#if questions.length}
     <form onsubmit={submit}>
       {#each questions as q, i}

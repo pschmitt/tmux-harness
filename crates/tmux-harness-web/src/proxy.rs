@@ -42,6 +42,7 @@ const ROUTES: &[(Method, &str)] = &[
     (Method::POST, "sessions/*/upload"),
     (Method::POST, "sessions/*/send"),
     (Method::POST, "sessions/*/respond"),
+    (Method::POST, "sessions/*/queue/send"),
     (Method::POST, "sessions/*/close"),
     (Method::POST, "sessions/*/model"),
     (Method::POST, "sessions/*/effort"),
@@ -246,6 +247,9 @@ mod tests {
         assert!(get("/v1/sessions/%2512/items/tool-1"));
         assert!(post("/v1/sessions/claude%3A1/send"));
         assert!(!get("/v1/sessions/claude%3A1/send"));
+        assert!(post("/v1/sessions/claude%3A1/queue/send"));
+        assert!(!get("/v1/sessions/claude%3A1/queue/send"));
+        assert!(!post("/v1/sessions/claude%3A1/queue/delete"));
         assert!(get("/v1/usage"));
         assert!(!post("/v1/usage"));
         assert!(post("/v1/sessions/claude%3A1/model"));

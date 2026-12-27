@@ -3,6 +3,8 @@ export interface Pending<O> {
   key: string
   text: string
   out?: O
+  /** Its id in the agent's queue, where it can be sent on its own. */
+  send?: string
 }
 
 /**
@@ -51,4 +53,16 @@ export class Taken {
     const at = this.#seen.findIndex((s) => s.text === text)
     if (at >= 0) this.#seen.splice(at, 1)
   }
+}
+
+/**
+ * The id of each prompt of `shown`, which is the queue `raw` without what the conversation took up already;
+ * `ids` are in the order of `raw`. Undefined where the agent has nothing to do for one.
+ */
+export function idsFor(shown: string[], raw: string[], ids: (string | null)[]): (string | undefined)[] {
+  const left = raw.map((text, n) => ({ text, id: ids[n] ?? undefined }))
+  return shown.map((text) => {
+    const at = left.findIndex((q) => q.text === text)
+    return at < 0 ? undefined : left.splice(at, 1)[0]!.id
+  })
 }

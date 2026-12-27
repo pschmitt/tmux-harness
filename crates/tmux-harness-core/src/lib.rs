@@ -30,6 +30,7 @@ pub mod resume;
 pub mod run;
 pub mod scope;
 pub mod send;
+pub mod send_now;
 pub mod state;
 pub mod tmux;
 pub mod transcript;

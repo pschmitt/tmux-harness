@@ -90,7 +90,8 @@
   let ready = $derived(!first && !blocked && filled && !tray.failed)
   let quick = $derived(!first && !working && !blocked && !answered && !text && !tray.items.length ? (session.options ?? []) : [])
 
-  async function send(prompt = text) {
+  /** `now`: into the running turn, not after it. */
+  async function send(prompt = text, now?: boolean) {
     if ((!prompt.trim() && !tray.items.length) || tray.failed || blocked || first) return
     completer.close()
     voice.drop()
@@ -99,7 +100,7 @@
     text = problem = ''
     taken = undefined
     onsend()
-    const failed = await talk.send(prompt.trim(), replaces, files)
+    const failed = await talk.send(prompt.trim(), replaces, files, now)
     if (!failed) return
     problem = failed
     tray.restore(files)
@@ -170,8 +171,21 @@
     event.preventDefault()
     tray.add(files)
   }
+  /** What waits goes to the running turn. */
+  async function sendQueued() {
+    problem = ''
+    problem = (await talk.sendQueued()) ?? ''
+  }
   function onkeydown(event: KeyboardEvent) {
     if (completing(event)) return
+    if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === 'KeyM') {
+      event.preventDefault()
+      if (event.repeat) return
+      if (filled) {
+        if (ready) void send(text, working || undefined)
+      } else if (talk.pane?.queued) void sendQueued()
+      return
+    }
     // By its place: with Option a Mac types another letter
     if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.code === 'KeyV' || event.code === 'KeyU')) {
       event.preventDefault()
@@ -236,7 +250,7 @@
   {#if working && !filled}
     <button type="button" class={['icon', 'stop', { armed, stopping }]} aria-label={stopping ? 'Stopping' : armed ? 'Stop: press again' : 'Stop'} title={armed ? 'Press again to stop the agent' : 'Stop the agent'} disabled={stopping} onclick={press}><Square fill="currentColor" />{#if stopping}Stopping{:else if armed}Stop{/if}</button>
   {:else}
-    <button class="icon send" aria-label={working ? 'Queue' : 'Send'} title={tray.failed ? 'Remove or retry the failed upload first' : working ? 'Send once this turn is over' : 'Send'} disabled={!ready}><ArrowUp /></button>
+    <button class="icon send" aria-label={working ? 'Queue' : 'Send'} title={tray.failed ? 'Remove or retry the failed upload first' : working ? 'Send once this turn is over (Alt M: now)' : 'Send'} disabled={!ready}><ArrowUp /></button>
   {/if}
 </form>
 </div>

@@ -48,8 +48,8 @@ class Outbox {
   get waiting() { return this.entries.filter((e) => e.state === 'waiting').length }
 
   /** Resolves to a problem when the agent refused it right away, so that the text can go back into the composer. */
-  async add(to: string, text: string, replaces: string | undefined, files: Kept[]): Promise<string | undefined> {
-    const entry: Entry = { id: newId(), to, text, replaces, files, at: Date.now(), state: 'waiting' }
+  async add(to: string, text: string, replaces: string | undefined, files: Kept[], now?: boolean): Promise<string | undefined> {
+    const entry: Entry = { id: newId(), to, text, replaces, now, files, at: Date.now(), state: 'waiting' }
     const direct = this.#reachable(to)
     const answer = direct && new Promise<string | undefined>((resolve) => this.#fresh.set(entry.id, resolve))
     this.#storing.add(entry.id)

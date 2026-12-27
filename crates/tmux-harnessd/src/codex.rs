@@ -38,7 +38,7 @@ use tmux_harness_core::state::summarize;
 use crate::hub::{Hub, HubEvent};
 use crate::model::AgentKind;
 use crate::overlay::Binding;
-use crate::sending::ApiFailure;
+use crate::sending::{ApiFailure, QueueError};
 use crate::tmux;
 
 static BACKEND: OnceLock<Arc<Backend>> = OnceLock::new();
@@ -139,6 +139,25 @@ pub async fn prompt(
     backend
         .rpc(pane_id, clear_first, |core| core.prompt(pane_id, text))
         .await
+}
+
+/// Hands the queued submissions of the pane's thread to the running turn (`only` that one):
+/// taken out of the queue, then steered in; one the server refuses goes back. On an idle thread
+/// the first one starts a turn. `None` when the pane has no attached thread.
+pub async fn send_queued(pane_id: &str, only: Option<&str>) -> Option<Result<(), QueueError>> {
+    let backend = BACKEND.get()?;
+    let (items, running) = match backend.with_slot(pane_id, |_, slot| {
+        let items = slot.core.queued_for_now(pane_id, only);
+        (items, slot.core.turn_runs(pane_id))
+    })? {
+        (None, _) => return None,
+        (Some(Err(why)), _) => return Some(Err(QueueError::Dialog(why))),
+        (Some(Ok(items)), running) => (items, running),
+    };
+    if items.is_empty() {
+        return Some(Err(QueueError::Nothing));
+    }
+    Some(backend.hand_over(pane_id, items, running).await)
 }
 
 /// Switches the model of the pane's thread. `None` when the pane has no attached thread. A
@@ -418,6 +437,24 @@ impl Backend {
         clear_composer: bool,
         plan: impl FnOnce(&mut ClientCore) -> Plan,
     ) -> Option<Result<(), ApiFailure>> {
+        match self.ask(pane, clear_composer, plan).await? {
+            Ok(Ok(_)) => Some(Ok(())),
+            Ok(Err(why)) => {
+                tracing::debug!(pane, %why, "codex app-server refused the request");
+                None
+            }
+            Err(e) => Some(Err(e)),
+        }
+    }
+
+    /// The server's answer to a planned request: its result or why it refused. `None` to fall
+    /// back to the keys.
+    async fn ask(
+        &self,
+        pane: &str,
+        clear_composer: bool,
+        plan: impl FnOnce(&mut ClientCore) -> Plan,
+    ) -> Option<Result<Result<Value, String>, ApiFailure>> {
         let prepared = self.with_slot(pane, |_, slot| match plan(&mut slot.core) {
             Plan::Fallback => Prepared::Fallback,
             Plan::Refuse(why) => Prepared::Refuse(why),
@@ -449,11 +486,7 @@ impl Backend {
             return None;
         }
         match tokio::time::timeout(RPC_TIMEOUT, reply).await {
-            Ok(Ok(Ok(_))) => Some(Ok(())),
-            Ok(Ok(Err(why))) => {
-                tracing::debug!(pane, %why, "codex app-server refused the request");
-                None
-            }
+            Ok(Ok(answer)) => Some(Ok(answer)),
             // The connection went away after the frame was sent: typing the prompt too could
             // send it twice
             Ok(Err(_)) => Some(Err(ApiFailure::Unknown(
@@ -466,6 +499,53 @@ impl Backend {
                 )))
             }
         }
+    }
+
+    /// One request that has to work, for [`send_queued`].
+    async fn need(
+        &self,
+        pane: &str,
+        plan: impl FnOnce(&mut ClientCore) -> Plan,
+    ) -> Result<Value, QueueError> {
+        match self.ask(pane, false, plan).await {
+            Some(Ok(Ok(v))) => Ok(v),
+            Some(Ok(Err(why))) => Err(QueueError::Api(ApiFailure::Refused(why))),
+            Some(Err(e)) => Err(QueueError::Api(e)),
+            None => Err(QueueError::Api(ApiFailure::Refused(
+                "the Codex app-server is not connected".into(),
+            ))),
+        }
+    }
+
+    async fn hand_over(
+        &self,
+        pane: &str,
+        items: Vec<(String, Value)>,
+        running: bool,
+    ) -> Result<(), QueueError> {
+        for (submission, input) in items {
+            if !running {
+                self.need(pane, |core| core.start_queued(pane, &submission))
+                    .await?;
+                // The rest follows that turn
+                return Ok(());
+            }
+            let deleted = self
+                .need(pane, |core| core.delete_queued(pane, &submission))
+                .await?;
+            // The agent took it in the meantime
+            if deleted["deleted"] == false {
+                continue;
+            }
+            if let Err(e) = self.need(pane, |core| core.steer_input(pane, &input)).await {
+                if matches!(e, QueueError::Api(ApiFailure::Refused(_))) {
+                    self.need(pane, |core| core.requeue(pane, &submission, &input))
+                        .await?;
+                }
+                return Err(e);
+            }
+        }
+        Ok(())
     }
 
     fn forget(&self, pane: &str, id: u64) {

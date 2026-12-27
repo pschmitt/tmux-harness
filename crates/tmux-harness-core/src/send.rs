@@ -80,7 +80,7 @@ impl SendError {
             "invalid_prompt" | "empty_message" | "invalid_operation" => 400,
             "session_not_found" => 404,
             "modal_open" | "foreign_draft" | "clear_failed" | "session_busy"
-            | "session_changed" | "not_ready" => 409,
+            | "session_changed" | "not_ready" | "nothing_queued" | "unsupported" => 409,
             "registry_unavailable" => 503,
             "delivery_unconfirmed" | "submit_unconfirmed" | "outcome_unknown" => 502,
             _ => 500,
@@ -149,6 +149,9 @@ pub struct SendOptions {
     pub replaces: Option<String>,
     /// Fail with `not_ready` instead of typing blindly while the agent still starts.
     pub when_ready: bool,
+    /// What submits the prompt: Enter, or the agent's key to send it right away (see
+    /// [`crate::send_now`]).
+    pub submit_keys: Vec<String>,
     pub timing: Timing,
 }
 
@@ -160,6 +163,7 @@ impl SendOptions {
             clear_first,
             replaces: None,
             when_ready: false,
+            submit_keys: vec!["Enter".into()],
             timing: Timing::default(),
         }
     }
@@ -728,6 +732,49 @@ fn foreign() -> SendError {
     )
 }
 
+/// Presses the agent's key that hands the queued prompts to the running turn (see
+/// [`crate::send_now`]). Only with an empty composer: the key would send a draft along.
+/// `waiting`: a structured source says that prompts wait; else the screen has to.
+///
+/// Blocking.
+pub fn send_queued_now(pane: &str, keys: &[String], waiting: bool) -> Result<(), SendError> {
+    let screen = look(pane).ok_or_else(|| {
+        SendError::before_write("pane_unavailable", "the pane cannot be captured")
+    })?;
+    if let Some(label) = &screen.modal {
+        return Err(SendError::before_write(
+            "modal_open",
+            format!("Interactive menu open in terminal ({label})"),
+        ));
+    }
+    let Some(composer) = &screen.composer else {
+        return Err(SendError::before_write(
+            "modal_open",
+            "the composer is not on the screen: the key would not go to it",
+        ));
+    };
+    if composer.has_text() && !composer.placeholder {
+        return Err(SendError::before_write(
+            "foreign_draft",
+            "the composer holds a draft, which would be sent along: send or clear it first",
+        ));
+    }
+    if !waiting && !screen.queued {
+        return Err(SendError::before_write(
+            "nothing_queued",
+            "no prompt waits in the queue",
+        ));
+    }
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    if !send_keys(pane, &keys) {
+        return Err(SendError::after_enter(
+            "enter_failed",
+            "tmux send-keys failed",
+        ));
+    }
+    Ok(())
+}
+
 /// Types `text` into the composer of `pane` and, with `submit`, sends it.
 ///
 /// Blocking. See the module docs for the steps and [`SendError`] for how it fails.
@@ -889,7 +936,8 @@ pub fn send_prompt(pane: &str, text: &str, opts: &SendOptions) -> Result<SendRep
         });
     }
 
-    if !send_keys(pane, &["Enter"]) {
+    let enter: Vec<&str> = opts.submit_keys.iter().map(String::as_str).collect();
+    if !send_keys(pane, &enter) {
         return Err(SendError::after_enter(
             "enter_failed",
             "tmux send-keys Enter failed",
@@ -928,7 +976,7 @@ pub fn send_prompt(pane: &str, text: &str, opts: &SendOptions) -> Result<SendRep
         let elapsed = start.elapsed();
         if !retried && elapsed >= timing.submit_timeout / 2 {
             retried = true;
-            if !send_keys(pane, &["Enter"]) {
+            if !send_keys(pane, &enter) {
                 return Err(SendError::after_enter(
                     "enter_failed",
                     "tmux send-keys Enter failed",

@@ -1,0 +1,9 @@
+○ Running (sleep 40) (ctrl+o to expand)
+⣷ Running command... 5s
+└ Tip: Use /diff to view uncommitted changes in your workspace.
+▸ also say A
+▸ also say B (alt+m to send immediately)
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Press up to edit queued messages                                                              auto · Gemini Neon · low

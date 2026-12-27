@@ -267,6 +267,11 @@
     { name: `Light or dark: ${after(schemes, prefs.scheme)}`, hint: `Now ${prefs.scheme}`, icon: SunMoon, run: () => setScheme(after(schemes, prefs.scheme)) },
   ])
 
+  /** The next conversation that needs you; else the question open in this one. */
+  function waitsForMe() {
+    if (nextOne) open(nextOne.id)
+    else document.querySelector<HTMLElement>('[data-question] :is(button, input):not(:disabled)')?.focus()
+  }
   function onkeydown(event: KeyboardEvent) {
     // Keys in a terminal are the terminal's
     if ((event.target as Element).closest?.('.xterm')) return
@@ -277,7 +282,7 @@
     }
     if (document.querySelector('dialog[open]')) return
     if (event.altKey && !event.ctrlKey && !event.metaKey) {
-      const run = { ArrowDown: () => step(1), ArrowUp: () => step(-1), KeyN: () => start('new'), KeyH: () => start('history'), KeyB: () => void setSlim(!prefs.slim), KeyT: flip, KeyJ: () => nextOne && open(nextOne.id) }[event.code]
+      const run = { ArrowDown: () => step(1), ArrowUp: () => step(-1), KeyN: () => start('new'), KeyH: () => start('history'), KeyB: () => void setSlim(!prefs.slim), KeyT: flip, KeyJ: waitsForMe }[event.code]
       if (!run) return
       event.preventDefault()
       run()
@@ -292,7 +297,7 @@
     }
   }
   const shortcuts = [
-    ['Ctrl K', 'Go to or do'], ['Ctrl Shift Space', 'The same from a terminal'], ['Alt ↑ ↓', 'The conversation above or below'], ['↑ ↓', 'From row to row in the list'], ['Alt J', 'The next one that needs you'], ['Alt T', 'Terminal and chat'], ['Ctrl F', 'Find in the conversation'],
+    ['Ctrl K', 'Go to or do'], ['Ctrl Shift Space', 'The same from a terminal'], ['Alt ↑ ↓', 'The conversation above or below'], ['↑ ↓', 'From row to row in the list'], ['Alt J', 'The next one that needs you, else the question here'], ['Alt M', 'Send into the running turn: the prompt, or what is queued'], ['Alt T', 'Terminal and chat'], ['Ctrl F', 'Find in the conversation'],
     ['Alt N', 'New conversation'], ['Alt H', 'Resume a conversation'], ['Alt B', 'Fold the sidebar'], ['/', 'The prompt'], ['Alt V', 'Paste an image into the prompt'], ['Alt U', 'Attach files to the prompt'], ['Alt Q', 'Quote the selected text'], ['Esc', 'Leave the empty prompt'], ['1 to 9', 'Answer an open dialog'], ['M', 'Manage the conversation of a focused row'],
     ['Ctrl Enter', 'Start, in the new conversation sheet'], ['?', 'This sheet'],
   ]

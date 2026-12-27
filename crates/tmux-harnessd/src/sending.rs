@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tmux_harness_core::send::{self, SendError, SendOptions};
+use tmux_harness_core::send_now;
 
 use crate::followers::{Replay, Subscription};
 use crate::hub::HubEvent;
@@ -236,6 +237,85 @@ pub struct Wishes {
     pub clear_first: bool,
     pub replaces: Option<String>,
     pub when_ready: bool,
+    /// Into the running turn: see [`send_now`].
+    pub now: bool,
+}
+
+/// Why the queued prompts were not handed to the running turn.
+#[derive(Debug, PartialEq, Eq)]
+pub enum QueueError {
+    Nothing,
+    Dialog(String),
+    Api(ApiFailure),
+}
+
+impl From<QueueError> for SendError {
+    fn from(e: QueueError) -> Self {
+        match e {
+            QueueError::Nothing => {
+                SendError::before_write("nothing_queued", "no prompt waits in the queue")
+            }
+            QueueError::Dialog(why) => SendError::before_write("modal_open", why),
+            QueueError::Api(e) => api_error(e),
+        }
+    }
+}
+
+/// Hands the prompts that wait in the agent's queue to the running turn: `id` that one where the
+/// agent can choose (see the `sendNow` of the `state` frame), else all of them.
+pub async fn send_queued(
+    state: &AppState,
+    place: Place,
+    target: &Target,
+    id: Option<String>,
+) -> Result<(), SendError> {
+    let (_turn, session) = order::admit(&state.hub, place, target).await?;
+    let pane = session.pane_id.clone();
+    state.hub.nudge();
+    let only = id.as_deref();
+    let through_api = match session.agent {
+        AgentKind::Codex => crate::codex::send_queued(&pane, only).await,
+        AgentKind::Opencode => crate::opencode::send_queued(&pane, only).await,
+        AgentKind::Claude | AgentKind::Agy => return press_queued(state, &session).await,
+    };
+    match through_api {
+        Some(done) => Ok(done?),
+        None => Err(SendError::before_write(
+            "unsupported",
+            "the queue is only reachable through the agent's server, which this pane is not              connected to",
+        )),
+    }
+}
+
+/// The agent's own key on an empty composer.
+async fn press_queued(state: &AppState, session: &SessionInfo) -> Result<(), SendError> {
+    let pane = session.pane_id.clone();
+    let asks = session.dialog.is_some()
+        || state.hub.permissions.pending(&pane)
+        || state.hub.agy.question(&pane).is_some();
+    if asks {
+        return Err(SendError::before_write(
+            "modal_open",
+            "a question is open in the terminal",
+        ));
+    }
+    let key = send_now::now_key(session.agent, &session.transcript_path)
+        .map_err(|why| SendError::before_write("unsupported", why))?;
+    if key.immediate {
+        return Err(SendError::before_write(
+            "unsupported",
+            "agy is set to send at once (queuedMessages in its settings): no key sends what waits",
+        ));
+    }
+    let waiting = session.agent == AgentKind::Claude
+        && state
+            .hub
+            .claude
+            .queued(&pane, &session.transcript_path)
+            .is_some_and(|q| !q.is_empty());
+    tokio::task::spawn_blocking(move || send::send_queued_now(&pane, &key.keys, waiting))
+        .await
+        .map_err(|_| SendError::after_enter("send_failed", "worker join error"))?
 }
 
 /// Sends `text` to the session's pane: through the agent's API when it has one attached,
@@ -254,6 +334,7 @@ pub async fn deliver(
         clear_first,
         replaces,
         when_ready,
+        now,
     } = wishes;
     let text = send::normalize_prompt(text);
     send::validate_prompt(&text)?;
@@ -299,9 +380,19 @@ pub async fn deliver(
             None
         };
 
+    // Commands are run by the TUI itself, at once or when it can
+    let submit_keys = if submit && now && !command {
+        send_now::now_key(session.agent, &session.transcript_path)
+            .map_err(|why| SendError::before_write("unsupported", why))?
+            .keys
+    } else {
+        vec!["Enter".into()]
+    };
+
     let opts = SendOptions {
         replaces,
         when_ready,
+        submit_keys,
         ..SendOptions::new(session.agent, submit, clear_first)
     };
     let report = {

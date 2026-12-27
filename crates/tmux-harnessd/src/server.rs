@@ -34,6 +34,7 @@ use tmux_harness_core::config::{AgentConfig, AgentInfo};
 use tmux_harness_core::pace;
 use tmux_harness_core::run::{Answer, TmuxError, Tool, failed};
 use tmux_harness_core::send::{SendError, draft_chips};
+use tmux_harness_core::send_now::SendNow;
 use tmux_harness_core::window_move::{self, MoveError};
 
 #[derive(Clone)]
@@ -95,6 +96,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::operations::routes())
         .merge(crate::status::routes())
         .route("/v1/sessions/{id}/respond", post(respond_session))
+        .route("/v1/sessions/{id}/queue/send", post(send_queued))
         .route("/v1/sessions/{id}/model", post(set_model))
         .route("/v1/sessions/{id}/effort", post(set_effort))
         .route(
@@ -2042,6 +2044,7 @@ struct PaneSent {
     queued: bool,
     queue_size: u32,
     queue: Vec<String>,
+    send_now: Option<SendNow>,
     can_background: bool,
     compacting: bool,
     draft: Option<String>,
@@ -2067,6 +2070,7 @@ impl PaneSent {
             || view.queued != self.queued
             || view.queue_size != self.queue_size
             || view.queue != self.queue
+            || view.send_now != self.send_now
             || view.can_background != self.can_background
             || view.compacting != self.compacting
         {
@@ -2077,6 +2081,7 @@ impl PaneSent {
             self.queued = view.queued;
             self.queue_size = view.queue_size;
             self.queue = view.queue.clone();
+            self.send_now = view.send_now.clone();
             self.can_background = view.can_background;
             self.compacting = view.compacting;
             let mut frame = serde_json::json!({
@@ -2094,6 +2099,9 @@ impl PaneSent {
             }
             if !view.queue.is_empty() {
                 frame["queue"] = view.queue.clone().into();
+            }
+            if let Some(send_now) = &view.send_now {
+                frame["sendNow"] = serde_json::json!(send_now);
             }
             // Omitted when false
             if view.can_background {
@@ -2303,7 +2311,7 @@ async fn handle_ws(
                                     let typed = order::complete(async move {
                                         crate::sending::deliver(
                                             &st, place, &target, &text, false,
-                                            crate::sending::Wishes { clear_first, replaces, when_ready: false },
+                                            crate::sending::Wishes { clear_first, replaces, when_ready: false, now: false },
                                         )
                                         .await
                                     })
@@ -2350,7 +2358,12 @@ async fn handle_ws(
                                             order::queue(&pane_id),
                                             Target::shown(session.clone()),
                                             combined,
-                                            crate::sending::Wishes { clear_first, replaces, when_ready: false },
+                                            crate::sending::Wishes {
+                                                clear_first,
+                                                replaces,
+                                                when_ready: false,
+                                                now: val.get("now").and_then(|v| v.as_bool()).unwrap_or(false),
+                                            },
                                             id.clone(),
                                         );
                                         let tx = frames_tx.clone();
@@ -2543,6 +2556,7 @@ async fn send_message(
         clear_first: req.clear_first,
         replaces: req.replaces,
         when_ready: req.when_ready,
+        now: req.now,
     };
     if req.submit {
         let id = req.operation_id;
@@ -2579,6 +2593,38 @@ pub(crate) fn log_failed_send(session: &SessionInfo, e: &SendError) {
         "send failed: {}",
         e.message
     );
+}
+
+#[derive(Deserialize, Default)]
+struct QueueSendRequest {
+    /// The one prompt that is meant, where the agent can choose.
+    #[serde(default)]
+    id: Option<String>,
+}
+
+/// Hands queued prompts to the running turn (see "Sending now" in `docs/design.md`).
+async fn send_queued(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    req: Option<Json<QueueSendRequest>>,
+) -> Response {
+    let session = match lookup_session(&state.hub, &id).await {
+        Ok(session) => session,
+        Err(e) => return session_lookup_error(e).into_response(),
+    };
+    let place = order::queue(&session.pane_id);
+    let target = Target::named(session, &id);
+    let only = req.and_then(|r| r.0.id);
+    let done = order::complete(async move {
+        crate::sending::send_queued(&state, place, &target, only)
+            .await
+            .inspect_err(|e| log_failed_send(&target.session, e))
+    });
+    match done.await {
+        Some(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Some(Err(e)) => send_error_response(&e),
+        None => send_error_response(&SendError::after_enter("send_failed", "worker join error")),
+    }
 }
 
 #[derive(Deserialize)]

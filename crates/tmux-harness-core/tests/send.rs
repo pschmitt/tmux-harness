@@ -12,7 +12,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use tmux_harness_core::model::AgentKind;
-use tmux_harness_core::send::{Phase, SendError, SendOptions, SendReport, Timing, send_prompt};
+use tmux_harness_core::send::{
+    Phase, SendError, SendOptions, SendReport, Timing, send_prompt, send_queued_now,
+};
 
 struct Server {
     dir: PathBuf,
@@ -128,6 +130,23 @@ fn submitted(stub: &Stub) -> Vec<String> {
         .filter(|p| !p.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+/// Until the stub's log has `entry`.
+fn wait_submitted(stub: &Stub, entry: &str) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !submitted(stub).iter().any(|s| s == entry) {
+        assert!(Instant::now() < end, "no {entry:?}: {:?}", submitted(stub));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn wait_gone(srv: &Server, stub: &Stub, needle: &str) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while srv.capture(&stub.pane).contains(needle) {
+        assert!(Instant::now() < end, "still {needle:?} in the pane");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn fast() -> Timing {
@@ -377,6 +396,27 @@ fn verified_send_scenarios() {
     let r = send(&q, "and update the docs", true, false).unwrap();
     assert!(r.queued, "{r:?}");
     assert_eq!(submitted(&q).len(), 2);
+
+    // Right away: the queue with its key, and a new prompt with it instead of Enter.
+    let keys = ["C-x".to_string(), "C-s".to_string()];
+    let refused = |pane: &str| send_queued_now(pane, &keys, false).unwrap_err().code;
+    srv.type_text(&q, "half a thought");
+    srv.wait_for(&q, "half a thought");
+    assert_eq!(refused(&q.pane), "foreign_draft");
+    srv.tmux(&["send-keys", "-t", &q.pane, "C-u"]);
+    srv.wait_for(&q, "Press up to edit");
+    send_queued_now(&q.pane, &keys, false).unwrap();
+    wait_submitted(&q, "[send now]");
+    // The log comes before the redraw.
+    wait_gone(&srv, &q, "Press up to edit");
+    assert_eq!(refused(&q.pane), "nothing_queued");
+    let now = SendOptions {
+        submit_keys: keys.to_vec(),
+        ..opts(true, false)
+    };
+    let r = send_prompt(&q.pane, "and hurry", &now).unwrap();
+    assert!(r.verified && !r.queued, "{r:?}");
+    wait_submitted(&q, "and hurry");
 
     // An open picker refuses the send.
     let fixture = common::fixtures_dir().join("screens/regressions/claude_model_picker_cursor.txt");

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowDownToLine, ChevronRight, CloudOff, Folder, Server, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X } from '@lucide/svelte'
+  import { ArrowDown, ArrowDownToLine, ChevronRight, CloudOff, Folder, SendHorizontal, Server, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X } from '@lucide/svelte'
   import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import AgentMark from './AgentMark.svelte'
@@ -246,6 +246,15 @@
     tray(id).putBack(back.files)
   }
   /** The running command goes on in the background, and the agent with something else. */
+  let sending = $state(false)
+  const interrupts = $derived(talk.pane?.sendNow?.scope === 'all' && talk.pane.sendNow.interrupts)
+  /** A queued prompt into the running turn: that one, or all of them. */
+  async function sendNow(one?: string) {
+    sending = true
+    const problem = await talk.sendQueued(one)
+    sending = false
+    if (problem) toast(`Not sent now: ${problem}`)
+  }
   let leaving = $state(false)
   async function background() {
     leaving = true
@@ -321,7 +330,7 @@
       {:else}
         {#if !talk.problem}{#if !talk.loading}<p class="quiet">Nothing said yet. Write the first prompt below.</p>{:else if arrived && session}<p>{says(session).text}</p>{:else}<p class="quiet">Loading the conversation.</p>{/if}{/if}
       {/each}
-      {#each talk.pending as { key, text, out } (key)}
+      {#each talk.pending as { key, text, out, send }, n (key)}
         {const queued = $derived(!out || out.state === 'queued')}
         <div class="outgoing" in:rise>
           <div class="bubble">
@@ -343,6 +352,8 @@
             {:else if out?.state === 'failed'}Not sent. {out.note}
             {:else}Sent{/if}
           </small>
+          {#if send}<button class="plain" title="Send this one into the running turn" disabled={sending} onclick={() => void sendNow(send)}><SendHorizontal />Send now</button>
+          {:else if n === talk.lastQueued}{@render sendAll()}{/if}
           {#if out?.state === 'unsure' || out?.state === 'failed'}<button class="plain" onclick={() => void outbox.again(out.id)}><RotateCw />Send again</button>{/if}
           {#if out?.state === 'unsure'}<button class="plain" onclick={() => void outbox.take(out.id)}><X />Dismiss</button>{/if}
           {#if out?.state === 'waiting' || out?.state === 'failed'}<button class="plain" onclick={() => void takeBack(out.id)}><Pencil />Edit</button>{/if}
@@ -354,9 +365,13 @@
           <i aria-hidden="true"><b></b><b></b><b></b></i>
           <span>{talk.pane?.compacting ? 'Compacting' : 'Working'}{since ? ` for ${lasting(now - since)}` : ''}</span>
           {#if talk.pane?.queued}<span class="held">· {talk.pane.queued} queued</span>{/if}
+          {#if talk.pane?.sendNow?.scope === 'all' && talk.lastQueued === undefined}{@render sendAll()}{/if}
           {#if talk.pane?.canBackground}<button class="plain icon" aria-label="Send to background" title="Send the running command to the background (Ctrl B)" disabled={leaving} onclick={background}><ArrowDownToLine /></button>{/if}
         </div>
       {/if}
+      {#snippet sendAll()}
+        <button class="plain now" title="Send the queued prompts into the running turn (Alt M in an empty prompt){interrupts ? '. May interrupt the answer being written' : ''}" disabled={sending} onclick={() => void sendNow()}><SendHorizontal />Send now</button>
+      {/snippet}
       {#if talk.pane?.paneError}<p class="problem">{talk.pane.paneError}</p>{/if}
       {#if talk.problem}<p class={talk.away ? 'quiet' : 'problem'} role="alert">{talk.problem}</p>{/if}
     </div>
@@ -443,6 +458,7 @@
   .sent-files span { padding: 0.1rem 0.6rem; border: 1px solid var(--edge); border-radius: 8px; overflow-wrap: anywhere; }
   .outgoing p { white-space: pre-wrap; overflow-wrap: anywhere; }
   .fate { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
+  .busy .now { min-height: 2.25rem; padding: 0 0.5rem; color: var(--link); font-size: 0.86rem; }
   .fate button { min-height: 2.25rem; padding: 0 0.5rem; color: var(--link); font-size: 0.86rem; }
   .outgoing small { display: flex; align-items: center; gap: 0.3rem; margin-right: 0.35rem; color: var(--quiet); font-size: 0.8rem; }
   .outgoing small.queued { color: var(--link); }
