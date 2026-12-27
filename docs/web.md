@@ -139,9 +139,9 @@ embeds a note instead of the page; the Nix package builds both.
   button opens over every view: search, the start page, a new conversation or terminal, all
   conversations and terminals, hosts that are away, each account's usage limits
   as a line (a tap on one opens all of them), and below them resume, the bell and
-  the settings. A swipe to the right opens it too, from anywhere but
-  text fields and the keys of a terminal; at the very edge the system may take it
-  for its Back. A tap beside it, a swipe to the left, Back or going somewhere
+  the settings. An L from the left edge opens it too: a little down or up, then to
+  the right, which Android does not take for its Back. Outside of a conversation
+  any swipe to the right does, except on text fields and the keys of a terminal. A tap beside it, a swipe to the left, Back or going somewhere
   closes it. The button counts the other conversations that need the user, but not on
   the start page, which shows them. Without a count, a dot says that there are answers
   not read yet.
@@ -155,7 +155,7 @@ embeds a note instead of the page; the Nix package builds both.
   page and to the left) closes that conversation (`lib/swipeaway.ts`). *Reopen* brings it back for 15 s. In
   a turn it is asked first, as reopening does not bring the turn back. It takes
   a longer swipe than the one between conversations.
-- On a tablet, a swipe to the side in a conversation goes to the one before or after it in
+- On a touch screen, a swipe to the side in a conversation goes to the one before or after it in
   the list, in place (`lib/swipe.ts`). What scrolls to the side itself, and the
   edges, where the system's back gesture begins, are left out.
 - Prompts in the agent's own queue (`queue` of the `state` frame) are shown

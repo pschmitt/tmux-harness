@@ -65,14 +65,12 @@
   let drawer = $state(false)
   $effect(() => { void [current, terminal]; drawer = false })
   let side = $state<Drawer>()
-  /** On a phone a swipe to the right opens it, wherever it begins; held first, a finger means something else. */
-  const opening = swipe({
-    on: (target) => phone.current && !drawer && !target.closest('dialog, textarea, [contenteditable], .below'),
-    edge: 0,
-    within: 350,
-    move: (dx) => side?.pull(dx),
-    end: (by) => side?.letGo(by === -1),
-  })
+  const opens = (target: Element) => phone.current && !drawer && !target.closest('dialog, textarea, [contenteditable], .below')
+  const pulling = { move: (dx: number) => side?.pull(dx), end: (by: number) => side?.letGo(by === -1) }
+  /** On a phone an L from the left edge opens it, which Android does not take for Back. */
+  const opening = swipe({ ...pulling, on: opens, corner: true })
+  /** Any swipe to the right as well, but in a conversation that goes to the one before. Held first, a finger means something else. */
+  const openingToo = swipe({ ...pulling, on: (target) => opens(target) && !current, within: 350 })
 
   function start(what: 'new' | 'history' | 'settings', on = here, agent = '') {
     place = on
@@ -369,7 +367,7 @@
   <SessionList {current} {terminal} drawer={inside} onterminal={() => { drawer = false; void newTerminal() }} onnew={() => start('new')} onhistory={() => start('history')} onpalette={() => { drawer = false; sheet = 'palette' }} onbell={bell} />
 {/snippet}
 
-<div class={["app", shown?.state, { reading: current || terminal }]} {@attach opening}>
+<div class={["app", shown?.state, { reading: current || terminal }]} {@attach opening} {@attach openingToo}>
   {#if phone.current}
     {@render home()}
     <Drawer bind:this={side} bind:open={drawer}>

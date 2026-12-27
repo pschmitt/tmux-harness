@@ -31,7 +31,6 @@
   import { PanelDock } from './lib/panels.svelte'
   import { motion } from './lib/prefs.svelte'
   import { sessions } from './lib/sessions.svelte'
-  import { phone } from './lib/layout'
   import { swipe } from './lib/swipe'
   import { setTasks, taskOf } from './lib/tasks'
   import { outcome, blocks, lasting, shortPath } from './lib/timeline'
@@ -54,8 +53,6 @@
   /** A finger that goes to the side, and which way it would leave. */
   let slide = $state.raw<{ dx: number; by: number; to?: Session }>()
   const sliding = swipe({
-    // There it is the sidebar's
-    on: () => !phone.current,
     move: (dx, by) => (slide = { dx, by, to: neighbour(dx < 0 ? 1 : -1) }),
     end: (by) => {
       const go = by && slide?.to

@@ -23,7 +23,28 @@ export function direction(dx: number, dy: number): 'side' | 'other' | undefined 
 }
 
 /** The system's own back gesture begins at the edges. */
-const EDGE = 24
+const EDGE = 32
+
+export interface Point { x: number; y: number }
+
+/**
+ * From the left edge Android takes a swipe to the side as Back, but not one that goes up or down
+ * first: an L. The corner is where the finger turned, and moves along until it has. `side` once
+ * it goes to the right from there.
+ */
+export function cornered(corner: Point, now: Point): { corner: Point; side: boolean } {
+  const dx = now.x - corner.x
+  const dy = Math.abs(now.y - corner.y)
+  if (dx >= 12 && dx > 1.2 * dy) return { corner, side: true }
+  return { corner: dy >= 12 || dx < 0 ? now : corner, side: false }
+}
+
+/** What scrolls up and down under the finger. */
+function scroller(from: Element | null): Element | undefined {
+  for (let node = from; node; node = node.parentElement) {
+    if (node.scrollHeight > node.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(node).overflowY)) return node
+  }
+}
 
 /** Something under the finger that scrolls to the side itself. */
 function scrolls(from: Element | null, end: Element): boolean {
@@ -44,30 +65,39 @@ export interface Swipe {
   within?: number
   /** Whether a finger that comes down there is meant at all. */
   on?: (target: Element) => boolean
-  /** How near the edges it may begin, px. */
-  edge?: number
+  /** Only from the left edge, and also as an L; see `cornered`. All others leave the edges alone. */
+  corner?: boolean
 }
 
-export const swipe = ({ move, end, far = verdict, within = Infinity, on, edge = EDGE }: Swipe) => (node: HTMLElement) => {
+export const swipe = ({ move, end, far = verdict, within = Infinity, on, corner = false }: Swipe) => (node: HTMLElement) => {
   let from: { x: number; y: number; at: number } | undefined
   let side = false
   let target: EventTarget | null = null
+  /** What the way down of an L scrolled, and where it was. */
+  let scrolled: { node: Element; top: number } | undefined
   const off = (by: -1 | 0 | 1) => {
     target?.removeEventListener('touchmove', orphan)
     target?.removeEventListener('touchend', orphan)
     target?.removeEventListener('touchcancel', orphan)
     target = null
-    if (side) end(by)
-    from = undefined
+    if (side) {
+      end(by)
+      if (scrolled) scrolled.node.scrollTop = scrolled.top
+    }
+    from = scrolled = undefined
     side = false
   }
   const start = (event: TouchEvent) => {
     off(0)
     const [touch] = event.touches
     if (!touch || event.touches.length > 1) return
-    if (touch.clientX < edge || touch.clientX > innerWidth - edge || on?.(event.target as Element) === false) return
-    if (scrolls(event.target as Element, node) || getSelection()?.isCollapsed === false) return
+    const inside = touch.clientX >= EDGE && touch.clientX <= innerWidth - EDGE
+    if (corner ? touch.clientX >= EDGE : !inside) return
+    if (on?.(event.target as Element) === false) return
+    if ((!corner && scrolls(event.target as Element, node)) || getSelection()?.isCollapsed === false) return
     from = { x: touch.clientX, y: touch.clientY, at: event.timeStamp }
+    const under = corner ? scroller(event.target as Element) : undefined
+    if (under) scrolled = { node: under, top: under.scrollTop }
     target = event.target
     target?.addEventListener('touchmove', orphan)
     target?.addEventListener('touchend', orphan)
@@ -77,6 +107,12 @@ export const swipe = ({ move, end, far = verdict, within = Infinity, on, edge = 
     const [touch] = event.touches
     if (!from || !touch) return
     if (event.touches.length > 1) return off(0)
+    if (corner && !side) {
+      const turn = cornered(from, { x: touch.clientX, y: touch.clientY })
+      if (turn.corner !== from) from = { ...turn.corner, at: event.timeStamp }
+      if (!turn.side) return
+      side = true
+    }
     const dx = touch.clientX - from.x
     if (!side) {
       const where = direction(dx, touch.clientY - from.y)
