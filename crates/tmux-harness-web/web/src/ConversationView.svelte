@@ -359,7 +359,7 @@
       {/each}
       {#if phase === 'working' && !talk.loading}
         <div class="busy">
-          <svg viewBox="0 0 44 24" aria-hidden="true"><path d="M2 4C22 4 22 12 42 12" /><path d="M2 12H42" /><path d="M2 20C22 20 22 12 42 12" /></svg>
+          <i aria-hidden="true"><b></b><b></b><b></b></i>
           <span>{talk.pane?.compacting ? 'Compacting' : 'Working'}{since ? ` for ${lasting(now - since)}` : ''}</span>
           {#if talk.pane?.queued}<span class="held">· {talk.pane.queued} queued</span>{/if}
           {#if talk.pane?.canBackground}<button class="plain icon" aria-label="Send to background" title="Send the running command to the background (Ctrl B)" disabled={leaving} onclick={background}><ArrowDownToLine /></button>{/if}
@@ -461,17 +461,15 @@
   .outgoing small :global(svg) { width: 0.95rem; height: 0.95rem; }
   .outgoing small.problem { color: var(--failed); }
 
-  /* Signals on the wires of the logo while the agent works */
   .busy { display: flex; align-items: center; gap: 0.75rem; color: var(--quiet); font-variant-numeric: tabular-nums; }
   .busy > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .busy > .held { flex: none; margin-left: -0.2rem; }
-  .busy > svg { flex: none; width: 2.75rem; height: 1.5rem; fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 10 14; }
-  .busy > svg path { animation: run 0.9s linear infinite; }
-  .busy > svg path:nth-child(1) { stroke: var(--blue); }
-  .busy > svg path:nth-child(2) { stroke: var(--yellow); animation-duration: 1.3s; }
-  .busy > svg path:nth-child(3) { stroke: var(--done); animation-duration: 1.1s; }
+  .busy > i { display: flex; flex: none; gap: 0.25rem; color: var(--working); }
+  .busy b { width: 0.4rem; height: 0.4rem; border-radius: 50%; background: currentColor; animation: hop 1.2s ease-in-out infinite; }
+  .busy b:nth-child(2) { animation-delay: 0.15s; }
+  .busy b:nth-child(3) { animation-delay: 0.3s; }
   .busy button.icon { flex: none; width: 2.25rem; min-height: 2.25rem; margin-block: -0.5rem; padding: 0; color: var(--link); }
-  @keyframes run { to { stroke-dashoffset: -24; } }
+  @keyframes hop { 0%, 60%, 100% { opacity: 0.45; } 30% { translate: 0 -0.3rem; opacity: 1; } }
 
   /* One tick for each prompt; it says which when pointed at */
   .rail { position: absolute; top: 50%; right: 0.35rem; display: none; max-height: 60%; translate: 0 -50%; }
@@ -500,7 +498,6 @@
     .about p span:nth-child(n + 2) { display: none; }
     .column { gap: 0.75rem; padding-inline: 0.9rem; }
     .busy { gap: 0.5rem; }
-    .busy > svg { width: 2rem; }
     footer { gap: 0.25rem; padding: 0 0.75rem 0.35rem; }
     footer.asking { max-height: 85%; }
     /* A question has the room; what was being written comes back after it */
