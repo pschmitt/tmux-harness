@@ -718,7 +718,9 @@ list, or an object:
 ## Tests
 
 `npm run check` and `npm test` check the page, and `scripts/web-e2e/run.sh`
-drives all of it in a browser against a stub agent.
+drives all of it in a browser against a stub agent. Its parts run side by
+side, about two minutes in all; `ONLY="move menus"` runs just those. CI does not
+run it.
 
 ## Panels
 

@@ -1,6 +1,6 @@
 """The browser side of run.sh: `seed DIR` prints the transcript the stub starts
 with, `test URL` drives the page, and `hosts`, `controls`, `panels`, `composer`, `move`,
-`menus` and `tasks` drive their parts of it. `move-seed DIR` sets up the home for `move`."""
+`menus`, `tasks` and the others drive their parts of it. `move-seed DIR` sets up the home for `move`."""
 
 import base64
 import json
@@ -35,6 +35,38 @@ let zone = utc();
 def reopening(message):
     """The browser's note of a conversation that the daemon does not know yet, just after Reopen."""
     return "404" in message.text and "/messages?" in (message.location.get("url") or "")
+
+
+def sidebar(g):
+    """Opens the list of a phone, a drawer."""
+    g.get_by_role("button", name=re.compile("^Sidebar")).click()
+    return g.get_by_role("dialog", name="Sidebar")
+
+
+def overview(g):
+    """Back to the start page of a phone."""
+    sidebar(g).get_by_role("link", name="Overview").click()
+
+
+def choose(field, name):
+    """Picks from a list of the page's own: `field` is its button."""
+    field.click()
+    field.page.get_by_role("menu").get_by_role("menuitemradio", name=name, exact=True).click()
+
+
+def first_talk(g):
+    """The first conversation of the list, on a phone of the start page."""
+    return g.locator("nav.phone a[href^='#/s/'], nav a.row[href^='#/s/']").first
+
+
+def background(g):
+    """The button of the header with the panels and background tasks."""
+    return g.locator("article > header [data-background]")
+
+
+def new_conversation(g):
+    """Opens the sheet on a phone, which has the button in its sidebar."""
+    sidebar(g).get_by_role("button", name="New conversation").click()
 
 
 def picture(width, height, colour):
@@ -161,7 +193,7 @@ def finding(b, url, errs):
 
         g.route(re.compile(r"/messages\?.*limit=300"), small)
         g.goto(url)
-        g.locator("nav a.row[href^='#/s/']").first.click()
+        first_talk(g).click()
         expect(g.locator(".answer").last).to_be_visible()
         bar = g.get_by_role("search", name="In this conversation")
         field = bar.get_by_role("searchbox")
@@ -231,7 +263,7 @@ def finding(b, url, errs):
         expect(more).to_have_accessible_name("2 others need you. Next: Conversation number 3")
         g.wait_for_timeout(500)
         g.screenshot(path=f"next-{width}.png")
-        box, pill = more.bounding_box(), g.locator("footer form").bounding_box()
+        box, pill = more.bounding_box(), g.locator("footer .pill").bounding_box()
         assert box["y"] >= pill["y"] + pill["height"] - 1 and box["x"] + box["width"] <= width and box["y"] + box["height"] <= height, (box, pill)
         more.click()
         expect(g.locator("article h2")).to_have_text("Conversation number 3")
@@ -268,31 +300,37 @@ def layouts(b, url, errs):
     def boxes(g, selector):
         return g.locator(selector).evaluate_all("all => all.map(e => e.getBoundingClientRect().toJSON())")
 
-    for width, height, least in [(390, 844, 9), (360, 640, 6)]:
+    for width, height, least in [(390, 844, 8), (360, 640, 5)]:
         for scheme in ["dark", "light"]:
             g = page(width, height, True, scheme)
-            bar = g.get_by_role("toolbar", name="Actions")
-            expect(bar).to_be_visible()
+            box = g.locator("nav.phone form.start")
+            expect(box).to_be_visible()
             shot(g, f"list-{width}-{scheme}.png")
-            below = bar.bounding_box()["y"]
-            seen = [r for r in boxes(g, "nav .slot a.row") if r["bottom"] <= below]
-            rows = {round(r["height"]) for r in boxes(g, "nav .slot:not(.waiting):not(.idle) a.row")}
-            idle = boxes(g, "nav .slot.idle a.row")[0]["height"]
-            headings = {round(r["height"]) for r in boxes(g, "nav .slot h2")}
-            print("list", width, height, "conversations", len(seen), "rows", rows, "idle", idle, "headings", headings, flush=True)
-            assert len(seen) >= least and max(rows) <= 54 and idle >= 42, (len(seen), rows, idle)
-            allow, deny = boxes(g, "nav .verdicts button")[:2]
-            assert allow["height"] >= 44 and min(allow["width"], deny["width"]) >= 88 and deny["x"] - allow["right"] >= 14, (allow, deny)
+            below = box.bounding_box()["y"]
+            allow, deny = boxes(g, "nav.phone .ask .choices button")[:2]
+            assert min(allow["height"], deny["height"]) >= 44 and min(allow["width"], deny["width"]) >= 88 and deny["x"] - allow["right"] >= 8, (allow, deny)
             assert g.evaluate("document.documentElement.scrollWidth<=innerWidth")
-            g.locator("nav .scroll").evaluate("e=>e.scrollTop=e.scrollHeight")
-            assert boxes(g, "nav .scroll > :last-child")[0]["bottom"] <= below + 1
+            # All are there, what needs the user first, and the last one comes clear of the box
+            expect(g.locator("nav.phone a[href^='#/s/']")).to_have_count(11)
+            assert g.locator("nav.phone section h2").all_inner_texts() == ["Needs you", "Failed", "Working", "Done", "Idle"]
+            g.locator("nav.phone .scroll").evaluate("e=>e.scrollTop=e.scrollHeight")
+            assert boxes(g, "nav.phone .item")[-1]["bottom"] <= below + 1
+            side = sidebar(g)
+            expect(side.locator("a.row").first).to_be_visible()
+            shot(g, f"sidebar-{width}-{scheme}.png")
+            end = side.locator("footer").bounding_box()["y"]
+            seen = [r for r in boxes(g, "dialog.drawer .slot a.row") if r["bottom"] <= end]
+            rows = {round(r["height"]) for r in boxes(g, "dialog.drawer .slot:not(.waiting):not(.idle) a.row")}
+            idle = boxes(g, "dialog.drawer .slot.idle a.row")[0]["height"]
+            print("list", width, height, "conversations", len(seen), "rows", rows, "idle", idle, flush=True)
+            assert len(seen) >= least and max(rows) <= 54 and idle >= 42, (len(seen), rows, idle)
             done(g)
 
     g = page(390, 844, True)
-    expect(g.get_by_role("button", name="New", exact=True)).to_have_count(1)
-    expect(g.get_by_role("button", name="Resume", exact=True)).to_have_count(1)
-    expect(g.get_by_role("button", name="New terminal")).to_have_count(1)
-    g.get_by_role("button", name="Search").tap()
+    side = sidebar(g)
+    for name in ["New conversation", "New terminal", "Resume", "Bell", "Settings"]:
+        expect(side.get_by_role("button", name=name, exact=True)).to_have_count(1)
+    side.get_by_role("button", name="Search").tap()
     options = g.get_by_role("option")
     expect(options.first).to_contain_text("Conversation number")
     expect(g.get_by_role("option", name=re.compile("Next conversation|the sidebar"))).to_have_count(0)
@@ -300,15 +338,15 @@ def layouts(b, url, errs):
     shot(g, "palette-390.png")
     assert 40 <= options.first.bounding_box()["height"] <= 46, options.first.bounding_box()
     g.keyboard.press("Escape")
-    g.get_by_role("button", name="New", exact=True).tap()
-    start = g.get_by_role("button", name="Start", exact=True)
+    new_conversation(g)
+    start = g.get_by_role("dialog", name="New conversation").get_by_role("button", name="Start", exact=True)
     expect(start).to_be_enabled()
     assert g.evaluate("document.activeElement.tagName") == "DIALOG"
     for width, height in [(390, 844), (360, 640)]:
         g.set_viewport_size({"width": width, "height": height})
         shot(g, f"new-{width}.png")
         # The folder is there without scrolling
-        where = g.get_by_role("button", name="Folder, ")
+        where = g.get_by_role("dialog", name="New conversation").get_by_role("button", name="Folder, ")
         assert where.bounding_box()["y"] + where.bounding_box()["height"] < start.bounding_box()["y"]
         where.tap()
         use = g.get_by_role("button", name=re.compile("^Use "))
@@ -325,13 +363,8 @@ def layouts(b, url, errs):
         box = start.bounding_box()
         assert box["y"] + box["height"] <= height and box["height"] >= 44, box
         # What the menus say fits them, beside their arrow
-        for menu in g.locator("dialog .pair select").all():
-            room = menu.evaluate("""e => {
-              const c = document.createElement('canvas').getContext('2d'), s = getComputedStyle(e)
-              c.font = s.font
-              return e.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) - 16 - c.measureText(e.selectedOptions[0].text).width
-            }""")
-            assert room >= 0, (menu.evaluate("e => e.selectedOptions[0].text"), room)
+        for menu in g.locator("dialog .pair .select span").all():
+            assert menu.evaluate("e => e.scrollWidth <= e.clientWidth"), menu.inner_text()
     g.get_by_role("button", name="Cancel").tap()
     done(g)
 
@@ -341,12 +374,12 @@ def layouts(b, url, errs):
     shot(g, "list-1280.png")
     assert g.evaluate("getComputedStyle(document.documentElement).fontSize") == "15px"
     # The name of the computer has room beside the buttons
-    host = g.locator("nav h1")
-    host.evaluate("e => (e.textContent = 'build-server-01')")
+    host = g.get_by_title("The computer that serves this page")
+    host.evaluate("e => (e.lastChild.textContent = 'build-server-01')")
     assert host.evaluate("e => e.scrollWidth <= e.clientWidth"), host.bounding_box()
     expect(g.get_by_role("button", name="Bell", exact=True)).to_be_visible()
     assert g.locator("nav .slot.idle a.row").first.bounding_box()["height"] < 36
-    expect(g.locator("main h2")).to_have_text("2 need you, 1 failed.")
+    assert g.locator("main section h2").all_inner_texts()[:4] == ["Needs you", "Failed", "Working", "Latest answers"]
     rows.first.focus()
     g.keyboard.press("ArrowDown")
     expect(rows.nth(1)).to_be_focused()
@@ -363,7 +396,7 @@ def layouts(b, url, errs):
     shot(g, "palette-1280.png")
     g.keyboard.press("Escape")
     g.keyboard.press("Alt+n")
-    where = g.get_by_role("button", name="Folder, ")
+    where = g.get_by_role("dialog", name="New conversation").get_by_role("button", name="Folder, ")
     expect(where).to_be_focused()
     shot(g, "new-1280.png")
     before = where.inner_text()
@@ -396,7 +429,7 @@ def layouts(b, url, errs):
 
     for width, height, scheme in [(1440, 900, "dark"), (1440, 900, "light"), (1280, 720, "light")]:
         g = page(width, height, scheme=scheme)
-        expect(g.locator("[data-window]")).to_have_count(11)
+        expect(g.locator("main .page a[href^='#/s/']").first).to_be_visible()
         shot(g, f"board-{width}-{scheme}.png")
         done(g)
 
@@ -411,12 +444,13 @@ def layouts(b, url, errs):
 
     # A phone on its side is still a phone
     g = page(844, 390, True)
-    expect(g.get_by_role("toolbar", name="Actions")).to_be_visible()
-    expect(g.locator("main")).to_be_hidden()
+    expect(g.locator("nav.phone form.start")).to_be_visible()
+    expect(g.locator("main article")).to_have_count(0)
     shot(g, "landscape.png")
-    g.locator("nav a.row").first.tap()
-    expect(g.get_by_role("button", name="Sidebar")).to_be_visible()
-    expect(g.locator("nav")).to_be_hidden()
+    first_talk(g).tap()
+    expect(g.locator("main article h2")).to_be_visible()
+    expect(g.get_by_role("button", name=re.compile("^Sidebar"))).to_have_count(1)
+    expect(sidebar(g).locator("a.row").first).to_be_visible()
     done(g)
 
 
@@ -572,11 +606,11 @@ def test(url):
         step("approve")
         g.set_viewport_size({"width": 390, "height": 780})
         shot("phone.png")
-        g.get_by_role("button", name="Sidebar").click()
-        expect(g.locator("nav")).to_be_visible()
+        expect(sidebar(g).locator("a.row").first).to_be_visible()
         shot("phone-list.png")
         assert g.evaluate("document.documentElement.scrollWidth<=innerWidth")
-        g.locator("nav .row").first.click()
+        g.locator("dialog.drawer a.row").first.click()
+        expect(g.locator("dialog[open]")).to_have_count(0)
         g.set_viewport_size({"width": 1280, "height": 860})
         g.get_by_role("button", name="New", exact=True).click()
         expect(g.get_by_role("button", name="Start", exact=True)).to_be_enabled()
@@ -586,9 +620,11 @@ def test(url):
         g.get_by_role("button", name="Resume", exact=True).click()
         expect(g.locator("dialog .list .row").first).to_be_visible()
         shot("history.png")
-        g.get_by_role("button", name="Done").click()
-        g.get_by_role("button", name="Close", exact=True).click()
-        g.get_by_role("button", name="Close conversation").click()
+        g.get_by_role("dialog", name="Resume a conversation").get_by_role("button", name="Close", exact=True).click()
+        g.locator("article header .window").click()
+        manage = g.get_by_role("dialog", name="Manage conversation")
+        manage.get_by_role("button", name="Close conversation").click()
+        g.get_by_role("dialog").filter(has_text="Close this conversation?").get_by_role("button", name="Close conversation").click()
         g.get_by_role("button", name="Reopen").click()
         expect(g.locator(".answer").last).to_contain_text("You pressed 1")
         step("close, reopen")
@@ -606,12 +642,11 @@ def test(url):
         g.keyboard.press("Control+k")
         g.get_by_role("combobox", name="Go to or do").fill("overview")
         g.keyboard.press("Enter")
-        expect(g.locator("[data-window]")).to_have_count(1)
-        expect(g.locator(".signal")).to_have_count(1)
+        expect(g.locator("main .ask")).to_have_count(1)
         shot("board.png")
         g.keyboard.press("Alt+ArrowDown")
         expect(card).to_be_visible()
-        g.locator("nav").get_by_role("button", name="Allow").click()
+        g.locator("nav").get_by_role("button", name=re.compile("^Allow")).click()
         expect(card).to_have_count(0)
         g.keyboard.press("Control+k")
         g.get_by_role("combobox", name="Go to or do").fill("theme slate")
@@ -635,7 +670,7 @@ def test(url):
         android.route("**/auth/apps/*/revoke", end)
         a = android.new_page()
         a.goto(g.url.split("#")[0])
-        a.get_by_role("button", name="Settings").click()
+        sidebar(a).get_by_role("button", name="Settings").click()
         apps = a.get_by_role("dialog", name="Settings")
         expect(apps.get_by_text("last used 2 h ago")).to_be_visible()
         with a.expect_request("**/auth/apps/code") as asked:
@@ -658,7 +693,7 @@ def test(url):
         look.get_by_text("TermuxPP", exact=True).click()
         time.sleep(0.3)
         shot("theme-picker.png")
-        assert look.get_by_role("heading").all_inner_texts() == ["Settings", "Appearance", "Usage limits", "Terminal keys on a touch screen", "Notifications"]
+        assert look.get_by_role("heading").all_inner_texts() == ["Settings", "Appearance", "Prompt box", "Usage limits", "Terminal keys on a touch screen", "Notifications", "Without a network"]
         look.get_by_text("Light", exact=True).click()
         shot("theme-picker-light.png")
         look.get_by_text("Dark", exact=True).click()
@@ -752,9 +787,10 @@ def test(url):
         expect(g.locator("nav .mini")).to_have_count(2)
         shot("rail-chat.png")
         g.set_viewport_size({"width": 390, "height": 780})
-        g.locator(".back").click()
-        expect(g.locator("nav .row")).to_have_count(2)
+        expect(sidebar(g).locator("a.row")).to_have_count(2)
         expect(g.get_by_role("button", name="Collapse the sidebar")).to_have_count(0)
+        g.keyboard.press("Escape")
+        expect(g.locator("dialog[open]")).to_have_count(0)
         g.set_viewport_size({"width": 1280, "height": 860})
         expect(g.locator("nav .mini")).to_have_count(2)
         g.keyboard.press("Alt+b")
@@ -767,7 +803,9 @@ def test(url):
         expect(g.locator(".picked")).to_have_count(1)
         g.locator("nav .row").first.click()
         g.get_by_role("link", name="Terminal", exact=True).click()
-        expect(g.locator(".switch a[aria-current]")).to_have_text("Terminal")
+        # The button is the way to the other view
+        chat = g.get_by_role("link", name="Chat", exact=True)
+        expect(chat).to_be_visible()
         time.sleep(1)
         shot("agent-terminal.png")
         # No session of its own, and the page goes along when the session does
@@ -776,9 +814,9 @@ def test(url):
         tmux("select-window", "-t", "main:1")
         expect(g.locator("nav a.row[aria-current]")).to_contain_text("shell")
         assert g.url.endswith("#/t/1"), g.url
-        expect(g.locator(".switch")).to_have_count(0)
+        expect(chat).to_have_count(0)
         tmux("select-window", "-t", "main:0")
-        expect(g.locator(".switch")).to_be_visible()
+        expect(chat).to_be_visible()
         g.locator(".xterm-helper-textarea").focus()
         g.keyboard.press("Alt+t")
         expect(g.locator(".answer").last).to_be_visible()
@@ -819,7 +857,7 @@ def test(url):
         expect(key("Prefix")).to_be_visible()
         key("Esc").tap()
         assert not focused(), "a key of the bar brought up the keyboard"
-        assert high("article > header") <= 47, high("article > header")
+        assert high("article > header") <= 50, high("article > header")
         boxes = phone.eval_on_selector_all(".keys button", "all => all.map(e => e.getBoundingClientRect().toJSON())")
         assert len(boxes) == 16 and len({round(r["y"]) for r in boxes}) == 3 and min(r["height"] for r in boxes) >= 40, boxes
         expect(phone.locator(".wide")).to_contain_text(re.compile(r"\d+ columns, \d+ shown"))
@@ -935,41 +973,39 @@ def test(url):
         crowd.on("pageerror", lambda e: errs.append(str(e)))
         crowd.route_web_socket(re.compile("/v1/events"), lambda ws: ws.send(json.dumps(many())))
         crowd.goto(url)
-        expect(crowd.locator("[data-window]")).to_have_count(11)
-        expect(crowd.locator("svg g path:first-child")).to_have_count(11 + crowd.locator("svg.lucide g path:first-child").count())
+        expect(crowd.locator("main :is(.ask, .item, .answer)")).to_have_count(8)
+        expect(crowd.locator("nav a.row[href^='#/s/']")).to_have_count(11)
         assert crowd.locator("nav .slot h2").all_inner_texts() == ["Needs you\n1", "Failed\n1", "Working\n3", "Done\n3", "Idle\n3"]
         time.sleep(0.6)
         crowd.screenshot(path="crowd.png")
         crowd.close()
-        step("board with many windows")
-        talk(b, url, errs)
-        layouts(b, url, errs)
-        finding(b, url, errs)
-        step("text is found in the open conversation, and the next that asks is a tap away")
-        step("dense list, bar, sheets, keys, tablet and landscape")
+        step("start page with many conversations")
         c2 = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True)
         back = c2.new_page()
         back.on("pageerror", lambda e: errs.append(str(e)))
         back.goto(url)
-        first = back.locator("nav a.row[href^='#/s/']").first
+        first = back.locator("nav.phone a[href^='#/s/']").first
         first.tap()
-        arrow = back.get_by_role("button", name="Sidebar")
+        menu = back.get_by_role("button", name=re.compile("^Sidebar"))
+        expect(back.locator(".answer").last).to_be_visible()
         length = back.evaluate("history.length")
-        arrow.tap()
+        sidebar(back).get_by_role("link", name="Overview").tap()
         expect(first).to_be_visible()
         # It went back rather than on, so the system's Forward, not Back, returns there
         assert back.evaluate("history.length") == length and back.url.rstrip("#/") == url.rstrip("/"), back.url
         back.go_forward()
-        expect(arrow).to_be_visible()
+        expect(menu).to_be_visible()
+        expect(back.locator(".answer").last).to_be_visible()
         address = back.url
         back.goto("about:blank")
         back.goto(address)
+        expect(back.locator(".answer").last).to_be_visible()
         length = back.evaluate("history.length")
-        arrow.tap()
+        sidebar(back).get_by_role("link", name="Overview").tap()
         expect(first).to_be_visible()
         assert back.evaluate("history.length") == length
         c2.close()
-        step("back goes back to the list, or takes its place")
+        step("Overview goes back to the start page, or takes the conversation's place")
         g.emulate_media(color_scheme="light")
         shot("light.png")
         print("console errors:", errs)
@@ -1227,7 +1263,7 @@ def talk(b, url, errs):
                 g.screenshot(path=f"talk-{name}-{scheme}-{what}.png")
 
             g.goto(url)
-            g.locator("nav .row").first.click()
+            first_talk(g).click()
             expect(g.locator(".notes summary")).to_contain_text("6 notices")
             for _ in range(100):
                 if sockets:
@@ -1259,7 +1295,8 @@ def talk(b, url, errs):
             shot("steps")
             assert g.locator("td").nth(1).bounding_box()["width"] <= 290
             header = g.locator("article header").bounding_box()["height"]
-            assert header <= (52 if touch else 56), header
+            # Two lines, of which each is a button
+            assert header <= 56, header
             more = g.get_by_role("button", name="Show more")
             if touch:
                 expect(g.get_by_role("button", name="Close", exact=True)).to_have_count(0)
@@ -1293,7 +1330,8 @@ def talk(b, url, errs):
             expect(card.get_by_role("status")).to_have_text("0 of 2 answered")
             shot("form")
             if not touch:
-                g.locator("article h2").click()
+                # Out of the prompt, where the keys are for the question
+                g.locator("article .scroll").click(position={"x": 5, "y": 5})
                 g.keyboard.press("2")
                 g.keyboard.press("3")
                 expect(card.locator("fieldset").nth(0).locator("input").nth(1)).to_be_checked()
@@ -1697,7 +1735,13 @@ def hosts(url):
         expect(g.locator("nav .away")).to_have_text("asleep is offline")
         expect(g.locator("nav .away")).to_have_attribute("title", re.compile("No route to host"))
         expect(g.locator("nav a.row[href^='#/t/']")).to_have_count(3)
-        expect(g.locator("[data-plug]")).to_have_count(4)
+        computers = g.get_by_role("region", name="Computers").locator(".host")
+        expect(computers).to_have_count(4)
+        expect(computers.last).to_contain_text("No answer")
+        computers.nth(1).click(button="right")
+        g.get_by_role("menuitem", name="New conversation on far").click()
+        expect(g.get_by_role("radio", name="far", exact=True)).to_be_checked()
+        g.get_by_role("button", name="Cancel").click()
         time.sleep(0.8)
         g.screenshot(path="hosts-board.png")
         step("listed, and the one that does not answer")
@@ -1707,17 +1751,19 @@ def hosts(url):
         m = phone.new_page()
         m.on("pageerror", lambda e: errs.append(str(e)))
         m.goto(url)
-        line = m.locator("nav .asleep summary")
-        expect(line).to_have_text("Not connected: asleep")
-        expect(m.locator("nav a.row[href^='#/t/']")).to_have_count(3)
+        side = sidebar(m)
+        line = side.locator("summary.away")
+        expect(line).to_have_text("asleep is offline")
+        expect(side.locator("a.row[href^='#/t/']")).to_have_count(3)
         time.sleep(0.5)
         m.screenshot(path="hosts-phone.png")
         assert line.bounding_box()["height"] <= 48, line.bounding_box()
-        assert line.bounding_box()["y"] > m.locator("nav a.row").last.bounding_box()["y"]
-        expect(m.locator("nav .away")).to_be_hidden()
+        assert line.bounding_box()["y"] > side.locator("a.row").last.bounding_box()["y"]
+        why = side.get_by_text("No route to host")
+        expect(why).to_be_hidden()
         line.tap()
-        expect(m.locator("nav .away")).to_contain_text("No route to host")
-        m.locator("nav .away").scroll_into_view_if_needed()
+        expect(why).to_be_visible()
+        why.scroll_into_view_if_needed()
         m.screenshot(path="hosts-phone-open.png")
         assert m.evaluate("document.documentElement.scrollWidth<=innerWidth")
         phone.close()
@@ -1852,19 +1898,19 @@ def hosts(url):
         g.keyboard.press("Control+k")
         g.get_by_role("combobox", name="Go to or do").fill("new terminal on far")
         g.keyboard.press("Enter")
-        expect(g.locator("nav a.row[href^='#/t/far/']", has_text="main:2")).to_be_visible()
+        expect(g.locator("nav a.row[href='#/t/far/2']")).to_be_visible()
         g.get_by_role("button", name="New", exact=True).click()
         expect(g.get_by_role("radio", name="far", exact=True)).to_be_checked()
         expect(g.get_by_role("radio", name="asleep")).to_be_disabled()
-        expect(g.get_by_role("button", name="Start", exact=True)).to_be_enabled()
+        expect(g.get_by_role("dialog", name="New conversation").get_by_role("button", name="Start", exact=True)).to_be_enabled()
         g.screenshot(path="hosts-new.png")
         g.get_by_role("button", name="Cancel").click()
         g.get_by_role("button", name="Resume", exact=True).click()
         expect(g.locator("dialog .list .row").first).to_be_visible()
-        g.get_by_role("button", name="Done").click()
+        g.get_by_role("dialog", name="Resume a conversation").get_by_role("button", name="Close", exact=True).click()
         step("new terminal, new conversation, history")
         g.set_viewport_size({"width": 390, "height": 780})
-        g.locator(".back").click()
+        overview(g)
         time.sleep(0.6)
         g.screenshot(path="hosts-phone.png")
         assert g.evaluate("document.documentElement.scrollWidth<=innerWidth")
@@ -2053,8 +2099,8 @@ def resume(b, url, watch, step):
     m = phone.new_page()
     watch(m)
     m.goto(url)
-    m.get_by_role("button", name="New", exact=True).tap()
-    m.get_by_role("button", name="Resume one").tap()
+    new_conversation(m)
+    m.get_by_role("dialog", name="New conversation").get_by_role("button", name="Resume", exact=True).tap()
     sheet = m.get_by_role("dialog", name="Resume a conversation")
     rows = sheet.locator(".row")
     expect(rows).to_have_count(7)
@@ -2107,11 +2153,14 @@ def resume(b, url, watch, step):
     expect(sheet).to_contain_text("No recorded conversation matches")
     search.fill("")
     expect(rows).to_have_count(7)
-    folder = sheet.get_by_role("combobox", name="Folder", exact=True)
-    folder.select_option(index=1)
+    folder = sheet.get_by_role("button", name=re.compile("^Folder, "))
+    folder.click()
+    offered = g.get_by_role("menu").get_by_role("menuitemradio")
+    expect(offered.first).to_have_text(re.compile("Every folder"))
+    offered.filter(has_text="gone").click()
     expect(rows).to_have_count(1)
     expect(rows).to_contain_text("lost")
-    folder.select_option("")
+    choose(folder, "Every folder")
     expect(rows).to_have_count(7)
     first = sheet.locator(".row.picked").inner_text()
     search.press("ArrowDown")
@@ -2119,7 +2168,7 @@ def resume(b, url, watch, step):
     time.sleep(0.6)
     g.screenshot(path="resume.png")
     rows.filter(has_text="archive").click()
-    sheet.get_by_role("combobox", name="tmux session").select_option(label="solo")
+    choose(sheet.get_by_role("button", name=re.compile("^tmux session, ")), "solo")
     sheet.get_by_role("button", name="Resume", exact=True).click()
     expect(sheet).to_have_count(0)
     try:
@@ -2247,7 +2296,7 @@ def resume(b, url, watch, step):
     m = phone.new_page()
     watch(m)
     m.goto(url)
-    m.locator("nav a.row[href^='#/s/']").first.tap()
+    first_talk(m).tap()
     expect(m.locator(".answer").last).to_be_visible()
     time.sleep(0.8)
     cdp = phone.new_cdp_session(m)
@@ -2285,7 +2334,7 @@ def resume(b, url, watch, step):
     swipe(100, 280, rest=0.3)
     loading = at()
     assert loading not in (here, there) and held, (loading, held)
-    line = m.get_by_text("Loading the conversation.").bounding_box()
+    line = m.locator("article .column.waiting > p").last.bounding_box()
     y = line["y"] + line["height"] / 2
     cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": 300, "y": y}]})
     cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": 260, "y": y}]})
@@ -2299,10 +2348,10 @@ def resume(b, url, watch, step):
     cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
     time.sleep(0.8)
     assert at() == here, ("lost while it loaded", at(), here)
-    # Two at once: neither is lost
-    swipe(300, 120, rest=0.05)
+    # One right after the other, once the page has glided to its place: neither is lost
+    swipe(300, 120, rest=0.3)
     assert at() == there, (at(), there)
-    swipe(100, 280, rest=0.05)
+    swipe(100, 280, rest=0.3)
     assert at() == here, (at(), here)
     time.sleep(0.6)
     # Up and down, too short, or from the edge: nothing
@@ -2311,17 +2360,17 @@ def resume(b, url, watch, step):
     swipe(5, 250)
     assert at() == here, (at(), here)
     assert m.evaluate("history.length") == depth
-    expect(m.locator(".peek")).to_have_count(0)
+    expect(m.locator("article.sliding")).to_have_count(0)
     # A picture ends the touch in Chromium, so of one that nothing hangs on
     swipe(300, 120, shot="swipe.png")
-    m.locator(".back").tap()
-    expect(m.locator("nav a.row").first).to_be_visible()
+    overview(m)
+    expect(first_talk(m)).to_be_visible()
     step("phone: a swipe goes to the conversation before or after")
 
     # In the list it closes
     time.sleep(1)
-    mine = m.locator(f'nav a.row[href="#/s/claude%3A{conversation("archive")}"]')
-    count = m.locator("nav a.row[href^='#/s/']").count()
+    mine = m.locator(f'nav.phone a[href="#/s/claude%3A{conversation("archive")}"]')
+    count = m.locator("nav.phone a[href^='#/s/']").count()
     away = []
     m.on("request", lambda r: away.append(r.url) if r.url.endswith("/close") else None)
 
@@ -2337,20 +2386,21 @@ def resume(b, url, watch, step):
     assert m.evaluate("document.querySelectorAll('.going').length") == 0
     row(320, 90)
     expect(mine).to_have_count(0)
-    expect(m.locator("nav a.row[href^='#/s/']")).to_have_count(count - 1)
+    expect(m.locator("nav.phone a[href^='#/s/']")).to_have_count(count - 1)
     assert len(away) == 1, away
     m.screenshot(path="swipe-away.png")
     m.get_by_role("button", name="Reopen").tap()
-    expect(m.locator("nav a.row[href^='#/s/']")).to_have_count(count)
+    expect(m.locator("nav.phone a[href^='#/s/']")).to_have_count(count)
     phone.close()
     step("phone: a conversation is swiped away in the list, and reopened")
 
-    # The board of a tablet
+    # The sidebar of a tablet, once it is unfolded
     tablet = b.new_context(viewport={"width": 900, "height": 1100}, has_touch=True, is_mobile=True, color_scheme="dark")
     m = tablet.new_page()
     watch(m)
     m.goto(url)
-    card = m.locator(f'[data-window="claude:{conversation("archive")}"]')
+    m.get_by_role("button", name="Expand the sidebar").tap()
+    card = m.locator(f'nav a.row[href="#/s/claude%3A{conversation("archive")}"]')
     expect(card).to_be_visible()
     time.sleep(1.5)
     cdp = tablet.new_cdp_session(m)
@@ -2363,7 +2413,7 @@ def resume(b, url, watch, step):
     m.get_by_role("button", name="Reopen").tap()
     expect(card).to_be_visible()
     tablet.close()
-    step("tablet: a card is swiped away, and reopened")
+    step("tablet: a row is swiped away, and reopened")
 
 
 def hop(url):
@@ -2387,8 +2437,12 @@ def hop(url):
         return page.locator(f'nav a.row[href="#/s/{host + "%2F" if host else ""}claude%3A{conversation(name)}"]')
 
     def sheet(page):
-        page.locator("header .window").click()
-        return page.get_by_role("dialog", name="Move")
+        """Where it can go, in the dialog that manages it."""
+        # A note may lie over it on a phone
+        page.locator("header .window").evaluate("e => e.click()")
+        manage = page.get_by_role("dialog", name="Manage conversation")
+        manage.get_by_role("button", name=re.compile("^Window .*Move$")).click()
+        return manage
 
     with sync_playwright() as p:
         b = p.chromium.launch()
@@ -2421,10 +2475,9 @@ def hop(url):
         m = phone.new_page()
         m.on("pageerror", lambda e: errs.append(str(e)))
         m.goto(url)
-        row(m, "", "alpha").tap()
+        m.locator(f"nav.phone a[href='#/s/claude%3A{conversation('alpha')}']").tap()
         expect(m.locator(".answer").last).to_contain_text("Looking into alpha")
-        m.evaluate("document.querySelector('header .window').click()")
-        move = m.get_by_role("dialog", name="Move")
+        move = sheet(m)
         move.get_by_role("button", name="there").tap()
         expect(move).to_contain_text("1 changed file is not committed")
         move.locator("summary").tap()
@@ -2442,7 +2495,7 @@ def hop(url):
         box.fill("ask")
         m.get_by_role("button", name="Send", exact=True).tap()
         expect(m.get_by_role("region", name="The agent asks")).to_be_visible()
-        m.evaluate("document.querySelector('header .window').click()")
+        sheet(m)
         move.get_by_role("button", name="there").tap()
         expect(move).to_contain_text("finishes its turn first")
         move.get_by_role("button", name="Move", exact=True).tap()
@@ -2455,7 +2508,7 @@ def hop(url):
         assert low["y"] + low["height"] <= asks["y"], (low, asks)
         note.get_by_role("button", name="Cancel").tap()
         expect(note).to_have_count(0)
-        m.evaluate("document.querySelector('header .window').click()")
+        sheet(m)
         move.get_by_role("button", name="there").tap()
         move.get_by_role("button", name="Move", exact=True).tap()
         expect(note).to_contain_text("waits until the agent is done")
@@ -2480,7 +2533,7 @@ def hop(url):
 
 
 def move(url):
-    """Moving conversations by drag and by the sheet, and files dropped on a row or card."""
+    """Conversations in an order of one's own and in other tmux sessions, by drag and by the dialog, and files dropped on them."""
     import subprocess
 
     from playwright.sync_api import expect, sync_playwright
@@ -2488,6 +2541,8 @@ def move(url):
     expect.set_options(timeout=20000)
     socket_path = sys.argv[3]
     errs = []
+    # What the pages asked for, to tell why an order is another
+    ranked = []
 
     def step(name):
         print("ok move:", name, flush=True)
@@ -2506,24 +2561,41 @@ def move(url):
 
     def watch(page):
         page.on("pageerror", lambda e: errs.append(str(e)))
+        page.on("response", lambda r: ranked.append((r.url[-7:-6], r.request.post_data, r.status)) if r.url.endswith("/label") else None)
         # The refused move is meant
         page.on("console", lambda m: errs.append(f"{m.text} {m.location.get('url')}") if m.type == "error" and "409" not in m.text and not reopening(m) else None)
 
     def card(page, name):
-        return page.locator(f'[data-window="claude:{conversation(name)}"]')
+        """On the start page of a phone, which lists all of them."""
+        return page.locator(f'nav.phone a[href="#/s/claude%3A{conversation(name)}"]')
 
     def row(page, name):
         return page.locator(f'nav a.row[href="#/s/claude%3A{conversation(name)}"]')
 
-    def cards(page, names):
-        """The board shows them in this order."""
-        want = [f"claude:{conversation(n)}" for n in names.split()]
+    def listed(page):
+        """The conversations of the sidebar from top to bottom."""
+        ids = page.locator("nav a.row[href^='#/s/']").evaluate_all("all => all.map(e => decodeURIComponent(e.hash).split(':').pop())")
+        return [n for i in ids for n in MOVABLE if conversation(n) == i]
+
+    def order(page, names):
+        """The sidebar has them in this order."""
         for _ in range(150):
-            have = page.locator("[data-window]").evaluate_all("all => all.map(e => e.dataset.window)")
-            if have == want:
+            if (have := listed(page)) == names:
                 return
             time.sleep(0.1)
-        raise AssertionError((names, have))
+        groups = page.locator("nav .slot[data-key]").evaluate_all("all => all.map(e => [e.dataset.key.slice(-1), e.dataset.sort])")
+        raise AssertionError((names, have, groups, ranked))
+
+    def moving(page, name=None):
+        """The dialog's part that moves, from a row by key or from the open conversation."""
+        manage = page.get_by_role("dialog", name="Manage conversation")
+        if name:
+            row(page, name).focus()
+            page.keyboard.press("m")
+        else:
+            page.locator("header .window").click()
+        manage.get_by_role("button", name=re.compile("^Window .*Move$")).click()
+        return manage
 
     def centre(locator, side=0.5):
         area = locator.bounding_box()
@@ -2534,7 +2606,7 @@ def move(url):
 
     def drag(page, source, to, shot=None, side=0.5, end="drop"):
         """`to` may be a function: the tmux sessions are only offered during the drag."""
-        # The cards of the last move still glide
+        # The rows of the last move still glide
         time.sleep(0.6)
         start = centre(source)
         target = None if callable(to) else centre(to, side)
@@ -2556,76 +2628,71 @@ def move(url):
         g = b.new_page(viewport={"width": 1280, "height": 860}, color_scheme="dark")
         watch(g)
         g.goto(url)
-        cards(g, "alpha beta gamma delta echo")
-        expect(card(g, "delta").locator(".bar em")).to_have_text("work")
+        expect(g.locator("nav a.row[href^='#/s/']")).to_have_count(5)
+        time.sleep(1)
+        first = listed(g)
+        assert sorted(first) == sorted(MOVABLE), first
         home = g.url
-        time.sleep(0.6)
-        g.screenshot(path="move-board.png")
+        g.screenshot(path="move-list.png")
 
-        drag(g, card(g, "alpha"), card(g, "gamma"), shot="move-dragging.png")
-        cards(g, "beta gamma alpha delta echo")
-        real(main="shell beta gamma alpha")
+        # The first one to the place of the third: an order of the list, not of tmux
+        drag(g, row(g, first[0]), row(g, first[2]), shot="move-dragging.png")
+        now = [first[1], first[2], first[0], *first[3:]]
+        order(g, now)
         assert g.url == home, g.url
-        step("reorder by drag")
+        real(main="shell alpha beta gamma", work="delta", solo="echo")
+        g.reload()
+        order(g, now)
+        step("reorder by drag, which stays")
 
-        drag(g, card(g, "beta"), card(g, "alpha"), end="escape")
-        cards(g, "beta gamma alpha delta echo")
-        expect(g.locator(".ghost")).to_have_count(0)
+        drag(g, row(g, now[0]), row(g, now[2]), end="escape")
+        order(g, now)
+        expect(g.locator(".ghost, .lifted")).to_have_count(0)
         time.sleep(1.2)
-        real(main="shell beta gamma alpha")
+        order(g, now)
         assert g.url == home, g.url
         step("escape cancels, and no click follows")
 
-        drag(g, card(g, "beta"), card(g, "delta"), side=0.8)
-        cards(g, "gamma alpha delta beta echo")
-        real(main="shell gamma alpha", work="delta beta")
-        expect(card(g, "beta").locator(".bar em")).to_have_text("work")
-        step("into another tmux session, onto a card")
+        row(g, now[0]).focus()
+        g.keyboard.press("Shift+ArrowDown")
+        now[:2] = now[1::-1]
+        order(g, now)
+        step("a row moves by key")
 
-        drag(g, card(g, "gamma"), lambda: chip(g, "work"), shot="move-targets.png")
-        real(main="shell alpha", work="delta beta gamma")
-        cards(g, "alpha delta beta gamma echo")
-        step("onto a tmux session")
+        drag(g, row(g, "gamma"), lambda: chip(g, "work"), shot="move-targets.png")
+        real(main="shell alpha beta", work="delta gamma")
+        order(g, now)
+        assert g.url == home, g.url
+        expect(g.locator("[data-tmux]")).to_have_count(0)
+        step("a row of the sidebar onto a tmux session")
 
-        drag(g, card(g, "echo"), card(g, "alpha"), side=0.2)
+        drag(g, row(g, "echo"), lambda: chip(g, "main"))
         expect(g.locator(".toast")).to_contain_text("Not moved: it is the last window")
-        cards(g, "alpha delta beta gamma echo")
-        real(solo="echo", main="shell alpha")
+        real(solo="echo", main="shell alpha beta")
         step("a refused move goes back and says why")
 
-        card(g, "gamma").focus()
-        g.keyboard.press("m")
-        sheet = g.get_by_role("dialog", name="Move")
-        expect(sheet).to_be_visible()
+        sheet = moving(g, "gamma")
         expect(sheet.get_by_role("button", name="Last")).to_be_disabled()
         time.sleep(0.6)
         g.screenshot(path="move-sheet.png")
-        sheet.get_by_role("button", name="main").click()
+        sheet.get_by_role("button", name=re.compile("^main")).click()
         expect(sheet).to_have_count(0)
-        real(main="shell alpha gamma", work="delta beta")
-        cards(g, "alpha gamma delta beta echo")
-        step("the sheet moves to another tmux session")
+        real(main="shell alpha beta gamma", work="delta")
+        step("the dialog moves to another tmux session")
 
-        card(g, "gamma").click()
+        row(g, "gamma").click()
         expect(g.locator(".answer").last).to_contain_text("Looking into gamma")
         g.keyboard.press("Control+k")
         g.get_by_role("combobox", name="Go to or do").fill("move to another")
         g.keyboard.press("Enter")
         sheet.get_by_role("button", name="First").click()
-        real(main="gamma shell alpha")
-        g.get_by_title("Move this window").click()
-        sheet.get_by_role("button", name="Right").click()
-        real(main="shell gamma alpha")
-        step("palette and header open the sheet: first, right")
+        real(main="gamma shell alpha beta")
+        moving(g).get_by_role("button", name="Right").click()
+        real(main="shell gamma alpha beta")
+        step("palette and header open the dialog: first, right")
 
         g.locator(".home").click()
-        cards(g, "gamma alpha delta beta echo")
         home = g.url
-        drag(g, row(g, "beta"), lambda: chip(g, "main"), shot="move-row.png")
-        real(main="shell gamma alpha beta", work="delta")
-        assert g.url == home, g.url
-        expect(g.locator("[data-tmux]")).to_have_count(0)
-        step("a row of the sidebar onto a tmux session")
 
         def carried(name):
             return g.evaluate_handle("""name => {
@@ -2640,11 +2707,12 @@ def move(url):
                 !document.querySelector(selector).dispatchEvent(new DragEvent(type, { dataTransfer: t, bubbles: true, cancelable: true })))""", [selector, transfer])
 
         stray = carried("stray.txt")
-        assert refused("h2", stray) == [True, True]
+        assert refused("main h2", stray) == [True, True]
         assert g.url == home, g.url
         step("a file dropped elsewhere does not replace the page")
 
         dropped = carried("on-card.txt")
+        g.set_viewport_size({"width": 390, "height": 780})
         card(g, "alpha").dispatch_event("dragenter", {"dataTransfer": dropped})
         expect(card(g, "alpha")).to_have_attribute("data-receiving", "")
         g.screenshot(path="move-drop-card.png")
@@ -2653,7 +2721,8 @@ def move(url):
         chips = g.get_by_role("list", name="Attachments").get_by_role("listitem")
         expect(g.locator("li.done")).to_have_count(1)
         expect(chips.first).to_contain_text("on-card.txt")
-        step("files onto a card")
+        g.set_viewport_size({"width": 1280, "height": 860})
+        step("files onto a conversation of the start page")
 
         # With a conversation open, which takes files itself
         dropped = carried("on-row.txt")
@@ -2682,29 +2751,28 @@ def move(url):
 
         g.locator(".home").click()
         g.emulate_media(color_scheme="light")
-        start = centre(card(g, "alpha"))
-        g.mouse.move(*start)
+        g.mouse.move(*centre(row(g, "alpha")))
         g.mouse.down()
-        g.mouse.move(*centre(card(g, "delta")), steps=10)
+        g.mouse.move(*centre(row(g, "delta")), steps=10)
         assert g.evaluate("String(getSelection())") == "", "the drag selected text"
         time.sleep(0.6)
         g.screenshot(path="move-light.png")
         g.keyboard.press("Escape")
         g.mouse.up()
-        card(g, "gamma").focus()
-        g.keyboard.press("m")
+        moving(g, "gamma")
         time.sleep(0.6)
         g.screenshot(path="move-sheet-light.png")
         g.keyboard.press("Escape")
         expect(sheet).to_have_count(0)
         step("light")
 
-        # A tablet: the board and a finger
+        # A tablet: the sidebar and a finger
         tablet = b.new_context(viewport={"width": 900, "height": 1100}, has_touch=True, is_mobile=True, color_scheme="dark")
         t = tablet.new_page()
         watch(t)
         t.goto(url)
-        cards(t, "gamma alpha beta delta echo")
+        t.get_by_role("button", name="Expand the sidebar").tap()
+        order(t, now)
         touch = tablet.new_cdp_session(t)
 
         def finger(kind, at=None):
@@ -2717,22 +2785,24 @@ def move(url):
                 finger("touchMove", (a[0] + (z[0] - a[0]) * i / 10, a[1] + (z[1] - a[1]) * i / 10))
                 time.sleep(0.02)
 
-        a, z = centre(card(t, "gamma")), centre(card(t, "alpha"))
+        time.sleep(0.6)
+        a, z = centre(row(t, now[0])), centre(row(t, now[1]))
         # Up and down: to the side it would close the conversation
         swipe(a, (a[0], a[1] + 150), 0)
         finger("touchEnd")
         time.sleep(0.8)
-        expect(t.locator(".ghost")).to_have_count(0)
-        real(main="shell gamma alpha beta")
+        expect(t.locator(".lifted, .ghost")).to_have_count(0)
+        order(t, now)
         swipe(a, z, 0.7)
-        expect(t.locator(".ghost")).to_be_visible()
+        expect(t.locator(".lifted")).to_have_count(1)
         time.sleep(0.5)
         t.screenshot(path="move-touch.png")
         finger("touchEnd")
-        real(main="shell alpha gamma beta")
+        now[:2] = now[1::-1]
+        order(t, now)
         time.sleep(0.5)
         assert "#/s/" not in t.url, t.url
-        card(t, "alpha").tap()
+        row(t, "alpha").tap()
         expect(t.locator(".answer").last).to_contain_text("Looking into alpha")
         tablet.close()
         step("touch: a swipe scrolls, a long press drags, a tap opens")
@@ -2741,18 +2811,17 @@ def move(url):
         m = phone.new_page()
         watch(m)
         m.goto(url)
-        row(m, "alpha").tap()
-        m.get_by_title("Move this window").tap()
-        sheet = m.get_by_role("dialog", name="Move")
-        expect(sheet).to_be_visible()
+        card(m, "alpha").tap()
+        expect(m.locator(".answer").last).to_contain_text("Looking into alpha")
+        sheet = moving(m)
         time.sleep(0.6)
         m.screenshot(path="move-phone.png")
-        sheet.get_by_role("button", name="work").tap()
+        sheet.get_by_role("button", name=re.compile("^work")).tap()
         real(main="shell gamma beta", work="delta alpha")
         expect(m.locator("header .window")).to_contain_text("work:")
         assert m.evaluate("document.documentElement.scrollWidth<=innerWidth")
         phone.close()
-        step("phone: the sheet from the conversation")
+        step("phone: the dialog from the conversation")
         resume(b, url, watch, step)
         print("console errors:", errs)
         b.close()
@@ -2790,7 +2859,8 @@ def phone_list(b, url, errs):
               {"id": "agy", "kind": "agy", "label": "Antigravity", "color": "#8bb5ff"}]
     m.route("**/v1/agents", lambda r: r.fulfill(json={"agents": agents}))
     m.goto(url)
-    lines = m.locator("nav details")
+    sidebar(m)
+    lines = m.locator("dialog.drawer .limits details")
     expect(lines).to_have_count(4)
 
     # In the configured colours, whether a conversation is open or not
@@ -2806,19 +2876,20 @@ def phone_list(b, url, errs):
     assert blue > red + 40, ("Antigravity is blue", ink("Antigravity"))
     # The pace until something else is chosen
     expect(lines.first).to_contain_text("+14")
-    expect(m.locator("nav summary").get_by_role("meter")).to_have_count(4)
+    expect(m.locator("dialog.drawer .limits summary").get_by_role("meter")).to_have_count(4)
     look = m.get_by_role("dialog", name="Settings")
     meters = lines.get_by_role("meter")
 
     def choose(name, count):
-        m.get_by_role("button", name="Settings").tap()
+        m.locator("dialog.drawer").get_by_role("button", name="Settings").tap()
         look.locator(".styles label", has_text=name).last.tap()
         if name == "Both":
             look.locator(".usage").scroll_into_view_if_needed()
             time.sleep(0.4)
             m.screenshot(path="usage-settings.png")
         look.get_by_role("button", name="Done").tap()
-        expect(m.locator("nav summary").get_by_role("meter")).to_have_count(count)
+        sidebar(m)
+        expect(m.locator("dialog.drawer .limits summary").get_by_role("meter")).to_have_count(count)
         time.sleep(0.5)
         lines.last.scroll_into_view_if_needed()
         m.screenshot(path=f"usage-{name.split()[-1].lower()}.png")
@@ -2829,12 +2900,14 @@ def phone_list(b, url, errs):
     choose("5 hours", 4)
     choose("Both", 6)
     choose("Pace", 4)
-    assert m.locator("nav summary").first.bounding_box()["height"] <= 44
+    assert m.locator("dialog.drawer .limits summary").first.bounding_box()["height"] <= 44
     m.reload()
-    expect(m.locator("nav summary").get_by_role("meter")).to_have_count(4)
+    sidebar(m)
+    expect(m.locator("dialog.drawer .limits summary").get_by_role("meter")).to_have_count(4)
 
     # Held: its menu, and the line stays closed
-    codex = m.locator("nav summary", has_text="Codex")
+    codex = m.locator("dialog.drawer summary", has_text="Codex")
+    codex.scroll_into_view_if_needed()
     area = codex.bounding_box()
     cdp = ctx.new_cdp_session(m)
     time.sleep(0.5)
@@ -2845,7 +2918,7 @@ def phone_list(b, url, errs):
     expect(menu).to_be_visible()
     time.sleep(0.4)
     m.screenshot(path="usage-menu.png")
-    assert m.locator("nav details[open]").count() == 0
+    assert m.locator("dialog.drawer details[open]").count() == 0
     menu.get_by_role("menuitem", name="New conversation with Codex").tap()
     expect(m.get_by_role("dialog", name="New conversation").get_by_role("radio", name="Codex")).to_be_checked()
     time.sleep(0.4)
@@ -2875,8 +2948,11 @@ def controls(url):
         time.sleep(0.2)
 
     def idle():
+        """For a second: the daemon may not have noticed yet what was written last."""
+        quiet = 0
         for _ in range(300):
-            if daemon(socket_path, "GET", "/v1/sessions")["sessions"][0].get("state") != "working":
+            quiet = 0 if daemon(socket_path, "GET", "/v1/sessions")["sessions"][0].get("state") == "working" else quiet + 1
+            if quiet > 5:
                 return
             time.sleep(0.2)
         raise AssertionError("still working")
@@ -2918,17 +2994,31 @@ def controls(url):
         shot("controls-board.png")
         step("usage on the start page")
 
-        g.locator("nav .row").first.click()
+        g.locator("nav a.row").first.click()
         bar = g.get_by_role("group", name="Agent settings")
         model = bar.locator(".model")
         mode = bar.locator(".mode")
         expect(model).to_contain_text("Test 1")
-        expect(mode).to_contain_text("Default")
+        expect(mode).to_have_accessible_name("Permission mode: Default")
         expect(bar).to_contain_text("high", ignore_case=True)
         expect(bar).to_contain_text("42%")
         expect(bar).to_contain_text("81%")
+        # In the prompt box unless one chose the flat one, which has them below it
+        expect(g.locator(".pill.tall .controls")).to_have_count(1)
         shot("controls-chat.png")
-        step("shown in the conversation")
+        g.get_by_role("button", name="Settings").click()
+        look = g.get_by_role("dialog", name="Settings")
+        look.locator(".styles label", has_text="Compact").click()
+        look.get_by_role("button", name="Done").click()
+        expect(g.locator(".pill.tall, .pill .controls")).to_have_count(0)
+        expect(bar).to_contain_text("Default")
+        expect(bar).to_contain_text("81%")
+        shot("controls-chat-compact.png")
+        g.get_by_role("button", name="Settings").click()
+        look.locator(".styles label", has_text="Traditional").click()
+        look.get_by_role("button", name="Done").click()
+        expect(g.locator(".pill.tall .controls")).to_have_count(1)
+        step("shown in the conversation, with both prompt boxes")
 
         bar.get_by_role("button", name="Context and usage limits").click()
         sheet = g.get_by_role("dialog", name="Context and limits")
@@ -2943,8 +3033,10 @@ def controls(url):
         shot("controls-mode.png")
         sheet.get_by_role("button", name="Plan").click()
         expect(sheet).to_have_count(0)
-        expect(mode).to_contain_text("Plan")
+        expect(mode).to_have_accessible_name("Permission mode: Plan")
         step("mode switched")
+        # What the mode switch wrote counts as work for a moment
+        idle()
         mode.click()
         sheet.get_by_role("button", name="Bypass").click()
         expect(sheet.get_by_role("alert")).to_contain_text("not in this session's Shift-Tab cycle")
@@ -2953,12 +3045,11 @@ def controls(url):
         expect(sheet).to_have_count(0)
         step("a refused mode says why")
 
-        # What the mode switch wrote counts as work for a moment
         idle()
         g.keyboard.press("Control+k")
         g.get_by_role("combobox", name="Go to or do").fill("mode accept")
         g.keyboard.press("Enter")
-        expect(mode).to_contain_text("Accept edits")
+        expect(mode).to_have_accessible_name("Permission mode: Accept edits")
         step("mode from the palette")
 
         idle()
@@ -2988,22 +3079,24 @@ def controls(url):
         model.click()
         shot("controls-phone-model.png")
         g.keyboard.press("Escape")
-        g.get_by_role("button", name="Sidebar").click()
-        limits = g.locator("nav").get_by_role("region", name="Usage limits")
+        limits = sidebar(g).get_by_role("region", name="Usage limits")
         limits.scroll_into_view_if_needed()
         expect(limits).to_be_visible()
         shot("controls-phone-limits.png")
         first = limits.locator("details").first
         assert first.bounding_box()["height"] <= 44, first.bounding_box()
         first.locator("summary").click()
-        expect(first.get_by_role("meter").last).to_be_visible()
+        # A tap unfolds all of them
+        for one in limits.locator("details").all():
+            expect(one.get_by_role("meter").last).to_be_visible()
         shot("controls-phone-list.png")
+        g.keyboard.press("Escape")
         phone_list(b, url, errs)
         step("phone: usage as bars, and a new conversation from an account")
         assert g.evaluate("document.documentElement.scrollWidth<=innerWidth")
         g.set_viewport_size({"width": 1280, "height": 860})
         g.emulate_media(color_scheme="light")
-        g.locator("nav .row").first.click()
+        g.locator("nav a.row").first.click()
         shot("controls-light.png")
         g.goto(url)
         expect(cards).to_contain_text("81%")
@@ -3061,7 +3154,9 @@ def controls(url):
         lost = len(errs)
         c.set_offline(True)
         g.reload()
-        expect(g.locator("nav")).to_contain_text("Connection lost")
+        # With the list as it was
+        expect(g.locator("nav .lost")).to_contain_text("No connection. This is from")
+        expect(g.locator("nav a.row")).not_to_have_count(0)
         assert g.evaluate("fetch('/v1/health').then(() => false, () => true)")
         shot("controls-offline.png")
         c.set_offline(False)
@@ -3166,29 +3261,50 @@ def panels(url):
         expect(g.locator(".answer").last).to_contain_text("What changed")
 
         panel("progress", "--title", "Deploy", "--steps", "Fetch sources", "Run the tests", "Build the image", "Roll out")
-        chips = g.get_by_role("group", name="Panels of the agent")
-        progress = chips.locator("[data-kind=progress]")
-        expect(progress).to_contain_text("0/4")
+        button = background(g)
+        drawer = g.locator("section.drawer")
+        lines = drawer.locator("li:has(.label)")
+
+        def go_to(title, page=g):
+            """Goes to a panel by way of the list."""
+            shown = page.locator("section.drawer")
+            if shown.count():
+                back = shown.get_by_role("button", name="All panels and tasks")
+                if back.count():
+                    back.click()
+            else:
+                background(page).click()
+            shown.locator("li button", has_text=title).click()
+            expect(shown.locator("header h3")).to_contain_text(title)
+
+        expect(button).to_have_accessible_name(re.compile("step 1 of 4"))
+        expect(button.locator(".bar i")).to_have_count(4)
         time.sleep(1.2)
         panel("progress", "next")
-        expect(progress).to_contain_text("1/4")
-        expect(progress).to_contain_text("Run the tests")
-        step("progress in its chip")
+        expect(button).to_have_accessible_name(re.compile("step 2 of 4"))
+        expect(button.locator(".bar i.past")).to_have_count(1)
+        # The only one there is opens at once
+        button.click()
+        expect(drawer).to_contain_text("Run the tests")
+        button.click()
+        expect(drawer).to_have_count(0)
+        step("progress in the header")
 
         panel("diff")
         panel("open", "--title", "cargo test", "--", "sh", str(work / "build.sh"))
         panel("image", "chart.png")
         panel("file", "lib.rs:100")
-        expect(chips.get_by_role("button")).to_have_count(5)
-        log_chip = chips.locator("[data-kind=log]")
-        expect(log_chip).to_contain_text("running")
-        order = [c.get_attribute("data-kind") for c in chips.get_by_role("button").all()]
-        assert set(order[:2]) == {"progress", "log"}, ("what runs comes first", order)
-        shot("panels-chips.png")
-        step("five chips")
+        expect(button).to_have_accessible_name(re.compile("2 running"))
+        button.click()
+        expect(lines).to_have_count(5)
+        expect(lines.locator(".label", has_text="cargo test")).to_be_visible()
+        order = lines.locator(".label").all_inner_texts()
+        assert set(order[:2]) == {"Deploy", "cargo test"}, ("what runs comes first", order)
+        expect(lines.filter(has_text="Deploy")).to_contain_text("Run the tests")
+        shot("panels-list.png")
+        step("five panels in one list")
 
-        log_chip.click()
-        drawer = g.locator("section.drawer")
+        go_to("cargo test")
         log = drawer.get_by_role("log")
         expect(log).to_contain_text("case_6000 ... ok")
         expect(log).to_contain_text("tick 3")
@@ -3241,7 +3357,7 @@ def panels(url):
             expect(log).to_contain_text(f"tick {last + 3}")
             step("stream reconnects")
 
-            progress.click()
+            go_to("Deploy")
             expect(drawer).to_contain_text("Step 2 of 4")
             time.sleep(1)
             panel("progress", "next")
@@ -3249,16 +3365,16 @@ def panels(url):
             expect(drawer).to_contain_text("left")
             shot("panels-progress.png")
 
-            chips.locator("[data-kind=diff]").click()
+            go_to("git diff")
             expect(drawer.locator("header")).to_contain_text("+2 −2")
             expect(drawer.locator(".plus", has_text="700")).to_be_visible()
             shot("panels-diff.png")
-            chips.locator("[data-kind=file]").click()
+            go_to("lib.rs")
             expect(drawer.locator("header")).to_contain_text("line 100")
             expect(drawer.locator(".mark")).to_be_in_viewport()
             assert drawer.locator(".hljs-keyword").count() > 0
             shot("panels-file.png")
-            chips.locator("[data-kind=image]").click()
+            go_to("chart.png")
             image = drawer.locator(".picture img")
             expect(image).to_be_visible()
             expect(image).to_have_js_property("naturalWidth", 900)
@@ -3272,18 +3388,21 @@ def panels(url):
             drawer.locator(".picture").focus()
             g.keyboard.press("Escape")
             expect(drawer).to_have_count(0)
-            expect(chips.locator("[data-kind=image]")).to_be_focused()
+            expect(button).to_be_focused()
             step("diff, file, image; Escape hides")
 
             g.set_viewport_size({"width": 390, "height": 780})
-            progress.click()
+            go_to("Deploy")
             shot("panels-phone-progress.png")
-            log_chip.click()
+            go_to("cargo test")
             expect(log).to_contain_text("tick")
-            above = drawer.evaluate("e=>e.getBoundingClientRect().bottom <= document.querySelector('footer').getBoundingClientRect().top + 1")
-            assert above, "a drawer above the input on a phone"
+            time.sleep(0.4)
+            # A sheet over the conversation, behind which nothing takes the keyboard
+            area = drawer.bounding_box()
+            assert abs(area["y"] + area["height"] - 780) <= 1 and 390 < area["height"] < 600, area
+            assert g.evaluate("[...document.querySelectorAll('article > footer, article > header')].every(e => e.inert)")
             shot("panels-phone-log.png")
-            chips.locator("[data-kind=diff]").click()
+            go_to("git diff")
             expect(drawer.locator(".plus").first).to_be_visible()
             shot("panels-phone-diff.png")
             assert g.evaluate("document.documentElement.scrollWidth<=innerWidth")
@@ -3291,7 +3410,8 @@ def panels(url):
             g.go_back()
             expect(drawer).to_have_count(0)
             assert g.url == here, "back closed the panel only"
-            chips.locator("[data-kind=diff]").click()
+            assert not g.evaluate("document.querySelector('article > footer').inert")
+            go_to("git diff")
             wide = lambda: drawer.locator("pre.diff").evaluate("e=>e.scrollWidth-e.clientWidth")
             fold = drawer.get_by_role("button", name="Wrap lines")
             expect(drawer.locator(".plus").first).to_be_visible()
@@ -3299,39 +3419,33 @@ def panels(url):
                 fold.click()
             assert wide() <= 0, wide()
             shot("panels-phone-wrap.png")
-            g.set_viewport_size({"width": 390, "height": 480})
-            prompt = g.get_by_label("Prompt", exact=True)
-            prompt.click()
-            shot("panels-phone-writing.png")
-            assert drawer.bounding_box()["height"] <= 48, drawer.bounding_box()
-            assert g.locator("main article > .scroll").bounding_box()["height"] > 100
-            prompt.blur()
-            assert drawer.bounding_box()["height"] > 90
-            g.set_viewport_size({"width": 390, "height": 780})
-            # The page's own way back passes the entry of the open panel, and leaves none behind
-            g.go_back()
+            # A press beside it hides it
+            g.mouse.click(200, 30)
             expect(drawer).to_have_count(0)
-            g.locator("article a.back").click()
-            row = g.locator("nav a.row[href^='#/s/claude']")
+            # Each open panel has an entry of its own, and leaves none behind
+            overview(g)
+            # The other host has one of the same id
+            row = g.locator("nav.phone a[href^='#/s/claude']")
             expect(row).to_be_visible()
             before = g.evaluate("history.length")
             for _ in range(2):
                 row.click()
-                chips.locator("[data-kind=diff]").click()
+                go_to("git diff")
                 expect(drawer.locator(".plus").first).to_be_visible()
-                g.locator("article a.back").click()
+                g.go_back()
+                expect(drawer).to_have_count(0)
+                overview(g)
                 expect(row).to_be_visible()
                 assert g.evaluate("location.hash") in ("", "#/"), g.url
             assert g.evaluate("history.length") <= before + 2, "back does not pile up entries"
             row.click()
-            expect(chips.get_by_role("button")).not_to_have_count(0)
-            step("back to the list from an open panel")
+            expect(button).to_be_visible()
+            step("back from an open panel, and to the start page")
             touch = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
             m = touch.new_page()
             m.on("pageerror", lambda e: errs.append(str(e)))
             m.goto(g.url)
             finger = touch.new_cdp_session(m)
-            chip = m.get_by_role("group", name="Panels of the agent").locator("[data-kind=progress]")
             sheet = m.locator("section.drawer")
 
             def pull(grip, dy, ms, hold=False):
@@ -3352,33 +3466,38 @@ def panels(url):
                     m.screenshot(path="panels-phone-pulled.png")
                 touch_at("touchEnd", 1)
 
-            chip.tap()
-            title, bar = sheet.locator("header h3"), sheet.get_by_role("separator")
+            go_to("Deploy", m)
+            title, bar = sheet.locator("header h3"), sheet.get_by_role("button", name=re.compile("^(Full|Half) height$"))
             expect(title).to_be_visible()
             time.sleep(0.6)
             tall = sheet.bounding_box()
             pull(title, 50, 900, hold=True)
             time.sleep(0.4)
             assert sheet.bounding_box() == tall, ("springs back", tall, sheet.bounding_box())
-            pull(title, 160, 700)
+            # Slowly past the middle of its half height
+            pull(title, 240, 1000)
             expect(sheet).to_have_count(0)
-            chip.tap()
+            go_to("Deploy", m)
             pull(title, 70, 60)
             expect(sheet).to_have_count(0)
             # A tap right after a flick only stops it, everywhere in Chrome
             time.sleep(1)
-            chip.tap()
+            go_to("Deploy", m)
             pull(bar, -120, 700)
             time.sleep(0.4)
             assert sheet.bounding_box()["height"] > tall["height"] + 60, ("the bar sizes it", tall, sheet.bounding_box())
             pull(bar, 100, 900)
             expect(sheet).to_have_count(1)
+            # A flick: from its full height to the half, and from there away
+            pull(bar, 90, 60)
+            time.sleep(0.4)
+            assert sheet.bounding_box() == tall, ("back to its half", tall, sheet.bounding_box())
             pull(bar, 90, 60)
             expect(sheet).to_have_count(0)
             # A tap right after a flick only stops it, everywhere in Chrome
             time.sleep(1)
             # Slowly, until less than it can have is left
-            chip.tap()
+            go_to("Deploy", m)
             expect(title).to_be_visible()
             pull(bar, sheet.bounding_box()["height"] - 60, 700)
             expect(sheet).to_have_count(0)
@@ -3386,11 +3505,11 @@ def panels(url):
             touch.close()
             step("pulled down by a finger")
             g.emulate_media(color_scheme="light")
-            progress.click()
+            go_to("Deploy")
             shot("panels-phone-light.png")
             g.set_viewport_size({"width": 1280, "height": 860})
             shot("panels-light.png")
-            log_chip.click()
+            go_to("cargo test")
             shot("panels-light-log.png")
             g.emulate_media(color_scheme="dark")
             step("phone and light")
@@ -3398,19 +3517,22 @@ def panels(url):
             drawer.get_by_role("button", name="Stop").click()
             expect(drawer.get_by_role("button", name="Stop it?")).to_be_visible()
             shot("panels-stop.png")
-            expect(log_chip).to_contain_text("running")
+            expect(drawer.locator(".outcome")).to_have_text("Running")
             drawer.get_by_role("button", name="Stop it?").click()
             expect(drawer.locator(".outcome")).to_have_text(re.compile("Ended|Exit"))
-            expect(log_chip).to_contain_text("failed")
+            expect(button).to_have_accessible_name(re.compile("a panel has failed"))
             step("stop, asked twice")
-            drawer.get_by_role("button", name="Close panel").click()
-            expect(chips.get_by_role("button")).to_have_count(4)
-            expect(drawer).to_have_count(0)
+            # Where Stop was, it takes no press at first
+            gone = drawer.get_by_role("button", name="Remove")
+            expect(gone).to_be_enabled()
+            gone.click()
+            # What is left comes next
+            expect(lines).to_have_count(4)
             time.sleep(10)
-            expect(chips.get_by_role("button")).to_have_count(4)
+            expect(lines).to_have_count(4)
             panel("close", "--kind", "all")
-            expect(chips).to_have_count(0)
-            step("close")
+            expect(button).to_have_count(0)
+            step("remove")
 
             # The same pane ids on another host
             (pathlib.Path(far) / "work/far-app/chart.png").write_bytes((work / "chart.png").read_bytes())
@@ -3419,18 +3541,20 @@ def panels(url):
             run(cli, "panel", "open", "--title", "far log", "--", "sh", "-c", "echo from the other host; sleep 600", env=env)
             run(cli, "panel", "image", f"{far}/work/far-app/chart.png", env=env)
             g.locator("nav a.row[href^='#/s/far%2F']").click()
-            expect(chips.get_by_role("button")).to_have_count(2)
-            chips.locator("[data-kind=log]").click()
+            expect(button).to_be_visible()
+            go_to("far log")
             expect(log).to_contain_text("from the other host")
-            chips.locator("[data-kind=image]").click()
+            go_to("chart.png")
             expect(drawer.locator(".picture img")).to_have_js_property("naturalWidth", 900)
             assert "/h/far/" in drawer.locator(".picture img").get_attribute("src")
-            chips.locator("[data-kind=log]").click()
-            drawer.get_by_role("button", name="Close panel").click()
-            drawer.get_by_role("button", name="Close it?").click()
-            expect(chips.get_by_role("button")).to_have_count(1)
+            drawer.get_by_role("button", name="All panels and tasks").click()
+            lines.filter(has_text="far log").click(button="right")
+            item = g.get_by_role("menu").get_by_role("menuitem")
+            item.filter(has_text="Remove").click()
+            item.filter(has_text="Stop and remove it?").click()
+            expect(lines).to_have_count(1)
             run(cli, "panel", "close", "--kind", "all", env=env)
-            expect(chips).to_have_count(0)
+            expect(button).to_have_count(0)
             step("on another host")
         finally:
             back.terminate()
@@ -3613,14 +3737,17 @@ def menus(url):
             [cli, "panel", "open", "--title", "ticking", "--", "sh", "-c", "sleep 60"],
             check=True, capture_output=True, env={**os.environ, "TMUX_PANE": agent},
         )
-        panel = g.locator("[data-kind=log]")
-        expect(panel).to_contain_text("running")
-        right(panel)
+        expect(background(g)).to_have_accessible_name(re.compile("1 running"))
+        # The only one opens at once
+        background(g).click()
+        panel = g.locator("section.drawer")
+        expect(panel.locator("header")).to_contain_text("ticking")
+        right(panel.locator("header h3"))
         shot("menus-panel.png")
-        item("Close panel").click()
-        expect(item("Close it?")).to_be_visible()
+        item("Remove").click()
+        expect(item("Stop and remove it?")).to_be_visible()
         expect(panel).to_have_count(1)
-        item("Close it?").click()
+        item("Stop and remove it?").click()
         expect(panel).to_have_count(0)
         step("a panel, closing asked twice")
 
@@ -3628,15 +3755,20 @@ def menus(url):
         item("Permission mode").click()
         expect(g.get_by_role("dialog", name="Permission mode")).to_be_visible()
         g.get_by_role("button", name="Done").click()
+        # One that has answered is on the start page
+        box.fill("on the start page")
+        box.press("Enter")
+        expect(g.locator(".answer").last).to_contain_text("Echo: on the start page")
         g.goto(url)
-        card = g.locator("[data-window]")
+        card = g.locator("main :is(.ask, .item, .answer)")
         right(card)
         time.sleep(0.6)
         expect(g.locator("html.dragging")).to_have_count(0)
         shot("menus-card.png")
-        item("Move").click()
-        expect(g.get_by_role("dialog", name="Move")).to_be_visible()
-        g.get_by_role("button", name="Cancel").click()
+        item("Manage").click()
+        manage = g.get_by_role("dialog", name="Manage conversation")
+        expect(manage.get_by_role("button", name=re.compile("^Window .*Move$"))).to_be_visible()
+        manage.get_by_role("button", name="Done").click()
         right(card)
         item("Switch model").click()
         expect(g.get_by_role("dialog", name="Model")).to_be_visible()
@@ -3644,7 +3776,7 @@ def menus(url):
         step("header and card: the sheets of mode and model")
 
         # An empty part of the board and of the sidebar
-        right(g.locator(".board"), position={"x": 600, "y": 20})
+        right(g.locator("main .page > .scroll"), position={"x": 600, "y": 8})
         shot("menus-page.png")
         item("Settings").click()
         look = g.get_by_role("dialog", name="Settings")
@@ -3658,9 +3790,9 @@ def menus(url):
         expect(item("Turn the bell on")).to_be_visible()
         g.mouse.click(900, 40)
         gone()
-        right(g.locator(".plug"))
+        right(g.locator("main .page > .scroll"), position={"x": 600, "y": 8})
         item("New conversation").click()
-        expect(g.get_by_role("button", name="Start", exact=True)).to_be_enabled()
+        expect(g.get_by_role("dialog", name="New conversation").get_by_role("button", name="Start", exact=True)).to_be_enabled()
         g.get_by_role("button", name="Cancel").click()
         shell = g.locator("nav a.row[href^='#/t/']")
         right(shell)
@@ -3671,7 +3803,7 @@ def menus(url):
         g.set_viewport_size({"width": 1100, "height": 860})
         gone()
         g.set_viewport_size({"width": 1280, "height": 860})
-        step("empty parts, host, terminal row, outside click, resize")
+        step("empty parts, terminal row, outside click, resize")
 
         shell.click()
         screen = g.locator(".xterm-screen")
@@ -3709,12 +3841,12 @@ def menus(url):
         expect(g.get_by_role("region", name="The agent asks")).to_be_visible()
         g.goto(url)
         # A menu holds what was there when it opened
-        expect(g.locator("nav .waiting code")).to_have_text("touch hello.txt")
+        expect(card.locator("code")).to_have_text("touch hello.txt")
         # In a turn, swiping it away asks first
         phone = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="light")
         m = phone.new_page()
         m.goto(url)
-        waiting = m.locator("nav .slot.waiting a.row")
+        waiting = m.locator("nav.phone .ask")
         expect(waiting).to_be_visible()
         time.sleep(1.2)
         cdp = phone.new_cdp_session(m)
@@ -3739,10 +3871,15 @@ def menus(url):
         expect(menu.locator("code")).to_have_text("touch hello.txt")
         shot("menus-allow.png")
         item("Allow").click()
-        expect(card).to_contain_text("You pressed 1")
+        # Answered, it is idle, and those are in the sidebar only
+        expect(card).to_have_count(0)
+        entry = g.locator("nav a.row[href^='#/s/']")
+        expect(g.locator("nav .slot.idle a.row")).to_have_count(1)
+        entry.click()
+        expect(g.locator(".answer").last).to_contain_text("You pressed 1")
         step("allow from the card")
 
-        right(card)
+        right(entry)
         item("Close conversation").click()
         g.get_by_role("dialog").get_by_role("button", name="Close conversation").click()
         expect(card).to_have_count(0)
@@ -3795,7 +3932,7 @@ def menus(url):
             time.sleep(hold)
             finger.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
 
-        entry = phone.locator("nav a.row[href^='#/s/']")
+        entry = first_talk(phone)
         expect(entry).to_be_visible()
         time.sleep(0.8)
         press(entry, 0.9)
@@ -3830,34 +3967,35 @@ def menus(url):
         expect(sheet).to_have_count(0)
         step("phone: selecting by hand stays possible, a tap opens nothing")
 
-        # The board has its cards on a tablet. A finger drags them after a long press
-        phone.set_viewport_size({"width": 1024, "height": 768})
+        # With the sidebar beside the page, a finger drags its rows after a long press
+        phone.set_viewport_size({"width": 1100, "height": 800})
         phone.goto(url)
-        tile = phone.locator("[data-window]")
+        tile = phone.locator("nav a.row[href^='#/s/']")
         expect(tile).to_be_visible()
         time.sleep(0.8)
         area = tile.bounding_box()
-        start = {"x": area["x"] + area["width"] / 2, "y": area["y"] + 60}
+        start = {"x": area["x"] + area["width"] / 2, "y": area["y"] + 20}
+        lifted = phone.locator("nav .slot.lifted")
         finger.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [start]})
         time.sleep(0.9)
-        expect(phone.locator(".ghost")).to_be_visible()
+        expect(lifted).to_have_count(1)
         expect(sheet).to_have_count(0)
         finger.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
-        expect(sheet.get_by_role("menuitem", name="Move")).to_be_visible()
-        expect(phone.locator(".ghost")).to_have_count(0)
-        assert phone.evaluate("location.hash") in ("", "#/"), "a held card must not open"
+        expect(sheet.get_by_role("menuitem", name="Manage")).to_be_visible()
+        expect(lifted).to_have_count(0)
+        assert phone.evaluate("location.hash") in ("", "#/"), "a held row must not open"
         shot("menus-tablet.png", phone)
         phone.keyboard.press("Escape")
         expect(sheet).to_have_count(0)
         # Dragged off and let go, it is a drag and no menu
         finger.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [start]})
         time.sleep(0.9)
-        finger.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": start["x"] + 120, "y": start["y"] + 40}]})
+        finger.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": start["x"] + 20, "y": start["y"] + 60}]})
         finger.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
         time.sleep(0.4)
         expect(sheet).to_have_count(0)
-        expect(phone.locator(".ghost")).to_have_count(0)
-        step("a card held by a finger: drag, or the menu when let go")
+        expect(lifted).to_have_count(0)
+        step("a row held by a finger: drag, or the menu when let go")
         touch.close()
         print("menus console errors:", errs)
         b.close()
@@ -3936,25 +4074,24 @@ def tasks(url):
         g.goto(url)
         row = g.locator("nav a.row[href^='#/s/claude']")
         expect(row.locator(".count")).to_contain_text("2")
-        expect(g.locator("[data-cards] a").first.locator(".count")).to_contain_text("2")
+        expect(g.locator("main .item .count")).to_contain_text("2")
         shot("tasks-board.png")
-        step("a count in the list and on the card")
+        step("a count in the list and on the start page")
 
         row.click()
-        button = g.locator("header button.tasks")
+        button = background(g)
         expect(button).to_have_text("2")
-        expect(button).to_have_accessible_name("Background tasks: 2 running")
-        expect(g.locator(".pill .tab")).to_contain_text("2 in background")
+        expect(button).to_have_accessible_name("Panels and background tasks: 2 running")
         shot("tasks-indicator.png")
 
-        # The panels' tab stands in the page: the last line stays clear of it
+        # One button for them and the panels, also on a phone
         def with_panel(ws):
             server = ws.connect_to_server()
 
             def adds(message):
                 frame = json.loads(message)
                 for s in frame.get("sessions", []) + [frame[k] for k in ["session"] if k in frame]:
-                    s["panels"] = [{"paneId": "%99", "kind": "progress", "title": "Deploy", "progress": {"steps": [{"title": t, "state": "pending"} for t in "abcd"]}}]
+                    s["panels"] = [{"paneId": "%99", "kind": "progress", "title": "Deploy", "running": True, "exitStatus": None, "progress": {"steps": [{"title": t} for t in "abcd"], "current": 0}}]
                 ws.send(json.dumps(frame))
 
             server.on_message(adds)
@@ -3966,27 +4103,34 @@ def tasks(url):
             narrow.goto(g.url)
             busy = narrow.locator(".busy")
             expect(busy).to_contain_text("Working for")
-            tab = narrow.get_by_role("group", name="Panels of the agent")
-            expect(tab.get_by_role("button")).to_have_count(1)
-            shot(f"tasks-tab-{width}.png", narrow)
-            right = busy.evaluate("e => Math.max(...[...e.children].filter(c => c.offsetParent !== null || c.tagName === 'svg').map(c => c.getBoundingClientRect().right))")
-            whole = narrow.locator(".pill .tab").bounding_box()
-            assert right <= whole["x"], (width, right, whole)
-            assert whole["x"] + whole["width"] <= width
+            both = background(narrow)
+            expect(both).to_have_count(1)
+            # The two tasks and the progress panel
+            expect(both).to_have_text("3")
+            expect(both).to_have_accessible_name("Panels and background tasks: 3 running, step 1 of 4")
+            expect(both.locator(".bar i")).to_have_count(4)
+            shot(f"tasks-button-{width}.png", narrow)
+            area, name = both.bounding_box(), narrow.locator("article > header .about").bounding_box()
+            assert name["x"] + name["width"] <= area["x"] + 1 and area["x"] + area["width"] <= width, (width, name, area)
             assert busy.bounding_box()["height"] < 40, ("one line", width, busy.bounding_box())
+            both.click()
+            expect(narrow.locator("section.drawer li:has(.label)")).to_have_count(3)
+            assert narrow.locator("section.drawer li.sort").all_inner_texts()[0] == "Panels"
             narrow.close()
-        step("the working line and the panels' tab side by side")
-        g.locator("footer").get_by_role("button", name="in the background").click()
+        step("one button for the tasks and the panels")
+        button.click()
         drawer = g.locator("section.drawer")
-        lines = drawer.locator("li")
+        lines = drawer.locator("li:has(.label)")
         expect(lines).to_have_count(2)
-        expect(lines.nth(0)).to_contain_text("Build")
-        expect(lines.nth(1)).to_contain_text("Survey the parser")
-        expect(lines.nth(1)).to_contain_text("Running")
+        # By type, the subagents before the commands
+        expect(drawer.locator("li.sort")).to_have_text(["Subagents", "Commands"])
+        expect(lines.nth(0)).to_contain_text("Survey the parser")
+        expect(lines.nth(0)).to_contain_text("Running")
+        expect(lines.nth(1)).to_contain_text("Build")
         shot("tasks-list.png")
         step("indicator and list")
 
-        lines.nth(1).get_by_role("button").click()
+        lines.filter(has_text="Survey the parser").get_by_role("button").click()
         talk = drawer.get_by_role("log")
         expect(talk.locator(".user")).to_contain_text("Find every caller")
         expect(talk).to_contain_text("I will search for it.")
@@ -4007,8 +4151,8 @@ def tasks(url):
         assert talk.evaluate("e=>e.scrollTop") < 100, "stays where one reads"
         step("a subagent's conversation, live")
 
-        drawer.get_by_role("button", name="All background tasks").click()
-        lines.nth(0).get_by_role("button").click()
+        drawer.get_by_role("button", name="All panels and tasks").click()
+        lines.filter(has_text="Build").get_by_role("button").click()
         log = drawer.get_by_role("log")
         expect(log).to_contain_text("part 199")
         assert log.locator(".f2").count() > 100, "colours"
@@ -4026,11 +4170,14 @@ def tasks(url):
         expect(drawer.locator(".outcome")).to_have_text("Failed")
         expect(button).to_have_text("")
         expect(row.locator(".count")).to_have_count(0)
-        drawer.get_by_role("button", name="All background tasks").click()
+        drawer.get_by_role("button", name="All panels and tasks").click()
+        # What is over is folded
+        expect(drawer.locator("li.failed")).to_have_count(0)
+        drawer.get_by_role("button", name="Show 2 finished").click()
         expect(drawer.locator("li.failed")).to_have_count(1)
         expect(drawer.locator("li.completed")).to_contain_text("Done")
         shot("tasks-ended.png")
-        drawer.get_by_role("button", name="Hide the background tasks").click()
+        drawer.get_by_role("button", name="Hide the list").click()
         expect(drawer).to_have_count(0)
         record("assistant", [{"type": "text", "text": "All looked at."}])
         expect(g.locator(".answer").last).to_contain_text("All looked at.")
@@ -4053,17 +4200,19 @@ def tasks(url):
         result("bg2", "Command running in background", toolUseResult={"backgroundTaskId": "b2"})
         record("assistant", [{"type": "text", "text": "Waiting for it."}])
         m.goto(url)
-        line = m.locator("nav a.row[href^='#/s/claude']")
+        line = first_talk(m)
         expect(line.locator(".count")).to_contain_text("1")
         shot("tasks-phone-list.png", m)
         line.tap()
-        aside = m.get_by_role("button", name="Background tasks: 1 running")
+        aside = m.get_by_role("button", name="Panels and background tasks: 1 running")
         expect(aside).to_be_visible()
         expect(m.locator(".answer").last).to_be_visible()
         shot("tasks-phone.png", m)
         aside.tap()
         sheet = m.locator("section.drawer")
-        expect(sheet.locator("li")).to_have_count(3)
+        expect(sheet.locator("li.running")).to_have_count(1)
+        sheet.get_by_role("button", name="Show 2 finished").tap()
+        expect(sheet.locator("li:has(.label)")).to_have_count(3)
         # Without a file there is nothing to open
         expect(sheet.locator("li.running").get_by_role("button")).to_have_count(0)
         shot("tasks-phone-tasks.png", m)
@@ -4083,7 +4232,7 @@ def tasks(url):
         sys.exit(bool(errs))
 
 def board(url):
-    """The start page of a laptop: what the cards say, their room, and what is new."""
+    """The start page of a laptop: what it says of each, its room, and what is new."""
     from playwright.sync_api import expect, sync_playwright
 
     with sync_playwright() as p:
@@ -4118,28 +4267,28 @@ def look_at_board(b, url, errs, expect):
             g.route("**/hosts", lambda r: r.fulfill(json=list(hosts)))
             g.route("**/h/asleep/**", lambda r: r.fulfill(status=502, body="No route to host"))
         g.goto(url)
-        expect(g.locator("[data-window]").first).to_be_visible()
+        expect(g.locator("main :is(.ask, .item, .answer)").first).to_be_visible()
         g.wait_for_timeout(700)
         return g, sockets, snapshot
 
-    def places(g):
-        return g.locator("[data-window]").evaluate_all("all => all.map(e => [e.offsetLeft, e.offsetTop, e.offsetWidth, e.offsetHeight].join())")
+    def places(g, what=".ask, .item, .answer"):
+        return g.locator(f"main :is({what})").evaluate_all("all => all.map(e => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join() })")
 
+    # The page's own list, and in it by the conversation's id
+    card = lambda g, i: g.locator("main .page :is(.ask, .item, .answer)", has=g.locator(f"xpath=self::a[@href='#/s/x%3A{i}'] | descendant::a[@href='#/s/x%3A{i}']"))
     for width, height in [(1280, 720), (1440, 900), (900, 700)]:
         for count in [1, 3, 11, 25]:
             g, _, _ = page(width, height, count)
-            assert len({p.split(",")[3] for p in places(g)}) == 1, "cards of different heights"
-            cable = g.evaluate("document.querySelector('.plugs').offsetTop - Math.max(...[...document.querySelectorAll('[data-window]')].map(e => e.offsetTop + e.offsetHeight))")
-            assert 40 <= cable <= 110, (width, count, cable)
-            scrolls = g.evaluate("(e => e.scrollHeight - e.clientHeight)(document.querySelector('main .scroll'))")
-            print("board", width, height, count, "card", places(g)[0], "cable", cable, "scrolls", scrolls, flush=True)
-            # Text that does not fit ends in whole lines
-            cut = g.locator("[data-window] .says").evaluate_all("""all => all.filter(e => {
-                e.firstElementChild.style.maxHeight = 'none'
-                const over = e.firstElementChild.offsetHeight > e.clientHeight + 1
-                e.firstElementChild.style.maxHeight = ''
-                return over }).length""")
-            assert not cut, (width, height, count, cut)
+            assert g.evaluate("(e => e.scrollWidth <= e.clientWidth)(document.querySelector('main .scroll'))"), (width, count)
+            # The box to start one stands below the list, whole
+            box = g.locator("main form.start").bounding_box()
+            scroll = g.locator("main .scroll").bounding_box()
+            assert box["y"] >= scroll["y"] + scroll["height"] - 1 and box["y"] + box["height"] <= height, (width, count, box, scroll)
+            # Side by side they are of one height
+            rows = {}
+            for x, y, w, h in (map(int, place.split(",")) for place in places(g, ".item, .answer")):
+                rows.setdefault(y, set()).add(h)
+            assert all(len(heights) == 1 for heights in rows.values()), (width, count, rows)
             g.screenshot(path=f"start-{width}-{count}.png")
             g.context.close()
     for name, scheme, theme in [("light", "light", ""), ("termuxpp", "dark", "termuxpp"), ("termuxpp-light", "light", "termuxpp")]:
@@ -4147,41 +4296,49 @@ def look_at_board(b, url, errs, expect):
         g.screenshot(path=f"start-{name}.png")
         g.context.close()
     g, _, _ = page(1440, 900, 11, hosts=["far", "asleep"])
-    expect(g.locator("[data-plug]")).to_have_count(3)
-    expect(g.locator("[data-window]")).to_have_count(13)
+    computers = g.get_by_role("region", name="Computers").locator(".host")
+    expect(computers).to_have_count(3)
+    expect(computers.nth(1)).to_contain_text("2 open")
+    expect(computers.nth(2)).to_contain_text("No answer")
+    expect(computers.nth(2).get_by_role("button")).to_be_disabled()
+    # What runs over there is in the same groups, with its name
+    expect(g.locator("main .item", has_text="far")).to_have_count(1)
+    expect(g.locator("main .ask", has_text="far")).to_have_count(1)
     g.wait_for_timeout(500)
     g.screenshot(path="start-hosts.png")
     g.context.close()
 
     g, sockets, snapshot = page(1440, 900, 11)
-    card = lambda i: g.locator(f'[data-window="x:{i}"]')
-    expect(card(0)).to_contain_text("Run the whole test suite")
-    expect(card(0)).to_contain_text(re.compile(r"1 min 1\d s"))
-    expect(card(4)).to_contain_text("Read transcript.rs")
-    expect(card(1)).to_contain_text("Do you want to proceed?")
-    expect(card(1)).to_contain_text("cargo test --workspace")
-    expect(card(2)).to_contain_text("Shall I deploy it?")
-    expect(card(6)).to_contain_text("API Error")
-    expect(g.locator("[data-window] mark")).to_have_count(2)
-    # Whatever is said, the cards stay where they are
+    assert g.locator("main section h2").all_inner_texts()[:4] == ["Needs you", "Failed", "Working", "Latest answers"]
+    expect(card(g, 0)).to_contain_text("Run the whole test suite")
+    expect(card(g, 0)).to_contain_text(re.compile(r"1 min 1\d s"))
+    expect(card(g, 4)).to_contain_text("Read transcript.rs")
+    expect(card(g, 1)).to_contain_text("Bash command")
+    expect(card(g, 1)).to_contain_text("cargo test --workspace")
+    expect(card(g, 1).get_by_role("button")).to_have_text(["Allow", "Deny"])
+    expect(card(g, 2)).to_contain_text("Shall I deploy it?")
+    expect(card(g, 6)).to_contain_text("API Error")
+    new = g.locator("main").get_by_role("img", name="New", exact=True)
+    expect(new).to_have_count(2)
+    # Whatever is said, the rows stay where they are
     before = places(g)
     g.evaluate("() => { window.shift = 0; new PerformanceObserver(l => { for (const e of l.getEntries()) window.shift += e.value }).observe({ type: 'layout-shift' }) }")
     for text in ["x", "a longer text " * 20]:
         s = snapshot["sessions"][4] | {"step": None, "lastSnippet": text}
         sockets[0].send(json.dumps({"type": "session.updated", "session": s}))
-        expect(card(4)).to_contain_text(text.strip()[:20])
+        expect(card(g, 4)).to_contain_text(text.strip()[:20])
         assert places(g) == before
     # A clock that gets a digit more is all that moves
     assert g.evaluate("window.shift") < 0.001, g.evaluate("window.shift")
     # Opened, it is no longer new; not after a reload either
-    card(2).click()
+    card(g, 2).click()
     expect(g).to_have_url(re.compile("#/s/x"))
     g.wait_for_timeout(300)
     g.goto(url + "#/")
-    expect(g.locator("[data-window] mark")).to_have_count(1)
+    expect(new).to_have_count(1)
     g.reload()
-    expect(card(6).locator("mark")).to_have_count(1)
-    expect(card(2).locator("mark")).to_have_count(0)
+    expect(card(g, 6).get_by_role("img", name="New", exact=True)).to_have_count(1)
+    expect(card(g, 2).get_by_role("img", name="New", exact=True)).to_have_count(0)
     g.context.close()
 
 
@@ -4350,7 +4507,7 @@ def start(url):
             sheet = g.get_by_role("dialog", name="New conversation")
             expect(sheet.get_by_role("button", name="Start", exact=True)).to_be_enabled()
             expect(sheet.locator(".where b")).to_have_text(folder)
-            sheet.get_by_label("First message").fill(text)
+            sheet.get_by_label("Prompt", exact=True).fill(text)
             return sheet
 
         g = page(1280, 860)
@@ -4401,22 +4558,23 @@ def start(url):
         g.get_by_role("button", name="New", exact=True).click()
         folders = g.get_by_role("group", name="Folders in use").get_by_role("button")
         expect(folders).to_have_text(["app", "asks"])
-        g.get_by_label("First message").fill("kept for later")
+        g.get_by_role("dialog").get_by_label("Prompt", exact=True).fill("kept for later")
         g.keyboard.press("Escape")
         g.get_by_role("button", name="New", exact=True).click()
-        expect(g.get_by_label("First message")).to_have_value("kept for later")
+        expect(g.get_by_role("dialog").get_by_label("Prompt", exact=True)).to_have_value("kept for later")
         g.get_by_role("button", name="Cancel").click()
         step("folders by last use, the text stays")
 
         for width, height in [(390, 844), (360, 640)]:
             m = page(width, height, True)
-            m.get_by_role("button", name="New", exact=True).tap()
-            go = m.get_by_role("button", name="Start", exact=True)
+            new_conversation(m)
+            sheet = m.get_by_role("dialog", name="New conversation")
+            go = sheet.get_by_role("button", name="Start", exact=True)
             expect(go).to_be_enabled()
             assert m.evaluate("document.activeElement.tagName") == "DIALOG", "the keyboard came up"
             title = m.get_by_role("heading", name="New conversation").bounding_box()
-            assert title["height"] < 40 and m.get_by_role("button", name="Resume one").bounding_box()["height"] <= 48, title
-            words = m.get_by_label("First message")
+            assert title["height"] < 40 and sheet.get_by_role("button", name="Resume", exact=True).bounding_box()["height"] <= 48, title
+            words = sheet.get_by_label("Prompt", exact=True)
             words.scroll_into_view_if_needed()
             assert float(words.evaluate("e => parseFloat(getComputedStyle(e).fontSize)")) >= 16
             words.fill("line\n" * 12)
@@ -4432,5 +4590,68 @@ def start(url):
         sys.exit(bool(errs))
 
 
+def blank(url):
+    """A terminal whose GPU draws nothing is noticed, and drawn without it."""
+    from playwright.sync_api import expect, sync_playwright
+
+    expect.set_options(timeout=20000)
+    errs = []
+    with sync_playwright() as p:
+        b = p.chromium.launch(args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
+        gpu = ".xterm-screen canvas:not([class])"
+
+        def page(broken):
+            c = b.new_context(viewport={"width": 1100, "height": 700})
+            if broken:
+                c.add_init_script("WebGL2RenderingContext.prototype.drawElementsInstanced = function () {}")
+            g = c.new_page()
+            g.on("pageerror", lambda e: errs.append(str(e)))
+            g.goto(f"{url}#/t/0")
+            expect(g.locator(gpu)).to_have_count(1)
+            return g
+
+        well, bad = page(False), page(True)
+        # Then the rows are elements with the text in them
+        expect(bad.locator(gpu)).to_have_count(0)
+        expect(bad.locator(".xterm-rows")).to_contain_text("$")
+        bad.screenshot(path="blank-healed.png")
+        for _ in range(50):
+            if "Unpainted" in (said := pathlib.Path("start-web.log").read_text()):
+                break
+            time.sleep(0.1)
+        assert "a terminal stayed blank" in said and "Unpainted" in said, said[-500:]
+        print("ok blank: drawn without the GPU, and the gateway's log says why", flush=True)
+        # Looked at as well by now, and left alone, the layer for images included
+        well.wait_for_timeout(2000)
+        expect(well.locator(gpu)).to_have_count(1)
+        assert well.evaluate("!!document.querySelector('.xterm-screen .pictures').getContext('2d')"), "images have no layer to draw on"
+        print("ok blank: one that is drawn stays as it is", flush=True)
+        print("blank page errors:", errs)
+        b.close()
+        sys.exit(bool(errs))
+
+
+def alone(part, says):
+    """A part of its own that only looks, and what it says when it is through."""
+
+    def start(url):
+        from playwright.sync_api import expect, sync_playwright
+
+        expect.set_options(timeout=20000)
+        errs = []
+        with sync_playwright() as p:
+            b = p.chromium.launch()
+            part(b, url, errs)
+            print("ok", says, flush=True)
+            print(f"{part.__name__} page errors:", errs)
+            b.close()
+            sys.exit(bool(errs))
+
+    return start
+
+
 if __name__ == "__main__":
-    {"seed": seed, "test": test, "board": board, "hosts": hosts, "controls": controls, "panels": panels, "composer": composer, "move-seed": move_seed, "move": move, "hop": hop, "menus": menus, "tasks": tasks, "push": push, "start": start}[sys.argv[1]](sys.argv[2])
+    {"seed": seed, "test": test, "board": board, "hosts": hosts, "controls": controls, "panels": panels, "composer": composer, "move-seed": move_seed, "move": move, "hop": hop, "menus": menus, "tasks": tasks, "push": push, "start": start, "blank": blank,
+     "talk": alone(talk, "the open conversation, on three screens"),
+     "layouts": alone(layouts, "dense list, bar, sheets, keys, tablet and landscape"),
+     "finding": alone(finding, "text is found in the open conversation, and the next that asks is a tap away")}[sys.argv[1]](sys.argv[2])

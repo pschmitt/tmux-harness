@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Browser test of the web UI: a private tmux server, the real daemon and
-# gateway, a stub `claude` and headless Chromium. Takes about half a minute.
+# gateway, a stub `claude` and headless Chromium. Its parts run side by side.
 # Screenshots land in $OUT (default: ./web-e2e-out). Run it on an rworker:
 #   nix develop .#web-e2e -c scripts/web-e2e/run.sh
-# ONLY="move menus" runs just these.
+# ONLY="move menus" runs just those. The parts: test, board, talk, layouts, finding, hosts,
+# hop, controls, panels, composer, move, menus, tasks, push, start, blank.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -40,6 +41,7 @@ cleanup() {
   tmux -S "$dir/hop/here/tmux.sock" kill-server 2>/dev/null
   tmux -S "$dir/hop/there/tmux.sock" kill-server 2>/dev/null
   tmux -S "$dir/start/tmux.sock" kill-server 2>/dev/null
+  tmux -S "$dir/look/tmux.sock" kill-server 2>/dev/null
   rm -rf "$dir"
 }
 trap cleanup EXIT
@@ -276,12 +278,35 @@ pids+=($!)
 socat "TCP-LISTEN:$((port + 11)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$start/w.sock" &
 pids+=($!)
 
+# For the parts that only look: talk, layouts and finding
+look=$dir/look
+mkdir -p "$look"/{run,work/app,work/docs}
+cp "$dir/seed.jsonl" "$look/"
+lookenv=(env -u TMUX HOME="$look" XDG_RUNTIME_DIR="$look/run" XDG_STATE_HOME="$look/state" XDG_DATA_HOME="$look/data" XDG_CACHE_HOME="$look/cache")
+"${lookenv[@]}" tmux -S "$look/tmux.sock" -f /dev/null new-session -d -s main -x 120 -y 40 -c "$look/work/app" claude
+"${lookenv[@]}" tmux -S "$look/tmux.sock" new-window -d -n shell -c "$look/work/docs" "PS1='$ ' sh"
+"${lookenv[@]}" TMUX="$look/tmux.sock,0,0" "$target/debug/tmux-harnessd" --socket "$look/d.sock" 2>"$out/look-daemon.log" &
+pids+=($!)
+"$target/debug/tmux-harness-web" --daemon "$look/d.sock" --tmux "$look/tmux.sock" --socket "$look/w.sock" \
+  --terminal-font "regular=${fonts[0]}" --terminal-keys "$dir/keys.json" 2>"$out/look-web.log" &
+pids+=($!)
+socat "TCP-LISTEN:$((port + 12)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$look/w.sock" &
+pids+=($!)
+
 cd "$out"
 status=0
+looks=()
+for part in talk layouts finding; do
+  run 150 "$part" "http://127.0.0.1:$((port + 12))/" &
+  looks+=($!)
+done
 run 90 push "http://127.0.0.1:$((port + 10))/" "$ps" &
 pushed=$!
 run 100 start "http://127.0.0.1:$((port + 11))/" "$start" &
 started=$!
+# Looks at the terminal that is there anyway
+run 60 blank "http://127.0.0.1:$((port + 11))/" &
+blanked=$!
 run 120 hop "http://127.0.0.1:$((port + 9))/" "$hop" &
 hopped=$!
 run 120 tasks "http://127.0.0.1:$((port + 8))/" "$tasks" &
@@ -301,6 +326,7 @@ hosts=$!
 run 150 board "http://127.0.0.1:$port/" &
 boarded=$!
 run 280 test "http://127.0.0.1:$port/" "$dir" || status=1
+for look in "${looks[@]}"; do wait "$look" || status=1; done
 wait "$boarded" || status=1
 wait "$hosts" || status=1
 wait "$shown" || status=1
@@ -312,4 +338,5 @@ wait "$tasked" || status=1
 wait "$pushed" || status=1
 wait "$hopped" || status=1
 wait "$started" || status=1
+wait "$blanked" || status=1
 exit $status
