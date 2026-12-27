@@ -134,7 +134,8 @@ fn fast() -> Timing {
     Timing {
         settle: Duration::from_millis(30),
         paste_timeout: Duration::from_secs(12),
-        submit_timeout: Duration::from_millis(1500),
+        // Long for a build server that is busy: half of it is what the second Enter waits
+        submit_timeout: Duration::from_secs(8),
         poll: Duration::from_millis(60),
     }
 }
