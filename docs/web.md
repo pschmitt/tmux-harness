@@ -257,6 +257,7 @@ daemon shows the last thing said instead.
 | `Alt` `V` | paste the image of the clipboard into the prompt |
 | `Alt` `U` | attach files to the prompt |
 | `Ctrl` `U` | in any text field: delete to the start of the line, as in a shell; `Ctrl` `Z` brings it back |
+| `Ctrl` `J` | a new line in the prompt, as `Shift` `Enter` |
 | `Alt` `M` | send into the running turn: the prompt, or what is queued |
 | `/` | the prompt, on the start page the box to start one; `Esc` leaves it while it is empty |
 | `1` to `9` | the choice of an open dialog, unless one is writing |

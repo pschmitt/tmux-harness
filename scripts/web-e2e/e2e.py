@@ -1434,6 +1434,10 @@ def composer(url):
             expect(box).to_have_value(left)
         box.press("Control+z")
         expect(box).to_have_value("one two four")
+        # What came back is selected
+        box.press("ArrowRight")
+        box.press("Control+j")
+        expect(box).to_have_value("one two\n four")
         box.fill("")
         g.keyboard.press("Control+k")
         go = g.get_by_role("combobox", name="Go to or do")
@@ -1442,7 +1446,7 @@ def composer(url):
         expect(go).to_have_value("")
         g.keyboard.press("Escape")
         expect(g.locator("dialog[open]")).to_have_count(0)
-        step("Ctrl U deletes to the start of the line")
+        step("Ctrl U deletes to the start of the line, Ctrl J starts one")
 
         box.press_sequentially("/")
         expect(options.first).to_be_visible()
