@@ -96,6 +96,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         (None, Some(dir)) => Some(PathBuf::from(dir).join("push.json")),
         (None, None) => None,
     };
+    let moves = kept.as_ref().map(|path| path.with_file_name("moves.json"));
     let push = match kept {
         Some(path) => {
             let made = Push::new(path.clone(), None);
@@ -164,6 +165,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         remotes,
         font: args.font,
         keys,
+        moves,
     };
     let listener = match listen::from_systemd()? {
         Some(listener) => listener,

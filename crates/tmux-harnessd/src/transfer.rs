@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use tmux_harness_core::{
     activity::TaskStatus,
     config,
-    model::{AgentKind, SessionInfo},
+    model::{AgentKind, MovePhase, SessionInfo},
     resume::{agent_session_of, is_plain_id, now_secs, state_dir},
     run::Tool,
     tmux,
@@ -31,10 +31,13 @@ use tmux_harness_history::{Agent, Agents, active_sessions, agents_of};
 use tokio::io::AsyncWriteExt;
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 
+use crate::arrival::{Arriving, Cloned, Put, Receipt};
 use crate::order::{self, Target};
 use crate::server::{self, AppState};
 
 const FORMAT: u32 = 1;
+/// What both hosts have to know for a move. 2: its state, and what became of it over there.
+const PROTOCOL: u32 = 2;
 const GIT: Duration = Duration::from_secs(15);
 const CLONE: Duration = Duration::from_secs(15 * 60);
 const EXPORT: Duration = Duration::from_secs(120);
@@ -47,9 +50,9 @@ const OFTEN: usize = 5;
 /// How long what an import replaced is kept.
 const KEEP: Duration = Duration::from_secs(30 * 24 * 3600);
 
-static RECEIVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static RECEIVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-type Error = (StatusCode, Json<serde_json::Value>);
+pub(crate) type Error = (StatusCode, Json<serde_json::Value>);
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -58,9 +61,13 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/sessions/{id}/transfer/done", post(done))
         .route("/v1/transfers", post(receive))
         .route("/v1/transfers/check", post(check))
+        .route("/v1/transfers/arrival", post(crate::arrival::arrival))
+        .route("/v1/transfers/abandon", post(crate::arrival::abandon))
+        .route("/v1/transfers/settled", post(crate::arrival::settled))
+        .route("/v1/sessions/{id}/transfer/state", post(state_is))
 }
 
-fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Error {
+pub(crate) fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Error {
     let body = serde_json::json!({ "code": code, "message": message.into() });
     (status, Json(body))
 }
@@ -69,7 +76,7 @@ fn conflict(code: &str, message: impl Into<String>) -> Error {
     error(StatusCode::CONFLICT, code, message)
 }
 
-fn broken(what: impl std::fmt::Display) -> Error {
+pub(crate) fn broken(what: impl std::fmt::Display) -> Error {
     error(
         StatusCode::INTERNAL_SERVER_ERROR,
         "failed",
@@ -81,7 +88,7 @@ fn invalid(what: impl std::fmt::Display) -> Error {
     error(StatusCode::BAD_REQUEST, "bad_archive", what.to_string())
 }
 
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
     tokio::task::spawn_blocking(work)
@@ -197,11 +204,31 @@ impl Made {
     fn dir() -> io::Result<Self> {
         let mut random = [0u8; 8];
         File::open("/dev/urandom")?.read_exact(&mut random)?;
-        let name = format!("{:016x}", u64::from_le_bytes(random));
+        // The pid tells what a daemon that was killed left behind
+        let name = format!("{}-{:016x}", std::process::id(), u64::from_le_bytes(random));
         let path = state_dir().join("transfers").join(name);
         private_dirs(&path)?;
         Ok(Self(path))
     }
+}
+
+/// Archives and clones that a daemon had not finished when it was killed.
+pub fn forget_leftovers() {
+    for entry in fs::read_dir(state_dir().join("transfers"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = entry.file_name();
+        let pid = name.to_str().and_then(|n| n.split_once('-')).map(|n| n.0);
+        if pid.is_some_and(is_dead) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn is_dead(pid: &str) -> bool {
+    pid.parse::<u32>().is_ok() && !Path::new("/proc").join(pid).exists()
 }
 
 impl Drop for Made {
@@ -210,7 +237,7 @@ impl Drop for Made {
     }
 }
 
-fn private_dirs(path: &Path) -> io::Result<()> {
+pub(crate) fn private_dirs(path: &Path) -> io::Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -541,7 +568,7 @@ fn folders(transcript: &Path) -> Vec<Folder> {
 // ---------------------------------------------------------------------------
 // The project
 
-fn git(dir: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn git(dir: &str, args: &[&str]) -> Option<String> {
     let answer = Tool::new("git", GIT)
         .args(["--no-optional-locks", "-C", dir])
         .args(args)
@@ -625,7 +652,19 @@ fn clone(repo: &Repo) -> Result<(), Error> {
     fs::create_dir_all(parent).map_err(broken)?;
     let mut hidden = std::ffi::OsString::from(".");
     hidden.push(name);
-    hidden.push(format!(".{}", std::process::id()));
+    hidden.push(".tmux-harness-");
+    // Those of a daemon that was killed over it
+    for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+        let other = entry.file_name();
+        let pid = other.to_str().zip(hidden.to_str());
+        if pid
+            .and_then(|(o, h)| o.strip_prefix(h))
+            .is_some_and(is_dead)
+        {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+    hidden.push(std::process::id().to_string());
     // Whole or not there at all
     let made = Made(parent.join(hidden));
     let at = made.0.to_string_lossy().into_owned();
@@ -669,6 +708,7 @@ struct LookQuery {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Look {
+    protocol: u32,
     host: String,
     title: String,
     /// `working`, or `waiting` for an answer; absent when it can go.
@@ -725,6 +765,7 @@ async fn look(
     let session = session_of(&state, &id).await?;
     let running = |t: &&tmux_harness_core::activity::Task| t.status == TaskStatus::Running;
     let mut look = Look {
+        protocol: PROTOCOL,
         host: state.host.clone(),
         title: title(&session),
         busy: busy(&session).await,
@@ -753,6 +794,41 @@ async fn look(
         look.more = Some(more.await?);
     }
     Ok(Json(look))
+}
+
+#[derive(Deserialize)]
+struct StateRequest {
+    /// What the user calls the other host.
+    to: String,
+    /// `null`: the move has ended.
+    phase: Option<MovePhase>,
+    /// The session over there.
+    arrived: Option<String>,
+}
+
+/// How far the move is, which the gateway repeats while it lasts.
+async fn state_is(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<StateRequest>,
+) -> Result<StatusCode, Error> {
+    let hub = state.hub.clone();
+    let Some(phase) = request.phase else {
+        blocking(move || {
+            hub.move_over(&id);
+            Ok(())
+        })
+        .await?;
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    let session = session_of(&state, &id).await?;
+    blocking(move || {
+        hub.move_is(&session, &request.to, phase, request.arrived);
+        Ok(())
+    })
+    .await?;
+    crate::moving::expect_more(&state.hub);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -790,6 +866,7 @@ async fn archive(
     if let Some(busy) = busy(&session).await {
         return Err(conflict("busy", format!("the agent is {busy}")));
     }
+    let pane = session.pane_id.clone();
     let (name, window, tmux_session) = (
         title(&session),
         session.window_name.clone(),
@@ -822,7 +899,13 @@ async fn archive(
     let (sender, receiver) = tokio::sync::mpsc::channel(16);
     tokio::task::spawn_blocking(move || {
         let outlet = io::BufWriter::with_capacity(64 << 10, Outlet(sender.clone()));
-        if let Err(error) = pack(&it, &manifest, outlet) {
+        let total = volume(&it, &manifest);
+        let mut packed = 0;
+        let copied = |more| {
+            packed += more;
+            state.hub.move_copied(&pane, packed, total);
+        };
+        if let Err(error) = pack(&it, &manifest, outlet, copied) {
             tracing::warn!(%error, "a conversation could not be packed up");
             // Ends the answer early, so that the other side drops it
             let _ = sender.blocking_send(Err(error));
@@ -834,7 +917,39 @@ async fn archive(
     Ok((headers, length, body).into_response())
 }
 
-fn pack(it: &Conversation, manifest: &Manifest, to: impl Write) -> io::Result<()> {
+/// How much there is to pack up.
+fn volume(it: &Conversation, manifest: &Manifest) -> u64 {
+    let parts = it
+        .parts
+        .iter()
+        .map(|p| p.from.metadata().map_or(0, |m| m.len()));
+    let folders = it
+        .folders
+        .iter()
+        .filter(|f| manifest.with.contains(&f.path));
+    parts.sum::<u64>() + folders.map(|f| f.bytes).sum::<u64>()
+}
+
+/// Tells how much is read of what goes through it.
+struct Counting<'a, R> {
+    from: R,
+    copied: &'a mut dyn FnMut(u64),
+}
+
+impl<R: Read> Read for Counting<'_, R> {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        let n = self.from.read(to)?;
+        (self.copied)(n as u64);
+        Ok(n)
+    }
+}
+
+fn pack(
+    it: &Conversation,
+    manifest: &Manifest,
+    to: impl Write,
+    mut copied: impl FnMut(u64),
+) -> io::Result<()> {
     let fast = flate2::Compression::fast();
     let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(to, fast));
     let text = serde_json::to_vec(manifest)?;
@@ -847,13 +962,18 @@ fn pack(it: &Conversation, manifest: &Manifest, to: impl Write) -> io::Result<()
         0o600,
     )?;
     for part in &it.parts {
-        append_file(&mut tar, &part.from, Path::new("agent").join(&part.name))?;
+        append_file(
+            &mut tar,
+            &part.from,
+            Path::new("agent").join(&part.name),
+            &mut copied,
+        )?;
     }
     for (n, folder) in manifest.with.iter().enumerate() {
         let at = PathBuf::from(format!("with/{n}"));
         let (files, links) = walk(folder);
         for file in files {
-            match append_file(&mut tar, &folder.join(&file), at.join(&file)) {
+            match append_file(&mut tar, &folder.join(&file), at.join(&file), &mut copied) {
                 // Others may work in it
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
@@ -875,11 +995,18 @@ fn pack(it: &Conversation, manifest: &Manifest, to: impl Write) -> io::Result<()
     tar.into_inner()?.finish()?.flush()
 }
 
-fn append_file(tar: &mut tar::Builder<impl Write>, from: &Path, name: PathBuf) -> io::Result<()> {
+fn append_file(
+    tar: &mut tar::Builder<impl Write>,
+    from: &Path,
+    name: PathBuf,
+    copied: &mut dyn FnMut(u64),
+) -> io::Result<()> {
     let file = File::open(from)?;
     let meta = file.metadata()?;
     let changed = u64::try_from(meta.mtime()).unwrap_or(0);
-    append(tar, name, file, meta.len(), changed, meta.mode() & 0o777)
+    let length = meta.len();
+    let from = Counting { from: file, copied };
+    append(tar, name, from, length, changed, meta.mode() & 0o777)
 }
 
 fn append(
@@ -960,10 +1087,17 @@ async fn done(
         Ok((it.id, codex))
     })
     .await?;
-    let target = Target::named(session, &id);
+    let target = Target::named(session, &id).for_the_move();
+    let (hub, pane) = (state.hub.clone(), target.session.pane_id.clone());
     let closed = order::complete(server::close(state, place, target)).await;
     match closed {
         Some(Ok(answer)) => {
+            // Its window may have other panes
+            let _ = blocking(move || {
+                hub.move_over(&pane);
+                Ok(())
+            })
+            .await;
             let home = codex
                 .as_deref()
                 .and_then(tmux_harness_core::branch::codex_home);
@@ -998,6 +1132,7 @@ struct CheckRequest {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Checked {
+    protocol: u32,
     host: String,
     /// The agent is configured here.
     agent: bool,
@@ -1013,8 +1148,18 @@ struct Checked {
 
 fn is_open(state: &AppState, agent: &str, kind: AgentKind, id: &str, agents: &Agents) -> bool {
     let own = format!("{}:{id}", kind.as_str());
-    state.hub.find(&own).is_some()
+    if state.hub.find(&own).is_some()
         || active_sessions(agents).contains_key(&(agent.to_owned(), id.to_owned()))
+    {
+        return true;
+    }
+    // One that still asks whether to trust the folder has no name yet; one that
+    // shows another conversation by now has another
+    let unnamed = |pane: &str| {
+        let session = state.hub.find(pane);
+        session.is_none_or(|s| s.id.contains(":pane-"))
+    };
+    crate::arrival::panes_opening(id).iter().any(|p| unnamed(p))
 }
 
 async fn check(
@@ -1029,6 +1174,7 @@ async fn check(
         let directory = Path::new(&request.cwd).is_dir();
         let vacant = |repo: &Repo| fs::symlink_metadata(&repo.root).is_err();
         Ok(Json(Checked {
+            protocol: PROTOCOL,
             host: state.host.clone(),
             agent: agent.is_some_and(|a| a.kind == request.kind),
             open: is_open(
@@ -1052,6 +1198,10 @@ async fn check(
 struct ReceiveQuery {
     /// Clone the project when its folder is not here.
     clone: Option<String>,
+    /// Which move it is, to ask about it and to take it back; a gateway before
+    /// that does not say.
+    #[serde(rename = "move")]
+    token: Option<String>,
 }
 
 /// Takes an archive, puts everything in its place and opens the conversation.
@@ -1060,6 +1210,7 @@ async fn receive(
     Query(query): Query<ReceiveQuery>,
     body: Body,
 ) -> Result<Json<SessionInfo>, Error> {
+    let arriving = query.token.as_deref().map(Arriving::of);
     let made = Made::dir().map_err(broken)?;
     let file = made.0.join("archive");
     let mut out = tokio::fs::File::create(&file).await.map_err(broken)?;
@@ -1072,9 +1223,24 @@ async fn receive(
     drop(out);
 
     let _one = RECEIVING.lock().await;
+    // What an earlier try of this move left, except for the clone
+    let token = query.token.clone();
+    let before = blocking(move || {
+        let mut before = token.as_deref().and_then(Receipt::load);
+        if let Some(before) = &mut before {
+            before.undo(false);
+            before.save().map_err(broken)?;
+        }
+        Ok(before)
+    })
+    .await?;
+    if before.is_some() {
+        state.hub.rescan().await;
+    }
     let shared = state.clone();
     let (session, manifest) = blocking(move || {
-        let _made = made;
+        // The import goes on when the gateway hangs up
+        let (_made, _arriving) = (made, arriving);
         let manifest = inspect(&file)?;
         let agents = agents();
         let agent = agents
@@ -1095,22 +1261,24 @@ async fn receive(
         ) {
             return Err(conflict("open", "the conversation is open here already"));
         }
-        let cwd = Path::new(&manifest.cwd);
-        if !cwd.is_dir()
-            && query.clone.is_some()
-            && let Some(repo) = &manifest.repo
-        {
-            clone(repo)?;
-        }
-        if !cwd.is_dir() {
-            return Err(conflict(
-                "directory_gone",
-                format!("{} does not exist", cwd.display()),
-            ));
-        }
         forget_replaced();
-        unpack(&file, &manifest, &agent.config_dir)?;
-        let session = open(&manifest)?;
+        let mut receipt = Receipt {
+            token: query.token.unwrap_or_default(),
+            kind: Some(manifest.kind),
+            conversation: manifest.id.clone(),
+            cloned: before.and_then(|r| r.cloned),
+            ..Receipt::default()
+        };
+        let noted = !receipt.token.is_empty();
+        let clone = query.clone.is_some();
+        let settled = settle_in(&file, &manifest, &agent.config_dir, clone, &mut receipt);
+        let session = settled.inspect_err(|_| {
+            // Nothing half here
+            if noted {
+                receipt.undo(true);
+                receipt.forget();
+            }
+        })?;
         is_back(&manifest.id);
         Ok((session, manifest))
     })
@@ -1124,7 +1292,131 @@ async fn receive(
     Ok(Json(state.hub.find(&session.pane_id).unwrap_or(session)))
 }
 
-fn open(manifest: &Manifest) -> Result<SessionInfo, Error> {
+/// Puts everything in its place and opens the conversation. What it is about to
+/// do is in the receipt before it is done.
+fn settle_in(
+    file: &Path,
+    manifest: &Manifest,
+    config_dir: &Path,
+    may_clone: bool,
+    receipt: &mut Receipt,
+) -> Result<SessionInfo, Error> {
+    let noted = !receipt.token.is_empty();
+    let note = |receipt: &Receipt| {
+        if noted {
+            receipt.save().map_err(broken)
+        } else {
+            Ok(())
+        }
+    };
+    let cwd = Path::new(&manifest.cwd);
+    if !cwd.is_dir()
+        && may_clone
+        && let Some(repo) = &manifest.repo
+    {
+        let root = Path::new(&repo.root);
+        let made = first_missing(root).unwrap_or_else(|| root.into());
+        not_abandoned(receipt)?;
+        clone(repo)?;
+        receipt.cloned = Some(Cloned {
+            root: root.into(),
+            head: git(&repo.root, &["rev-parse", "HEAD"]),
+            made,
+        });
+        note(receipt)?;
+    }
+    if !cwd.is_dir() {
+        return Err(conflict(
+            "directory_gone",
+            format!("{} does not exist", cwd.display()),
+        ));
+    }
+    not_abandoned(receipt)?;
+    if noted {
+        plan(file, manifest, config_dir, receipt)?;
+        note(receipt)?;
+    }
+    unpack(file, manifest, config_dir, &mut |from, kept| {
+        receipt.aside.push((from, kept));
+        note(receipt)
+    })?;
+    receipt.others = Some(crate::arrival::panes_opening(&manifest.id));
+    note(receipt)?;
+    not_abandoned(receipt)?;
+    // Should the agent end at once, its last words tell why
+    let session = open(manifest, noted)?;
+    if noted {
+        receipt.pane = Some(session.pane_id.clone());
+        note(receipt)?;
+    }
+    Ok(session)
+}
+
+fn not_abandoned(receipt: &Receipt) -> Result<(), Error> {
+    if crate::arrival::is_abandoned(&receipt.token) {
+        return Err(conflict("abandoned", "the move was called off"));
+    }
+    Ok(())
+}
+
+/// The topmost folder of `path` that is not there.
+fn first_missing(path: &Path) -> Option<PathBuf> {
+    let missing = path
+        .ancestors()
+        .take_while(|p| fs::symlink_metadata(p).is_err());
+    missing.last().map(Path::to_path_buf)
+}
+
+/// Notes what `unpack` will make that is not here yet.
+fn plan(
+    file: &Path,
+    manifest: &Manifest,
+    config_dir: &Path,
+    receipt: &mut Receipt,
+) -> Result<(), Error> {
+    let mut folders = std::collections::BTreeSet::new();
+    let mut archive = archive_at(file).map_err(invalid)?;
+    for entry in archive.entries().map_err(invalid)? {
+        let entry = entry.map_err(invalid)?;
+        let name = entry.path().map_err(invalid)?.into_owned();
+        let path = match place(manifest, &name) {
+            None => continue,
+            Some(Place::Import) => {
+                let mine = Tool::leaving_servers("opencode", EXPORT)
+                    .args(["session", "export", &manifest.id])
+                    .max_output(1 << 30)
+                    .run();
+                receipt.imported = !mine.is_ok_and(|answer| answer.success);
+                continue;
+            }
+            Some(Place::Agent(path, main)) => {
+                let path = config_dir.join(path);
+                if main {
+                    receipt.main = Some(path.clone());
+                }
+                path
+            }
+            Some(Place::With(n, path)) => manifest.with[n].join(path),
+        };
+        for dir in path.ancestors().skip(1) {
+            if folders.contains(dir) || fs::symlink_metadata(dir).is_ok() {
+                break;
+            }
+            folders.insert(dir.to_path_buf());
+        }
+        if receipt.main.as_ref() != Some(&path) && fs::symlink_metadata(&path).is_err() {
+            receipt.files.push(Put {
+                path,
+                size: entry.size(),
+                mtime: entry.header().mtime().unwrap_or(0),
+            });
+        }
+    }
+    receipt.folders = folders.into_iter().collect();
+    Ok(())
+}
+
+fn open(manifest: &Manifest, keep_when_dead: bool) -> Result<SessionInfo, Error> {
     // In the tmux session of the same name, if there is one
     let name = Some(manifest.tmux_session.as_str()).filter(|name| !name.is_empty());
     let name = name.filter(|name| tmux::session_exists(name).unwrap_or(false));
@@ -1134,8 +1426,11 @@ fn open(manifest: &Manifest) -> Result<SessionInfo, Error> {
         &manifest.id,
         &manifest.cwd,
         name,
-        Some(&manifest.window_name),
-        manifest.model.as_deref(),
+        &tmux::Reopen {
+            window_name: Some(&manifest.window_name),
+            model: manifest.model.as_deref(),
+            keep_when_dead,
+        },
     )
     .map_err(|e| error(StatusCode::BAD_GATEWAY, "not_started", e))
 }
@@ -1241,7 +1536,12 @@ fn place(manifest: &Manifest, name: &Path) -> Option<Place> {
     Some(Place::Agent(rest.iter().collect(), main))
 }
 
-fn unpack(file: &Path, manifest: &Manifest, config_dir: &Path) -> Result<(), Error> {
+fn unpack(
+    file: &Path,
+    manifest: &Manifest,
+    config_dir: &Path,
+    aside: &mut dyn FnMut(PathBuf, PathBuf) -> Result<(), Error>,
+) -> Result<(), Error> {
     for folder in &manifest.with {
         prepare(folder).map_err(broken)?;
     }
@@ -1256,7 +1556,9 @@ fn unpack(file: &Path, manifest: &Manifest, config_dir: &Path) -> Result<(), Err
             Some(Place::Agent(path, main)) => {
                 let path = config_dir.join(path);
                 if main {
-                    set_aside(&path, &manifest.id).map_err(broken)?;
+                    for (from, kept) in set_aside(&path, &manifest.id).map_err(broken)? {
+                        aside(from, kept)?;
+                    }
                 }
                 write(&path, &mut entry)
             }
@@ -1351,29 +1653,42 @@ fn replaced_dir() -> PathBuf {
 
 /// Keeps what is about to be replaced: an older copy, from before the
 /// conversation left this host. A database's log must not outlive it.
-fn set_aside(path: &Path, id: &str) -> io::Result<()> {
+pub(crate) fn set_aside(path: &Path, id: &str) -> io::Result<Vec<(PathBuf, PathBuf)>> {
+    let mut moved = Vec::new();
+    // One of the same second must not go for it
+    let dir = (0..)
+        .map(|n| replaced_dir().join(format!("{id}-{}.{n}", now_secs())))
+        .find(|dir| !dir.exists())
+        .ok_or(io::ErrorKind::AlreadyExists)?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     for end in ["", "-wal", "-shm"] {
         let old = path.with_file_name(format!("{name}{end}"));
         if !old.is_file() {
             continue;
         }
-        let dir = replaced_dir().join(format!("{id}-{}", now_secs()));
         private_dirs(&dir)?;
         let kept = dir.join(format!("{name}{end}"));
         if fs::rename(&old, &kept).is_err() {
             fs::copy(&old, &kept)?;
             fs::remove_file(&old)?;
         }
+        moved.push((old, kept));
     }
-    Ok(())
+    Ok(moved)
 }
 
 fn forget_replaced() {
-    for entry in fs::read_dir(replaced_dir()).into_iter().flatten().flatten() {
-        let age = entry.metadata().and_then(|m| m.modified());
-        if age.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > KEEP)) {
-            let _ = fs::remove_dir_all(entry.path());
+    for dir in [replaced_dir(), state_dir().join("transfers/receipts")] {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let age = entry.metadata().and_then(|m| m.modified());
+            if age.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > KEEP)) {
+                let path = entry.path();
+                let _ = if path.is_dir() {
+                    fs::remove_dir_all(path)
+                } else {
+                    fs::remove_file(path)
+                };
+            }
         }
     }
 }

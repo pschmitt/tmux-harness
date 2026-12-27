@@ -3,6 +3,7 @@
   import { onMount, untrack } from 'svelte'
   import TerminalKeys from './TerminalKeys.svelte'
   import AgentMark from './AgentMark.svelte'
+  import MoveBar from './MoveBar.svelte'
   import MenuButton from './MenuButton.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import ViewSwitch from './ViewSwitch.svelte'
@@ -189,6 +190,7 @@
     <!-- Last, where the chat has it too -->
     {#if talk}<ViewSwitch session={talk} view="terminal" />{/if}
   </header>
+  {#if talk}<MoveBar s={talk} full />{/if}
 
   <div class="stage">
     <div class="box" bind:this={box} {@attach context(() => terminal && selectionMenu(terminal.selection, (text) => { terminal?.paste(text); terminal?.focus() }))}></div>

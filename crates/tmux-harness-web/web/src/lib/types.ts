@@ -1,5 +1,7 @@
 // What the page reads of the daemon's API (docs/design.md, "Daemon API").
 
+import type { Moving } from './moving'
+
 export type State = 'working' | 'waiting' | 'done' | 'idle' | 'error'
 
 export interface QuickOption { label: string; action: string; value: string }
@@ -118,6 +120,8 @@ export interface Session {
   agentName?: string
   tokens?: Tokens
   limitHit?: { since: number; detail?: string; resetsAt?: number }
+  /** On its way to another computer, and read-only meanwhile. */
+  moving?: Moving
 }
 
 export interface Tokens { total?: number; context?: number; window?: number; contextPercent?: number; cost?: number }

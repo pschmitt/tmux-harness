@@ -228,6 +228,7 @@ pub struct Hub {
     /// The names and pins the user gave.
     pub labels: crate::labels::Labels,
     pub shelf: crate::shelf::Shelf,
+    pub moves: crate::moving::Moves,
 }
 
 /// How tmux answered the registry's listings of the panes. While it does not,
@@ -383,6 +384,7 @@ impl Hub {
             screens: ScreenCache::default(),
             labels: crate::labels::Labels::default(),
             shelf: crate::shelf::Shelf::default(),
+            moves: crate::moving::Moves::default(),
         }
     }
 
@@ -922,6 +924,28 @@ impl Hub {
                 .cloned();
         }
         self.labels.apply(session);
+        session.live.moving = self.moves.of(session);
+    }
+
+    /// Publishes the session of the pane when what lies over it has changed.
+    pub fn redecorate(&self, pane_id: &str) {
+        let changed = {
+            let mut current = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            current
+                .iter_mut()
+                .find(|s| s.pane_id == pane_id)
+                .and_then(|s| {
+                    let mut next = s.clone();
+                    self.decorate(&mut next);
+                    (next != *s).then(|| {
+                        *s = next.clone();
+                        next
+                    })
+                })
+        };
+        if let Some(session) = changed {
+            self.publish(HubEvent::SessionUpdated { session });
+        }
     }
 
     /// Names or pins a conversation and publishes its sessions that changed.

@@ -3,6 +3,7 @@
   import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import AgentMark from './AgentMark.svelte'
+  import MoveBar from './MoveBar.svelte'
   import Composer from './Composer.svelte'
   import Controls from './Controls.svelte'
   import DialogCard from './DialogCard.svelte'
@@ -24,6 +25,7 @@
   import { dataUrl, words } from './lib/attachment'
   import { LOST, type Kept } from './lib/deliver'
   import { finding } from './lib/finding.svelte'
+  import { hops } from './lib/hop.svelte'
   import { hostOf, windowPlace } from './lib/hosts'
   import { context } from './lib/menu.svelte'
   import { composer, conversationMenu } from './lib/menus'
@@ -130,6 +132,8 @@
     if (now) untrack(() => onreplaced(now.id))
   })
   let phase = $derived(talk.pane?.state ?? session?.state)
+  /** On its way to another computer: then it is read-only, but for what the agent asks before it goes. */
+  let moving = $derived(session && hops.moving(session))
   let dialog = $derived(talk.pane ? talk.pane.dialog : session?.dialog)
   let list = $derived(blocks(talk.items))
   let host = $derived(sessions.on(hostOf(id)))
@@ -298,6 +302,7 @@
     {#if session}<BackgroundButton dock={panels} {session} />{/if}
     {#if session}<ViewSwitch {session} view="chat" />{/if}
   </header>
+  {#if session}<MoveBar s={session} full />{/if}
 
   {#if find}<FindBar bind:this={bar} {talk} {scroller} text={find.text} onolder={() => older(300)} onshow={() => (follow.atEnd = false)} onclose={endFind} />{/if}
 
@@ -347,12 +352,12 @@
           <small class={{ queued, problem: out?.state === 'unsure' || out?.state === 'failed' }} title={queued ? 'The agent gets to it when its turn ends' : undefined}>
             {#if queued}<Timer />Queued
             {:else if out?.state === 'sending'}Sending
-            {:else if out?.state === 'waiting'}<CloudOff />{host?.link === 'live' && session?.dialog ? 'Goes out once the question is answered' : host?.link === 'live' && out.note && out.note !== LOST ? `Trying again. ${out.note}` : 'Goes out once there is a connection'}
+            {:else if out?.state === 'waiting'}<CloudOff />{host?.link === 'live' && moving ? `Goes out on ${moving.to}` : host?.link === 'live' && session?.dialog ? 'Goes out once the question is answered' : host?.link === 'live' && out.note && out.note !== LOST ? `Trying again. ${out.note}` : 'Goes out once there is a connection'}
             {:else if out?.state === 'unsure'}It may have arrived. {out.note}
             {:else if out?.state === 'failed'}Not sent. {out.note}
             {:else}Sent{/if}
           </small>
-          {#if send}<button class="plain" title="Send this one into the running turn" disabled={sending} onclick={() => void sendNow(send)}><SendHorizontal />Send now</button>
+          {#if send}<button class="plain" title="Send this one into the running turn" disabled={sending || !!moving} onclick={() => void sendNow(send)}><SendHorizontal />Send now</button>
           {:else if n === talk.lastQueued}{@render sendAll()}{/if}
           {#if out?.state === 'unsure' || out?.state === 'failed'}<button class="plain" onclick={() => void outbox.again(out.id)}><RotateCw />Send again</button>{/if}
           {#if out?.state === 'unsure'}<button class="plain" onclick={() => void outbox.take(out.id)}><X />Dismiss</button>{/if}
@@ -366,11 +371,11 @@
           <span>{talk.pane?.compacting ? 'Compacting' : 'Working'}{since ? ` for ${lasting(now - since)}` : ''}</span>
           {#if talk.pane?.queued}<span class="held">· {talk.pane.queued} queued</span>{/if}
           {#if talk.pane?.sendNow?.scope === 'all' && talk.lastQueued === undefined}{@render sendAll()}{/if}
-          {#if talk.pane?.canBackground}<button class="plain now" title="Send the running command to the background (Ctrl B)" disabled={leaving} onclick={background}><SendToBack />Background</button>{/if}
+          {#if talk.pane?.canBackground}<button class="plain now" title="Send the running command to the background (Ctrl B)" disabled={leaving || !!moving} onclick={background}><SendToBack />Background</button>{/if}
         </div>
       {/if}
       {#snippet sendAll()}
-        <button class="plain now" title="Send the queued prompts into the running turn (Alt M in an empty prompt){interrupts ? '. May interrupt the answer being written' : ''}" disabled={sending} onclick={() => void sendNow()}><SendHorizontal />Send now</button>
+        <button class="plain now" title="Send the queued prompts into the running turn (Alt M in an empty prompt){interrupts ? '. May interrupt the answer being written' : ''}" disabled={sending || !!moving} onclick={() => void sendNow()}><SendHorizontal />Send now</button>
       {/snippet}
       {#if talk.pane?.paneError}<p class="problem">{talk.pane.paneError}</p>{/if}
       {#if talk.problem}<p class={talk.away ? 'quiet' : 'problem'} role="alert">{talk.problem}</p>{/if}
@@ -391,25 +396,30 @@
   {#if session}
     <footer bind:this={foot} class={{ asking: dialog, menu: !dialog && talk.pane?.modal }}>
       {#if !follow.atEnd}<button class="latest icon" aria-label="Go to latest" title="Go to latest" onclick={toEnd}><ArrowDown /></button>{/if}
-      {#if dialog}
+      {#if dialog && (moving?.phase ?? 'waiting') === 'waiting'}
         {#key dialog.id ?? dialog.question}
           <DialogCard {dialog} onrespond={answer} />
         {/key}
-      {:else if talk.pane?.modal}
+      {:else if talk.pane?.modal && !moving}
         <div class="modal">
           <span>A menu is open in the terminal: {talk.pane.modal}</span>
           <button onclick={() => respond('escape')}><X />Close the menu</button>
         </div>
       {/if}
-      <div class="compose">
-        <Composer {talk} {session} {phase} working={phase === 'working'} blocked={!!dialog || !!talk.pane?.modal} {answered} onrespond={respond} onsend={toEnd} />
-      </div>
-      <div class="under">{#if prefs.promptBox === 'compact'}<Controls {session} {phase} />{:else}<LimitHit {session} />{/if}<NextAsking current={id} /></div>
+      {#if moving}
+        <p class="readonly">{moving.phase === 'waiting' ? 'No new prompts: it' : 'Read-only: it'} is being moved to {moving.to}. Your draft goes along.</p>
+      {:else}
+        <div class="compose">
+          <Composer {talk} {session} {phase} working={phase === 'working'} blocked={!!dialog || !!talk.pane?.modal} {answered} onrespond={respond} onsend={toEnd} />
+        </div>
+        <div class="under">{#if prefs.promptBox === 'compact'}<Controls {session} {phase} />{:else}<LimitHit {session} />{/if}<NextAsking current={id} /></div>
+      {/if}
     </footer>
   {/if}
 </article>
 
 <style>
+  .readonly { margin: 0; padding: 0.85rem 1.1rem; border-radius: 18px; background: var(--well); color: var(--quiet); text-align: center; }
   article { position: relative; display: flex; flex-direction: column; height: 100%; }
   header { display: flex; align-items: center; gap: 0.75rem; padding: 0.45rem 0.9rem 0.45rem 1.25rem; border-bottom: 1px solid var(--edge); }
   header :global(.mark) { width: 2rem; height: 2rem; border-radius: 11px; }

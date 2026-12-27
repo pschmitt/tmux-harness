@@ -2617,8 +2617,11 @@ def hop(url):
         move.get_by_role("button", name="there").tap()
         expect(move).to_contain_text("finishes its turn first")
         move.get_by_role("button", name="Move", exact=True).tap()
-        note = m.locator(".toast.hop")
-        expect(note).to_contain_text("waits until the agent is done")
+        note = m.get_by_role("region", name="Moving to another computer")
+        expect(note).to_contain_text("Waiting for the agent to finish its turn")
+        # It can still be answered, and takes nothing else
+        expect(m.get_by_role("region", name="The agent asks")).to_be_visible()
+        expect(m.locator("footer .readonly")).to_contain_text("No new prompts")
         time.sleep(0.4)
         m.screenshot(path="hop-waits.png")
         # It must not hide what the agent waits for
@@ -2626,10 +2629,11 @@ def hop(url):
         assert low["y"] + low["height"] <= asks["y"], (low, asks)
         note.get_by_role("button", name="Cancel").tap()
         expect(note).to_have_count(0)
+        expect(m.locator("footer .readonly")).to_have_count(0)
         sheet(m)
         move.get_by_role("button", name="there").tap()
         move.get_by_role("button", name="Move", exact=True).tap()
-        expect(note).to_contain_text("waits until the agent is done")
+        expect(note).to_contain_text("Waiting for the agent to finish its turn")
         # The page is not needed for it
         phone.close()
         subprocess.run(["tmux", "-S", str(base / "here/tmux.sock"), "send-keys", "-t", "main:alpha", "1"], check=True)
@@ -3248,7 +3252,7 @@ def controls(url):
         n.goto(url)
         expect(n.locator("nav a.row")).not_to_have_count(0)
         n.get_by_role("button", name="Bell").click()
-        expect(n.locator(".toasts:not(.hops)")).to_contain_text("and a notification")
+        expect(n.locator(".toasts")).to_contain_text("and a notification")
         n.evaluate("Object.defineProperty(document, 'hidden', { get: () => true })")
         # A headless browser shows none and takes its permission back, so the call is what can be seen
         n.evaluate("""() => {
@@ -4503,7 +4507,7 @@ def push(url):
         g.goto(url)
         g.wait_for_function("navigator.serviceWorker.ready.then(() => true)")
         g.get_by_role("button", name="Bell").click()
-        expect(g.locator(".toasts:not(.hops)")).to_contain_text("hidden or closed")
+        expect(g.locator(".toasts")).to_contain_text("hidden or closed")
         assert g.evaluate("posts") == [["/push/subscribe", {"userVisibleOnly": True, "size": 65}]], g.evaluate("posts")
         g.get_by_role("button", name="Settings").click()
         look = g.get_by_role("dialog", name="Settings")

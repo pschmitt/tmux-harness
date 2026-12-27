@@ -4,6 +4,7 @@
 import { ArrowRight } from '@lucide/svelte'
 import { call, reason } from './api'
 import { at, split } from './hosts'
+import type { Moving } from './moving'
 import { sessions } from './sessions.svelte'
 import { toast } from './toasts.svelte'
 import type { Session } from './types'
@@ -21,36 +22,19 @@ export interface Hop {
   to: string
   session: string
   title: string
-  phase: 'waiting' | 'copying' | 'cloning' | 'starting' | 'closing' | 'done' | 'failed' | 'cancelled'
+  phase: 'waiting' | 'copying' | 'cloning' | 'starting' | 'asking' | 'closing' | 'done' | 'failed' | 'cancelled'
   bytes: number
   arrived?: string
+  /** Why it failed, or what the agent over there asks. */
   message?: string
+  /** The last lines of an agent that ended over there. */
+  said?: string[]
 }
 
 export const over = (hop: Hop) => ['done', 'failed', 'cancelled'].includes(hop.phase)
 
-export function size(bytes: number) {
-  const units = ['bytes', 'KB', 'MB', 'GB', 'TB']
-  let n = 0
-  while (bytes >= 1000 && n < units.length - 1) { bytes /= 1024; n++ }
-  return `${bytes < 10 && n ? bytes.toFixed(1) : Math.round(bytes)} ${units[n]}`
-}
-
-export function says(hop: Hop) {
-  switch (hop.phase) {
-    case 'waiting': return 'waits until the agent is done'
-    case 'copying': return hop.bytes ? `${size(hop.bytes)} copied` : 'copying'
-    case 'cloning': return 'cloning the project there'
-    case 'starting': return 'starting it there'
-    case 'closing': return 'closing the old one'
-    default: return ''
-  }
-}
-
 class Hops {
   all = $state.raw<Hop[]>([])
-  /** On their way, or failed and not yet read. */
-  shown = $derived(this.all.filter((h) => !over(h) || h.phase === 'failed'))
   /** Those that this page saw under way. */
   #seen = new Set<number>()
   #read = new Set<number>()
@@ -61,6 +45,18 @@ class Hops {
     return this.all.find((h) => !over(h) && at(h.from, h.session) === s.id)
   }
 
+  /** The last try, while nobody has read that it failed. */
+  failed(s: Session) {
+    return this.all.findLast((h) => h.phase === 'failed' && at(h.from, h.session) === s.id)
+  }
+
+  /** What its daemon says; it does so for every client, whoever moves it. In its first moment only the gateway knows. */
+  moving(s: Session): Moving | undefined {
+    if (s.moving) return s.moving
+    const hop = this.of(s)
+    return hop && { to: sessions.on(hop.to)?.label ?? hop.to, phase: hop.phase as Moving['phase'], bytes: hop.bytes, arrived: hop.arrived }
+  }
+
   plan(s: Session, to: string) {
     const [from, session] = split(s.id)
     return call<Plan>('POST', '/moves/plan', { from, to, session })
@@ -68,10 +64,22 @@ class Hops {
 
   async start(s: Session, to: string, accepted: string[]) {
     const [from, session] = split(s.id)
-    const hop = await call<Hop>('POST', '/moves', { from, to, session, accepted })
+    this.#begun(await call<Hop>('POST', '/moves', { from, to, session, accepted }))
+  }
+
+  #begun(hop: Hop) {
     this.#seen.add(hop.id)
-    this.all = [...this.all, hop]
+    this.all = [...this.all.filter((h) => h.from !== hop.from || h.session !== hop.session), hop]
     void this.follow()
+  }
+
+  /** The same once more. */
+  async again(hop: Hop) {
+    try {
+      this.#begun(await call<Hop>('POST', `/moves/${hop.id}/again`))
+    } catch (error) {
+      toast(reason(error))
+    }
   }
 
   async cancel(hop: Hop) {
@@ -114,6 +122,10 @@ class Hops {
         const place = sessions.on(hop.to)?.label ?? hop.to
         toast(hop.message ? `Moved to ${place}. ${hop.message}` : `Moved to ${place}`, { label: 'Open', icon: ArrowRight, run: () => (location.hash = `#/s/${encodeURIComponent(now)}`) })
         this.onArrived(old, now)
+      } else if (hop.phase === 'failed' && this.#seen.delete(hop.id)) {
+        const id = at(hop.from, hop.session)
+        // The conversation itself says why, to whom looks at it
+        if (location.hash !== `#/s/${encodeURIComponent(id)}`) toast(`“${hop.title}” was not moved.${sessions.find(id) ? '' : ` ${hop.message}`}`, { label: 'Open', icon: ArrowRight, run: () => (location.hash = `#/s/${encodeURIComponent(id)}`) })
       }
     }
   }

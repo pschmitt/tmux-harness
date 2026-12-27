@@ -4,6 +4,8 @@
   import { fade } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
   import FoldHead from './FoldHead.svelte'
+  import MoveBar from './MoveBar.svelte'
+  import { hops } from './lib/hop.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import Rail from './Rail.svelte'
   import Shelf from './Shelf.svelte'
@@ -112,13 +114,15 @@
               <AgentMark agent={s.agent} color={s.color} />
               <span class="title">{s.title || s.windowName}</span>
               <span class="when">{#if s.pinned}<Pin aria-label="Pinned" />{/if}{#if s.host}<b>{sessions.on(s.host)?.label}</b>{/if}<TaskCount session={s} /> {s.since ? ago(s.since, now) : ''}</span>
-              {#if state === 'waiting' && s.dialog?.detail?.length}
+              {#if hops.moving(s)}
+                <span class="snippet"><MoveBar {s} /></span>
+              {:else if state === 'waiting' && s.dialog?.detail?.length}
                 <span class="snippet">{s.dialog.title ?? s.dialog.question}{#if beside}<code>{s.dialog.detail.join('\n')}</code>{/if}</span>
               {:else if state !== 'idle'}
                 <span class="snippet">{s.dialog?.question || s.lastSnippet || shortPath(s.cwd)}</span>
               {/if}
             </a>
-            {#if beside && state === 'waiting' && verdicts(s.dialog).length}
+            {#if beside && state === 'waiting' && (hops.moving(s)?.phase ?? 'waiting') === 'waiting' && verdicts(s.dialog).length}
               <div class="verdicts">
                 {#each verdicts(s.dialog) as v, i (v.action)}
                   <button class={{ primary: i === 0 }} disabled={asking.held(s)} aria-label="{v.label}: {s.title || s.windowName}" onclick={() => asking.answer(s, v)}>{#if v.label === 'Allow'}<Check />{:else if v.label === 'Deny'}<X />{/if}{v.label}</button>

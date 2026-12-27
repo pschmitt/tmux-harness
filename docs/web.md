@@ -419,13 +419,31 @@ The project's files do not go along, as they are in git:
 It also asks first when background commands or subagents run, which end, and it
 names folders of more than 256 MiB that go along, with their size. While
 the agent works or waits for an answer, the move waits for the end of the
-turn, and can be called off. Should the conversation go on here while it is
-copied, the copy is closed again and the move starts over.
+turn. Should the conversation go on here all the same while it is copied, the
+copy is closed again and the move starts over.
+
+How far it is shows at the conversation and nowhere else: as a bar in its row,
+on the start page and in the sidebar, and as a banner above its chat and its
+terminal (`MoveBar.svelte`), with the step, how much is copied of how much, the
+speed and the time left. The first line of its tmux window says the same. *Cancel* in
+the banner works until the old one closes. A note at the end leads to it.
+
+Until the turn ends, the conversation takes no new prompts and no other
+switches, but what the agent asks can still be answered, and it can be stopped.
+From then on it is read-only, also in tmux, so that nothing is said that would
+stay behind. Queued prompts and the draft of this page go along.
+
+An agent that asks something first over there, such as whether to trust the
+folder, is not answered by the move: *Answer there* leads to it, and the old
+conversation stays until it has its answer.
+
+A move that fails says why at the conversation, with the last lines of an agent
+that ended, and has *Try again*. What it had put over there is taken away.
 
 The gateway carries it, not the page: a phone that loses its connection does
-not stop it, and a note at the top says how far it is. If the gateway itself
-is restarted in the middle, the conversation may be open on both; close the one
-here. Both hosts need a daemon that knows how
+not stop it, and every client sees it. It goes on by itself after a restart of
+the gateway or of either daemon, from the step it was in. Both hosts need a
+daemon that knows how, else it is refused before anything is copied
 ([Moving to another host](design.md#moving-to-another-host)).
 
 The *Resume* dialog says of the copy that stays that the conversation was moved.

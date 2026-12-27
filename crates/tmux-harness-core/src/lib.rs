@@ -21,6 +21,7 @@ pub mod images;
 pub mod mode;
 pub mod model;
 pub mod model_lists;
+pub mod move_banner;
 pub mod opencode;
 pub mod osc7501;
 pub mod pace;

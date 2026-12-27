@@ -185,6 +185,7 @@ impl Gateway {
                 .then(|| Push::new(dir.path().join("push.json"), push).unwrap()),
             remotes: remotes(dir.path()),
             keys: Some(serde_json::json!([["ESC"]])),
+            moves: None,
             font: vec![
                 format!("bold={}", font(dir.path()).display())
                     .parse()

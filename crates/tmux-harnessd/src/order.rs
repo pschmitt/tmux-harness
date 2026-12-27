@@ -20,6 +20,7 @@ use tokio::sync::{Mutex as Gate, OwnedMutexGuard};
 use crate::hub::Hub;
 use crate::model::SessionInfo;
 use crate::tmux;
+use tmux_harness_core::model::MovePhase;
 
 /// Longer than any action holds its turn.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -35,6 +36,8 @@ pub enum Refusal {
     Changed,
     /// tmux did not say what runs in the pane.
     Unknown,
+    /// The conversation goes to another host just now.
+    Moving,
 }
 
 impl Refusal {
@@ -44,12 +47,13 @@ impl Refusal {
             Self::Gone => "session_not_found",
             Self::Changed => "session_changed",
             Self::Unknown => "registry_unavailable",
+            Self::Moving => "moving",
         }
     }
 
     pub fn status(self) -> StatusCode {
         match self {
-            Self::Busy | Self::Changed => StatusCode::CONFLICT,
+            Self::Busy | Self::Changed | Self::Moving => StatusCode::CONFLICT,
             Self::Gone => StatusCode::NOT_FOUND,
             Self::Unknown => StatusCode::SERVICE_UNAVAILABLE,
         }
@@ -61,6 +65,9 @@ impl Refusal {
             Self::Gone => "the agent has ended",
             Self::Changed => "another conversation is open there by now",
             Self::Unknown => "tmux does not answer",
+            Self::Moving => {
+                "the conversation is being moved to another host and is read-only until then"
+            }
         }
     }
 }
@@ -133,13 +140,28 @@ pub struct Target {
     /// It named the conversation, not the pane: another one in the same
     /// process (after `/clear`) is not meant.
     exact: bool,
+    may: May,
+}
+
+/// What an action may do to a conversation that is being moved.
+#[derive(Clone, Copy, PartialEq)]
+enum May {
+    Nothing,
+    /// While the move waits for the turn to end, which may take an answer.
+    Answer,
+    /// It is the move.
+    All,
 }
 
 impl Target {
     /// `id` as the client gave it.
     pub fn named(session: SessionInfo, id: &str) -> Self {
         let exact = session.id == id && !unnamed(id);
-        Self { session, exact }
+        Self {
+            session,
+            exact,
+            may: May::Nothing,
+        }
     }
 
     /// What the pane shows, for a client that watches it.
@@ -147,6 +169,31 @@ impl Target {
         Self {
             session,
             exact: false,
+            may: May::Nothing,
+        }
+    }
+
+    /// For an answer to the agent, or to stop it.
+    pub fn answering(self) -> Self {
+        Self {
+            may: May::Answer,
+            ..self
+        }
+    }
+
+    /// For the move itself.
+    pub fn for_the_move(self) -> Self {
+        Self {
+            may: May::All,
+            ..self
+        }
+    }
+
+    fn free(&self, hub: &Hub, now: &SessionInfo) -> bool {
+        match hub.moves.of(now) {
+            None => true,
+            Some(_) if self.may == May::All => true,
+            Some(moving) => self.may == May::Answer && moving.phase == MovePhase::Waiting,
         }
     }
 
@@ -177,6 +224,9 @@ pub async fn admit(
         && target.is(&now)
         && runs(&now).await?
     {
+        if !target.free(hub, &now) {
+            return Err(Refusal::Moving);
+        }
         return Ok((turn, now));
     }
     if !hub.rescan().await {
@@ -188,6 +238,9 @@ pub async fn admit(
     }
     if !runs(&now).await? {
         return Err(Refusal::Gone);
+    }
+    if !target.free(hub, &now) {
+        return Err(Refusal::Moving);
     }
     Ok((turn, now))
 }

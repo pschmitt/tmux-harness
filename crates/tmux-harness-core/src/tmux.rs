@@ -2336,6 +2336,7 @@ pub fn create_session(
         agent_id,
         model,
         resume: None,
+        keep_when_dead: false,
     })
 }
 
@@ -2360,6 +2361,8 @@ struct Launch<'a> {
     agent_id: Option<&'a str>,
     model: Option<&'a str>,
     resume: Option<ResumeAt<'a>>,
+    /// Its pane stays when it ends, with its last words.
+    keep_when_dead: bool,
 }
 
 /// Opens a window of `record` running the agent's resume command (see
@@ -2379,6 +2382,7 @@ pub fn resume_session(record: &crate::resume::ClosedRecord) -> Result<SessionInf
             window_index: Some(record.window_index),
             model: record.model.as_deref(),
         }),
+        keep_when_dead: false,
     })
 }
 
@@ -2405,7 +2409,17 @@ pub fn branch_conversation(
             window_index: None,
             model,
         }),
+        keep_when_dead: false,
     })
+}
+
+/// What a window that shows a recorded conversation again has of before.
+#[derive(Clone, Copy, Default)]
+pub struct Reopen<'a> {
+    pub window_name: Option<&'a str>,
+    pub model: Option<&'a str>,
+    /// Its pane stays when the agent ends, with its last words.
+    pub keep_when_dead: bool,
 }
 
 /// Opens a window running the resume command of the recorded conversation
@@ -2416,8 +2430,7 @@ pub fn resume_conversation(
     id: &str,
     cwd: &str,
     tmux_session: Option<&str>,
-    window_name: Option<&str>,
-    model: Option<&str>,
+    how: &Reopen<'_>,
 ) -> Result<SessionInfo, String> {
     if !crate::resume::is_plain_id(id) {
         return Err("not a conversation id".into());
@@ -2427,14 +2440,15 @@ pub fn resume_conversation(
         command: None,
         cwd: Some(cwd),
         tmux_session,
-        window_name,
+        window_name: how.window_name,
         agent_id: Some(agent_id),
         model: None,
         resume: Some(ResumeAt {
             agent_session: id,
             window_index: None,
-            model,
+            model: how.model,
         }),
+        keep_when_dead: how.keep_when_dead,
     })
 }
 
@@ -2732,6 +2746,7 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
         agent_id,
         model,
         resume,
+        keep_when_dead,
     } = spec;
     let config = config::current();
     let entry = agent_id
@@ -2767,7 +2782,13 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
         Some(r) => crate::resume::resume_command(agent, cmd, r.agent_session, r.model),
         None => launch_with_model(agent, cmd, model)?,
     };
-    let cmd = launch.as_str();
+    let agent_cmd = launch.as_str();
+    // It could end before tmux is told to keep its pane, so something else runs first
+    let cmd = if keep_when_dead {
+        "sleep 30"
+    } else {
+        agent_cmd
+    };
     let mut args = vec![
         "new-window".to_string(),
         "-d".to_string(),
@@ -2844,6 +2865,13 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
     }
     let window_index = fields[2].parse::<u32>().unwrap_or(0);
     let pane_id = fields[4].to_string();
+    if keep_when_dead {
+        let mut args = vec!["set-option", "-p", "-t", &pane_id, "remain-on-exit", "on"];
+        args.extend([";", "respawn-pane", "-k", "-t", &pane_id, "-c", &final_cwd]);
+        args.extend(env.iter().flat_map(|kv| ["-e", kv]));
+        args.push(agent_cmd);
+        write(&args)?;
+    }
     let sid = format!("pane-{}", pane_id.trim_start_matches('%'));
     // Name the variant, as the wrappers do, so that detection finds it again.
     if let Some(variant) = entry.and_then(|e| e.pane_agent.as_deref()) {

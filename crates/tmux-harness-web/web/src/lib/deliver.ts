@@ -48,7 +48,7 @@ interface Answer { status: number; json: any; text: string }
 
 export const LOST = 'No connection.'
 /** The daemon takes it another time. */
-const BUSY = ['modal_open', 'session_busy', 'session_changed', 'not_ready', 'registry_unavailable']
+const BUSY = ['modal_open', 'session_busy', 'session_changed', 'not_ready', 'registry_unavailable', 'moving']
 
 export function path(id: string) {
   const [host, own] = split(id)

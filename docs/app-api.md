@@ -88,6 +88,13 @@ The first message, and one whenever something changes:
   those it no longer has. `new` means that another session had this pane id:
   forget its fields first. When the `id` changes, the pane went on with another
   conversation, and an app that shows it follows.
+- `moving` of a session: it is on its way to another host. `to`, `phase`
+  (`waiting`, `copying`, `cloning`, `starting`, `asking`, `closing`), `bytes`,
+  and where known `total`, `rate` in bytes a second and `arrived`, the id of the
+  session over there. Meanwhile it is read-only: whatever writes is answered
+  with 409 `moving`, except for answers and stopping during `waiting`. With
+  `asking`, the session `arrived` of the other host waits for the user.
+  When `moving` goes, the move is over ([While it moves](design.md#while-it-moves)).
 - `gone`: panes without a session now.
 
 A field that changed five times while nobody could listen is sent once.

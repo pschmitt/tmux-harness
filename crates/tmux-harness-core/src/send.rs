@@ -80,7 +80,7 @@ impl SendError {
             "invalid_prompt" | "empty_message" | "invalid_operation" => 400,
             "session_not_found" => 404,
             "modal_open" | "foreign_draft" | "clear_failed" | "session_busy"
-            | "session_changed" | "not_ready" | "nothing_queued" | "unsupported" => 409,
+            | "session_changed" | "moving" | "not_ready" | "nothing_queued" | "unsupported" => 409,
             "registry_unavailable" => 503,
             "delivery_unconfirmed" | "submit_unconfirmed" | "outcome_unknown" => 502,
             _ => 500,

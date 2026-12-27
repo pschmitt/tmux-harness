@@ -1,6 +1,7 @@
 mod agy;
 mod agy_log;
 mod agy_server;
+mod arrival;
 mod claude;
 mod clients;
 mod codex;
@@ -17,6 +18,7 @@ mod hooks;
 mod hub;
 mod labels;
 mod modes;
+mod moving;
 mod opencode;
 mod operations;
 mod order;
@@ -129,6 +131,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let _ = state.hub.socket.set(socket_path.clone());
+    // Before anybody can write into one
+    moving::take_up(&state.hub).await;
+    transfer::forget_leftovers();
     let registry = registry::spawn(state.hub.clone());
     watchdog::spawn()?;
     let (hub, followers) = (state.hub.clone(), state.followers.clone());

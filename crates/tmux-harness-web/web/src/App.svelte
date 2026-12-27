@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowLeftRight, SlidersHorizontal, ArrowUp, Bell, BellOff, BellRing, Brain, Cog, Cpu, Download, History as Clock, Keyboard, LogOut, House, Palette as Paint, PanelLeft, PencilLine, Plus, Search, Shield, Square, SquareTerminal, SunMoon, TextCursorInput, X, Check, LogIn } from '@lucide/svelte'
+  import { ArrowDown, ArrowLeftRight, SlidersHorizontal, ArrowUp, Bell, BellOff, BellRing, Brain, Cog, Cpu, Download, History as Clock, Keyboard, LogOut, House, Palette as Paint, PanelLeft, PencilLine, Plus, Search, Shield, Square, SquareTerminal, SunMoon, TextCursorInput, X, LogIn } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import { fly } from 'svelte/transition'
   import CloseDialog from './CloseDialog.svelte'
@@ -38,10 +38,10 @@
   import { remember, shared } from './lib/shared.svelte'
   import { shortPath } from './lib/timeline'
   import { installing, watchClicks } from './lib/pwa.svelte'
-  import { app, stopAgent } from './lib/menus'
+  import { app, composer, stopAgent } from './lib/menus'
   import { after as afterClosing, closing } from './lib/closing.svelte'
   import { dismiss, toast, toasts } from './lib/toasts.svelte'
-  import { hops, says } from './lib/hop.svelte'
+  import { hops } from './lib/hop.svelte'
   import { closeOutside } from './lib/outside'
   import { shelf, ShelfIcon, shelve } from './lib/shelf.svelte'
   import { passage } from './lib/passage'
@@ -314,7 +314,15 @@
     closeOutside(stop.signal)
     sessions.onReplaced = replaced
     sessions.follow(stop.signal)
-    hops.onArrived = (old, now) => { if (current === old) replaced(old, now); else outbox.moved(old, now) }
+    hops.onArrived = (old, now) => {
+      // Somebody answered its question there and looks at it already
+      const left = localStorage.getItem(`draft:${old}`)
+      if (current === now && left && composer.put) {
+        localStorage.removeItem(`draft:${old}`)
+        composer.put(left)
+      }
+      replaced(old, now)
+    }
     void hops.follow()
     watchClicks(open)
     mark(null)
@@ -326,6 +334,8 @@
     document.addEventListener('visibilitychange', wake, { signal: stop.signal })
     return () => stop.abort()
   })
+  // Somebody else moves one, or did before this page was loaded
+  $effect(() => { if (sessions.all.some((s) => s.moving)) void hops.follow() })
   void account.check()
   if (prefs.bell) void push.join()
 
@@ -431,20 +441,6 @@
 <CloseDialog />
 <ContextMenu {current} />
 
-<!-- Above, as below may be the question that the agent waits for -->
-<div class="toasts hops" role="status">
-  {#each hops.shown as h (h.id)}
-    <div class="toast hop">
-      {#if h.phase === 'failed'}
-        <span>“{h.title}” was not moved. {h.message}</span><button class="plain" onclick={() => hops.dismiss(h)}><Check />OK</button>
-      {:else}
-        <span>Moving “{h.title}” to {sessions.on(h.to)?.label ?? h.to}<small>{says(h)}</small></span>
-        {#if h.phase === 'waiting'}<button class="plain" onclick={() => hops.cancel(h)}><X />Cancel</button>{/if}
-      {/if}
-    </div>
-  {/each}
-</div>
-
 {#if !drawer}{@render notices()}{/if}
 
 <style>
@@ -463,9 +459,6 @@
   .toasts { position: fixed; bottom: var(--below, 1.5rem); left: 50%; z-index: 2; display: grid; gap: 0.5rem; width: max-content; max-width: calc(100vw - 2rem); translate: -50% 0; }
   .toast { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.4rem 0.5rem 0.4rem 1.25rem; min-height: 3.25rem; border: 1px solid var(--edge); border-radius: 999px; background: var(--raised); box-shadow: var(--shadow); overflow-wrap: anywhere; }
   .toast span { padding-right: 0.75rem; }
-  .toast small { display: block; color: var(--quiet); font-size: 0.86rem; }
-  .hop { max-width: 34rem; border-radius: 26px; }
-  .hops { top: calc(4.25rem + env(safe-area-inset-top)); bottom: auto; }
   .toast button { border-radius: 999px; color: var(--link); font-weight: 650; white-space: nowrap; }
   .keys { width: min(28rem, calc(100vw - 2rem)); padding: 0; }
   .keys div { padding: 1.25rem 1.5rem; }
@@ -475,7 +468,7 @@
   :global(:root[data-phone]) .app:not(.reading) main, :global(:root[data-phone]) .app.reading > :global(nav) { display: none; }
   /* The start page's header and bar take the safe area themselves */
   :global(:root[data-phone]) .app:not(.reading) { padding-block: 0; }
-  :global(:root[data-phone]) .toasts:not(.hops) { bottom: var(--below, calc(6rem + env(safe-area-inset-bottom))); }
+  :global(:root[data-phone]) .toasts { bottom: var(--below, calc(6rem + env(safe-area-inset-bottom))); }
   /* Above the bar, which is all there is below the start page */
-  :global(:root[data-phone]) .app:not(.reading) ~ .toasts:not(.hops) { bottom: var(--below, calc(5rem + env(safe-area-inset-bottom))); }
+  :global(:root[data-phone]) .app:not(.reading) ~ .toasts { bottom: var(--below, calc(5rem + env(safe-area-inset-bottom))); }
 </style>

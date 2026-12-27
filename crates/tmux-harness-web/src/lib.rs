@@ -52,6 +52,8 @@ pub struct Config {
     /// The keys below a terminal on a touch screen, as TermuxPP's
     /// `extra-keys`; `None`: the page's own.
     pub keys: Option<serde_json::Value>,
+    /// Where the moves to other hosts are noted; `None`: they end with us.
+    pub moves: Option<PathBuf>,
 }
 
 pub fn router(config: Config) -> Router {
@@ -60,6 +62,8 @@ pub fn router(config: Config) -> Router {
     if let Some(push) = &config.push {
         tokio::spawn(push::watch(config.clone(), push.clone(), feed.clone()));
     }
+    let moves = transfer::Moves::load(config.moves.clone());
+    transfer::take_up(&config, &moves);
     let routes = Router::new()
         .route("/hosts", get(remote::list))
         .route("/v1/{*rest}", any(proxy::forward))
@@ -68,6 +72,7 @@ pub fn router(config: Config) -> Router {
         .route("/moves", get(transfer::list).post(transfer::start))
         .route("/moves/plan", post(transfer::plan))
         .route("/moves/{id}/cancel", post(transfer::cancel))
+        .route("/moves/{id}/again", post(transfer::again))
         .route("/fonts", get(font::list))
         .route("/fonts/{name}", get(font::file))
         .route("/keys", get(keys))
@@ -89,7 +94,7 @@ pub fn router(config: Config) -> Router {
         .route("/app/v1/unpair", post(apps::unpair))
         .route("/app/v1/stream", any(stream::open))
         .fallback(get(assets::serve))
-        .layer(Extension(transfer::Moves::default()))
+        .layer(Extension(moves))
         .layer(Extension(feed))
         .layer(from_fn_with_state(config.clone(), guard::check))
         .with_state(config.clone());

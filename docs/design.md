@@ -546,10 +546,14 @@ Nothing here is on its list of what a browser may ask for.
 
 | Request | At | Does |
 |---|---|---|
-| `GET /v1/sessions/{id}/transfer` | source | `host`, `title`, `busy` (`working`, `waiting` or absent), `tasks` that run, `kind`, `agent`, `conversation`, `cwd`, `bytes`, `folders` (`path`, `bytes`, `files`), `repo` (`root`, `remote`, `branch`, `head`, `dirty`, `dirtyCount`, `unpushed`). `?brief=1`: only the first four |
-| `POST /v1/transfers/check` | target | of `kind`, `agent`, `conversation`, `cwd`, `repo`: whether the `agent` is configured, the conversation `open` here, the `directory` there, the place of the project `vacant`, and its `commit` (`same`, `newer`, `other`, `none`) |
+| `GET /v1/sessions/{id}/transfer` | source | `host`, `title`, `busy` (`working`, `waiting` or absent), `tasks` that run, `kind`, `agent`, `conversation`, `cwd`, `bytes`, `folders` (`path`, `bytes`, `files`), `repo` (`root`, `remote`, `branch`, `head`, `dirty`, `dirtyCount`, `unpushed`). `?brief=1`: only the first four. `protocol` is 2 for what is described here; the gateway refuses an older daemon |
+| `POST /v1/transfers/check` | target | of `kind`, `agent`, `conversation`, `cwd`, `repo`: whether the `agent` is configured, the conversation `open` here, the `directory` there, the place of the project `vacant`, its `commit` (`same`, `newer`, `other`, `none`), and `protocol` |
+| `POST /v1/sessions/{id}/transfer/state` `{to, phase, arrived}` | source | says how far it is, see [While it moves](#while-it-moves). `phase: null`: it is over |
 | `POST /v1/sessions/{id}/transfer/archive` `{with}` | source | the archive, with those of the `folders`; `x-tmux-harness-length` is the transcript's length. 409 `busy` during a turn |
-| `POST /v1/transfers[?clone=1]` | target | takes the archive, clones the project if asked to and its folder is missing, puts everything in place and opens the conversation; answers with the session |
+| `POST /v1/transfers[?move=TOKEN][&clone=1]` | target | takes the archive, clones the project if asked to and its folder is missing, puts everything in place and opens the conversation; answers with the session |
+| `POST /v1/transfers/arrival` `{move}` | target | `state`: `none`, `arriving`, `starting`, `asking` (with the `question`), `running` or `ended` (with `status` and the last lines, `said`); see [Arriving](#arriving) |
+| `POST /v1/transfers/abandon` `{move}` | target | takes away what that move put there |
+| `POST /v1/transfers/settled` `{move}` | target | it stays: forgets the receipt |
 | `POST /v1/sessions/{id}/transfer/done` `{to, length}` | source | closes the window as `close` does. 409 `changed` when the conversation went on after `length` |
 
 The archive is a gzipped tar: `manifest.json`, `agent/…` (below the agent's
@@ -585,9 +589,71 @@ Codex's shared app-server keeps a thread loaded and locked for a while after its
 window closed, so the conversation could not come back meanwhile. `done`
 therefore has it unload the thread: `thread/archive`, then `thread/unarchive`.
 
+#### While it moves
+
+The source knows of the move from the gateway, which repeats
+`transfer/state` every 15 seconds and at each step. The session then has
+`moving`: `to`, `phase` (`waiting`, `copying`, `cloning`, `starting`, `asking`,
+`closing`), `bytes`, and where known `total`, `rate` (bytes a second) and
+`arrived` (the session over there). The bytes are counted by the daemon as it
+packs, before compression; the total is the sum of the file sizes, taken before
+the first one is read. OpenCode's export and Antigravity's database have no
+size until they are written, which they are before the first byte goes out.
+It goes out with the session like any other field, at most once a second.
+
+| Phase | Refused with 409 `moving` | The pane |
+|---|---|---|
+| `waiting` | prompts, the queue, mode, model and effort, closing, shelving | takes input |
+| all others | those, answers and stopping | `select-pane -d` |
+
+Answers are allowed while it waits, as the turn could not end without them; for
+the same reason the terminal stays usable then.
+
+The user's tmux says so too: `pane-border-status top` and a format with the
+progress, on that window alone. What the window had before is in its options
+`@tmux_harness_border_status_was` and `…_format_was`, and the move itself in the
+pane's `@tmux_harness_move`, so a daemon that starts again takes it up, and
+puts everything back when it is over. The line changes at each step and every
+5 seconds at most, as it redraws the user's terminals.
+
+The lock is a lease of 3 minutes. When the gateway falls silent for longer, the
+source gives the conversation free by itself. The only timer is the one of a
+move that runs.
+
+#### Arriving
+
+The gateway writes each move and its step to `moves.json` in its state
+directory before it takes the step, and after a start goes on from there. Every
+request can be repeated:
+
+- The target keeps a receipt per move, `transfers/receipts/TOKEN.json` in its
+  state directory, written before what it speaks of: the files put in place,
+  what was set aside for them, the clone and the pane. `arrival` answers from
+  it, whoever asks.
+- A copy that was cut off has no `end` and is thrown away. The same move
+  arriving again first undoes what it did before, so there is never a second
+  window.
+- The old window is closed only after `arrival` said `running`, and only if the
+  transcript has the length it had when it was copied.
+
+`running` means that the agent shows the conversation, as its own channels say
+(Claude's session file, Codex's rollout, Antigravity's open database). OpenCode
+does not tell which conversation its window shows; there, 20 seconds without a
+question or an end count.
+
 An agent that does not know the folder yet asks whether to trust it before it
-shows the conversation. The move is done by then; the question shows as the
-session's dialog.
+shows the conversation. That is `asking`: the question is the dialog of an
+ordinary session of that host and is answered there. The daemons never answer it
+themselves. The gateway waits up to 6 hours for it.
+
+The window over there is opened with `remain-on-exit`, so an agent that ends at
+once leaves its last lines, which go into the message and the log. A pane that
+is still there never counts as ended. The option goes when the move is over.
+
+After a failure or *Cancel*, `abandon` closes that pane, removes the files that
+the move wrote and puts back what it had set aside. A clone is only removed if
+nothing in it changed. When the other host is away by then, the gateway tries for
+10 minutes, and again at its next start or when the move is tried again.
 
 ### Closing and resuming
 

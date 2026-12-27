@@ -369,6 +369,58 @@ pub struct Live {
     /// of it already.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_words: Option<String>,
+    /// It is being moved to another host, and takes nothing meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving: Option<Moving>,
+}
+
+/// The step a move to another host is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MovePhase {
+    /// Until the agent has finished its turn; it can still be answered.
+    Waiting,
+    Copying,
+    /// The project, on the other host.
+    Cloning,
+    Starting,
+    /// The agent on the other host asks something before it goes on.
+    Asking,
+    Closing,
+}
+
+/// How far the move of a conversation to another host is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Moving {
+    /// The other host, as the user calls it.
+    pub to: String,
+    pub phase: MovePhase,
+    /// Packed up and sent so far, uncompressed.
+    #[serde(default)]
+    pub bytes: u64,
+    /// Of so many; known once the copy begins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    /// Bytes a second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate: Option<u64>,
+    /// The session over there, once there is one: where to answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrived: Option<String>,
+}
+
+impl Moving {
+    pub fn new(to: &str, phase: MovePhase) -> Self {
+        Self {
+            to: to.to_string(),
+            phase,
+            bytes: 0,
+            total: None,
+            rate: None,
+            arrived: None,
+        }
+    }
 }
 
 /// A running tool call, with the name and summary its chat item has.

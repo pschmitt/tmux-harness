@@ -2394,7 +2394,7 @@ async fn handle_ws(
                                     // Off the loop: agy's form is answered key by key.
                                     let (st, tx) = (state.clone(), frames_tx.clone());
                                     let place = order::queue(&pane_id);
-                                    let target = Target::shown(session.clone());
+                                    let target = Target::shown(session.clone()).answering();
                                     tokio::spawn(order::complete(async move {
                                         let outcome = match serde_json::from_value::<RespondRequest>(val) {
                                             Ok(req) if req.action.is_empty() => return,
@@ -3100,7 +3100,7 @@ async fn respond_session(
         .get()
         .ok_or((StatusCode::SERVICE_UNAVAILABLE, "daemon not ready".into()))?;
     let place = order::queue(&session.pane_id);
-    let target = Target::named(session, &id);
+    let target = Target::named(session, &id).answering();
     match order::complete(async move { answer(hub, place, &target, &req).await }).await {
         Some(None) => Ok(StatusCode::NO_CONTENT),
         Some(Some((_, status, message))) => Err((status, message)),

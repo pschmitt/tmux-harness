@@ -5,9 +5,19 @@
 [ -t 0 ] || exit 0
 id=0b6d4a52-1111-4222-8333-444455556666
 [ "$1" = --resume ] && id=$2
+[ -e "$HOME/ends" ] && { echo "Error: there is no such model"; exit 3; }
+if [ -e "$HOME/asks" ]; then
+  clear; printf '\n Trust this folder?\n\n %s\n\n Files here can run code without asking. Learn more\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel\n' "$PWD"
+  stty -echo -icanon; at=0
+  while IFS= read -rsn1 -d '' k; do case $k in B) at=1 ;; $'\n' | $'\r') break ;; esac; done
+  [ $at = 1 ] || exit 1
+  stty sane; clear
+fi
+while [ -e "$HOME/slow" ]; do sleep 0.1; done
 c=$HOME/.claude; mkdir -p "$c/sessions" "$c/projects/p"
 printf '{"sessionId":"%s"}' "$id" > "$c/sessions/$$.json"
 f=$c/projects/p/$id.jsonl
+for known in "$c"/projects/*/"$id.jsonl"; do [ ! -s "$known" ] || f=$known; done
 [ -s "$f" ] || cp "$HOME/seed.jsonl" "$f"
 n=0
 model=claude-test-1

@@ -105,8 +105,8 @@ class Outbox {
   }
 
   #reachable(to: string) { return sessions.on(hostOf(to))?.link === 'live' && !account.out }
-  /** Then it takes no prompt. */
-  #asks(to: string) { return !!sessions.find(to)?.dialog }
+  /** Then it takes no prompt. One that moves takes them again where it arrives. */
+  #asks(to: string) { const s = sessions.find(to); return !!(s?.dialog || s?.moving) }
 
   #next(to: string) {
     if (!this.#reachable(to)) return

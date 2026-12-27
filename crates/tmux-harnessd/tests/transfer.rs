@@ -72,6 +72,8 @@ impl Host {
                 r#"[ -t 0 ] || exit 0
 id=@ID@
 [ "$1" = --resume ] && id=$2
+[ -e $HOME/ends ] && { echo "Error: no such model"; exit 3; }
+[ -e $HOME/asks ] && { cat $HOME/asks; read answer; clear; }
 c=$HOME/.claude; f=$c/projects/@FOLDER@/$id.jsonl
 mkdir -p $c/sessions $c/projects/@FOLDER@/$id/subagents
 printf '{"sessionId":"%s"}' "$id" > $c/sessions/$$.json
@@ -141,21 +143,77 @@ exit
             dir,
         };
         host.tmux(&["new-session", "-d", "-s", "main", "-x", "80", "-y", "24"]);
-        host.daemon = host
+        host.start(shared);
+        host
+    }
+
+    fn start(&mut self, shared: &Shared) {
+        self.daemon = self
             .command(env!("CARGO_BIN_EXE_tmux-harnessd"), &shared.dir)
             .arg("--socket")
-            .arg(host.socket())
-            .env("TMUX", format!("{},0,0", host.dir.join("tmux").display()))
+            .arg(self.socket())
+            .env("TMUX", format!("{},0,0", self.dir.join("tmux").display()))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
         let end = Instant::now() + PATIENCE;
-        while !host.socket().exists() {
+        while std::os::unix::net::UnixStream::connect(self.socket()).is_err() {
             assert!(Instant::now() < end, "no daemon");
             std::thread::sleep(Duration::from_millis(50));
         }
-        host
+    }
+
+    /// As a crash does: nothing is put in order first.
+    fn restart(&mut self, shared: &Shared) {
+        self.daemon.kill().unwrap();
+        self.daemon.wait().unwrap();
+        self.start(shared);
+    }
+
+    async fn moves(&self, pane: &str, phase: Value) {
+        let path = format!("/v1/sessions/{}/transfer/state", pane.replace('%', "%25"));
+        let body = json!({ "to": "build", "phase": phase });
+        let (status, answer) = self.json("POST", &path, body).await;
+        assert_eq!(status, 204, "{answer}");
+    }
+
+    async fn session(&self, pane: &str) -> Value {
+        let (_, all) = self.json("GET", "/v1/sessions", Value::Null).await;
+        let all = all["sessions"].as_array().unwrap().iter();
+        let mut own = all.filter(|s| s["paneId"] == pane);
+        own.next().cloned().unwrap_or_default()
+    }
+
+    async fn send(&self, pane: &str) -> (u16, Value) {
+        let path = format!("/v1/sessions/{}/send", pane.replace('%', "%25"));
+        let body = json!({ "text": "hello" });
+        self.json("POST", &path, body).await
+    }
+
+    fn shows(&self, pane: &str, format: &str) -> String {
+        self.tmux(&["display-message", "-p", "-t", pane, format])
+    }
+
+    /// Asks what became of the move `one` until it is something else than this.
+    async fn arrival(&self, not: &[&str]) -> Value {
+        let end = Instant::now() + PATIENCE;
+        loop {
+            let one = json!({ "move": "one" });
+            let (status, answer) = self.json("POST", "/v1/transfers/arrival", one).await;
+            assert_eq!(status, 200, "{answer}");
+            if !not.contains(&answer["state"].as_str().unwrap()) {
+                return answer;
+            }
+            assert!(Instant::now() < end, "{answer}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    async fn abandon(&self) {
+        let one = json!({ "move": "one" });
+        let (status, answer) = self.json("POST", "/v1/transfers/abandon", one).await;
+        assert_eq!(status, 204, "{answer}");
     }
 
     fn command(&self, program: &str, shared: &Path) -> Command {
@@ -536,4 +594,169 @@ async fn a_project_that_is_not_there_is_cloned() {
     assert_eq!(status, 200, "{answer}");
     assert_eq!(git(&["-C", "work", "rev-parse", "HEAD"]), head);
     assert_eq!(git(&["-C", "work", "branch", "--show-current"]), "topic");
+    there.tmux(&["kill-pane", "-t", answer["paneId"].as_str().unwrap()]);
+
+    // One that comes to nothing takes its clone along, unless somebody worked in it
+    for touched in [false, true] {
+        // The first one went by itself
+        let _ = std::fs::remove_dir_all(shared.work());
+        let end = Instant::now() + PATIENCE;
+        while there.unpack(&archive, "?clone=1&move=one").await.0 != 200 {
+            assert!(Instant::now() < end, "it stays open");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert!(shared.work().is_dir());
+        if touched {
+            std::fs::write(shared.work().join("mine"), "x").unwrap();
+        }
+        there.abandon().await;
+        assert_eq!(shared.work().exists(), touched);
+    }
+}
+
+#[tokio::test]
+async fn what_moves_is_read_only_and_says_so() {
+    let shared = Shared::new();
+    let mut here = Host::new(&shared);
+    let pane = here.run("claude", &shared.work());
+    here.look(&pane).await;
+    let other = here.tmux(&["split-window", "-dP", "-F", "#{pane_id}", "-t", &pane]);
+    let options = |here: &Host| here.tmux(&["show-options", "-w", "-t", &pane]);
+    here.tmux(&[
+        "set-option",
+        "-w",
+        "-t",
+        &pane,
+        "pane-border-format",
+        "#P mine\\;",
+    ]);
+    let before = options(&here);
+    let border = |here: &Host, pane: &str| here.shows(pane, "#{E:pane-border-format}");
+    let plain = border(&here, &other);
+    assert!(plain.ends_with("mine;"), "{plain}");
+
+    here.moves(&pane, json!("waiting")).await;
+    let line = border(&here, &pane);
+    assert!(
+        line.contains("Moves to build once the agent is done"),
+        "{line}"
+    );
+    // Only above this one, and it can still be answered
+    assert_eq!(border(&here, &other), plain);
+    assert_eq!(here.shows(&pane, "#{pane_input_off}"), "0");
+    assert_eq!(here.session(&pane).await["moving"]["phase"], "waiting");
+    let (status, answer) = here.send(&pane).await;
+    assert_eq!((status, &answer["code"]), (409, &json!("moving")));
+
+    here.moves(&pane, json!("copying")).await;
+    assert_eq!(here.shows(&pane, "#{pane_input_off}"), "1");
+    assert_eq!(here.shows(&other, "#{pane_input_off}"), "0");
+    here.pack(&pane, json!([])).await;
+    let moving = here.session(&pane).await["moving"].clone();
+    assert!(moving["total"].as_u64().unwrap() > 100, "{moving}");
+    assert_eq!(moving["bytes"], moving["total"], "{moving}");
+    let line = border(&here, &pane);
+    assert!(line.contains("read-only") && line.contains('%'), "{line}");
+
+    // A crash leaves it as it is, and the next daemon knows of it
+    here.restart(&shared);
+    here.look(&pane).await;
+    let moving = here.session(&pane).await["moving"].clone();
+    assert_eq!(
+        (&moving["to"], &moving["phase"]),
+        (&json!("build"), &json!("copying"))
+    );
+    let (status, answer) = here.send(&pane).await;
+    assert_eq!((status, &answer["code"]), (409, &json!("moving")));
+    assert_eq!(here.shows(&pane, "#{pane_input_off}"), "1");
+
+    here.moves(&pane, Value::Null).await;
+    assert_eq!(options(&here), before);
+    assert_eq!(here.tmux(&["show-options", "-p", "-t", &pane]), "");
+    assert_eq!(here.shows(&pane, "#{pane_input_off}"), "0");
+    assert_eq!(here.session(&pane).await["moving"], Value::Null);
+
+    // Whoever had turned the input off keeps it so
+    here.tmux(&["select-pane", "-d", "-t", &pane]);
+    here.moves(&pane, json!("starting")).await;
+    here.moves(&pane, Value::Null).await;
+    assert_eq!(here.shows(&pane, "#{pane_input_off}"), "1");
+}
+
+const TRUST: &str = "\n Trust this folder?\n /w/app\n Files here can run code without asking. Learn more\n \n \u{276f} No, exit\n   Yes, I trust this folder\n enter to confirm \u{b7} esc to cancel\n";
+
+#[tokio::test]
+async fn a_question_before_the_start_waits_for_its_answer() {
+    let shared = Shared::new();
+    let (here, mut there) = (Host::new(&shared), Host::new(&shared));
+    let pane = here.run("claude", &shared.work());
+    here.look(&pane).await;
+    let (archive, _) = here.pack(&pane, json!([])).await;
+    assert_eq!(there.arrival(&[]).await["state"], "none");
+
+    std::fs::write(there.dir.join("asks"), TRUST).unwrap();
+    let (status, session) = there.unpack(&archive, "?move=one").await;
+    assert_eq!(status, 200, "{session}");
+    let new = session["paneId"].as_str().unwrap().to_string();
+    let answer = there.arrival(&["starting"]).await;
+    assert_eq!(answer["state"], "asking", "{answer}");
+    assert_eq!(answer["question"], "Trust this folder?");
+    // It has no name yet, but there must not be a second one
+    let question = json!({"kind": "claude", "agent": "claude", "conversation": ID, "cwd": shared.work(), "repo": null});
+    let (_, answer) = there.json("POST", "/v1/transfers/check", question).await;
+    assert_eq!(answer["open"], true, "{answer}");
+    there.restart(&shared);
+    assert_eq!(there.arrival(&["starting"]).await["state"], "asking");
+    std::fs::remove_file(there.dir.join("asks")).unwrap();
+    there.tmux(&["send-keys", "-t", &new, "Enter"]);
+    let answer = there.arrival(&["starting", "asking"]).await;
+    assert_eq!(answer["state"], "running", "{answer}");
+    assert_eq!(answer["session"], format!("claude:{ID}"));
+    let one = json!({ "move": "one" });
+    let (status, _) = there.json("POST", "/v1/transfers/settled", one).await;
+    assert_eq!(status, 204);
+    assert_eq!(there.tmux(&["show-options", "-p", "-t", &new]), "");
+}
+
+#[tokio::test]
+async fn one_that_ends_tells_why_and_leaves_nothing() {
+    let shared = Shared::new();
+    let (here, there) = (Host::new(&shared), Host::new(&shared));
+    let cached = shared.cached();
+    std::fs::create_dir_all(&cached).unwrap();
+    std::fs::write(cached.join("run.sh"), "echo 1").unwrap();
+    let pane = here.run("claude", &shared.work());
+    here.look(&pane).await;
+    let (archive, _) = here.pack(&pane, json!([cached])).await;
+    std::fs::remove_dir_all(shared.dir.join("cache")).unwrap();
+
+    std::fs::write(there.dir.join("ends"), "").unwrap();
+    let panes = there.panes();
+    let (status, session) = there.unpack(&archive, "?move=one").await;
+    assert_eq!(status, 200, "{session}");
+    let answer = there.arrival(&["starting"]).await;
+    assert_eq!(answer["state"], "ended", "{answer}");
+    assert_eq!(answer["status"], 3);
+    assert_eq!(answer["said"], json!(["Error: no such model"]));
+    assert!(cached.join("run.sh").exists());
+    there.abandon().await;
+    assert_eq!(there.arrival(&[]).await["state"], "none");
+    assert_eq!(there.panes(), panes);
+    assert!(!cached.exists());
+    assert!(!there.dir.join(".claude/projects").exists());
+
+    // And the next try finds the way free
+    std::fs::remove_file(there.dir.join("ends")).unwrap();
+    let (status, session) = there.unpack(&archive, "?move=one").await;
+    assert_eq!(status, 200, "{session}");
+    assert_eq!(there.arrival(&["starting"]).await["state"], "running");
+
+    // The same move once more takes the place of what it did before
+    let (status, session) = there.unpack(&archive, "?move=one").await;
+    assert_eq!(status, 200, "{session}");
+    assert_eq!(there.panes().lines().count(), panes.lines().count() + 1);
+    // Another one does not
+    let (status, answer) = there.unpack(&archive, "?move=two").await;
+    assert_eq!((status, &answer["code"]), (409, &json!("open")));
+    assert_eq!(there.arrival(&["starting"]).await["state"], "running");
 }

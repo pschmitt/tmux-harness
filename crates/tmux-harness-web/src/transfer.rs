@@ -4,9 +4,9 @@
 //! "To another computer".
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
@@ -17,6 +17,7 @@ use futures_util::StreamExt;
 use http_body_util::{BodyExt, Limited};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::watch;
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::Config;
@@ -28,30 +29,54 @@ const LOOK: Duration = Duration::from_secs(2);
 /// So often in a row it has to be done.
 const CALM: u32 = 2;
 const TRIES: u32 = 5;
+/// For the agent to finish here, and for the user to answer over there.
 const PATIENCE: Duration = Duration::from_secs(6 * 3600);
 /// The daemon exports, or runs git, for an answer.
 const ANSWER: Duration = Duration::from_secs(180);
 /// To clone a large project, unpack and start.
 const ARRIVE: Duration = Duration::from_secs(20 * 60);
-/// For an agent to show the conversation, or to at least stay.
+/// Without a byte of the copy.
+const STALLED: Duration = Duration::from_secs(120);
+/// For an agent to show the conversation, before the user is asked to look.
 const START: Duration = Duration::from_secs(20);
+/// For a daemon or a connection to come back.
+const BACK: Duration = Duration::from_secs(600);
+/// For a daemon that has just started to know its sessions.
+const KNOWS: Duration = Duration::from_secs(20);
+/// How often the source is told that the move goes on; it waits for 3 minutes.
+const RENEW: Duration = Duration::from_secs(15);
 /// How long one that has ended is still told of.
-const TOLD: Duration = Duration::from_secs(600);
+const TOLD: u64 = 600;
 /// A folder larger than this is worth a warning.
 const LARGE: u64 = 256 << 20;
 const LENGTH: &str = "x-tmux-harness-length";
+/// What a daemon has to know for a move.
+const PROTOCOL: u64 = 2;
 
-#[derive(Clone, Default)]
-pub struct Moves(Arc<Mutex<Vec<Move>>>);
+/// The moves, each with the step it is in. They are kept in a file, so that a
+/// gateway that starts again goes on with them.
+#[derive(Clone)]
+pub struct Moves {
+    all: Arc<Mutex<Vec<Move>>>,
+    file: Option<PathBuf>,
+    /// Changes with every step of any move.
+    steps: Arc<watch::Sender<u64>>,
+}
 
-#[derive(Clone, Copy, PartialEq, Debug, Serialize)]
+/// The first ones also name what to do after a restart of the gateway.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Phase {
     /// Until the agent has finished its turn.
     Waiting,
+    /// The other host has not got all of it.
     Copying,
+    /// It has, or may have.
     Cloning,
     Starting,
+    /// The agent over there asks something first.
+    Asking,
+    /// It runs over there, so the old one goes.
     Closing,
     Done,
     Failed,
@@ -64,7 +89,7 @@ impl Phase {
     }
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Move {
     id: u64,
@@ -75,47 +100,146 @@ struct Move {
     title: String,
     phase: Phase,
     /// Sent so far, compressed.
+    #[serde(default)]
     bytes: u64,
     /// What it is called over there, once it is.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     arrived: Option<String>,
     /// Why it failed, or what there is to know.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     message: Option<String>,
-    #[serde(skip)]
-    ended: Option<Instant>,
+    /// The last lines of an agent that ended over there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    said: Vec<String>,
+    own: Own,
+}
+
+/// What only the gateway needs of a move.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Own {
+    /// Names it for the other host.
+    token: String,
+    accepted: Vec<String>,
+    /// The other host's own name, and what the user calls it.
+    host: String,
+    label: String,
+    conversation: String,
+    clone: bool,
+    /// The agent was at work: it has to be calm for a while.
+    busy: bool,
+    /// How long the conversation was when it was copied.
+    length: u64,
+    /// The other host may have something of it that has to go.
+    litter: bool,
+    /// In seconds since 1970.
+    ended: Option<u64>,
+}
+
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |d| d.as_secs())
+}
+
+impl Default for Moves {
+    fn default() -> Self {
+        Self::load(None)
+    }
 }
 
 impl Moves {
-    fn all(&self) -> MutexGuard<'_, Vec<Move>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    /// What the file has; without one they are gone with the gateway.
+    pub fn load(file: Option<PathBuf>) -> Self {
+        let read = file.as_ref().map(std::fs::read);
+        let all = match read {
+            Some(Ok(bytes)) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+                tracing::warn!(%error, "cannot read which conversations were being moved");
+                Vec::new()
+            }),
+            _ => Vec::new(),
+        };
+        Self {
+            all: Arc::new(Mutex::new(all)),
+            file,
+            steps: Arc::new(watch::channel(0).0),
+        }
     }
 
-    fn change(&self, id: u64, change: impl FnOnce(&mut Move)) {
-        if let Some(it) = self.all().iter_mut().find(|m| m.id == id) {
-            change(it);
-            if it.phase.over() {
-                it.ended.get_or_insert_with(Instant::now);
-            }
+    fn all(&self) -> MutexGuard<'_, Vec<Move>> {
+        self.all.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Also while the lock is held: what is in the file is never older than
+    /// what somebody acts on.
+    fn save(&self, all: &[Move]) {
+        let Some(file) = &self.file else { return };
+        let new = file.with_extension("new");
+        let written = serde_json::to_vec(all)
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| std::fs::write(&new, bytes))
+            .and_then(|()| std::fs::rename(&new, file));
+        if let Err(error) = written {
+            tracing::warn!(%error, file = %file.display(), "cannot note how far a move is");
         }
+    }
+
+    fn change<T>(&self, id: u64, change: impl FnOnce(&mut Move) -> T) -> Option<T> {
+        let mut all = self.all();
+        let it = all.iter_mut().find(|m| m.id == id)?;
+        let before = it.clone();
+        let answer = change(it);
+        if it.phase.over() {
+            it.own.ended.get_or_insert_with(now);
+        }
+        let step = it.phase != before.phase || it.arrived != before.arrived;
+        // Not for every part of the copy
+        let bytes = Move {
+            bytes: it.bytes,
+            ..before
+        };
+        if *it != bytes {
+            self.save(&all);
+        }
+        drop(all);
+        if step {
+            self.steps.send_modify(|n| *n += 1);
+        }
+        Some(answer)
+    }
+
+    fn get(&self, id: u64) -> Option<Move> {
+        self.all().iter().find(|m| m.id == id).cloned()
     }
 
     /// Also when it is not in the list: another move of the conversation has
     /// taken its place, which only one that is over leaves.
     fn cancelled(&self, id: u64) -> bool {
-        !self
-            .all()
-            .iter()
-            .any(|m| m.id == id && m.phase != Phase::Cancelled)
+        self.get(id).is_none_or(|m| m.phase == Phase::Cancelled)
     }
 
     /// On to the next step, unless it was called off.
-    fn enter(&self, id: u64, phase: Phase) -> Result<(), String> {
-        if self.cancelled(id) {
-            return Err("cancelled".into());
+    fn enter(&self, id: u64, phase: Phase) -> Result<(), Stop> {
+        let entered = self.change(id, |m| {
+            let on = m.phase != Phase::Cancelled;
+            if on {
+                m.phase = phase;
+            }
+            on
+        });
+        if entered == Some(true) {
+            Ok(())
+        } else {
+            Err(Stop::Off)
         }
-        self.change(id, |m| m.phase = phase);
-        Ok(())
+    }
+
+    async fn called_off(&self, id: u64) {
+        let mut steps = self.steps.subscribe();
+        while !self.cancelled(id) {
+            if steps.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
     }
 }
 
@@ -129,7 +253,7 @@ struct Daemon {
 }
 
 impl Daemon {
-    async fn of(config: &Config, name: &str) -> Result<Self, String> {
+    async fn of(config: &Config, name: &str) -> Result<Self, Refusal> {
         if name.is_empty() {
             let socket = config.daemon.clone();
             return Ok(Self {
@@ -141,7 +265,7 @@ impl Daemon {
             .remotes
             .iter()
             .find(|r| r.name == name)
-            .ok_or("There is no such computer.")?;
+            .ok_or_else(|| Refusal::last("there is no such computer"))?;
         let lease = remote
             .ready()
             .await
@@ -178,6 +302,23 @@ struct Refusal {
     status: Option<StatusCode>,
     code: String,
     message: String,
+}
+
+impl Refusal {
+    /// Asking again would not help.
+    fn last(message: impl Into<String>) -> Self {
+        Self {
+            status: Some(StatusCode::CONFLICT),
+            code: String::new(),
+            message: message.into(),
+        }
+    }
+
+    /// The daemon, or the way to it, may come back.
+    fn passing(&self) -> bool {
+        self.status
+            .is_none_or(|s| s == StatusCode::SERVICE_UNAVAILABLE)
+    }
 }
 
 impl From<String> for Refusal {
@@ -264,6 +405,8 @@ pub struct Plan {
     #[serde(skip)]
     host: String,
     #[serde(skip)]
+    label: String,
+    #[serde(skip)]
     conversation: String,
     /// The folders that go along.
     #[serde(skip)]
@@ -280,32 +423,39 @@ fn label(config: &Config, name: &str, host: &str) -> String {
     if own { name } else { host }.to_string()
 }
 
-async fn look(config: &Config, wanted: &Wanted) -> Result<Plan, String> {
+async fn look(config: &Config, wanted: &Wanted) -> Result<Plan, Refusal> {
     if wanted.from == wanted.to {
-        return Err("It is on that computer already.".into());
+        return Err(Refusal::last("it is on that computer already"));
     }
     let (from, to) = tokio::join!(
         Daemon::of(config, &wanted.from),
         Daemon::of(config, &wanted.to)
     );
     let (from, to) = (from?, to?);
+    let old = |name: &str| {
+        let name = if name.is_empty() {
+            "This computer"
+        } else {
+            name
+        };
+        Refusal::last(format!(
+            "{name} runs an older tmux-harness, which cannot do this yet"
+        ))
+    };
     let outdated = |r: Refusal, name: &str| match (r.status, r.code.as_str()) {
         // A route it does not know yet
-        (Some(StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED), "") => {
-            let name = if name.is_empty() {
-                "This computer"
-            } else {
-                name
-            };
-            format!("{name} runs an older tmux-harness, which cannot do this yet.")
-        }
-        _ => format!("{}.", sentence(&r.message)),
+        (Some(StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED), "") => old(name),
+        _ => r,
     };
+    let knows = |answer: &Value| answer["protocol"].as_u64().unwrap_or(1) >= PROTOCOL;
     let path = format!("{}/transfer", session_path(&wanted.session));
     let source = from
         .ask(Method::GET, &path, None)
         .await
         .map_err(|r| outdated(r, &wanted.from))?;
+    if !knows(&source) {
+        return Err(old(&wanted.from));
+    }
     let question = json!({
         "kind": source["kind"], "agent": source["agent"], "conversation": source["conversation"],
         "cwd": source["cwd"], "repo": source["repo"],
@@ -314,8 +464,11 @@ async fn look(config: &Config, wanted: &Wanted) -> Result<Plan, String> {
         .ask(Method::POST, "/v1/transfers/check", Some(question))
         .await
         .map_err(|r| outdated(r, &wanted.to))?;
+    if !knows(&target) {
+        return Err(old(&wanted.to));
+    }
     let host = target["host"].as_str().unwrap_or_default().to_string();
-    judge(&source, &target, &label(config, &wanted.to, &host), host)
+    judge(&source, &target, &label(config, &wanted.to, &host), host).map_err(Refusal::last)
 }
 
 fn size(bytes: u64) -> String {
@@ -434,6 +587,7 @@ fn judge(source: &Value, target: &Value, there: &str, host: String) -> Result<Pl
         notes,
         clone,
         host,
+        label: there.to_string(),
         conversation: format!(
             "{}:{}",
             text(&source["kind"]),
@@ -453,14 +607,36 @@ fn refused(message: impl Into<String>) -> Response {
 pub async fn plan(State(config): State<Arc<Config>>, Json(wanted): Json<Wanted>) -> Response {
     match look(&config, &wanted).await {
         Ok(plan) => Json(plan).into_response(),
-        Err(why) => refused(why),
+        Err(r) => refused(full(&r.message)),
     }
+}
+
+fn full(text: &str) -> String {
+    let text = sentence(text);
+    if text.ends_with(['?', '!']) {
+        return text;
+    }
+    format!("{text}.")
+}
+
+fn shown(it: &Move) -> Value {
+    let mut value = serde_json::to_value(it).unwrap_or_default();
+    if let Some(fields) = value.as_object_mut() {
+        fields.remove("own");
+    }
+    value
 }
 
 pub async fn list(Extension(moves): Extension<Moves>) -> Response {
     let mut all = moves.all();
-    all.retain(|m| m.ended.is_none_or(|at| at.elapsed() < TOLD));
-    Json(&*all).into_response()
+    let old = |m: &Move| {
+        m.own
+            .ended
+            .is_some_and(|at| now().saturating_sub(at) > TOLD)
+    };
+    all.retain(|m| m.own.litter || !old(m));
+    let told: Vec<Value> = all.iter().filter(|m| !old(m)).map(shown).collect();
+    Json(told).into_response()
 }
 
 pub async fn start(
@@ -468,69 +644,101 @@ pub async fn start(
     Extension(moves): Extension<Moves>,
     Json(wanted): Json<Wanted>,
 ) -> Response {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
+    begin(config, moves, wanted).await
+}
+
+/// The same once more, after it failed.
+pub async fn again(
+    State(config): State<Arc<Config>>,
+    Extension(moves): Extension<Moves>,
+    Path(id): Path<u64>,
+) -> Response {
+    match moves.get(id) {
+        Some(it) if it.phase.over() => begin(config, moves, it.wanted()).await,
+        Some(_) => refused("It is being moved already."),
+        None => refused("This was too long ago. Move it as before."),
+    }
+}
+
+impl Move {
+    fn wanted(&self) -> Wanted {
+        Wanted {
+            from: self.from.clone(),
+            to: self.to.clone(),
+            session: self.session.clone(),
+            accepted: self.own.accepted.clone(),
+        }
+    }
+}
+
+async fn begin(config: Arc<Config>, moves: Moves, wanted: Wanted) -> Response {
+    let same = |m: &Move| m.from == wanted.from && m.session == wanted.session;
+    if moves.all().iter().any(|m| same(m) && !m.phase.over()) {
+        return refused("It is being moved already.");
+    }
     let plan = match look(&config, &wanted).await {
         Ok(plan) => plan,
-        Err(why) => return refused(why),
+        Err(r) => return refused(full(&r.message)),
     };
     if let Some(note) = unseen(&plan, &wanted) {
         return refused(note);
     }
-    let it = Move {
-        id: NEXT.fetch_add(1, Ordering::Relaxed),
-        from: wanted.from.clone(),
-        to: wanted.to.clone(),
-        session: wanted.session.clone(),
-        title: plan.title.clone(),
-        phase: Phase::Waiting,
-        bytes: 0,
-        arrived: None,
-        message: None,
-        ended: None,
-    };
-    {
+    let it = {
         let mut all = moves.all();
-        let same = |m: &Move| m.from == it.from && m.session == it.session;
         if all.iter().any(|m| same(m) && !m.phase.over()) {
             return refused("It is being moved already.");
         }
-        all.retain(|m| !same(m));
+        let last = |m: &Move| same(m) && m.to == wanted.to && m.own.litter;
+        if let Some(left) = all.iter().find(|m| last(m)) {
+            // Whoever tried may have given up on a host that was away
+            tokio::spawn(clean(config.clone(), moves.clone(), left.clone()));
+            return refused(format!(
+                "What the last try left on {} is still being removed. Try again in a moment.",
+                plan.label
+            ));
+        }
+        let id = all.iter().map(|m| m.id).max().unwrap_or(0) + 1;
+        let it = Move {
+            id,
+            from: wanted.from.clone(),
+            to: wanted.to.clone(),
+            session: wanted.session.clone(),
+            title: plan.title,
+            phase: Phase::Waiting,
+            bytes: 0,
+            arrived: None,
+            message: None,
+            said: Vec::new(),
+            own: Own {
+                token: format!("{}-{id}", now()),
+                accepted: wanted.accepted.clone(),
+                host: plan.host,
+                label: plan.label,
+                conversation: plan.conversation,
+                busy: plan.busy.is_some(),
+                ..Own::default()
+            },
+        };
+        all.retain(|m| !same(m) || m.own.litter);
         all.push(it.clone());
-    }
-    let id = it.id;
-    tokio::spawn(async move {
-        // A task of its own: also a panic has to end the move
-        let (shared, own) = (moves.clone(), config);
-        let run = tokio::spawn(async move { carry(&own, &shared, id, &wanted, plan).await });
-        let end = run.await.unwrap_or_else(|_| Err("it broke off".into()));
-        moves.change(id, |m| match end {
-            _ if m.phase == Phase::Cancelled => {}
-            Ok((arrived, message)) => {
-                m.phase = Phase::Done;
-                m.arrived = Some(arrived);
-                m.message = message;
-            }
-            Err(why) => {
-                tracing::warn!(why, "a conversation was not moved");
-                m.phase = Phase::Failed;
-                m.message = Some(format!("{}.", sentence(&why)));
-            }
-        });
-    });
-    Json(it).into_response()
+        moves.save(&all);
+        it
+    };
+    run(config, moves, it.id);
+    Json(shown(&it)).into_response()
 }
 
 pub async fn cancel(Extension(moves): Extension<Moves>, Path(id): Path<u64>) -> Response {
-    let mut late = true;
-    moves.change(id, |m| {
-        // What is on its way is let through: the other host acts on it
-        if m.phase == Phase::Waiting {
+    let off = moves.change(id, |m| {
+        // From then on there is only the one over there
+        let on = !m.phase.over() && m.phase != Phase::Closing;
+        if on {
             m.phase = Phase::Cancelled;
-            late = false;
         }
+        on
     });
-    if late {
-        return refused("It is on its way already.");
+    if off != Some(true) {
+        return refused("It has moved already.");
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -545,202 +753,505 @@ fn unseen(plan: &Plan, wanted: &Wanted) -> Option<String> {
 // ---------------------------------------------------------------------------
 // The move
 
-/// Moves it, and again when it went on here meanwhile. Returns what the
-/// conversation is called over there, and what there is to know.
-async fn carry(
-    config: &Config,
-    moves: &Moves,
-    id: u64,
-    wanted: &Wanted,
-    mut plan: Plan,
-) -> Result<(String, Option<String>), String> {
-    for _ in 0..TRIES {
-        if let Some(end) = attempt(config, moves, id, wanted, &plan).await? {
-            return Ok(end);
-        }
-        moves.change(id, |m| {
-            m.phase = Phase::Waiting;
-            m.bytes = 0;
-        });
-        // As if it were busy: something was going on just now
-        plan.busy = Some("working".into());
-    }
-    Err("the conversation kept going on here".into())
+/// Why a step did not lead to the next one.
+enum Stop {
+    /// It was called off.
+    Off,
+    /// The conversation went on here: from the start.
+    WentOn,
+    /// Nothing of it is over there: it is copied again.
+    Lost(String),
+    /// A daemon, or the way to it, is gone: the same step again, for a while.
+    Broken(String),
+    /// The conversation is not there. The daemon may only not have looked yet.
+    Unknown,
+    /// Why, and the last words of the agent over there.
+    Failed(String, Vec<String>),
 }
 
-/// Until the last step the old one stays as it is. `None`: it went on.
-async fn attempt(
-    config: &Config,
-    moves: &Moves,
-    id: u64,
-    wanted: &Wanted,
-    plan: &Plan,
-) -> Result<Option<(String, Option<String>)>, String> {
-    let from = Daemon::of(config, &wanted.from).await?;
-    let path = session_path(&wanted.session);
-    let until = Instant::now() + PATIENCE;
-    let mut fresh = None;
-    // Between two steps an agent can look done for a moment
-    let mut calm = if plan.busy.is_some() { 0 } else { CALM };
-    while calm < CALM {
-        sleep(LOOK).await;
-        if moves.cancelled(id) {
-            return Err("cancelled".into());
-        }
-        if Instant::now() > until {
-            return Err("the agent did not finish".into());
-        }
-        let brief = format!("{path}/transfer?brief=1");
-        match from.ask(Method::GET, &brief, None).await {
-            Ok(now) if now["busy"].is_null() => calm += 1,
-            Ok(_) => calm = 0,
-            Err(r) if r.status.is_some() => return Err(r.message),
-            // A restart of the daemon
-            Err(_) => {}
-        }
-        if calm == CALM {
-            let now = look(config, wanted).await?;
-            if let Some(note) = unseen(&now, wanted) {
-                return Err(format!("something changed while the agent worked. {note}"));
-            }
-            if now.busy.is_some() {
-                calm = 0;
-            }
-            fresh = Some(now);
+impl From<Refusal> for Stop {
+    fn from(r: Refusal) -> Self {
+        if r.passing() {
+            Self::Broken(r.message)
+        } else if r.code == "unknown_session" {
+            Self::Unknown
+        } else {
+            Self::Failed(r.message, Vec::new())
         }
     }
-    let plan = fresh.as_ref().unwrap_or(plan);
+}
 
-    moves.enter(id, Phase::Copying)?;
-    let to = Daemon::of(config, &wanted.to).await?;
+fn failed(why: impl Into<String>) -> Stop {
+    Stop::Failed(why.into(), Vec::new())
+}
+
+/// Goes on with the moves that a gateway before this one had not finished.
+pub fn take_up(config: &Arc<Config>, moves: &Moves) {
+    let all: Vec<Move> = moves.all().clone();
+    for it in all {
+        if !it.phase.over() {
+            tracing::info!(phase = ?it.phase, "going on with moving a conversation");
+            run(config.clone(), moves.clone(), it.id);
+        } else if it.own.litter {
+            tokio::spawn(clean(config.clone(), moves.clone(), it));
+        }
+    }
+}
+
+/// Everything of one move, in tasks of its own: also a panic has to end it.
+fn run(config: Arc<Config>, moves: Moves, id: u64) {
+    tokio::spawn(async move {
+        let teller = Arc::new(Teller {
+            config: config.clone(),
+            moves: moves.clone(),
+            id,
+            one: tokio::sync::Mutex::default(),
+        });
+        let own = teller.clone();
+        let work = tokio::spawn(async move { carry(&own).await });
+        let stop = work.abort_handle();
+        let own = teller.clone();
+        let telling = tokio::spawn(async move { own.keep_telling().await });
+        let end = tokio::select! {
+            end = work => end.unwrap_or_else(|_| Err(failed("it broke off"))),
+            () = moves.called_off(id) => {
+                stop.abort();
+                Err(Stop::Off)
+            }
+        };
+        telling.abort();
+        let Some(it) = moves.get(id) else { return };
+        // The one here is free again before anything else
+        let release = tokio::spawn(async move { teller.over().await });
+        let _ = timeout(Duration::from_secs(5), release).await;
+        if end.is_err() && it.own.litter {
+            // Should it take long, it goes on by itself
+            let cleaning = tokio::spawn(clean(config, moves.clone(), it));
+            let _ = timeout(Duration::from_secs(15), cleaning).await;
+        }
+        moves.change(id, |m| match end {
+            _ if m.phase == Phase::Cancelled => m.arrived = None,
+            Ok(message) => {
+                m.phase = Phase::Done;
+                m.message = message;
+                m.own.litter = false;
+            }
+            Err(stop) => {
+                let (why, said) = match stop {
+                    Stop::Failed(why, said) => (why, said),
+                    Stop::Broken(why) | Stop::Lost(why) => (why, Vec::new()),
+                    Stop::WentOn => ("the conversation kept going on here".into(), Vec::new()),
+                    Stop::Unknown => {
+                        let why = "the conversation is not open here any more";
+                        (why.into(), Vec::new())
+                    }
+                    Stop::Off => ("it was called off".into(), Vec::new()),
+                };
+                tracing::warn!(why, said = said.join(" | "), "a conversation was not moved");
+                m.phase = Phase::Failed;
+                m.arrived = None;
+                m.message = Some(full(&why));
+                m.said = said;
+            }
+        });
+    });
+}
+
+/// Takes back what a move that came to nothing left on the other host.
+async fn clean(config: Arc<Config>, moves: Moves, it: Move) {
+    let gone = there(&config, &it, "abandon").await;
+    match gone {
+        Ok(_) => {
+            moves.change(it.id, |m| m.own.litter = false);
+        }
+        Err(r) => tracing::warn!(why = r.message, "a move left something on the other host"),
+    }
+}
+
+/// Tells the source how far the move is: it shows that to everybody, and
+/// takes nothing for the conversation meanwhile.
+struct Teller {
+    config: Arc<Config>,
+    moves: Moves,
+    id: u64,
+    /// One at a time, so that the last one told is the last one true.
+    one: tokio::sync::Mutex<()>,
+}
+
+impl Teller {
+    async fn tell(&self) -> Result<(), Refusal> {
+        let _one = self.one.lock().await;
+        let Some(it) = self.moves.get(self.id).filter(|m| !m.phase.over()) else {
+            return Ok(());
+        };
+        let body = json!({ "to": it.own.label, "phase": it.phase, "arrived": it.arrived });
+        self.send(&it, body).await
+    }
+
+    async fn send(&self, it: &Move, body: Value) -> Result<(), Refusal> {
+        let path = format!("{}/transfer/state", session_path(&it.session));
+        let from = Daemon::of(&self.config, &it.from).await?;
+        from.ask(Method::POST, &path, Some(body)).await.map(drop)
+    }
+
+    async fn keep_telling(&self) {
+        let mut steps = self.moves.steps.subscribe();
+        loop {
+            steps.mark_unchanged();
+            if let Err(r) = self.tell().await {
+                tracing::debug!(why = r.message, "cannot tell how far the move is");
+                sleep(LOOK).await;
+                continue;
+            }
+            let _ = timeout(RENEW, steps.changed()).await;
+        }
+    }
+
+    /// The conversation here takes prompts again. Were this not heard, it
+    /// would be so by itself some minutes later.
+    async fn over(&self) {
+        let _one = self.one.lock().await;
+        let Some(it) = self.moves.get(self.id) else {
+            return;
+        };
+        let until = Instant::now() + BACK;
+        while let Err(r) = self
+            .send(&it, json!({ "to": it.own.label, "phase": null }))
+            .await
+        {
+            if !r.passing() || Instant::now() > until {
+                tracing::warn!(why = r.message, "cannot tell that the move is over");
+                return;
+            }
+            sleep(LOOK).await;
+        }
+    }
+}
+
+/// Asks until there is an answer: a daemon that is being restarted comes back.
+async fn insist(
+    config: &Config,
+    host: &str,
+    path: &str,
+    body: &Value,
+    patience: Duration,
+) -> Result<Value, Refusal> {
+    let since = Instant::now();
+    loop {
+        let answer = async {
+            let daemon = Daemon::of(config, host).await?;
+            daemon.ask(Method::POST, path, Some(body.clone())).await
+        };
+        match answer.await {
+            Err(r) if r.passing() && since.elapsed() < patience => {}
+            // It may not have looked at its panes yet
+            Err(r) if r.code == "unknown_session" && since.elapsed() < KNOWS => {}
+            answer => return answer,
+        }
+        sleep(LOOK).await;
+    }
+}
+
+async fn there(config: &Config, it: &Move, what: &str) -> Result<Value, Refusal> {
+    let path = format!("/v1/transfers/{what}");
+    insist(
+        config,
+        &it.to,
+        &path,
+        &json!({ "move": it.own.token }),
+        BACK,
+    )
+    .await
+}
+
+/// From the step it is in to the end. Returns what there is to know.
+async fn carry(teller: &Teller) -> Result<Option<String>, Stop> {
+    let (config, moves, id) = (&*teller.config, &teller.moves, teller.id);
+    let mut tries = 0;
+    let mut broken: Option<Instant> = None;
+    loop {
+        let it = moves.get(id).ok_or(Stop::Off)?;
+        let step = match it.phase {
+            Phase::Waiting => wait(config, moves, &it).await,
+            Phase::Copying => copy(teller, &it).await,
+            Phase::Cloning | Phase::Starting | Phase::Asking => settle(config, moves, &it).await,
+            Phase::Closing => match close(config, &it).await {
+                Ok(message) => return Ok(message),
+                Err(stop) => Err(stop),
+            },
+            Phase::Done | Phase::Failed | Phase::Cancelled => return Err(Stop::Off),
+        };
+        let since =
+            |broken: &mut Option<Instant>| broken.get_or_insert_with(Instant::now).elapsed();
+        match step {
+            Ok(()) => broken = None,
+            Err(Stop::WentOn) if tries + 1 < TRIES => {
+                tries += 1;
+                moves.change(id, |m| (m.bytes, m.own.busy, m.arrived) = (0, true, None));
+                moves.enter(id, Phase::Waiting)?;
+            }
+            Err(Stop::Lost(why)) if since(&mut broken) < BACK => {
+                tracing::info!(why, "copying a conversation once more");
+                sleep(LOOK).await;
+                moves.change(id, |m| (m.bytes, m.arrived) = (0, None));
+                moves.enter(id, Phase::Copying)?;
+            }
+            Err(Stop::Broken(why)) if since(&mut broken) < BACK => {
+                tracing::info!(why, "a move is held up");
+                sleep(LOOK).await;
+            }
+            Err(Stop::Unknown) if since(&mut broken) < KNOWS => sleep(LOOK).await,
+            Err(stop) => return Err(stop),
+        }
+    }
+}
+
+/// Until the agent has finished its turn.
+async fn wait(config: &Config, moves: &Moves, it: &Move) -> Result<(), Stop> {
+    let path = format!("{}/transfer?brief=1", session_path(&it.session));
+    let until = Instant::now() + PATIENCE;
+    // Between two steps an agent can look done for a moment
+    let mut calm = if it.own.busy { 0 } else { CALM };
+    while calm < CALM {
+        sleep(LOOK).await;
+        if Instant::now() > until {
+            return Err(failed("the agent did not finish"));
+        }
+        let now = async {
+            let from = Daemon::of(config, &it.from).await?;
+            from.ask(Method::GET, &path, None).await
+        };
+        match now.await {
+            Ok(now) if now["busy"].is_null() => calm += 1,
+            Ok(_) => calm = 0,
+            // A restart of the daemon
+            Err(r) if r.passing() => {}
+            Err(r) => return Err(r.into()),
+        }
+    }
+    moves.change(it.id, |m| m.own.litter = true);
+    moves.enter(it.id, Phase::Copying)
+}
+
+/// Sends all of it. The next step is noted before the other host has the end
+/// of it: what is noted as being copied has not arrived.
+async fn copy(teller: &Teller, it: &Move) -> Result<(), Stop> {
+    let (config, moves, id) = (&*teller.config, &teller.moves, it.id);
+    // From here on nobody writes into it
+    teller.tell().await?;
+    let plan = look(config, &it.wanted()).await?;
+    if let Some(note) = unseen(&plan, &it.wanted()) {
+        return Err(failed(format!(
+            "something changed while the agent worked. {note}"
+        )));
+    }
+    if plan.busy.is_some() {
+        return Err(Stop::WentOn);
+    }
+    let (from, to) = tokio::join!(Daemon::of(config, &it.from), Daemon::of(config, &it.to));
+    let (from, to) = (from?, to?);
+    let path = format!("{}/transfer/archive", session_path(&it.session));
     let body = Body::from(json!({ "with": plan.folders }).to_string());
     let archive = from
-        .send(Method::POST, &format!("{path}/transfer/archive"), body)
-        .await?;
+        .send(Method::POST, &path, body)
+        .await
+        .map_err(Stop::Broken)?;
     if !archive.status().is_success() {
         let refusal = read(archive).await.err();
-        if refusal.as_ref().is_some_and(|r| r.code == "busy") {
-            return Ok(None);
-        }
-        return Err(refusal.map_or_else(String::new, |r| r.message));
+        return Err(match refusal {
+            Some(r) if r.code == "busy" => Stop::WentOn,
+            Some(r) => r.into(),
+            None => failed("it could not be packed up"),
+        });
     }
     let length = archive.headers().get(LENGTH);
     let length: u64 = length
         .and_then(|v| v.to_str().ok()?.parse().ok())
         .unwrap_or(0);
-    let next = if plan.clone.is_some() {
+    let clone = plan.clone.is_some();
+    moves.change(id, |m| {
+        (m.bytes, m.own.length, m.own.clone) = (0, length, clone);
+    });
+    let next = if clone {
         Phase::Cloning
     } else {
         Phase::Starting
     };
-    let (counting, sent) = (moves.clone(), moves.clone());
-    let stream = archive
-        .into_body()
-        .into_data_stream()
-        .inspect(move |part| {
-            let more = part.as_ref().map_or(0, |bytes| bytes.len() as u64);
-            counting.change(id, |m| m.bytes += more);
-        })
-        .chain(futures_util::stream::poll_fn(move |_| {
-            sent.change(id, |m| m.phase = next);
-            std::task::Poll::Ready(None)
-        }));
-    let query = if plan.clone.is_some() { "?clone=1" } else { "" };
-    let arriving = async {
-        let path = format!("/v1/transfers{query}");
-        read(
-            to.send(Method::POST, &path, Body::from_stream(stream))
-                .await?,
-        )
-        .await
-    };
-    let answer = timeout(ARRIVE, arriving)
-        .await
-        .unwrap_or_else(|_| Err("it took too long over there".to_string().into()));
-    let pane = match answer {
-        Ok(session) => session["paneId"].as_str().unwrap_or_default().to_string(),
-        Err(r) if r.status.is_some() => return Err(r.message),
-        // It may have opened it all the same: then there must not be two
-        Err(r) => find(&to, &plan.conversation, "")
-            .await
-            .map(|(_, pane)| pane)
-            .ok_or(r.message)?,
-    };
-    moves.change(id, |m| m.phase = Phase::Starting);
-    let (arrived, message) = settled(&to, &plan.conversation, &pane).await?;
-
-    moves.change(id, |m| m.phase = Phase::Closing);
-    let body = json!({ "to": plan.host, "length": length });
-    match from
-        .ask(Method::POST, &format!("{path}/transfer/done"), Some(body))
-        .await
-    {
-        Ok(_) => Ok(Some((arrived, message))),
-        Err(r) if r.code == "changed" => {
-            // The one here is ahead, so the copy goes
-            let close = format!("{}/close", session_path(&pane));
-            to.ask(Method::POST, &close, None).await.map_err(|c| {
-                format!(
-                    "it went on here, and the copy over there is still open: {}",
-                    c.message
-                )
-            })?;
-            tracing::info!("a conversation went on while it was moved, so once more");
-            Ok(None)
+    let cut = Arc::new(AtomicBool::new(false));
+    let stream = archive.into_body().into_data_stream();
+    let state = (stream, moves.clone(), cut.clone());
+    let stream = futures_util::stream::unfold(Some(state), move |state| async move {
+        let (mut stream, moves, cut) = state?;
+        let broken = |why: &str| Err(std::io::Error::other(why.to_string()));
+        match stream.next().await {
+            Some(Ok(part)) => {
+                let on = moves.change(id, |m| {
+                    m.bytes += part.len() as u64;
+                    m.phase != Phase::Cancelled
+                });
+                if on != Some(true) {
+                    return Some((broken("called off"), None));
+                }
+                Some((Ok(part), Some((stream, moves, cut))))
+            }
+            Some(Err(error)) => {
+                cut.store(true, Ordering::Relaxed);
+                Some((broken(&error.to_string()), None))
+            }
+            // Without its end the other host throws it away
+            None => match moves.enter(id, next) {
+                Ok(()) => None,
+                Err(_) => Some((broken("called off"), None)),
+            },
         }
-        // Closed by hand meanwhile
-        Err(r) if r.code == "unknown_session" => Ok(Some((arrived, message))),
-        Err(r) => Ok(Some((
-            arrived,
-            Some(format!(
-                "The old one is still open, close it by hand: {}.",
-                r.message
-            )),
-        ))),
+    });
+    let mut path = format!("/v1/transfers?move={}", it.own.token);
+    if clone {
+        path += "&clone=1";
+    }
+    let arriving = async {
+        let answer = to
+            .send(Method::POST, &path, Body::from_stream(stream))
+            .await?;
+        read(answer).await
+    };
+    let answer = watched(moves, id, arriving).await;
+    let copied = moves.get(id).is_some_and(|m| m.phase != Phase::Copying);
+    match answer {
+        Ok(_) if copied => Ok(()),
+        Ok(_) => Err(Stop::Lost("it answered before it had all of it".into())),
+        Err(r) if cut.load(Ordering::Relaxed) => Err(Stop::Lost(r.message)),
+        Err(r) if !r.passing() => Err(r.into()),
+        // It may have opened it all the same, which the next step finds out
+        Err(_) if copied => Ok(()),
+        Err(r) => Err(Stop::Lost(r.message)),
     }
 }
 
-/// The conversation among those of a host, by its id or its pane.
-async fn find(daemon: &Daemon, conversation: &str, pane: &str) -> Option<(String, String)> {
-    let all = daemon.ask(Method::GET, "/v1/sessions", None).await.ok()?;
-    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
-    let all = all["sessions"].as_array()?.iter();
-    all.map(|s| (text(&s["id"]), text(&s["paneId"])))
-        .find(|(id, at)| id == conversation || (!pane.is_empty() && at == pane))
+/// Gives up when nothing moves any more.
+async fn watched(
+    moves: &Moves,
+    id: u64,
+    work: impl Future<Output = Result<Value, Refusal>>,
+) -> Result<Value, Refusal> {
+    tokio::pin!(work);
+    let mut last = (0, Phase::Copying, Instant::now());
+    loop {
+        tokio::select! {
+            answer = &mut work => return answer,
+            () = sleep(LOOK) => {}
+        }
+        let Some(it) = moves.get(id) else { continue };
+        if (it.bytes, it.phase) != (last.0, last.1) {
+            last = (it.bytes, it.phase, Instant::now());
+        }
+        let limit = if it.phase == Phase::Copying {
+            STALLED
+        } else {
+            ARRIVE
+        };
+        if last.2.elapsed() > limit {
+            return Err("nothing arrives over there any more".to_string().into());
+        }
+    }
 }
 
-/// Waits until the agent shows the conversation. One that asks something first
-/// (whether to trust the folder, say) does not yet, but stays.
-async fn settled(
-    daemon: &Daemon,
-    conversation: &str,
-    pane: &str,
-) -> Result<(String, Option<String>), String> {
-    let until = Instant::now() + START;
-    let mut seen = None;
-    let mut gone = 0;
+/// Until the agent over there shows the conversation. What it asks before that
+/// is for the user to answer.
+async fn settle(config: &Config, moves: &Moves, it: &Move) -> Result<(), Stop> {
+    let until = Instant::now() + PATIENCE;
+    let mut quiet: Option<Instant> = None;
     loop {
-        match find(daemon, conversation, pane).await {
-            Some((id, _)) if id == conversation => return Ok((id, None)),
-            Some((id, _)) => {
-                seen = Some(id);
-                gone = 0;
+        let now = there(config, it, "arrival").await?;
+        let session = now["session"].as_str().map(str::to_owned);
+        let asks = |question: String| {
+            moves.change(it.id, |m| {
+                (m.arrived, m.message) = (session.clone(), Some(question));
+            });
+            moves.enter(it.id, Phase::Asking)
+        };
+        let mut pause = Duration::from_millis(500);
+        match now["state"].as_str().unwrap_or_default() {
+            "running" => return arrived(moves, it.id, session),
+            "arriving" => pause = LOOK,
+            "asking" => {
+                quiet = None;
+                asks(full(
+                    now["question"].as_str().unwrap_or("it asks something"),
+                ))?;
+                pause = LOOK;
             }
-            None => gone += 1,
-        }
-        if gone > 5 {
-            return Err("the agent ended right after its start over there".into());
+            "starting" => {
+                if quiet.get_or_insert_with(Instant::now).elapsed() < START {
+                    // Also after its question was answered
+                    if it.phase != Phase::Cloning || session.is_some() {
+                        moves.enter(it.id, Phase::Starting)?;
+                    }
+                } else if session.is_some() && it.own.conversation.starts_with("opencode:") {
+                    // Its windows never say which conversation they show
+                    return arrived(moves, it.id, session);
+                } else {
+                    asks(
+                        "It has not opened the conversation yet. Have a look at its terminal."
+                            .into(),
+                    )?;
+                    pause = LOOK;
+                }
+            }
+            "ended" => {
+                let status = now["status"].as_i64();
+                let status = status.map_or_else(String::new, |s| format!(" (exit status {s})"));
+                let said = strings(&now["said"]);
+                let early = quiet.is_none_or(|at| at.elapsed() < START);
+                let when = if early { " right after its start" } else { "" };
+                let why = format!("the agent ended{when} over there{status}");
+                return Err(Stop::Failed(why, said));
+            }
+            _ => return Err(Stop::Lost("the other host has nothing of it".into())),
         }
         if Instant::now() > until {
-            // OpenCode's windows never say which conversation they show
-            let quiet = conversation.starts_with("opencode:");
-            let note = "It has not opened the conversation yet. Have a look at its terminal.";
-            return seen
-                .map(|id| (id, (!quiet).then(|| note.to_string())))
-                .ok_or_else(|| "the agent did not start over there".into());
+            return Err(failed("nobody answered the agent over there"));
         }
-        sleep(Duration::from_millis(500)).await;
+        sleep(pause).await;
     }
+}
+
+fn arrived(moves: &Moves, id: u64, session: Option<String>) -> Result<(), Stop> {
+    moves.change(id, |m| (m.arrived, m.message) = (session, None));
+    moves.enter(id, Phase::Closing)
+}
+
+/// It runs over there: the one here goes.
+async fn close(config: &Config, it: &Move) -> Result<Option<String>, Stop> {
+    let path = format!("{}/transfer/done", session_path(&it.session));
+    let body = json!({ "to": it.own.host, "length": it.own.length });
+    let message = match insist(config, &it.from, &path, &body, BACK).await {
+        Ok(_) => None,
+        Err(r) if r.code == "changed" => {
+            // The one here is ahead, so the copy goes
+            there(config, it, "abandon").await.map_err(|r| {
+                failed(format!(
+                    "it went on here, and the copy over there is still open: {}",
+                    r.message
+                ))
+            })?;
+            tracing::info!("a conversation went on while it was moved, so once more");
+            return Err(Stop::WentOn);
+        }
+        // Closed by hand, or before the gateway ended
+        Err(r) if r.code == "unknown_session" => None,
+        Err(r) => Some(format!(
+            "The old one is still open, close it by hand: {}.",
+            r.message
+        )),
+    };
+    if let Err(r) = there(config, it, "settled").await {
+        tracing::warn!(
+            why = r.message,
+            "cannot tell the other host that a move is done"
+        );
+    }
+    Ok(message)
 }
 
 #[cfg(test)]
@@ -770,10 +1281,8 @@ mod tests {
         value
     }
 
-    #[test]
-    fn a_cancelled_move_stays_so_when_another_replaces_it() {
-        let moves = Moves::default();
-        let one = |id, phase| Move {
+    fn one(id: u64, phase: Phase) -> Move {
+        Move {
             id,
             from: String::new(),
             to: "there".into(),
@@ -783,8 +1292,14 @@ mod tests {
             bytes: 0,
             arrived: None,
             message: None,
-            ended: None,
-        };
+            said: Vec::new(),
+            own: Own::default(),
+        }
+    }
+
+    #[test]
+    fn a_cancelled_move_stays_so_when_another_replaces_it() {
+        let moves = Moves::default();
         moves.all().push(one(1, Phase::Waiting));
         assert!(!moves.cancelled(1));
         moves.change(1, |m| m.phase = Phase::Cancelled);
@@ -793,6 +1308,51 @@ mod tests {
         assert!(moves.cancelled(1));
         assert!(moves.enter(1, Phase::Copying).is_err());
         assert!(!moves.cancelled(2));
+    }
+
+    #[test]
+    fn another_gateway_finds_each_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Some(dir.path().join("moves.json"));
+        let moves = Moves::load(file.clone());
+        moves.all().push(one(4, Phase::Waiting));
+        assert!(moves.enter(4, Phase::Copying).is_ok());
+        moves.change(4, |m| m.own.length = 7);
+        // The copy itself is not worth a write
+        moves.change(4, |m| m.bytes = 9);
+        let next = Moves::load(file.clone()).get(4).unwrap();
+        assert_eq!(
+            (next.phase, next.bytes, next.own.length),
+            (Phase::Copying, 0, 7)
+        );
+        moves.change(4, |m| m.phase = Phase::Done);
+        assert!(
+            Moves::load(file.clone())
+                .get(4)
+                .unwrap()
+                .own
+                .ended
+                .is_some()
+        );
+        // The page is not told what only we need
+        assert!(shown(&moves.get(4).unwrap()).get("own").is_none());
+        std::fs::write(file.as_ref().unwrap(), "{").unwrap();
+        assert!(Moves::load(file).all().is_empty());
+    }
+
+    #[test]
+    fn what_passes_is_tried_again() {
+        let refusal = |status| Refusal {
+            status,
+            code: String::new(),
+            message: "x".into(),
+        };
+        assert!(refusal(None).passing());
+        assert!(refusal(Some(StatusCode::SERVICE_UNAVAILABLE)).passing());
+        assert!(!refusal(Some(StatusCode::CONFLICT)).passing());
+        assert!(!Refusal::last("x").passing());
+        assert_eq!(full("it is open"), "It is open.");
+        assert_eq!(full("Trust this folder?"), "Trust this folder?");
     }
 
     #[test]

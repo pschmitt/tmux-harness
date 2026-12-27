@@ -1,8 +1,10 @@
 <script lang="ts">
   import { CloudOff, Pin } from '@lucide/svelte'
   import AgentMark from './AgentMark.svelte'
+  import MoveBar from './MoveBar.svelte'
   import TaskCount from './TaskCount.svelte'
   import { says } from './lib/board'
+  import { hops } from './lib/hop.svelte'
   import { takesFiles } from './lib/filedrop'
   import { context } from './lib/menu.svelte'
   import { conversationMenu } from './lib/menus'
@@ -34,7 +36,8 @@
       {#if seen.isNew(s)}<i role="img" aria-label="New" title="New since you looked"></i>{/if}
       {#if what.since}<time title="How long this step has run">{lasting((now - what.since) / 1000)}</time>{:else if s.since}<time>{ago(s.since, now / 1000)}</time>{/if}
     </span>
-    {#if !idle}<span class="says">{line || 'Nothing said yet'}</span>{/if}
+    {#if hops.moving(s)}<span class="says"><MoveBar {s} /></span>
+    {:else if !idle}<span class="says">{line || 'Nothing said yet'}</span>{/if}
   </a>
 </div>
 

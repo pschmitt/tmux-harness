@@ -360,6 +360,7 @@ mod tests {
             remotes: Vec::new(),
             font: Vec::new(),
             keys: None,
+            moves: None,
         }))
     }
 

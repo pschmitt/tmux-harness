@@ -448,8 +448,7 @@ fn launch(
         &session.key.1,
         &session.cwd.to_string_lossy(),
         tmux_session,
-        None,
-        None,
+        &tmux::Reopen::default(),
     )
     .map_err(failed)
 }

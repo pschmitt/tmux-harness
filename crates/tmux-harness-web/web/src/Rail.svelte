@@ -2,6 +2,8 @@
   import { Bell, BellOff, History, PanelLeftOpen, Plus, Search, Settings, Unplug } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import AgentMark from './AgentMark.svelte'
+  import MoveBar from './MoveBar.svelte'
+  import { hops } from './lib/hop.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import { takesFiles } from './lib/filedrop'
   import { windowKey } from './lib/hosts'
@@ -49,6 +51,7 @@
     <a href="#/s/{encodeURIComponent(s.id)}" class={["mini", s.state]} animate:flip={{ duration: motion(450) }} {@attach context(() => conversationMenu(s))} {@attach movable(() => s, false)} {@attach takesFiles(() => s.id)}
       aria-current={s.id === current ? 'page' : undefined} aria-label={says(s)} title={says(s)}>
       <AgentMark agent={s.agent} color={s.color} state={s.state} />
+      {#if hops.moving(s)}<MoveBar {s} bare />{/if}
     </a>
   {/each}
   {#if shells.length && all.length}<hr />{/if}
