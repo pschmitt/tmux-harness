@@ -31,7 +31,7 @@ export const app: {
   /** Opens it on a phone. */
   sidebar: () => void
 } = { start: () => {}, newTerminal: () => {}, bell: () => {}, sidebar: () => {} }
-export const composer: { put?: (text: string) => void; quote?: (text: string) => void } = {}
+export const composer: { put?: (text: string) => void; quote?: (text: string) => void; attach?: (file: File) => void } = {}
 
 const go = (hash: string) => (location.hash = hash)
 const tab = (hash: string) => void window.open(`${location.pathname}${hash}`, '_blank', 'noopener')

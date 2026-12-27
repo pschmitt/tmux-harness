@@ -33,6 +33,15 @@ export function outcome(item: Note): { title: string; how: string } | undefined 
   return { title: parts?.[1] ?? item.text, how: parts && item.status !== 'ok' ? parts[2]! : '' }
 }
 
+/** A compaction: `Conversation compacted · auto · 444k tokens`. */
+export function compaction(item: Note): { title: string; how: string } | undefined {
+  if (item.status !== 'compacted') return
+  const [title = '', ...rest] = item.text.split(' · ')
+  // That it was automatic is the usual; asked for is worth a word
+  const how = rest.filter((word) => word !== 'auto').map((word) => (word === 'manual' ? 'as you asked' : word.replace(/^(.+) tokens$/, 'from $1 tokens')))
+  return { title, how: how.join(', ') }
+}
+
 /** What the agent did between two messages is one block, and so are notices that follow each other. */
 export function blocks(items: Item[]): Block[] {
   const out: Block[] = []

@@ -22,7 +22,7 @@
   import { closer, fit, held, paired, strays, zoomed, type Tap, type View } from './lib/zoom'
   import { copyImage } from './lib/copy'
   import { context } from './lib/menu.svelte'
-  import { imageMenu } from './lib/menus'
+  import { composer, imageMenu } from './lib/menus'
 
   let { images, first, onclose }: { images: ImageRef[]; first: string; onclose: () => void } = $props()
 
@@ -139,13 +139,15 @@
   }
 
   async function save(file: File) {
-    await image!.replace!(file)
+    // One that was sent stays as it is: what is made of it goes along with the next prompt
+    await (image!.replace ?? composer.attach)?.(file)
     box.close()
   }
   function onkeydown(event: KeyboardEvent) {
     if (editing) return
     if (event.ctrlKey || event.metaKey || event.altKey) return
     const run = {
+      e: () => { if (own[0] && (image?.replace || composer.attach)) editing = true },
       ArrowLeft: () => go(-1), ArrowRight: () => go(1), Home: () => pick(images[0]!), End: () => pick(images.at(-1)!),
       '+': () => zoom(1.4), '=': () => zoom(1.4), '-': () => zoom(1 / 1.4), '0': whole,
     }[event.key]
@@ -160,7 +162,7 @@
   <div class="viewer" inert={editing}>
   <header>
     <p>{#if images.length > 1}<b>{at + 1} of {images.length}</b>{/if}<span>{image?.alt ?? ''}</span>{#if own[0]}<span>{own[0]} × {own[1]}</span>{/if}</p>
-    {#if image?.replace && own[0]}<button onclick={() => (editing = true)}><Pencil />Edit</button>{/if}
+    {#if own[0] && (image?.replace || composer.attach)}<button title={image?.replace ? 'Edit (E)' : 'Edit a copy for your next message (E)'} onclick={() => (editing = true)}><Pencil />Edit</button>{/if}
     <button class="plain icon wide" aria-label="Zoom out" title="Zoom out" disabled={view.scale <= 1} onclick={() => zoom(1 / 1.4)}><ZoomOut /></button>
     <span class="percent">{percent} %</span>
     <button class="plain icon wide" aria-label="Zoom in" title="Zoom in" onclick={() => zoom(1.4)}><ZoomIn /></button>
@@ -226,5 +228,5 @@
   .strip [aria-current] { border-color: var(--link); opacity: 1; }
   .strip img { width: 100%; height: 100%; object-fit: cover; }
   @media (prefers-reduced-motion: reduce) { .stage img { transition: none; } }
-  @media (max-width: 50rem) { .wide, .percent, .turn { display: none; } .stage { margin: 0 0 0.5rem; } }
+  @media (max-width: 50rem) { header .wide, .percent, .turn { display: none; } header p { gap: 0.5rem; } .stage { margin: 0 0 0.5rem; } }
 </style>

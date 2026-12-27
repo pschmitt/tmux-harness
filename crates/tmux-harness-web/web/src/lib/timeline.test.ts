@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ago, blocks, brief, command, outcome, merge, samePrompt, shortPath, lasting, matches, sender } from './timeline'
+import { compaction, ago, blocks, brief, command, outcome, merge, samePrompt, shortPath, lasting, matches, sender } from './timeline'
 import type { Item } from './types'
 
 const user = (id: string, text = id): Item => ({ kind: 'user', id, text })
@@ -36,6 +36,14 @@ describe('timeline', () => {
     expect(task('Background task stopped', 'stopped')).toEqual({ title: 'Background task stopped', how: '' })
     expect(task('Conversation compacted', 'compacted')).toBeUndefined()
     expect(task('Overloaded', 'error')).toBeUndefined()
+  })
+
+  it('says what a compaction was', () => {
+    const said = (text: string, status = 'compacted') => compaction({ kind: 'system', id: 'a', text, status })
+    expect(said('Conversation compacted · auto · 444k tokens')).toEqual({ title: 'Conversation compacted', how: 'from 444k tokens' })
+    expect(said('Conversation compacted · manual · 90k tokens')?.how).toBe('as you asked, from 90k tokens')
+    expect(said('Conversation compacted')).toEqual({ title: 'Conversation compacted', how: '' })
+    expect(said('Conversation compacted', 'notice')).toBeUndefined()
   })
 
   it('says a tool and its command once', () => {

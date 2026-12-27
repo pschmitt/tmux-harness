@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Check, Copy, ChevronDown, ChevronUp, MessagesSquare } from '@lucide/svelte'
+  import { Check, Copy, ChevronDown, ChevronUp, FoldVertical, MessagesSquare } from '@lucide/svelte'
   import { words } from './lib/attachment'
   import { copyButton } from './lib/copy'
   import { render } from './lib/markdown'
@@ -7,7 +7,7 @@
   import { getViewer, viewing } from './ImageViewer.svelte'
   import { context, type At } from './lib/menu.svelte'
   import { imageMenu, messageMenu } from './lib/menus'
-  import { outcome, failed, sender } from './lib/timeline'
+  import { compaction, outcome, failed, sender } from './lib/timeline'
   import { toast } from './lib/toasts.svelte'
 
   /** `closing`: the last word of a turn, which is what one copies. */
@@ -26,6 +26,7 @@
   let html = $derived(item.kind === 'assistant' ? render(item.markdown) : '')
   let peer = $derived(item.kind === 'system' ? sender(item) : undefined)
   let task = $derived(item.kind === 'system' ? outcome(item) : undefined)
+  let folded = $derived(item.kind === 'system' ? compaction(item) : undefined)
   let said = $derived(item.kind === 'user' ? words(item.text, item.images?.length) : '')
   const menu = context((at: At) => messageMenu(item, at, session))
   // A long prompt is cut short on a touch screen, where scrolling inside it would catch the thumb
@@ -64,6 +65,8 @@
   <button class={['plain', 'task', item.status, { all }]} data-item={item.id} aria-expanded={all} aria-label={item.text} title={item.text} onclick={() => (all = !all)} {@attach menu}>
     <i></i><span>{task.title}</span>{#if task.how}<small>{task.how}</small>{/if}
   </button>
+{:else if folded}
+  <p class="compacted" data-item={item.id} title="What was said before is summed up for the agent from here on" {@attach menu}><FoldVertical /><span>{folded.title}</span>{#if folded.how}<small>{folded.how}</small>{/if}</p>
 {:else}
   {#if item.kind === 'system' && peer}
     <div class="peer" data-item={item.id} {@attach menu}><b><MessagesSquare />{peer.name}</b><div class={['text', { all }]} {@attach fits}>{peer.text}</div></div>
@@ -100,7 +103,13 @@
     .user .text { max-height: none; overflow: visible; }
     .user .text:not(.all) { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 8; line-clamp: 8; }
   }
-  .system { justify-self: center; color: var(--quiet); font-size: 0.85rem; line-height: 1.35; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* A break in the conversation: the line goes on to its edge */
+  .compacted { display: flex; align-items: center; gap: 0.6rem; margin-block: 0.5rem; color: var(--quiet); font-size: 0.9rem; line-height: 1.4; }
+  .compacted :global(svg) { flex: none; width: 1.15rem; height: 1.15rem; color: var(--link); }
+  .compacted span { color: var(--text); font-weight: 600; }
+  .compacted small { font-size: inherit; }
+  .compacted::after { content: ''; flex: 1; min-width: 1rem; border-top: 1px solid var(--edge); }
+  .system { justify-self: start; color: var(--quiet); font-size: 0.85rem; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; }
   .task { --state: var(--quiet); position: relative; justify-self: start; display: flex; align-items: baseline; gap: 0.6rem; max-width: 100%; min-height: 0; padding: 0.1rem 0; color: var(--quiet); font-size: 0.9rem; font-weight: 400; line-height: 1.4; text-align: left; }
   .task::after { content: ''; position: absolute; inset: -0.25rem 0; }
   .task:hover { color: var(--text); }

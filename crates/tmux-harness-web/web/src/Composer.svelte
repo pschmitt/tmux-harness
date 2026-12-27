@@ -122,7 +122,11 @@
         field.select(text.length)
       })
     }
-    return () => (composer.put = composer.quote = undefined)
+    composer.attach = blocked ? undefined : (file) => {
+      tray.add([file])
+      if (!matchMedia('(pointer: coarse)').matches) void tick().then(() => field.focus())
+    }
+    return () => (composer.put = composer.quote = composer.attach = undefined)
   })
   function look() {
     if (!field.focused()) return

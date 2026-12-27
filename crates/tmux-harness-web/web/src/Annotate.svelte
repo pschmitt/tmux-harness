@@ -9,8 +9,8 @@
   let { image, onclose, onsave }: { image: ImageRef; onclose: () => void; onsave: (file: File) => Promise<void> | void } = $props()
 
   const tools = [
-    { id: 'draw', label: 'Draw', icon: PenLine }, { id: 'rect', label: 'Rectangle', icon: Square },
-    { id: 'arrow', label: 'Arrow', icon: ArrowUpRight }, { id: 'crop', label: 'Crop', icon: Crop },
+    { id: 'draw', label: 'Draw', key: 'd', icon: PenLine }, { id: 'rect', label: 'Rectangle', key: 'r', icon: Square },
+    { id: 'arrow', label: 'Arrow', key: 'a', icon: ArrowUpRight }, { id: 'crop', label: 'Crop', key: 'c', icon: Crop },
   ] as const
   let tool = $state<(typeof tools)[number]['id']>('draw')
   let colour = $state(colours.Red)
@@ -117,6 +117,9 @@
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
       event.preventDefault()
       undo()
+    } else if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && finger === undefined) {
+      const picked = tools.find((t) => t.key === event.key.toLowerCase())
+      if (picked) tool = picked.id
     }
   }
 </script>
@@ -147,7 +150,7 @@
     </div>
     <div class="tools" role="radiogroup" aria-label="Tool">
       {#each tools as t (t.id)}
-        <button class="plain" role="radio" aria-checked={tool === t.id} onclick={() => (tool = t.id)}><t.icon />{t.label}</button>
+        <button class="plain" role="radio" aria-checked={tool === t.id} aria-keyshortcuts={t.key} title="{t.label} ({t.key.toUpperCase()})" onclick={() => (tool = t.id)}><t.icon />{t.label}</button>
       {/each}
     </div>
   </footer>
