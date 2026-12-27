@@ -35,13 +35,13 @@
 
 <style>
   button.background { position: relative; flex: none; gap: 0.3rem; min-width: 2.25rem; min-height: 2.25rem; padding: 0 0.5rem; overflow: hidden; color: var(--quiet); font-variant-numeric: tabular-nums; }
-  button.live { color: var(--working); }
+  button.live { color: var(--running); }
   .failed { position: absolute; top: 0.3rem; left: 1.35rem; width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--failed); }
   button[aria-expanded='true'] { background: color-mix(in oklab, var(--link) 16%, transparent); }
   .bar { position: absolute; inset: auto 0.4rem 1px; display: flex; gap: 1px; height: 3px; }
   .bar i { flex: 1; border-radius: 2px; background: var(--edge); }
   .bar .past { background: var(--done); }
-  .bar .now { background: var(--working); }
+  .bar .now { background: var(--running); }
   @media (max-width: 50rem) {
     button.background { min-width: 2.5rem; min-height: 2.5rem; padding: 0 0.3rem; }
     .failed { left: 1.2rem; }

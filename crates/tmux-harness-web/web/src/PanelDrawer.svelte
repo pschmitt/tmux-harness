@@ -370,15 +370,17 @@
   .grip::after { content: ''; width: 2.25rem; height: 4px; border-radius: 2px; background: var(--quiet); }
 
   header { display: flex; align-items: center; gap: 0.6rem; padding: 0.3rem 0.35rem 0.3rem 0.9rem; border: 1px solid var(--edge); border-bottom: 0; border-radius: 16px 16px 0 0; background: var(--solid); }
+  .drawer:not(.beside) { --in: 0.5rem; }
   .drawer:not(.beside) header { padding: 0 0.6rem 0.4rem 1.1rem; border: 0; border-radius: 0; }
   .drawer:not(.beside) header { touch-action: none; }
   .beside header { margin-top: 0.75rem; }
   @media (prefers-reduced-motion: reduce) { .drawer:not(.beside), .drawer.beside, .scrim { transition: none; animation: none; } }
   header > :global(svg) { color: var(--quiet); }
+  header > :global(.kind) { width: 1.8rem; height: 1.8rem; border-radius: 9px; }
   h3 { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.98rem; }
   .note { color: var(--quiet); font-size: 0.86rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .outcome { --state: var(--done); padding: 0.05rem 0.6rem; border-radius: 999px; background: color-mix(in oklab, var(--state) 18%, transparent); color: var(--state); font-size: 0.82rem; font-weight: 650; white-space: nowrap; }
-  .outcome.running { --state: var(--working); }
+  .outcome.running { --state: var(--running); }
   .outcome.failed { --state: var(--failed); }
   .outcome.stopped { --state: var(--quiet); }
   .up { flex: none; width: 2.25rem; min-height: 2.25rem; margin-left: -0.6rem; padding: 0; }

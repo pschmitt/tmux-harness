@@ -134,6 +134,8 @@ embeds a note instead of the page; the Nix package builds both.
   needs the user, with resume, the bell, settings and unfolding at its bottom, as in
   the list. On a tablet (50 to 64 rem) the rail is the default until one
   chooses otherwise.
+- The state of a conversation is a badge on its agent's logo (`AgentMark.svelte`),
+  in the header of its chat and terminal and in the rail; an idle one has none.
 - A narrow screen, or a phone on its side, has one column (`lib/layout.ts` has
   the breakpoints). The list is a drawer there (`Drawer.svelte`), which the menu
   button opens over every view: search, the start page, a new conversation or terminal, all
@@ -324,7 +326,7 @@ What runs beside the agent is counted in the list, on the cards and in the
 conversation's header (`lib/tasks.ts`). There one button, the stack of layers,
 has both the background tasks and the [panels](#panels): with the number of those
 that run, a red dot when a panel has failed, and with a thin bar for a progress panel. It
-opens one list of them: what runs, the other panels, and behind *Show 5 finished* the latest 20
+opens one list of them, by type (panels, subagents, commands, monitors) and with a colour for each: what runs, and behind *Show 5 finished* the latest 20
 tasks that ended, each with how long it took and how it ended. When there is
 only one panel, it opens at once. On a phone the button goes ten minutes
 after the last task has ended, unless there are panels.

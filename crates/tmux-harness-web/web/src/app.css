@@ -43,6 +43,8 @@
   --yellow: light-dark(oklch(0.56 0.12 75), oklch(0.86 0.12 87));
   /* As in TermuxPP and the tmux status bar */
   --working: var(--yellow);
+  /* What runs beside an agent, which is at work itself in yellow */
+  --running: var(--blue);
   --waiting: var(--failed);
   --done: light-dark(oklch(0.52 0.12 145), oklch(0.82 0.13 145));
   --failed: light-dark(oklch(0.53 0.17 20), oklch(0.76 0.13 18));
@@ -94,6 +96,18 @@ button, input, textarea, select { font: inherit; color: inherit; }
 ::selection { background: color-mix(in oklab, var(--link) 35%, transparent); }
 code, pre, kbd { font-family: var(--mono); }
 svg.lucide { flex: none; width: 1.15em; height: 1.15em; }
+
+/* What a panel or a background task is: a colour for each, none that is a state's */
+.kind { --ink: light-dark(oklch(0.5 0.13 var(--hue)), oklch(0.8 0.11 var(--hue))); display: grid; flex: none; place-items: center; width: 2rem; height: 2rem; border-radius: 10px; background: color-mix(in oklab, var(--ink) 18%, transparent); color: var(--ink); }
+.kind > svg { width: 1.15rem; height: 1.15rem; }
+.kind.agent { --hue: 300; }
+.kind.shell { --hue: 195; }
+.kind.monitor { --hue: 350; }
+.kind.log { --hue: 55; }
+.kind.progress { --hue: 275; }
+.kind.diff { --hue: 115; }
+.kind.image { --hue: 325; }
+.kind.file { --hue: 220; }
 
 .working { --state: var(--working); }
 .waiting { --state: var(--waiting); }

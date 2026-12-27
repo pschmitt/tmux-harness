@@ -3,7 +3,6 @@
   import { flip } from 'svelte/animate'
   import AgentMark from './AgentMark.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
-  import StateIcon from './StateIcon.svelte'
   import { takesFiles } from './lib/filedrop'
   import { windowKey } from './lib/hosts'
   import { context } from './lib/menu.svelte'
@@ -48,8 +47,7 @@
   {#each all as s (s.id)}
     <a href="#/s/{encodeURIComponent(s.id)}" class={["mini", s.state]} animate:flip={{ duration: motion(450) }} {@attach context(() => conversationMenu(s))} {@attach movable(() => s, false)} {@attach takesFiles(() => s.id)}
       aria-current={s.id === current ? 'page' : undefined} aria-label={says(s)} title={says(s)}>
-      <AgentMark agent={s.agent} color={s.color} />
-      {#if s.state && s.state !== 'idle'}<span class="badge"><StateIcon state={s.state} label="" /></span>{/if}
+      <AgentMark agent={s.agent} color={s.color} state={s.state} />
     </a>
   {/each}
   {#if shells.length && all.length}<hr />{/if}
@@ -81,9 +79,7 @@
   .mini { position: relative; display: grid; flex: none; place-items: center; width: 2.5rem; height: 2.5rem; border: 1px solid transparent; border-radius: 12px; color: inherit; transition: background 0.15s; }
   .mini:hover { background: color-mix(in oklab, var(--quiet) 14%, transparent); }
   .mini[aria-current] { border-color: color-mix(in oklab, var(--link) 45%, transparent); background: color-mix(in oklab, var(--link) 24%, transparent); }
-  .badge { position: absolute; right: -0.1rem; bottom: -0.1rem; display: grid; place-items: center; width: 1.1rem; height: 1.1rem; border-radius: 50%; background: var(--page); }
-  .mini :global(.mark) { width: 2rem; height: 2rem; border-radius: 10px; }
-  .badge :global(svg) { width: 0.85rem; height: 0.85rem; }
+  .mini :global(.mark) { --behind: var(--page); width: 2rem; height: 2rem; border-radius: 10px; }
   .glyph { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 10px; background: var(--well); color: var(--link); }
   hr { width: 1.8rem; margin: 0.2rem 0; border: 0; border-top: 1px solid var(--edge); }
   .away { display: grid; place-items: center; padding: 0.5rem; color: var(--quiet); }

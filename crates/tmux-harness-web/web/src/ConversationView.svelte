@@ -3,7 +3,6 @@
   import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import AgentMark from './AgentMark.svelte'
-  import StateIcon from './StateIcon.svelte'
   import Composer from './Composer.svelte'
   import Controls from './Controls.svelte'
   import DialogCard from './DialogCard.svelte'
@@ -281,11 +280,11 @@
   {#if session}<DropTarget tray={tray(id)} />{/if}
   <header bind:this={head} class={phase} {@attach context(() => session && conversationMenu(session, { phase }))}>
     <MenuButton current={id} />
-    {#if session}<AgentMark agent={session.agent} color={session.color} />{/if}
+    {#if session}<AgentMark agent={session.agent} color={session.color} state={phase} />{/if}
     <div class="about">
       <div class="name">
         <h2>{#if session}<button class="title" title="Manage this conversation" onclick={() => manage(session!)}>{session.title || session.windowName}</button>{:else}Conversation{/if}</h2>
-        {#if phase}<span class="state"><StateIcon state={phase} />{talk.pane?.compacting ? 'Compacting' : ''}</span>{/if}
+        {#if talk.pane?.compacting}<span class="state">Compacting</span>{/if}
       </div>
       <p>
         {#if sessions.several}<span class="host"><Server /><i>{host?.label}</i></span>{/if}
@@ -426,8 +425,7 @@
   .window { min-height: 0; padding: 0; border: 0; border-radius: 6px; background: none; font-family: var(--mono); }
   .about .window { flex-shrink: 1; }
   .window:hover { color: var(--link); }
-  .state { display: inline-flex; flex: none; align-items: center; gap: 0.4rem; color: var(--state); font-size: 0.85rem; font-weight: 650; white-space: nowrap; }
-  .state :global(svg) { width: 1.15rem; height: 1.15rem; }
+  .state { flex: none; color: var(--state); font-size: 0.85rem; font-weight: 650; white-space: nowrap; }
   .scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; mask: linear-gradient(transparent, #000 0.9rem calc(100% - 1rem), transparent); }
   .column { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.85rem; max-width: 54rem; margin-inline: auto; padding: 0.9rem 1.25rem calc(var(--last, 1rem) + var(--under, 0rem)); line-height: 1.45; }
   .block { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.4rem; scroll-margin-top: 1rem; }

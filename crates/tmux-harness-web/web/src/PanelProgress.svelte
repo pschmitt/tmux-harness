@@ -66,7 +66,7 @@
 </div>
 
 <style>
-  .progress { --state: var(--working); flex: 1; min-height: 0; overflow-y: auto; padding: 0.9rem 1.1rem; }
+  .progress { --state: var(--running); flex: 1; min-height: 0; overflow-y: auto; padding: 0.9rem 1.1rem; }
   .progress.done { --state: var(--done); }
   .progress.failed { --state: var(--failed); }
   .summary { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.25rem 1rem; }

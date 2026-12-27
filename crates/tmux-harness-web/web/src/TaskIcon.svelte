@@ -6,4 +6,4 @@
   let Icon = $derived({ agent: Bot, monitor: Radio, shell: SquareTerminal }[kind] ?? SquareTerminal)
 </script>
 
-<Icon />
+<span class={['kind', kind]}><Icon /></span>

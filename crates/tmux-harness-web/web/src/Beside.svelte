@@ -1,7 +1,6 @@
 <script lang="ts">
   import { Menu, SquareTerminal } from '@lucide/svelte'
   import AgentMark from './AgentMark.svelte'
-  import StateIcon from './StateIcon.svelte'
   import { says } from './lib/board'
   import { windowPlace } from './lib/hosts'
   import { phone } from './lib/layout'
@@ -15,9 +14,9 @@
 <div class={['beside', { before }]} aria-hidden="true">
   <header class={s.state}>
     {#if phone.current}<span class="menu"><Menu /></span>{/if}
-    <AgentMark agent={s.agent} color={s.color} />
+    <AgentMark agent={s.agent} color={s.color} state={s.state} />
     <div>
-      <b><span>{s.title || s.windowName}</span>{#if s.state}<StateIcon state={s.state} />{/if}</b>
+      <b><span>{s.title || s.windowName}</span></b>
       <small>{#if sessions.several}{sessions.on(s.host)?.label} {/if}<SquareTerminal />{windowPlace(s.tmuxSessionName || s.tmuxSession, s.windowIndex)}</small>
     </div>
   </header>
@@ -33,7 +32,6 @@
   header div { min-width: 0; line-height: 1.3; }
   b { display: flex; align-items: center; gap: 0.4rem; font-size: 1.05rem; font-weight: 650; }
   b span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  b :global(svg) { flex: none; width: 1.15rem; height: 1.15rem; color: var(--state); }
   small { display: flex; align-items: center; gap: 0.35rem; color: var(--quiet); font-size: 0.85rem; white-space: nowrap; }
   small :global(svg) { width: 1em; height: 1em; }
   .menu { display: grid; place-items: center; width: 2.5rem; }

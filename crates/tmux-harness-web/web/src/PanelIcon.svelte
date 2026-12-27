@@ -6,4 +6,4 @@
   let Icon = $derived({ log: ScrollText, diff: FileDiff, image: Image, file: FileText, progress: ListChecks }[kind] ?? ScrollText)
 </script>
 
-<Icon />
+<span class={['kind', kind]}><Icon /></span>
