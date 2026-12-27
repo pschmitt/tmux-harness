@@ -6,6 +6,7 @@
   import ContextMenu from './ContextMenu.svelte'
   import Settings from './Settings.svelte'
   import ConversationView from './ConversationView.svelte'
+  import Drawer from './Drawer.svelte'
   import Harness from './Harness.svelte'
   import Resume from './Resume.svelte'
   import Manage from './Manage.svelte'
@@ -59,11 +60,15 @@
   let place = $state('')
   let withAgent = $state('')
   let sheet = $state<'new' | 'history' | 'palette' | 'keys' | 'settings'>()
+  /** The sidebar on a phone. */
+  let drawer = $state(false)
+  $effect(() => { void [current, terminal]; drawer = false })
 
   function start(what: 'new' | 'history' | 'settings', on = here, agent = '') {
     place = on
     withAgent = agent
     said = undefined
+    drawer = false
     sheet = what
   }
   /** The recorded conversation that Resume starts with, and the search that found it. */
@@ -136,7 +141,7 @@
   /** The page's own way back to the list, which leaves the system's Back a way forward to here. */
   function back(event: MouseEvent) {
     if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-    if (!(current || terminal) || !(event.target as Element).closest?.('a.back, a.home')) return
+    if (!(current || terminal) || !(event.target as Element).closest?.('a.home')) return
     event.preventDefault()
     // An open panel has an entry of its own on top
     if (['', '#/'].includes(history.state?.before)) history.go(history.state.panel ? -2 : -1)
@@ -186,7 +191,7 @@
   }
   const after = <T,>(all: readonly T[], one: T) => all[(all.indexOf(one) + 1) % all.length]!
   const bell = async () => toast(await toggleBell())
-  Object.assign(app, { start, newTerminal: (on?: string) => void newTerminal(on), bell })
+  Object.assign(app, { start, newTerminal: (on?: string) => void newTerminal(on), bell, sidebar: () => (drawer = true) })
 
   function managed(): Command[] {
     const s = sessions.find(current)
@@ -333,14 +338,37 @@
 <svelte:head><title>{waiting ? `(${waiting}) ` : ''}{title}</title></svelte:head>
 
 {#snippet home()}
-  <Harness onopen={open} onnew={(host, agent) => start('new', host, agent)} onterminal={() => void newTerminal()} onhistory={() => start('history')} onpalette={() => (sheet = 'palette')} />
+  <Harness onopen={open} onnew={(host, agent) => start('new', host, agent)} />
+{/snippet}
+{#snippet notices()}
+<div class="toasts" role="status">
+  {#if account.out}
+    <div class="toast"><span>You are signed out. Copy what you have not sent yet.</span><button class="plain" onclick={() => account.signIn()}><LogIn />Sign in</button></div>
+  {/if}
+  {#each toasts as t (t.id)}
+    <div class="toast" transition:fly={{ y: 24, duration: motion(220) }}>
+      <span>{t.text}</span>
+      {#if t.action}
+        <button class="plain" onclick={() => { t.action?.run(); dismiss(t.id) }}>{#if t.action.icon}<t.action.icon />{/if}{t.action.label}</button>
+      {/if}
+    </div>
+  {/each}
+</div>
+{/snippet}
+{#snippet list(inside: boolean)}
+  <SessionList {current} {terminal} drawer={inside} onterminal={() => { drawer = false; void newTerminal() }} onnew={() => start('new')} onhistory={() => start('history')} onpalette={() => { drawer = false; sheet = 'palette' }} onbell={bell} />
 {/snippet}
 
 <div class={["app", shown?.state, { reading: current || terminal }]}>
   {#if phone.current}
     {@render home()}
+    <Drawer bind:open={drawer}>
+      {@render list(true)}
+      <!-- Nothing outside of a dialog can be pressed, as Reopen has to be -->
+      {#if drawer}{@render notices()}{/if}
+    </Drawer>
   {:else}
-  <SessionList {current} {terminal} onterminal={() => void newTerminal()} onnew={() => start('new')} onhistory={() => start('history')} onpalette={() => (sheet = 'palette')} onbell={bell} />
+    {@render list(false)}
   {/if}
   <main>
     {#if current}
@@ -392,19 +420,7 @@
   {/each}
 </div>
 
-<div class="toasts" role="status">
-  {#if account.out}
-    <div class="toast"><span>You are signed out. Copy what you have not sent yet.</span><button class="plain" onclick={() => account.signIn()}><LogIn />Sign in</button></div>
-  {/if}
-  {#each toasts as t (t.id)}
-    <div class="toast" transition:fly={{ y: 24, duration: motion(220) }}>
-      <span>{t.text}</span>
-      {#if t.action}
-        <button class="plain" onclick={() => { t.action?.run(); dismiss(t.id) }}>{#if t.action.icon}<t.action.icon />{/if}{t.action.label}</button>
-      {/if}
-    </div>
-  {/each}
-</div>
+{#if !drawer}{@render notices()}{/if}
 
 <style>
   /* The light in the room is the state of the conversation one reads */

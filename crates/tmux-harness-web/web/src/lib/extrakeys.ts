@@ -32,7 +32,7 @@ export interface Layout {
 }
 
 export const ACTIONS = {
-  'open-palette': 'Go to or do', 'toggle-chat-view': 'Chat', 'open-left-sidebar': 'All conversations', 'open-tmux-switcher': 'Go to or do',
+  'open-palette': 'Go to or do', 'toggle-chat-view': 'Chat', 'open-left-sidebar': 'Sidebar', 'open-tmux-switcher': 'Go to or do',
   'show-keyboard': 'Show the keyboard', 'hide-keyboard': 'Hide the keyboard', 'toggle-keyboard': 'Keyboard',
   'hide-extra-keys': 'Hide the keys', 'next-tmux-window': 'Next window', 'previous-tmux-window': 'Previous window', 'new-tmux-window': 'New window',
   'font-size-up': 'Larger text', 'font-size-down': 'Smaller text', paste: 'Paste', prefix: 'Prefix',

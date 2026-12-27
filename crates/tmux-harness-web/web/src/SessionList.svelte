@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Bell, BellOff, History, PanelLeftClose, Pin, Plus, Search, Settings, Unplug, Check, X } from '@lucide/svelte'
+  import { Bell, BellOff, History, House, PanelLeftClose, Pin, Plus, Search, Settings, Unplug, Check, X } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
@@ -7,6 +7,7 @@
   import Rail from './Rail.svelte'
   import TaskCount from './TaskCount.svelte'
   import StateIcon from './StateIcon.svelte'
+  import Usage from './Usage.svelte'
   import { Asking } from './lib/asking.svelte'
   import { takesFiles } from './lib/filedrop'
   import { awayText, windowKey, windowPlace } from './lib/hosts'
@@ -21,9 +22,11 @@
   import type { Session, State } from './lib/types'
   import { windows } from './lib/windows.svelte'
 
-  let { current, terminal, onterminal, onnew, onhistory, onpalette, onbell }: {
+  let { current, terminal, drawer = false, onterminal, onnew, onhistory, onpalette, onbell }: {
     current: string
     terminal: string
+    /** On a phone, where it opens over the page and has the limits as well. */
+    drawer?: boolean
     onterminal: () => void
     onnew: () => void
     onhistory: () => void
@@ -62,23 +65,31 @@
   }
 </script>
 
-<nav aria-label="Conversations" {@attach context(pageMenu)}>
+<nav class={{ drawer }} aria-label="Conversations" {@attach context(pageMenu)}>
   {#if folded()}
     <Rail {current} {terminal} {shells} {onnew} {onpalette} />
   {:else}
     <header>
+      {#if drawer}
+        <button class="find" aria-label="Search" title="Go to or do" onclick={onpalette}><Search /><span>Search</span></button>
+      {:else}
       <a class="home" href="#/" aria-label="Overview" title="Overview"><img src="/logo.svg" alt="" width="36" height="36" /></a>
       <button class="find" onclick={onpalette}><Search /><span>Go to or do</span><kbd>{command}</kbd></button>
       <button class="primary icon" aria-label="New" title="New conversation (Alt N)" onclick={onnew}><Plus /></button>
+      {/if}
     </header>
     {#if sessions.link === 'lost'}
       <p class="lost" role="status">{offline.says}</p>
     {/if}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="scroll" bind:this={scroll} onkeydown={rows}>
+      {#if drawer}
+        <a class="home go" href="#/" aria-current={beside ? undefined : 'page'}><House />Overview</a>
+        <button class="plain go" onclick={onnew}><Plus />New conversation</button>
+      {/if}
       <!-- One list, so that a row glides to its new group -->
       {#each entries as { key, state, count, s } (key)}
-        <div class={["slot", state]} animate:flip={{ duration: motion(450) }} in:fade={{ duration: motion(250) }} {@attach context(() => s && conversationMenu(s))} {@attach swipeAway(() => s)}>
+        <div class={["slot", state]} animate:flip={{ duration: motion(450) }} in:fade={{ duration: motion(250) }} {@attach context(() => s && conversationMenu(s))} {@attach swipeAway(() => s, drawer)}>
           {#if s}
             {#if s.id === current}<span class="picked"></span>{/if}
             <a href="#/s/{encodeURIComponent(s.id)}" class="row" {@attach movable(() => s!, false)} {@attach takesFiles(() => s!.id)} aria-current={s.id === current ? 'page' : undefined} title="{s.label ?? s.agent} in {shortPath(s.cwd)}, {s.tmuxSessionName || s.tmuxSession}:{s.windowIndex}">
@@ -120,8 +131,13 @@
         </section>
       {/if}
       {#each away as h (h.name)}
-        <p class="away" title={h.problem}><Unplug />{awayText(h)}</p>
+        {#if drawer && h.problem}
+          <details><summary class="away"><Unplug />{awayText(h)}</summary><p>{h.problem}</p></details>
+        {:else}
+          <p class="away" title={h.problem}><Unplug />{awayText(h)}</p>
+        {/if}
       {/each}
+      {#if drawer}<div class="limits"><Usage compact /></div>{/if}
     </div>
     <footer>
       <span title="The computer that serves this page">{sessions.host || 'tmux-harness'}</span>
@@ -130,7 +146,7 @@
         {#if prefs.bell}<Bell />{:else}<BellOff />{/if}
       </button>
       <button class="plain icon" aria-label="Settings" title="Settings" onclick={() => app.start('settings')}><Settings /></button>
-      <button class="plain icon" data-fold aria-label="Collapse the sidebar" title="Collapse the sidebar (Alt B)" onclick={() => setSlim(true, true)}><PanelLeftClose /></button>
+      {#if !drawer}<button class="plain icon" data-fold aria-label="Collapse the sidebar" title="Collapse the sidebar (Alt B)" onclick={() => setSlim(true, true)}><PanelLeftClose /></button>{/if}
     </footer>
   {/if}
 </nav>
@@ -149,7 +165,7 @@
   .lost { margin: 0 0.6rem 0.4rem; padding: 0.5rem 0.8rem; border-radius: 12px; background: color-mix(in oklab, var(--failed) 20%, transparent); font-size: 0.9rem; }
   .scroll { flex: 1; min-height: 0; overflow: hidden auto; padding: 0 0.6rem 0.75rem; }
   .none { padding: 0.75rem; color: var(--quiet); }
-  h2 { padding: 0.35rem 0.6rem 0.15rem; color: var(--quiet); font-size: 0.88rem; font-weight: 600; line-height: 1.3; letter-spacing: 0; }
+  h2 { margin: 0; padding: 0.35rem 0.6rem 0.15rem; color: var(--quiet); font-size: 0.88rem; font-weight: 600; line-height: 1.3; letter-spacing: 0; }
   .heading { display: flex; align-items: center; justify-content: space-between; margin-top: 0.3rem; }
   .glyph { display: grid; grid-row: 1 / 3; place-items: center; width: 2rem; height: 2rem; border-radius: 11px; background: var(--well); color: var(--link); }
   .away { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.4rem; padding: 0.25rem 0.7rem; color: var(--quiet); font-size: 0.875rem; overflow-wrap: anywhere; }
@@ -189,7 +205,20 @@
   .slot.idle .row :global(.mark svg) { width: 0.95rem; height: 0.95rem; }
   .slot.idle .title { color: var(--quiet); font-weight: 400; }
   .slot.idle .row[aria-current] .title { color: var(--text); }
+  /* Over the page: the dialog has the frame, and the system's bars are its own to mind */
+  nav.drawer { height: 100%; border: 0; border-radius: 0; background: none; box-shadow: none; }
+  .drawer header { padding: calc(0.75rem + env(safe-area-inset-top)) 0.75rem 0.35rem; }
+  .drawer .find { min-height: 2.75rem; font-weight: 400; }
+  .drawer footer { padding-bottom: calc(0.35rem + env(safe-area-inset-bottom)); }
+  .drawer .picked { view-transition-name: none; }
+  .go { display: flex; align-items: center; justify-content: flex-start; gap: 0.9rem; width: 100%; min-height: 2.75rem; padding: 0 0.95rem; border-radius: 13px; color: inherit; font-weight: 600; text-decoration: none; }
+  .go[aria-current] { color: var(--link); }
+  .limits { margin: 0.8rem 0.35rem 0; }
+  summary { min-height: 2.5rem; margin: 0; list-style: none; cursor: pointer; }
+  summary::-webkit-details-marker { display: none; }
+  details p { padding: 0 0.7rem 0.3rem; color: var(--quiet); font-size: 0.875rem; overflow-wrap: anywhere; }
   @media (pointer: coarse) {
+    .drawer footer .icon { width: 2.75rem; height: 2.75rem; }
     .verdicts { gap: 14px; }
     .verdicts button { min-width: 88px; min-height: 44px; }
     .slot.idle .row { min-height: 42px; }

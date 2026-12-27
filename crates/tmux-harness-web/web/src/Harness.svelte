@@ -1,35 +1,30 @@
-<!-- The start page: what needs the user, then what runs. On a phone it is the list as well. -->
+<!-- The start page: what needs the user, then what runs. On a phone the sidebar has the rest. -->
 <script lang="ts">
-  import { ChevronRight, History, Plus, Search, Server, Settings, Unplug } from '@lucide/svelte'
+  import { Plus, Server } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
   import Ask from './Ask.svelte'
   import HomeRow from './HomeRow.svelte'
-  import ProgramIcon from './ProgramIcon.svelte'
+  import MenuButton from './MenuButton.svelte'
   import Queued from './Queued.svelte'
   import StartBox from './StartBox.svelte'
   import Usage from './Usage.svelte'
   import { says } from './lib/board'
   import { Asking } from './lib/asking.svelte'
-  import { windowKey, windowPlace } from './lib/hosts'
   import { phone } from './lib/layout'
   import { offline } from './lib/offline.svelte'
   import { context } from './lib/menu.svelte'
-  import { app, conversationMenu, hostMenu, pageMenu, terminalMenu } from './lib/menus'
+  import { conversationMenu, hostMenu, pageMenu } from './lib/menus'
   import { motion } from './lib/prefs.svelte'
   import { seen } from './lib/seen.svelte'
   import { grouped, sessions, stateLabel, type Host } from './lib/sessions.svelte'
-  import { ago, shortPath } from './lib/timeline'
+  import { ago } from './lib/timeline'
   import type { Session, State } from './lib/types'
-  import { windows } from './lib/windows.svelte'
 
-  let { onopen, onnew, onterminal, onhistory, onpalette }: {
+  let { onopen, onnew }: {
     onopen: (id: string) => void
     onnew: (host?: string, agent?: string) => void
-    onterminal: () => void
-    onhistory: () => void
-    onpalette: () => void
   } = $props()
 
   const asking = new Asking()
@@ -39,9 +34,6 @@
   let failed = $derived(of('error'))
   let working = $derived(of('working'))
   let done = $derived(of('done'))
-  let idle = $derived(of('idle'))
-  let shells = $derived(windows.plain(sessions.all))
-  let away = $derived(sessions.hosts.filter((h) => h.name && h.link !== 'live'))
   /** What there is to do or to watch. */
   let quiet = $derived(!waiting.length && !failed.length && !working.length)
   let news = $derived(done.filter((s) => seen.isNew(s)))
@@ -112,53 +104,17 @@
 {/snippet}
 
 {#if phone.current}
-  <nav class="phone" aria-label="Conversations" {@attach context(pageMenu)}>
+  <nav class="phone" aria-label="Overview" {@attach context(pageMenu)}>
     <div class="top" bind:clientHeight={top}>
-    {#if sessions.link === 'lost'}<p class="lost" role="status">{offline.says}</p>{/if}
+      <MenuButton />
+      {#if sessions.link === 'lost'}<p class="lost" role="status">{offline.says}</p>{/if}
     </div>
     <div class="scroll" style:--top="{top}px">
-      <div class="find">
-        <button aria-label="Search" title="Go to or do" onclick={onpalette}><Search />Search</button>
-        <button class="plain icon" aria-label="Settings" title="Settings" onclick={() => app.start('settings')}><Settings /></button>
-      </div>
       <Queued onedit={onnew} />
       {@render asks()}
       {@render group('error', failed)}
       {@render group('working', working)}
-      {@render group('done', done)}
-      {#if !sessions.all.length}<p class="none">{empty}</p>{/if}
-      {#if idle.length}
-        {const pinned = $derived(idle.filter((s) => s.pinned))}
-        {const rest = $derived(idle.filter((s) => !s.pinned))}
-        {@render group('idle', pinned, 'Pinned')}
-        {#if rest.length}
-          <details class="fold" open={quiet && !done.length}>
-            <summary><span>{rest.length} idle</span><ChevronRight /></summary>
-            {@render rows(rest)}
-          </details>
-        {/if}
-      {/if}
-      <button class="plain older" onclick={onhistory}><History />Resume</button>
-      {#if windows.all.length || sessions.link === 'live'}
-        <section aria-label="Terminals">
-          <h2>Terminals<button class="plain icon" aria-label="New terminal" title="New terminal" onclick={onterminal}><Plus /></button></h2>
-          {#each shells as w (w.id)}
-            <a class="shell" href="#/t/{windowKey(w.id)}" {@attach context(() => terminalMenu(w))}>
-              <span class="glyph"><ProgramIcon of={w.command} /></span>
-              <b>{w.name}</b><span>{windowPlace(w.sessionName, w.index)}</span>
-              <small>{w.command}{sessions.several ? ` on ${sessions.on(w.host)?.label}` : ''} in {shortPath(w.cwd)}</small>
-            </a>
-          {/each}
-        </section>
-      {/if}
-      <div class="limits"><Usage compact /></div>
-      {#if away.length}
-        <!-- One line at the end, as computers that sleep are nothing to act on -->
-        <details class="asleep">
-          <summary><Unplug /><span>Not connected: {away.map((h) => h.label).join(', ')}</span></summary>
-          {#each away as h (h.name)}<p>{h.link === 'connecting' ? `Connecting to ${h.label}` : (h.problem ?? `Lost ${h.label}. Trying again.`)}</p>{/each}
-        </details>
-      {/if}
+      {#if empty}<p class="none">{empty}</p>{/if}
     </div>
     {#if live}<div class="dock" {@attach below}><StartBox {onopen} slim onmore={onnew} /></div>{/if}
   </nav>
@@ -242,29 +198,11 @@
 
   .phone { position: relative; display: flex; flex-direction: column; min-height: 0; overflow: hidden; background: var(--page); }
   /* The list goes on behind it, up to the edge of the screen */
-  .top { position: absolute; inset: 0 0 auto; z-index: 1; padding-top: env(safe-area-inset-top); pointer-events: none; }
+  .top { position: absolute; inset: 0 0 auto; z-index: 1; padding: calc(0.35rem + env(safe-area-inset-top)) 0.9rem 0; pointer-events: none; }
+  .top :global(button) { pointer-events: auto; }
   .top .lost { pointer-events: auto; backdrop-filter: blur(14px); }
-  .lost { margin: 0 0.9rem 0.5rem; padding: 0.5rem 0.8rem; border-radius: 12px; background: color-mix(in srgb, color-mix(in oklab, var(--failed) 22%, var(--page)) 88%, transparent); font-size: 0.9rem; }
-  .phone .scroll { flex: 1; min-height: 0; padding: calc(var(--top) + 0.75rem) 0.9rem 1rem; mask: linear-gradient(transparent, #000 calc(var(--top) + 0.25rem), #000 calc(100% - 1rem), transparent); }
+  .lost { margin: 0 0 0.5rem; padding: 0.5rem 0.8rem; border-radius: 12px; background: color-mix(in srgb, color-mix(in oklab, var(--failed) 22%, var(--page)) 88%, transparent); font-size: 0.9rem; }
+  .phone .scroll { flex: 1; min-height: 0; padding: calc(var(--top) + 0.25rem) 0.9rem 1rem; mask: linear-gradient(transparent, #000 calc(var(--top) + 0.25rem), #000 calc(100% - 1rem), transparent); }
   .phone section { margin-top: 1.1rem; scroll-margin-top: calc(var(--top) + 0.25rem); }
-  .find { display: flex; align-items: center; gap: 0.25rem; margin-right: -0.5rem; }
-  .find button:first-child { flex: 1; justify-content: flex-start; gap: 0.6rem; min-height: 2.75rem; padding: 0 0.9rem; background: var(--solid); color: var(--quiet); font-weight: 400; }
-  .older { justify-content: flex-start; gap: 0.75rem; width: 100%; min-height: 2.75rem; margin-top: 0.4rem; padding: 0; color: var(--quiet); font-size: 0.93rem; font-weight: 650; }
-  .fold { margin-top: 0.8rem; }
-  summary { display: flex; align-items: center; gap: 0.6rem; min-height: 2.75rem; color: var(--quiet); list-style: none; cursor: pointer; }
-  summary::-webkit-details-marker { display: none; }
-  summary span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .fold summary { font-size: 0.93rem; font-weight: 650; }
-  .fold summary > :global(svg) { transition: rotate 0.2s; }
-  .fold[open] summary > :global(svg) { rotate: 90deg; }
-  .fold .item + .item { border: 0; }
-  .shell { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 0.75rem; align-items: center; padding: 0.45rem 0; color: inherit; line-height: 1.35; text-decoration: none; }
-  .shell b, .shell small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .shell span, .shell small { color: var(--quiet); font-size: 0.875rem; }
-  .shell small { grid-column: 2 / -1; }
-  .shell .glyph { display: grid; grid-row: 1 / 3; place-items: center; width: 2.25rem; height: 2.25rem; border-radius: 12px; background: var(--well); color: var(--link); font-size: 1rem; }
-  .limits { padding-top: 1rem; }
-  .asleep { margin-top: 0.4rem; color: var(--quiet); font-size: 0.875rem; }
-  .asleep p { padding: 0.15rem 0; overflow-wrap: anywhere; }
   .phone .dock { padding: 0.25rem 0.6rem calc(0.6rem + env(safe-area-inset-bottom)); }
 </style>

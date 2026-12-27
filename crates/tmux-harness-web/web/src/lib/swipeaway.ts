@@ -7,8 +7,8 @@ import type { Session } from './types'
 /** In a turn, which reopening would not bring back. */
 const busy = (s: Session) => s.state === 'working' || s.state === 'waiting'
 
-/** The attachment for a row or card. It styles itself by the class `going`, `sure` and `--go` (0 to 1). */
-export const swipeAway = (session: () => Session | undefined) => (node: HTMLElement) => {
+/** The attachment for a row or card; `right`: only that way, as the other one closes the sidebar. It styles itself by the class `going`, `sure` and `--go` (0 to 1). */
+export const swipeAway = (session: () => Session | undefined, right = false) => (node: HTMLElement) => {
   let dx = 0
   let leaving = false
   const glide = (ms: number) => (node.style.transition = ms ? `translate ${ms}ms ease-out, opacity ${ms}ms` : '')
@@ -29,6 +29,10 @@ export const swipeAway = (session: () => Session | undefined) => (node: HTMLElem
     within: 350,
     move(by, sure) {
       if (leaving || !session()) return
+      if (right && by < 0) {
+        by = 0
+        sure = 0
+      }
       dx = by
       glide(0)
       node.classList.add('going')
@@ -39,7 +43,7 @@ export const swipeAway = (session: () => Session | undefined) => (node: HTMLElem
     end(sure) {
       const s = session()
       if (leaving || !node.style.translate) return
-      if (!sure || !s) return back()
+      if (!sure || !s || (right && sure > 0)) return back()
       if (busy(s)) {
         back()
         closing.asked = { id: s.id, phase: s.state }

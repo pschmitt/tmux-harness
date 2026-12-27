@@ -133,19 +133,23 @@ embeds a note instead of the page; the Nix package builds both.
 - The list folds to a rail of icons (`Alt B`), which still says by symbol who
   needs the user. On a tablet (50 to 64 rem) the rail is the default until one
   chooses otherwise.
-- A narrow screen, or a phone on its side, has one column, and the start
-  page is the list. At its bottom is the box that starts a conversation;
-  the agent's menu there leads to the dialog with the model and
-  the rest. Search and the settings are on top, *Resume* ends the
-  conversations, and a new terminal is the + at Terminals. Idle ones are folded
-  away, but for those that are pinned. The bell is in the settings. Hosts that are
-  away are one line at the end, and each account's usage limits are a line; a tap
-  on one opens all of them (`lib/layout.ts` has the breakpoints).
+- A narrow screen, or a phone on its side, has one column (`lib/layout.ts` has
+  the breakpoints). The list is a drawer there (`Drawer.svelte`), which the menu
+  button opens over every view: search, the start page, a new conversation, all
+  conversations and terminals, hosts that are away, each account's usage limits
+  as a line (a tap on one opens all of them), and below them resume, the bell and
+  the settings. A tap beside it, a swipe to the left, Back or going somewhere
+  closes it. The button counts the other conversations that need the user, but not on
+  the start page, which shows them. Without a count, a dot says that there are answers
+  not read yet.
+- The start page on a phone has only what waits, failed or works, and at its
+  bottom the box that starts a conversation; the agent's menu there leads to the
+  dialog with the model and the rest.
 - The list says of a host that is away that it is offline, refused the login or
   is not connected; what ssh said is in the tooltip, and on a phone below that
   line at the end.
-- A row or a question, swiped away to either side closes
-  that conversation (`lib/swipeaway.ts`). *Reopen* brings it back for 15 s. In
+- A row or a question, swiped away to either side (in the drawer only to the
+  right) closes that conversation (`lib/swipeaway.ts`). *Reopen* brings it back for 15 s. In
   a turn it is asked first, as reopening does not bring the turn back. It takes
   a longer swipe than the one between conversations.
 - A swipe to the side in a conversation goes to the one before or after it in
@@ -154,7 +158,7 @@ embeds a note instead of the page; the Nix package builds both.
 - Prompts in the agent's own queue (`queue` of the `state` frame) are shown
   below the messages in the agent's order, whichever client sent them, each
   with a *Queued* mark; the working line counts them (`queueSize`).
-- The back arrow goes back in the history when the list is the entry before,
+- *Overview* goes back in the history when the start page is the entry before,
   and else takes the conversation's place.
 - With a mouse the page's base size is 15px, on touch 16px.
 - The list follows `GET /v1/events`. An open conversation loads its latest page
@@ -196,9 +200,9 @@ embeds a note instead of the page; the Nix package builds both.
   is picked in Resume. Typing on or closing the palette ends the requests.
 
 The start page (`Harness.svelte`) is an inbox, beside the list or, on a phone,
-in its place:
+alone:
 
-- **A box to start a conversation** (`StartBox.svelte`, not on a phone), at the
+- **A box to start a conversation** (`StartBox.svelte`), at the
   bottom, where a conversation has its message box: the prompt, the agent,
   folder and computer. The rest scrolls above it. `/` goes to it, `Enter` starts.
   The text is the same as in the New conversation sheet, which has the model and
@@ -213,8 +217,8 @@ in its place:
   now, as it reads in the conversation, and how long it has run.
 - **Latest answers**, and how each ends: all since this browser last showed that
   conversation or its terminal, with a dot, then others up to four, or six with
-  nothing to answer and nothing at work. On a phone all that are done.
-- **Limits** of the accounts and, with several, the **computers**. An account that
+  nothing to answer and nothing at work. On a phone they are in the drawer.
+- **Limits** of the accounts and, with several, the **computers** (not on a phone). An account that
   several computers use is there once (`accounts` in `lib/usage.ts`): the same
   agent, with a week that ends at the same time.
 
@@ -246,7 +250,7 @@ Agents and the programs in terminals have the icons TermuxPP gives them
 
 ## Themes
 
-*Settings* (the gear below the list, on a phone above it, the menu of an empty spot, or `Ctrl`/`⌘`
+*Settings* (the gear below the list, the menu of an empty spot, or `Ctrl`/`⌘`
 `K`) has the themes with a sample of each, and light or dark, besides how usage
 limits are shown, the keys below a terminal, the bell and the account. This browser keeps them. A
 theme is a block of variables in `app.css`: Slate, Violet, Moss and Ember only

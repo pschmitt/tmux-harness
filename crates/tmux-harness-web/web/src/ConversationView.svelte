@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowDownToLine, ChevronLeft, ChevronRight, CloudOff, Folder, Server, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X } from '@lucide/svelte'
+  import { ArrowDown, ArrowDownToLine, ChevronRight, CloudOff, Folder, Server, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import AgentMark from './AgentMark.svelte'
@@ -10,6 +10,7 @@
   import DropTarget from './DropTarget.svelte'
   import FindBar from './FindBar.svelte'
   import ImageViewer, { setViewer } from './ImageViewer.svelte'
+  import MenuButton from './MenuButton.svelte'
   import Message from './Message.svelte'
   import QuoteButton from './QuoteButton.svelte'
   import NextAsking from './NextAsking.svelte'
@@ -267,7 +268,7 @@
 <article>
   {#if session}<DropTarget tray={tray(id)} />{/if}
   <header class={phase} {@attach context(() => session && conversationMenu(session, { phase }))}>
-    <a class="back" href="#/" aria-label="All conversations"><ChevronLeft /></a>
+    <MenuButton current={id} />
     {#if session}<AgentMark agent={session.agent} color={session.color} />{/if}
     <div class="about">
       <div class="name">
@@ -397,7 +398,6 @@
   article { position: relative; display: flex; flex-direction: column; height: 100%; }
   header { display: flex; align-items: center; gap: 0.75rem; padding: 0.45rem 0.9rem 0.45rem 1.25rem; border-bottom: 1px solid var(--edge); }
   header :global(.mark) { width: 2rem; height: 2rem; border-radius: 11px; }
-  .back { display: none; color: inherit; font-size: 1.4rem; }
   .about { flex: 1; min-width: 0; }
   .name { display: flex; align-items: center; gap: 0.4rem; }
   h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.05rem; line-height: 1.3; }
@@ -486,7 +486,6 @@
   .scroll { margin-bottom: calc(-1 * var(--under, 0rem)); }
   .modal { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; color: var(--waiting); }
   @media (max-width: 50rem) {
-    .back { display: grid; place-content: center; width: 2.5rem; height: 2.5rem; margin: 0 -0.5rem 0 -0.25rem; }
     header { gap: 0.4rem; padding: 0.3rem 0.5rem 0.3rem 0.75rem; }
     header :global(.mark) { width: 1.75rem; height: 1.75rem; border-radius: 9px; }
     h2 { font-size: 1rem; }

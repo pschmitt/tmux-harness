@@ -27,7 +27,9 @@ export const app: {
   start: (what: 'new' | 'history' | 'settings', host?: string, agent?: string) => void
   newTerminal: (host?: string) => void
   bell: () => void | Promise<void>
-} = { start: () => {}, newTerminal: () => {}, bell: () => {} }
+  /** Opens it on a phone. */
+  sidebar: () => void
+} = { start: () => {}, newTerminal: () => {}, bell: () => {}, sidebar: () => {} }
 export const composer: { put?: (text: string) => void; quote?: (text: string) => void } = {}
 
 const go = (hash: string) => (location.hash = hash)

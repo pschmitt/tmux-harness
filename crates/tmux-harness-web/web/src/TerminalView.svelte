@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { AArrowDown, AArrowUp, ArrowDownToLine, ChevronLeft, ClipboardPaste, EllipsisVertical, Folder, Keyboard, Scaling, Server, X, Maximize2, RotateCw, Copy, Check } from '@lucide/svelte'
+  import { AArrowDown, AArrowUp, ArrowDownToLine, ClipboardPaste, EllipsisVertical, Folder, Keyboard, Scaling, Server, X, Maximize2, RotateCw, Copy, Check } from '@lucide/svelte'
   import { onMount, untrack } from 'svelte'
   import TerminalKeys from './TerminalKeys.svelte'
+  import MenuButton from './MenuButton.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import ViewSwitch from './ViewSwitch.svelte'
   import { at, hostOf, windowId, windowKey, windowPlace } from './lib/hosts'
@@ -11,6 +12,7 @@
   import { extraKeys } from './lib/extrakeys.svelte'
   import { FREE } from './lib/keys'
   import { toast } from './lib/toasts.svelte'
+  import { phone } from './lib/layout'
   import { app, selectionMenu } from './lib/menus'
   import { pause } from './lib/api'
   import { ownFont } from './lib/font'
@@ -127,7 +129,7 @@
     else if (action === 'hide-extra-keys') keysHidden = true
     else if (action === 'open-palette' || action === 'open-tmux-switcher') onpalette()
     else if (action === 'toggle-chat-view') onswitch()
-    else if (action === 'open-left-sidebar') location.hash = '#/'
+    else if (action === 'open-left-sidebar') { if (phone.current) app.sidebar(); else location.hash = '#/' }
     else if (action === 'new-tmux-window') app.newTerminal(hostOf(key))
     else if (action === 'font-size-up' || action === 'font-size-down') sized(size + (action === 'font-size-up' ? 1 : -1))
     else terminal?.next(action === 'next-tmux-window')
@@ -157,7 +159,7 @@
 <article>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <header onpointerdown={stay}>
-    <a class="back" href="#/" aria-label="All conversations"><ChevronLeft /></a>
+    <MenuButton current={talk?.id ?? ''} />
     <span class="glyph"><ProgramIcon of={talk?.agent ?? shown?.command ?? 'sh'} /></span>
     <div class="about" title="Ctrl Shift Space: commands. Alt T: the chat of an agent">
       <h2>{name}</h2>
@@ -220,8 +222,7 @@
 <style>
   article { display: flex; flex-direction: column; height: 100%; }
   header { position: relative; display: flex; align-items: center; gap: 0.4rem; padding: 0.45rem 0.6rem 0.45rem 1.25rem; border-bottom: 1px solid var(--edge); }
-  .back, .more { display: none; }
-  .back { color: inherit; font-size: 1.4rem; }
+  .more { display: none; }
   .glyph { display: grid; place-items: center; width: 2.2rem; height: 2.2rem; margin-right: 0.45rem; border-radius: 12px; background: var(--well); color: var(--link); }
   .about { flex: 1; min-width: 0; }
   h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.05rem; line-height: 1.35; }
@@ -253,7 +254,6 @@
     .bring, .paste { display: inline-flex; }
   }
   @media (max-width: 50rem) {
-    .back { display: grid; flex: none; place-content: center; width: 2.5rem; height: 2.5rem; margin-right: -0.25rem; }
     header { gap: 0.25rem; padding: 0.1rem 0.25rem; }
     .glyph { display: none; }
     .about { display: flex; align-items: baseline; gap: 0.5rem; margin-left: 0.25rem; }
