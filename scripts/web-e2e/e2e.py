@@ -290,12 +290,8 @@ def layouts(b, url, errs):
 
     g = page(390, 844, True)
     expect(g.get_by_role("button", name="New", exact=True)).to_have_count(1)
-    expect(g.get_by_role("button", name="Resume", exact=True)).to_have_count(1)
-    expect(g.locator("nav .find")).to_have_count(0)
-    g.get_by_role("button", name="Terminals", exact=True).tap()
-    g.wait_for_timeout(500)
-    there = g.get_by_role("heading", name="Terminals").bounding_box()
-    assert 0 <= there["y"] < g.get_by_role("toolbar", name="Actions").bounding_box()["y"], there
+    expect(g.get_by_role("button", name="Resume an older one")).to_have_count(1)
+    expect(g.get_by_role("button", name="New terminal")).to_have_count(1)
     g.get_by_role("button", name="Search").tap()
     options = g.get_by_role("option")
     expect(options.first).to_contain_text("Conversation number")

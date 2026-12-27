@@ -1,6 +1,6 @@
 <!-- The start page: what needs the user, then what runs. On a phone it is the list as well. -->
 <script lang="ts">
-  import { ChevronRight, History, Plus, Search, Server, Settings, SquareTerminal, Unplug } from '@lucide/svelte'
+  import { ChevronRight, History, Plus, Search, Server, Settings, Unplug } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
@@ -65,9 +65,6 @@
 
   /** The height of what floats over the list. */
   let top = $state(0)
-  let terminals = $state<HTMLElement>()
-  /** To the terminals; with none to jump to, a new one. */
-  const toTerminals = () => (terminals ? terminals.scrollIntoView({ block: 'start', behavior: motion(1) ? 'smooth' : 'auto' }) : onterminal())
   function runs(h: Host) {
     if (h.name && h.link !== 'live') return h.link === 'connecting' ? 'Connecting' : 'No answer'
     const n = sessions.all.filter((s) => s.host === h.name).length
@@ -77,11 +74,17 @@
   /** Notices stand above the box, not on it. */
   function below(dock: HTMLElement) {
     const root = document.documentElement
-    const watch = new ResizeObserver(() => root.style.setProperty('--below', `${dock.offsetHeight + 8}px`))
+    let mine = ''
+    /** The keys of a terminal say it as well, while the start page is hidden on a phone. */
+    const drop = () => { if (root.style.getPropertyValue('--below') === mine) root.style.removeProperty('--below') }
+    const watch = new ResizeObserver(() => {
+      if (!dock.offsetHeight) return drop()
+      root.style.setProperty('--below', (mine = `${dock.offsetHeight + 8}px`))
+    })
     watch.observe(dock)
     return () => {
       watch.disconnect()
-      root.style.removeProperty('--below')
+      drop()
     }
   }
 </script>
@@ -114,7 +117,10 @@
     {#if sessions.link === 'lost'}<p class="lost" role="status">{offline.says}</p>{/if}
     </div>
     <div class="scroll" style:--top="{top}px">
-      <button class="plain icon gear" aria-label="Settings" title="Settings" onclick={() => app.start('settings')}><Settings /></button>
+      <div class="find">
+        <button aria-label="Search" title="Go to or do" onclick={onpalette}><Search />Search</button>
+        <button class="plain icon" aria-label="Settings" title="Settings" onclick={() => app.start('settings')}><Settings /></button>
+      </div>
       <Queued onedit={onnew} />
       {@render asks()}
       {@render group('error', failed)}
@@ -132,8 +138,9 @@
           </details>
         {/if}
       {/if}
-      {#if windows.all.length}
-        <section bind:this={terminals} aria-label="Terminals">
+      <button class="plain older" onclick={onhistory}><History />Resume an older one</button>
+      {#if windows.all.length || sessions.link === 'live'}
+        <section aria-label="Terminals">
           <h2>Terminals<button class="plain icon" aria-label="New terminal" title="New terminal" onclick={onterminal}><Plus /></button></h2>
           {#each shells as w (w.id)}
             <a class="shell" href="#/t/{windowKey(w.id)}" {@attach context(() => terminalMenu(w))}>
@@ -153,12 +160,7 @@
         </details>
       {/if}
     </div>
-    <div class="bar" role="toolbar" aria-label="Actions">
-      <button class="primary" onclick={() => onnew()}><Plus />New conversation</button>
-      <button class="plain" aria-label="Search" title="Go to or do" onclick={onpalette}><Search /></button>
-      <button class="plain" aria-label="Terminals" title="Terminals" onclick={toTerminals}><SquareTerminal /></button>
-      <button class="plain" aria-label="Resume" title="Resume a conversation" onclick={onhistory}><History /></button>
-    </div>
+    {#if live}<div class="dock" {@attach below}><StartBox {onopen} slim onmore={onnew} /></div>{/if}
   </nav>
 {:else}
   <div class="page" {@attach context(pageMenu)}>
@@ -243,11 +245,11 @@
   .top { position: absolute; inset: 0 0 auto; z-index: 1; padding-top: env(safe-area-inset-top); pointer-events: none; }
   .top .lost { pointer-events: auto; backdrop-filter: blur(14px); }
   .lost { margin: 0 0.9rem 0.5rem; padding: 0.5rem 0.8rem; border-radius: 12px; background: color-mix(in srgb, color-mix(in oklab, var(--failed) 22%, var(--page)) 88%, transparent); font-size: 0.9rem; }
-  .phone .scroll { flex: 1; min-height: 0; padding: calc(var(--top) + 0.75rem) 0.9rem 1rem; mask: linear-gradient(transparent, #000 calc(var(--top) + 0.25rem)); }
+  .phone .scroll { flex: 1; min-height: 0; padding: calc(var(--top) + 0.75rem) 0.9rem 1rem; mask: linear-gradient(transparent, #000 calc(var(--top) + 0.25rem), #000 calc(100% - 1rem), transparent); }
   .phone section { margin-top: 1.1rem; scroll-margin-top: calc(var(--top) + 0.25rem); }
-  /* On the line of the first heading, whichever that is */
-  .gear { float: right; margin: -0.6rem -0.5rem -0.8rem 0.5rem; }
-  .gear + :global(section) { margin-top: 0; }
+  .find { display: flex; align-items: center; gap: 0.25rem; margin-right: -0.5rem; }
+  .find button:first-child { flex: 1; justify-content: flex-start; gap: 0.6rem; min-height: 2.75rem; padding: 0 0.9rem; background: var(--solid); color: var(--quiet); font-weight: 400; }
+  .older { justify-content: flex-start; gap: 0.75rem; width: 100%; min-height: 2.75rem; margin-top: 0.4rem; padding: 0; color: var(--quiet); font-size: 0.93rem; font-weight: 650; }
   .fold { margin-top: 0.8rem; }
   summary { display: flex; align-items: center; gap: 0.6rem; min-height: 2.75rem; color: var(--quiet); list-style: none; cursor: pointer; }
   summary::-webkit-details-marker { display: none; }
@@ -264,7 +266,5 @@
   .limits { padding-top: 1rem; }
   .asleep { margin-top: 0.4rem; color: var(--quiet); font-size: 0.875rem; }
   .asleep p { padding: 0.15rem 0; overflow-wrap: anywhere; }
-  .bar { display: flex; flex: none; align-items: center; gap: 0.25rem; padding: 0.5rem 0.6rem calc(0.5rem + env(safe-area-inset-bottom)) 0.75rem; border-top: 1px solid var(--edge); }
-  .bar button { width: 3rem; min-height: 3rem; padding: 0; font-size: 1.15rem; }
-  .bar .primary { flex: 1; width: auto; min-width: 0; border-radius: 999px; font-size: 1rem; white-space: nowrap; }
+  .phone .dock { padding: 0.25rem 0.6rem calc(0.6rem + env(safe-area-inset-bottom)); }
 </style>

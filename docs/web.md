@@ -134,8 +134,10 @@ embeds a note instead of the page; the Nix package builds both.
   needs the user. On a tablet (50 to 64 rem) the rail is the default until one
   chooses otherwise.
 - A narrow screen, or a phone on its side, has one column, and the start
-  page is the list. At its bottom are New conversation, Search, Terminals and
-  Resume; the settings are at the end of the first heading. Idle ones are folded
+  page is the list. At its bottom is the box that starts a conversation, one line
+  until it is tapped; the agent's menu there leads to the dialog with the model and
+  the rest. Search and the settings are on top, *Resume an older one* ends the
+  conversations, and a new terminal is the + at Terminals. Idle ones are folded
   away, but for those that are pinned. The bell is in the settings. Hosts that are
   away are one line at the end, and each account's usage limits are a line; a tap
   on one opens all of them (`lib/layout.ts` has the breakpoints).

@@ -437,5 +437,5 @@
   :global(:root[data-phone]) .app:not(.reading) { padding-block: 0; }
   :global(:root[data-phone]) .toasts:not(.hops) { bottom: var(--below, calc(6rem + env(safe-area-inset-bottom))); }
   /* Above the bar, which is all there is below the start page */
-  :global(:root[data-phone]) .app:not(.reading) ~ .toasts:not(.hops) { bottom: calc(5rem + env(safe-area-inset-bottom)); }
+  :global(:root[data-phone]) .app:not(.reading) ~ .toasts:not(.hops) { bottom: var(--below, calc(5rem + env(safe-area-inset-bottom))); }
 </style>

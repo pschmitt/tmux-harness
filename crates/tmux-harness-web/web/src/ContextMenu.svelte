@@ -235,8 +235,9 @@
   .mark { --agent-ink: color-mix(in oklab, var(--agent, var(--link)) 70%, var(--text)); }
   .danger .icon { color: inherit; }
   [aria-checked='true'] .icon:not(.mark) { color: var(--link); }
-  .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  small { color: var(--quiet); font-size: 0.8rem; white-space: nowrap; }
+  .label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* It gives way before the label does */
+  small { flex: 0 100 auto; min-width: 0; overflow: hidden; color: var(--quiet); font-size: 0.8rem; text-overflow: ellipsis; white-space: nowrap; }
   kbd { font-size: 0.72rem; }
   .line { height: 1px; margin: 0.3rem 0.5rem; background: var(--edge); }
   .heading { padding: 0.35rem 0.7rem 0.3rem; overflow: hidden; color: var(--quiet); font-size: 0.82rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
