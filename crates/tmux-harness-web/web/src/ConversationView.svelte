@@ -31,7 +31,7 @@
   import { sessions } from './lib/sessions.svelte'
   import { swipe } from './lib/swipe'
   import { setTasks, taskOf } from './lib/tasks'
-  import { blocks, lasting, shortPath } from './lib/timeline'
+  import { outcome, blocks, lasting, shortPath } from './lib/timeline'
   import { toast } from './lib/toasts.svelte'
   import { tray } from './lib/uploads.svelte'
   import type { ImageRef, Session } from './lib/types'
@@ -306,7 +306,7 @@
                 {#each block.items as item (item.id)}<Message {item} {session} />{/each}
               {:else}
                 <details>
-                  <summary><ChevronRight /><b>{block.items.length} notices</b><span>{block.items.at(-1)!.text}</span></summary>
+                  <summary><ChevronRight /><b>{block.items.length} notices</b><span>{outcome(block.items.at(-1)!)?.title ?? block.items.at(-1)!.text}</span></summary>
                   <div>{#each block.items as item (item.id)}<Message {item} {session} />{/each}</div>
                 </details>
               {/if}
@@ -415,7 +415,7 @@
   .block { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.4rem; scroll-margin-top: 1rem; }
   .block.notes { gap: 0.3rem; }
   .notes details { color: var(--quiet); font-size: 0.85rem; }
-  .notes summary { position: relative; display: flex; align-items: center; justify-content: center; gap: 0.4rem; white-space: nowrap; cursor: pointer; list-style: none; }
+  .notes summary { position: relative; display: flex; align-items: center; gap: 0.4rem; white-space: nowrap; cursor: pointer; list-style: none; }
   .notes summary::after { content: ''; position: absolute; inset: -0.4rem 0; }
   .notes summary b { flex: none; font-weight: 650; }
   .notes summary span { overflow: hidden; text-overflow: ellipsis; }

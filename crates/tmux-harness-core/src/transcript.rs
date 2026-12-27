@@ -1703,7 +1703,14 @@ fn task_notice_summary(text: &str) -> Option<String> {
             let status = tag_body(text, "status")?.trim();
             (!status.is_empty()).then(|| format!("Background task {status}"))
         })?;
-    Some(summary.split_whitespace().collect::<Vec<_>>().join(" "))
+    let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Claude escapes it for the tags around it; the ampersand last, or it would undo two
+    Some(
+        summary
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&"),
+    )
 }
 
 /// `ok` for a task that completed with exit code 0 (or none), `stopped` for one that was stopped,
@@ -2783,6 +2790,20 @@ mod tests {
                 "Background command \"Wait for the app release\" completed (exit code 0)"
                     .to_string()
             ]
+        );
+    }
+
+    #[test]
+    fn a_task_notice_is_unescaped() {
+        let notice =
+            "<summary>Background command \"a 2&gt;&amp;1 &amp;&amp; b &lt;c\" completed</summary>";
+        assert_eq!(
+            task_notice_summary(notice).as_deref(),
+            Some("Background command \"a 2>&1 && b <c\" completed")
+        );
+        assert_eq!(
+            task_notice_summary("<summary>echo &amp;gt;</summary>").as_deref(),
+            Some("echo &gt;")
         );
     }
 

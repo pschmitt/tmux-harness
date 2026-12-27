@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ago, blocks, brief, command, merge, samePrompt, shortPath, lasting, matches } from './timeline'
+import { ago, blocks, brief, command, outcome, merge, samePrompt, shortPath, lasting, matches } from './timeline'
 import type { Item } from './types'
 
 const user = (id: string, text = id): Item => ({ kind: 'user', id, text })
@@ -27,6 +27,15 @@ describe('timeline', () => {
     const note = (id: string, status?: string): Item => ({ kind: 'system', id, text: id, status })
     const list = blocks([note('a'), note('b', 'completed'), note('c', 'failed'), note('d', 'compacted'), user('u')])
     expect(list.map((b) => [b.type, b.id])).toEqual([['notes', 'a'], ['item', 'c'], ['notes', 'd'], ['item', 'u']])
+  })
+
+  it('says what a background task was, and how it ended unless well', () => {
+    const task = (text: string, status?: string) => outcome({ kind: 'system', id: 'a', text, status })
+    expect(task('Background command "Run the tests" completed (exit code 0)', 'ok')).toEqual({ title: 'Run the tests', how: '' })
+    expect(task('Background command "echo "a" b" failed with exit code 1', 'failed')).toEqual({ title: 'echo "a" b', how: 'failed with exit code 1' })
+    expect(task('Background task stopped', 'stopped')).toEqual({ title: 'Background task stopped', how: '' })
+    expect(task('Conversation compacted', 'compacted')).toBeUndefined()
+    expect(task('Overloaded', 'error')).toBeUndefined()
   })
 
   it('says a tool and its command once', () => {

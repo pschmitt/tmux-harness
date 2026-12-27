@@ -7,7 +7,7 @@
   import { getViewer, viewing } from './ImageViewer.svelte'
   import { context, type At } from './lib/menu.svelte'
   import { imageMenu, messageMenu } from './lib/menus'
-  import { failed } from './lib/timeline'
+  import { outcome, failed } from './lib/timeline'
   import { toast } from './lib/toasts.svelte'
 
   /** `closing`: the last word of a turn, which is what one copies. */
@@ -24,6 +24,7 @@
     setTimeout(() => (copied = false), 1600)
   }
   let html = $derived(item.kind === 'assistant' ? render(item.markdown) : '')
+  let task = $derived(item.kind === 'system' ? outcome(item) : undefined)
   let said = $derived(item.kind === 'user' ? words(item.text, item.images?.length) : '')
   const menu = context((at: At) => messageMenu(item, at, session))
   // A long prompt is cut short on a touch screen, where scrolling inside it would catch the thumb
@@ -58,6 +59,10 @@
     }
   }}>{@html html}</div>
   <button class={["copy", { copied, closing }]} aria-label={copied ? 'Copied' : 'Copy answer'} title="Copy answer" onclick={copy}>{#if copied}<Check />{:else}<Copy />{/if}</button>
+{:else if task}
+  <button class={['plain', 'task', item.status, { all }]} data-item={item.id} aria-expanded={all} aria-label={item.text} title={item.text} onclick={() => (all = !all)} {@attach menu}>
+    <i></i><span>{task.title}</span>{#if task.how}<small>{task.how}</small>{/if}
+  </button>
 {:else}
   <p class={["system", { problem: failed(item) }]} data-item={item.id} {@attach menu}>{item.text}{item.status === 'retrying' ? ' (trying again)' : ''}</p>
 {/if}
@@ -84,6 +89,16 @@
     .user .text:not(.all) { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 8; line-clamp: 8; }
   }
   .system { justify-self: center; color: var(--quiet); font-size: 0.85rem; line-height: 1.35; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .task { --state: var(--quiet); position: relative; justify-self: start; display: flex; align-items: baseline; gap: 0.6rem; max-width: 100%; min-height: 0; padding: 0.1rem 0; color: var(--quiet); font-size: 0.9rem; font-weight: 400; line-height: 1.4; text-align: left; }
+  .task::after { content: ''; position: absolute; inset: -0.25rem 0; }
+  .task:hover { color: var(--text); }
+  .task.ok { --state: var(--done); }
+  .task.failed { --state: var(--failed); }
+  .task i { flex: none; width: 0.5rem; height: 0.5rem; margin-inline: 0.35rem 0.1rem; border-radius: 50%; background: var(--state); translate: 0 -0.05rem; }
+  .task span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .task small { flex: none; color: var(--state); font-size: inherit; }
+  .task.all { flex-wrap: wrap; }
+  .task.all span { flex: 1; white-space: pre-wrap; overflow-wrap: anywhere; }
   .system.problem { color: var(--failed); }
   .images { display: flex; flex-wrap: wrap; gap: 0.5rem; }
   .user .images { justify-content: flex-end; margin-block: 0.25rem; }
