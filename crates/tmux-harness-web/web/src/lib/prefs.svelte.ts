@@ -6,6 +6,9 @@ import { usageStyles, type UsageStyle } from './usage'
 export const themes = ['slate', 'violet', 'moss', 'ember', 'termuxpp'] as const
 export const themeNames = { slate: 'Slate', violet: 'Violet', moss: 'Moss', ember: 'Ember', termuxpp: 'TermuxPP' }
 export const schemes = ['system', 'dark', 'light'] as const
+export const promptBoxes = ['traditional', 'compact'] as const
+export const promptBoxNames = { traditional: 'Traditional', compact: 'Compact' }
+export type PromptBox = (typeof promptBoxes)[number]
 export type Theme = (typeof themes)[number]
 export type Scheme = (typeof schemes)[number]
 
@@ -21,6 +24,8 @@ class Prefs {
   usage = $state<UsageStyle>(stored('usage', usageStyles, 'pace'))
   /** Numbers beside the bars. */
   usageNumbers = $state(localStorage.getItem('usage-numbers') !== 'off')
+  /** Where the prompt has its buttons and settings: in a row inside of the box, or around it. */
+  promptBox = $state<PromptBox>(stored('prompt-box', promptBoxes))
   bell = $state(localStorage.getItem('bell') === 'on')
   /** Conversations are kept in this browser, to read without a network. */
   offline = $state(localStorage.getItem('offline') !== 'off')
@@ -52,6 +57,10 @@ export function setUsage(style: UsageStyle, numbers: boolean) {
   prefs.usageNumbers = numbers
   localStorage.setItem('usage', style)
   localStorage.setItem('usage-numbers', numbers ? 'on' : 'off')
+}
+export function setPromptBox(box: PromptBox) {
+  prefs.promptBox = box
+  localStorage.setItem('prompt-box', box)
 }
 export function setScheme(scheme: Scheme) {
   prefs.scheme = scheme

@@ -8,7 +8,7 @@
   import { offline } from './lib/offline.svelte'
   import { app } from './lib/menus'
   import { push } from './lib/push.svelte'
-  import { prefs, schemes, setScheme, setTheme, setUsage, themeNames, themes } from './lib/prefs.svelte'
+  import { prefs, promptBoxes, promptBoxNames, schemes, setPromptBox, setScheme, setTheme, setUsage, themeNames, themes } from './lib/prefs.svelte'
 
   let { onclose }: { onclose: () => void } = $props()
 
@@ -42,6 +42,17 @@
             <span class="main"><b></b><i></i><i></i><span class="term"><u></u><u></u><u></u><u></u></span></span>
           </span>
           {themeNames[t]}
+        </label>
+      {/each}
+    </fieldset>
+    <h3>Prompt box</h3>
+    <fieldset class="styles">
+      <legend class="sr">Layout of the prompt box</legend>
+      {#each promptBoxes as p (p)}
+        <label>
+          <input type="radio" name="prompt-box" checked={prefs.promptBox === p} onchange={() => setPromptBox(p)} />
+          <span class={['drawn', p]} aria-hidden="true"><i></i><b></b><i></i>{#if p === 'compact'}<u></u>{/if}</span>
+          {promptBoxNames[p]}
         </label>
       {/each}
     </fieldset>
@@ -85,7 +96,7 @@
   .look[open] { display: flex; flex-direction: column; }
   .look h2 { margin: 0; padding: 1.25rem 1.25rem 0.75rem; }
   /* Its scrollbar ends before the round corners, and stands off the edge */
-  .all { min-height: 0; margin: 0 0.35rem 1.1rem 0; padding: 0.15rem 0.9rem 0.15rem 1.25rem; overflow-y: auto; overscroll-behavior: contain; }
+  .all { min-height: 0; margin: 0 0.35rem 1.1rem 0; padding: 0.15rem 0.9rem 0.15rem 1.25rem; overflow-y: auto; overscroll-behavior: contain; outline: none; }
   fieldset { margin: 0; padding: 0; border: 0; }
   .sr, input[type='radio'] { position: absolute; width: 1px; height: 1px; min-height: 0; margin: 0; overflow: hidden; opacity: 0; clip-path: inset(50%); }
   label { position: relative; cursor: pointer; }
@@ -100,6 +111,17 @@
   .styles { display: grid; grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr)); gap: 0.5rem; }
   .styles label { display: grid; gap: 0.2rem; padding: 0.5rem 0.75rem; border: 2px solid var(--edge); border-radius: 14px; }
   .styles label:has(:checked) { border-color: var(--link); font-weight: 650; }
+  .drawn { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; align-content: center; gap: 0.3rem; height: 3rem; margin: 0.15rem 0 0.25rem; }
+  .drawn i { z-index: 1; width: 0.7rem; height: 0.7rem; border-radius: 50%; background: var(--quiet); }
+  .drawn i:last-of-type { background: var(--link); }
+  .drawn b { z-index: 1; height: 0.25rem; background: var(--quiet); opacity: 0.6; }
+  .drawn::before { content: ''; position: absolute; inset: 0; border: 1px solid var(--edge); border-radius: 9px; background: var(--well); }
+  .traditional { padding: 0 0.5rem; }
+  .traditional b { order: -1; flex: 0 0 55%; margin: 0 45% 0.35rem 0; }
+  .compact { align-content: flex-start; padding: 0.3rem 0.5rem; }
+  .compact b { flex: 1; margin-right: 30%; }
+  .compact::before { inset: 0 0 auto; height: 1.3rem; border-radius: 1rem; }
+  .compact u { flex: 0 0 45%; height: 0.2rem; margin: 0.55rem 55% 0 0; background: var(--quiet); opacity: 0.6; }
   .shown { display: flex; align-items: center; min-height: 1.7rem; color: var(--quiet); font-size: 0.88rem; font-weight: 400; }
   .check { display: flex; align-items: center; gap: 0.6rem; min-height: 2.75rem; }
   .check:has(:disabled) { opacity: 0.5; }

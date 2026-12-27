@@ -3,6 +3,7 @@
   import { onMount, tick, untrack } from 'svelte'
   import Attachments from './Attachments.svelte'
   import { pastedImages } from './lib/paste'
+  import Controls from './Controls.svelte'
   import Completions from './Completions.svelte'
   import { complete, edit as insertion, type Choice } from './lib/completion'
   import { Completer } from './lib/completions.svelte'
@@ -11,14 +12,16 @@
   import Field from './Field.svelte'
   import { callOff, firstOf, taken as firstTaken } from './lib/first.svelte'
   import { composer } from './lib/menus'
+  import { prefs } from './lib/prefs.svelte'
   import { withQuote } from './lib/quote'
   import type { QuickOption, Session } from './lib/types'
   import { program } from './lib/programs'
   import { tray as trayOf } from './lib/uploads.svelte'
 
-  let { talk, session, working, blocked, answered, onrespond, onsend }: {
+  let { talk, session, phase, working, blocked, answered, onrespond, onsend }: {
     talk: Conversation
     session: Session
+    phase?: string
     working: boolean
     blocked: boolean
     answered: boolean
@@ -59,6 +62,7 @@
   let armed = $state(false)
   let attachments: Attachments
   let disarm: ReturnType<typeof setTimeout>
+  let tall = $derived(prefs.promptBox === 'traditional')
   let filled = $derived(!!text.trim() || tray.items.length > 0)
   $effect(() => { if (!working || filled) armed = false })
   function press() {
@@ -236,8 +240,9 @@
 {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
 <!-- A press on a button leaves the focus, and with it a phone's keyboard, where it is -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<div class="pill">
-<form style:--agent={session.color ?? program(session.agent)?.color} onmousedown={(event) => { if (!field.contains(event.target) && field.focused()) event.preventDefault() }} onsubmit={(event) => { event.preventDefault(); void send() }}>
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class={['pill', { tall }]} onmousedown={(event) => { if (!field.contains(event.target) && field.focused()) event.preventDefault() }}>
+<form style:--agent={session.color ?? program(session.agent)?.color} onsubmit={(event) => { event.preventDefault(); void send() }}>
   <Completions {completer} id={listId} onchoose={choose_completion} />
   <Attachments bind:this={attachments} {tray} />
   <Field bind:this={field} bind:value={text} {onkeydown} {onpaste} onlook={look} onblur={() => completer.close()}
@@ -253,6 +258,8 @@
     <button class="icon send" aria-label={working ? 'Queue' : 'Send'} title={tray.failed ? 'Remove or retry the failed upload first' : working ? 'Send once this turn is over (Alt M: now)' : 'Send'} disabled={!ready}><ArrowUp /></button>
   {/if}
 </form>
+<!-- Not in the form: its buttons are none of the form's, and the pickers have forms of their own -->
+{#if tall}<Controls {session} {phase} inside />{/if}
 </div>
 
 <style>
@@ -284,7 +291,18 @@
     form > :global(button.icon) { margin-bottom: 2px; }
     form > :global(button.attach) { margin: 0.25rem 0.375rem 0.25rem 0.125rem; }
   }
-  @media (forced-colors: active) { form { border: 1px solid; } }
+  @media (forced-colors: active) { .pill:not(.tall) form { border: 1px solid; } }
+
+  /* The text on top and a row of buttons below it, as in the box of the start page */
+  .tall { display: flex; flex-wrap: wrap; align-items: center; padding: 0.45rem; border: 1px solid var(--edge); border-radius: 20px; background: var(--solid); box-shadow: var(--shadow); transition: border-color 0.15s; }
+  .tall:focus-within { border-color: color-mix(in oklab, var(--link) 60%, transparent); }
+  .tall form { display: contents; }
+  .tall form > :global(.prompt-field) { order: 1; flex: 1 0 100%; padding-inline: 0.5rem; }
+  .tall form > :global(.prompt-field)::before { right: 0.5rem; left: 0.5rem; }
+  .tall form > :global(button.icon) { order: 4; flex: none; margin-block: 0; }
+  .tall form > :global(button.attach) { order: 2; width: 2.5rem; min-height: 2.5rem; margin: 0; background: none; }
+  .tall form > :global(button.attach:hover) { background: color-mix(in oklab, var(--quiet) 14%, transparent); }
+  .tall > :global(.controls) { order: 3; }
   .quick { display: flex; flex-wrap: wrap; gap: 0.45rem; }
   .quick button { border-radius: 999px; }
   @media (max-width: 50rem) {

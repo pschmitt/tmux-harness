@@ -274,11 +274,12 @@ Agents and the programs in terminals have the icons TermuxPP gives them
 
 *Settings* (the gear below the list, the menu of an empty spot, or `Ctrl`/`⌘`
 `K`) has the themes with a sample of each, and light or dark, besides how usage
-limits are shown, the keys below a terminal, the bell and the account. This browser keeps them. A
-theme is a block of variables in `app.css`: Slate, Violet, Moss and Ember only
-turn the hue; *TermuxPP* has the app's own palette (its `colors_ui.xml`), its
-accent for what the user wrote, and Tokyo Night in terminals and logs, in light
-and dark. To add one, write its block, and its name in `lib/prefs.svelte.ts`.
+limits are shown, the prompt box, the keys below a terminal, the bell and the
+account. This browser keeps them. A theme is a block of variables in `app.css`:
+Slate, Violet, Moss and Ember only turn the hue; *TermuxPP* has the app's own
+palette (its `colors_ui.xml`), its accent for what the user wrote, and Tokyo
+Night in terminals and logs, in light and dark. To add one, write its block, and
+its name in `lib/prefs.svelte.ts`.
 
 It also says how the list on a phone shows each account's usage limits: as
 text, or bars for the 5 hours, the week, both, or the pace (as it is until you
@@ -456,9 +457,11 @@ A press outside of a dialog closes it, whichever it is (`lib/outside.ts`).
 
 ## Model, mode and usage
 
-Under the composer: the model by the name people use (`gemini-4-neon-medium` is
-*Gemini 4 Neon*, the id is in the tooltip), the reasoning effort, the permission mode, how
-full the context is and the account's usage limits. Model, effort and mode are
+In the prompt box, or under it with the compact one: the model by the name
+people use (`gemini-4-neon-medium` is *Gemini 4 Neon*, the id is in the
+tooltip), the reasoning effort, the permission mode, how full the context is and
+the account's usage limits (inside the box only the worst one, once it is a
+warning; narrow phones drop the numbers first). Model, effort and mode are
 switched there, from the palette or the conversation's menu, as far as the
 daemon can:
 
@@ -569,9 +572,14 @@ the like) counts as no answer, and is never shown.
 
 ## The composer
 
-It has the look and measures of TermuxPP's prompt: a flat pill, and the messages go on
-behind its round top. The microphone, while nothing is written, is the browser's
-speech recognition, where it has one (Chrome sends the sound to Google).
+The prompt box has two layouts, chosen in *Settings* (*Prompt box*): *Traditional*
+has the text on top and below it, in the same box, attach, model, effort, mode,
+context, voice and send in one row; *Compact* is one line of attach, text, voice
+and send, with the settings of the agent under it.
+
+The compact one has the look and measures of TermuxPP's prompt: a flat pill. In
+both the messages go on behind the round top. The microphone, while nothing is
+written, is the browser's speech recognition, where it has one (Chrome sends the sound to Google).
 
 **Completions.** `@` at the start of a word lists files of the conversation's
 working directory, a `/` at the start of the prompt its commands and skills, a

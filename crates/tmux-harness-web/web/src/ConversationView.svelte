@@ -12,6 +12,7 @@
   import MenuButton from './MenuButton.svelte'
   import Message from './Message.svelte'
   import QuoteButton from './QuoteButton.svelte'
+  import LimitHit from './LimitHit.svelte'
   import NextAsking from './NextAsking.svelte'
   import Beside from './Beside.svelte'
   import BackgroundButton from './BackgroundButton.svelte'
@@ -30,7 +31,7 @@
   import { Conversation, type Outgoing } from './lib/conversation.svelte'
   import { manage } from './lib/manage.svelte'
   import { PanelDock } from './lib/panels.svelte'
-  import { motion } from './lib/prefs.svelte'
+  import { motion, prefs } from './lib/prefs.svelte'
   import { sessions } from './lib/sessions.svelte'
   import { swipe } from './lib/swipe'
   import { setTasks, taskOf } from './lib/tasks'
@@ -401,9 +402,9 @@
         </div>
       {/if}
       <div class="compose">
-        <Composer {talk} {session} working={phase === 'working'} blocked={!!dialog || !!talk.pane?.modal} {answered} onrespond={respond} onsend={toEnd} />
+        <Composer {talk} {session} {phase} working={phase === 'working'} blocked={!!dialog || !!talk.pane?.modal} {answered} onrespond={respond} onsend={toEnd} />
       </div>
-      <div class="under"><Controls {session} {phase} /><NextAsking current={id} /></div>
+      <div class="under">{#if prefs.promptBox === 'compact'}<Controls {session} {phase} />{:else}<LimitHit {session} />{/if}<NextAsking current={id} /></div>
     </footer>
   {/if}
 </article>
@@ -485,6 +486,7 @@
   footer { position: relative; display: grid; gap: 0.4rem; width: 100%; max-width: 54rem; max-height: 75%; margin-inline: auto; padding: 0.25rem 1.5rem 0.6rem; }
   .under { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
   .under > :global(.controls) { flex: 1; }
+  .under:not(:has(> *)) { display: none; }
   .latest { position: absolute; z-index: 1; top: -3rem; right: 0.75rem; border-radius: 50%; box-shadow: var(--shadow); }
   .compose { display: contents; }
   /* As in TermuxPP the messages go on behind the prompt's round top. Not under what
@@ -500,9 +502,11 @@
     .column { gap: 0.75rem; padding-inline: 0.9rem; }
     .busy { flex-wrap: wrap; gap: 0 0.5rem; }
     footer { gap: 0.25rem; padding: 0 0.75rem 0.35rem; }
+    footer:not(:has(> .under > :global(*))) { padding-bottom: 0.6rem; }
     footer.asking { max-height: 85%; }
     /* A question has the room; what was being written comes back after it */
-    footer.asking > .compose > :global(:not(.pill)), footer.asking > .compose :global(form), footer.asking > .under > :global(.controls), footer.asking > .under:not(:has(> :global(a))) { display: none; }
+    footer.asking > .compose > :global(.tall) { display: contents; }
+    footer.asking > .compose > :global(:not(.pill)), footer.asking > .compose :global(form), footer.asking > .compose :global(.controls), footer.asking > .under > :global(.controls), footer.asking > .under:not(:has(> :global(a))) { display: none; }
   }
   /* The keyboard leaves no room for it */
   @media (max-width: 50rem) and (pointer: coarse) { footer:has(:global(.prompt-field:focus)) > .under { display: none; } footer:has(:global(.prompt-field:focus)) { padding-bottom: 0.5rem; } }

@@ -1,14 +1,16 @@
 <script lang="ts">
-  import { Brain, Cpu, LoaderCircle, Shield, ShieldAlert, Gauge, TriangleAlert } from '@lucide/svelte'
+  import { Brain, Cpu, LoaderCircle, Shield, ShieldAlert, Gauge } from '@lucide/svelte'
   import { untrack } from 'svelte'
+  import LimitHit from './LimitHit.svelte'
   import Picker from './Picker.svelte'
   import { account, choices, contextPercent, effortName, effortNow, efforts, isCurrent, modeLabel, modelName } from './lib/controls'
   import { controls, models, type What } from './lib/controls.svelte'
   import type { Model, Session } from './lib/types'
-  import { level, meters, resetText } from './lib/usage'
+  import { level, meters } from './lib/usage'
   import { usage } from './lib/usage.svelte'
 
-  let { session, phase }: { session: Session; phase?: string } = $props()
+  /** `inside`: in the prompt box, with less room; what is not usual shows below it. */
+  let { session, phase, inside = false }: { session: Session; phase?: string; inside?: boolean } = $props()
 
   let can = $derived(choices(session.agent))
   let model = $derived(controls.get(session.id, 'model'))
@@ -28,15 +30,15 @@
   let percent = $derived(contextPercent(session.tokens))
   let limits = $derived(usage.of(session.host, account(session)))
   let shown = $derived(limits ? meters(limits) : [])
-  let limit = $derived(session.limitHit)
   // A phone has room for one
   let worst = $derived(shown.slice(0, 2).sort((a, b) => b.percent - a.percent)[0])
+  let numbers = $derived(!inside ? shown.slice(0, 2) : worst && level(worst.percent) !== 'done' ? [worst] : [])
 
   const open = (what: What | 'usage') => (controls.picking = { id: session.id, what })
   $effect(() => () => (controls.picking = undefined))
 </script>
 
-<div class="controls" role="group" aria-label="Agent settings">
+<div class={["controls", { inside }]} role="group" aria-label="Agent settings">
   {#if session.model || can.model}
     <button class="plain chip model" disabled={!can.model} title={can.model ? `Model: ${session.model ?? 'not reported'}. Switch` : `Model: ${session.model}. This agent cannot switch it from here`} onclick={() => open('model')}>
       {#if model?.state === 'sending'}<LoaderCircle class="spin" />{:else}<Cpu />{/if}
@@ -54,28 +56,26 @@
     <span class="chip effort" title="Reasoning effort">{effortName(session.effort)}</span>
   {/if}
   {#if session.permissionMode || can.modes.length}
-    <button class={["plain chip mode", session.permissionMode]} disabled={!can.modes.length} title={can.modes.length ? 'Permission mode. Switch' : 'This agent cannot switch its mode from here'} onclick={() => open('mode')}>
+    <button class={["plain chip mode", session.permissionMode]} disabled={!can.modes.length} title={`Permission mode${session.permissionMode ? `: ${modeLabel(session.permissionMode)}` : ''}. ${can.modes.length ? 'Switch' : 'This agent cannot switch it from here'}`} aria-label={inside ? `Permission mode${session.permissionMode ? `: ${modeLabel(session.permissionMode)}` : ''}` : undefined} onclick={() => open('mode')}>
       {#if mode?.state === 'sending'}<LoaderCircle class="spin" />{:else if session.permissionMode === 'bypassPermissions'}<ShieldAlert />{:else}<Shield />{/if}
       <span>{session.permissionMode ? modeLabel(session.permissionMode) : 'Mode'}</span>
     </button>
   {:else if session.agentName}
     <span class="chip">{session.agentName}</span>
   {/if}
-  {#if limit}
-    <span class="chip hit" role="status" title={limit.detail}><TriangleAlert />Limit reached{limit.resetsAt ? `, resets ${resetText(new Date(limit.resetsAt * 1000).toISOString())}` : ''}</span>
-  {/if}
+  {#if !inside}<LimitHit {session} />{/if}
   {#if percent !== undefined || shown.length || session.tokens}
-    <button class="plain chip numbers" title="Context and usage limits" aria-label="Context and usage limits" onclick={() => open('usage')}>
+    <button class="plain chip numbers" title={percent === undefined ? 'Context and usage limits' : `${percent}% of the context is in use. Context and usage limits`} aria-label="Context and usage limits" onclick={() => open('usage')}>
       {#if percent !== undefined}
         <span class={["context", level(percent)]}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7" /><circle class="used" cx="10" cy="10" r="7" pathLength="100" stroke-dasharray="{percent} 100" /></svg>
-          {percent}%<small>context</small>
+          <span class="percent">{percent}%</span><small>context</small>
         </span>
       {/if}
-      {#each shown.slice(0, 2) as m (m.label)}
+      {#each numbers as m (m.label)}
         <span class={["limit", level(m.percent), { worst: m === worst }]}><small>{m.short}</small>{m.percent}%</span>
       {/each}
-      {#if percent === undefined && !shown.length}<Gauge />{/if}
+      {#if percent === undefined && !numbers.length}<Gauge />{/if}
     </button>
   {/if}
 </div>
@@ -94,7 +94,6 @@
   .mode.acceptEdits, .mode.auto { color: var(--link); }
   .mode.plan { color: var(--done); }
   .mode.bypassPermissions { color: var(--yellow); }
-  .hit { color: var(--failed); }
   .numbers { gap: 0.8rem; margin-left: auto; font-variant-numeric: tabular-nums; }
   .numbers span { display: inline-flex; align-items: center; gap: 0.3rem; color: var(--text); }
   .numbers small { color: var(--quiet); }
@@ -117,4 +116,25 @@
     button.chip::after { content: ''; position: absolute; inset: -0.35rem 0 -0.5rem; }
     .numbers { gap: 0.5rem; }
   }
+
+  /* One line, whatever is on it: the names give way */
+  .inside { flex: 1 1 0; flex-wrap: nowrap; gap: 0; container-type: inline-size; overflow: hidden; font-size: 0.93rem; }
+  .inside .chip { flex: none; min-height: 2.5rem; padding-inline: 0.45rem; }
+  .inside button.chip::after { content: none; }
+  .inside .model { flex: 0 1 auto; min-width: 2.5rem; }
+  .inside .effort { flex: 0 8 auto; min-width: 1.5rem; border: 0; padding-left: 0.1rem; }
+  .inside :is(.model, .effort) > :global(svg:not(.spin)), .inside .mode span, .inside .numbers small { display: none; }
+  .inside :is(.model, .effort) :is(span, em), .inside span.effort { max-width: none; overflow: hidden; text-overflow: ellipsis; }
+  .inside :is(.model, .effort) span:has(+ em) { display: none; }
+  .inside .effort { color: var(--quiet); }
+  .inside .mode :global(svg) { width: 1.15rem; height: 1.15rem; }
+  .inside .numbers { gap: 0.6rem; }
+  .inside .numbers :is(.limit, .context).working { color: var(--yellow); }
+  .inside .numbers .limit small { display: inline; }
+  @container (max-width: 13.5rem) {
+    .inside .chip { padding-inline: 0.35rem; }
+    .inside .numbers :is(.limit, .percent) { display: none; }
+  }
+  @container (max-width: 11.5rem) { .inside .effort { display: none; } }
+  @container (max-width: 9rem) { .inside :is(.numbers, .mode) { display: none; } }
 </style>
