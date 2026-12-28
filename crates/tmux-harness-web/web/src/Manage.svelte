@@ -3,12 +3,13 @@
   import { AppWindow, ArrowLeft, ChevronDown, Folder, Pencil, Pin, PinOff, Square, SquareTerminal, X, Check, Undo2 } from '@lucide/svelte'
   import { onMount } from 'svelte'
   import AgentMark from './AgentMark.svelte'
+  import Meters from './Meters.svelte'
   import Move from './Move.svelte'
   import StateIcon from './StateIcon.svelte'
   import { call, session as path } from './lib/api'
   import { closing } from './lib/closing.svelte'
   import { shelf, ShelfIcon, shelve } from './lib/shelf.svelte'
-  import { choices, contextPercent, count, effortName, modeLabel, modelName } from './lib/controls'
+  import { account, choices, contextPercent, count, effortName, modeLabel, modelName } from './lib/controls'
   import { controls } from './lib/controls.svelte'
   import { copyText } from './lib/copy'
   import { windowKey, windowPlace } from './lib/hosts'
@@ -18,7 +19,8 @@
   import { sessions, stateLabel } from './lib/sessions.svelte'
   import { lasting, shortPath } from './lib/timeline'
   import type { Page } from './lib/types'
-  import { level } from './lib/usage'
+  import { level, meters } from './lib/usage'
+  import { usage } from './lib/usage.svelte'
 
   let box: HTMLDialogElement
   const { id, first } = managing.asked!
@@ -44,12 +46,18 @@
 
   let can = $derived(choices(s?.agent ?? ''))
   let percent = $derived(contextPercent(s?.tokens))
+  /** Of its account. They matter more than the context, which is then a number like the others. */
+  let limits = $derived.by(() => {
+    const of = s && usage.of(s.host, account(s))
+    return of && meters(of).length ? of : undefined
+  })
   let running = $derived(s?.tasks?.filter((t) => t.status === 'running').length ?? 0)
   let now = $state(Date.now())
   let begun = $state.raw<{ at?: string; entries?: number }>({})
   let facts = $derived.by(() => {
-    const all: { what: string; value: string; title?: string }[] = []
+    const all: { what: string; value: string; title?: string; state?: string }[] = []
     const { total, cost, context } = s?.tokens ?? {}
+    if (limits && percent !== undefined) all.push({ what: 'Context', value: `${percent}%`, state: level(percent), title: context !== undefined && s?.tokens?.window ? `${count(context)} of ${count(s.tokens.window)} tokens` : 'In use' })
     if (cost !== undefined) all.push({ what: 'Cost', value: `$${cost.toFixed(2)}` })
     if (total) all.push({ what: 'Tokens', value: count(total), title: 'Used by the whole conversation' })
     else if (percent === undefined && context !== undefined) all.push({ what: 'Context', value: count(context), title: 'Tokens' })
@@ -109,15 +117,17 @@
         </form>
       {/if}
 
-      {#if percent !== undefined || facts.length}
+      {#if limits || percent !== undefined || facts.length}
         <section aria-label="Statistics">
-          {#if percent !== undefined}
+          {#if limits}
+            <div class="limits" role="group" aria-label="Usage limits"><Meters usage={limits} /></div>
+          {:else if percent !== undefined}
             <div class={['context', level(percent)]}>
               <span>Context{#if s.tokens?.context !== undefined && s.tokens.window}<small>{count(s.tokens.context)} of {count(s.tokens.window)} tokens</small>{/if}</span><b>{percent}%</b>
               <div class="track" role="meter" aria-label="Context in use" aria-valuenow={percent} aria-valuemin="0" aria-valuemax="100"><i style:width="{percent}%"></i></div>
             </div>
           {/if}
-          {#if facts.length}<dl>{#each facts as f (f.what)}<div title={f.title}><dt>{f.what}</dt><dd>{f.value}</dd></div>{/each}</dl>{/if}
+          {#if facts.length}<dl>{#each facts as f (f.what)}<div title={f.title}><dt>{f.what}</dt><dd class={f.state}>{f.value}</dd></div>{/each}</dl>{/if}
         </section>
       {/if}
 
@@ -129,7 +139,7 @@
           <button disabled={!can.effort} onclick={() => (controls.picking = { id, what: 'effort' })}><span><small>Effort</small>{s.effort ? effortName(s.effort) : 'Not reported'}</span>{#if can.effort}<ChevronDown />{/if}</button>
         {/if}
         {#if s.permissionMode || can.modes.length}
-          <button disabled={!can.modes.length} onclick={() => (controls.picking = { id, what: 'mode' })}><span class={{ risky: s.permissionMode === 'bypassPermissions' }}><small>Permissions</small>{s.permissionMode ? modeLabel(s.permissionMode) : 'Not reported'}</span>{#if can.modes.length}<ChevronDown />{/if}</button>
+          <button disabled={!can.modes.length} onclick={() => (controls.picking = { id, what: 'mode' })}><span class={{ risky: s.permissionMode === 'bypassPermissions' }}><small>Mode</small>{s.permissionMode ? modeLabel(s.permissionMode) : 'Not reported'}</span>{#if can.modes.length}<ChevronDown />{/if}</button>
         {/if}
       </div>
 
@@ -165,6 +175,9 @@
   .own { margin-right: auto; padding-inline: 0.3rem; color: var(--link); }
   small { color: var(--quiet); font-size: 0.83rem; font-weight: 400; }
   section { display: grid; gap: 0.8rem; padding: 0.8rem 0.9rem; border-radius: 14px; background: var(--well); }
+  .limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: 0.35rem 1.25rem; }
+  .limits :global(.track) { background: var(--edge); }
+  .limits :global(p) { font-size: 0.93rem; }
   .context { display: grid; grid-template-columns: 1fr auto; }
   .context small { margin-left: 0.6rem; }
   .track { position: relative; grid-column: 1 / -1; height: 0.45rem; margin-top: 0.3rem; overflow: hidden; border-radius: 999px; background: var(--edge); }
@@ -173,9 +186,10 @@
   dl div { flex: 1 0 auto; }
   dt { color: var(--quiet); font-size: 0.83rem; }
   dd { margin: 0; font-size: 1.1rem; font-weight: 650; line-height: 1.3; font-variant-numeric: tabular-nums; }
-  .picks { display: flex; gap: 0.5rem; }
+  dd:is(.working, .error) { color: var(--state); }
+  .picks { display: flex; flex-wrap: wrap; gap: 0.5rem; }
   .picks:empty { display: none; }
-  .picks button { flex: 1 1 0; justify-content: space-between; min-width: 0; padding: 0.45rem 0.8rem; line-height: 1.35; text-align: left; }
+  .picks button { flex: 1 1 auto; justify-content: space-between; gap: 0.25rem; min-width: 0; max-width: 100%; padding: 0.45rem 0.6rem; line-height: 1.35; text-align: left; }
   .picks button:disabled { opacity: 1; }
   .picks span { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
   .picks small { display: block; }
