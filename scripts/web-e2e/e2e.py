@@ -1021,8 +1021,26 @@ def test(url):
         assert high("article > header") <= 50, high("article > header")
         boxes = phone.eval_on_selector_all(".keys button", "all => all.map(e => e.getBoundingClientRect().toJSON())")
         assert len(boxes) == 16 and len({round(r["y"]) for r in boxes}) == 3 and min(r["height"] for r in boxes) >= 40, boxes
-        expect(phone.locator(".wide")).to_contain_text(re.compile(r"\d+ columns, \d+ shown"))
+        def soon(done, what):
+            for _ in range(100):
+                if done():
+                    return
+                phone.wait_for_timeout(100)
+            raise AssertionError(what())
+
+        # The window takes the phone's size at once, and keeps its own when that is switched off
+        def small():
+            """The phone's client: its columns, those of the window, whether its size counts."""
+            rows = [l.split() for l in tmux("list-clients", "-F", "#{client_width} #{window_width} #{client_flags}").splitlines()]
+            cols, wide, flags = min(rows, key=lambda row: int(row[0]))
+            return int(cols), int(wide), "ignore-size" not in flags
+        soon(lambda: small()[0] == small()[1] < 100 and small()[2], small)
+        expect(phone.locator(".wide")).to_have_count(0)
         phone.screenshot(path="phone-terminal.png")
+        phone.get_by_role("button", name="Terminal options").tap()
+        phone.get_by_role("button", name="Fit window").tap()
+        soon(lambda: small()[1] > small()[0] and not small()[2], small)
+        expect(phone.locator(".wide")).to_contain_text(re.compile(r"\d+ columns, \d+ shown"))
         key("Alt").tap()
         expect(key("Alt")).to_have_attribute("aria-pressed", "true")
         key("Left").tap()
@@ -1046,13 +1064,6 @@ def test(url):
         step("terminal on a phone: keys, header, keyboard")
         docs = pathlib.Path(sys.argv[3]) / "work/docs"
         pane = lambda what: tmux("display-message", "-p", "-t", "main:1", "#{" + what + "}").strip()
-
-        def soon(done, what):
-            for _ in range(100):
-                if done():
-                    return
-                phone.wait_for_timeout(100)
-            raise AssertionError(what())
 
         # Empties the line the arrows left
         key("^C").tap()
@@ -1127,6 +1138,11 @@ def test(url):
         phone.screenshot(path="phone-terminal-small.png")
         phone.locator(".wide").get_by_role("button", name="Fit").tap()
         expect(phone.locator(".wide")).to_have_count(0)
+        # A computer that is used again has its size back
+        soon(lambda: small()[0] == small()[1], small)
+        g.locator(".xterm-helper-textarea").focus()
+        g.keyboard.press("Enter")
+        soon(lambda: small()[1] > small()[0], small)
         assert phone.evaluate("document.documentElement.scrollWidth<=innerWidth")
         touch.close()
         step("new terminal, to the chat and back, on a phone")
@@ -5005,6 +5021,8 @@ def start(url):
             route.abort()
 
         g.route("**/queue/take", lost)
+        # The daemon has to have told of it: until then there is nothing to take back
+        expect(edit).to_be_visible()
         prompt.press("ArrowUp")
         expect(prompt).to_have_value("Only this")
         expect(waits).to_have_count(0)

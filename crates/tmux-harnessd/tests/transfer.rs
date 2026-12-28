@@ -284,8 +284,9 @@ exit
             "{method} {path} HTTP/1.0\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
             body.len()
         );
-        stream.write_all(head.as_bytes()).await.unwrap();
-        let _ = stream.write_all(body).await;
+        // In one piece: a refusal does not wait for the body, and what arrives after it
+        // would reset the connection before the answer is read
+        let _ = stream.write_all(&[head.as_bytes(), body].concat()).await;
         let mut raw = Vec::new();
         stream.read_to_end(&mut raw).await.unwrap();
         let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
