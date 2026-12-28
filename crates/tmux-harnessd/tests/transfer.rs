@@ -645,6 +645,33 @@ async fn a_project_that_is_not_there_is_cloned() {
     }
 }
 
+/// Two gateways can be asked to move the same conversation.
+#[tokio::test]
+async fn one_move_at_a_time() {
+    let shared = Shared::new();
+    let here = Host::new(&shared);
+    let pane = here.run("claude", &shared.work());
+    here.look(&pane).await;
+    let of = format!("/v1/sessions/{}/transfer", pane.replace('%', "%25"));
+    let state = async |by: &str, phase: Value| {
+        let body = json!({ "to": "build", "phase": phase, "by": by });
+        here.json("POST", &format!("{of}/state"), body).await
+    };
+    let moving = async || here.json("GET", &of, Value::Null).await.1["moving"].clone();
+    assert_eq!(moving().await, Value::Null);
+    assert_eq!(state("one", json!("waiting")).await.0, 200);
+    assert_eq!(moving().await, json!(true));
+    let (status, answer) = state("two", json!("copying")).await;
+    assert_eq!((status, &answer["code"]), (409, &json!("moving")));
+    // Nor does it end the first one
+    assert_eq!(state("two", Value::Null).await.0, 200);
+    assert_eq!(moving().await, json!(true));
+    assert_eq!(state("one", json!("copying")).await.0, 200);
+    assert_eq!(state("one", Value::Null).await.0, 200);
+    assert_eq!(moving().await, Value::Null);
+    assert_eq!(state("two", json!("waiting")).await.0, 200);
+}
+
 #[tokio::test]
 async fn what_moves_is_read_only_and_says_so() {
     let shared = Shared::new();

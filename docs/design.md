@@ -546,9 +546,9 @@ Nothing here is on its list of what a browser may ask for.
 
 | Request | At | Does |
 |---|---|---|
-| `GET /v1/sessions/{id}/transfer` | source | `host`, `title`, `busy` (`working`, `waiting` or absent), `tasks` that run, `kind`, `agent`, `conversation`, `cwd`, `bytes`, `folders` (`path`, `bytes`, `files`), `repo` (`root`, `remote`, `branch`, `head`, `dirty`, `dirtyCount`, `unpushed`), `tree` (see [The project's git state](#the-projects-git-state)). `?brief=1`: only the first four. `protocol` is 3 for what is described here; the gateway refuses a daemon with less than 2, and one with less than 3 for a conversation without a window |
+| `GET /v1/sessions/{id}/transfer` | source | `host`, `title`, `busy` (`working`, `waiting` or absent), `tasks` that run, `kind`, `agent`, `conversation`, `cwd`, `bytes`, `folders` (`path`, `bytes`, `files`), `repo` (`root`, `remote`, `branch`, `head`, `dirty`, `dirtyCount`, `unpushed`), `moving` when somebody moves it, `tree` (see [The project's git state](#the-projects-git-state)). `?brief=1`: only the first four. `protocol` is 3 for what is described here; the gateway refuses a daemon with less than 2, and one with less than 3 for a conversation without a window |
 | `POST /v1/transfers/check` | target | of `kind`, `agent`, `conversation`, `cwd`, `repo`, `tree`: whether the `agent` is configured, the conversation `open` here, the `directory` there, the place of the project `vacant`, its `commit` (`same`, `newer`, `other`, `none`), what would become of the `tree`, and `protocol` |
-| `POST /v1/sessions/{id}/transfer/state` `{to, phase, arrived}` | source | says how far it is, see [While it moves](#while-it-moves), and answers with `moving` as it is now. `phase: null`: it is over |
+| `POST /v1/sessions/{id}/transfer/state` `{to, phase, arrived, by}` | source | says how far it is, see [While it moves](#while-it-moves), and answers with `moving` as it is now. `phase: null`: it is over. `by` names the move: 409 `moving` while another one has the conversation |
 | `POST /v1/sessions/{id}/transfer/archive` `{with, tree}` | source | the archive, with those of the `folders`, and with `tree` (`{have, clone}`) the project's git state; `x-tmux-harness-length` is the transcript's length. 409 `busy` during a turn |
 | `POST /v1/transfers[?move=TOKEN][&clone=1][&keep=1]` | target | takes the archive, clones the project if asked to and its folder is missing, puts everything in place and opens the conversation; answers with the session. `keep=1`: does not open it, see [Without a window](#without-a-window) |
 | `POST /v1/transfers/arrival` `{move}` | target | `state`: `none`, `arriving`, `starting`, `asking` (with the `question`), `running`, `kept` (all of it is there and stays closed) or `ended` (with `status` and the last lines, `said`); see [Arriving](#arriving) |
@@ -658,6 +658,11 @@ progress, on that window alone. What the window had before is in its options
 pane's `@tmux_harness_move`, so a daemon that starts again takes it up, and
 puts everything back when it is over. The line changes at each step and every
 5 seconds at most, as it redraws the user's terminals.
+
+With [two gateways](web.md#two-gateways) each could start one, so the lock belongs to the
+move that `by` names: another one is refused, and does not end it. `GET …/transfer` says
+`moving` meanwhile, so the second gateway refuses before it asks the user anything.
+After a restart the daemon does not know the name, and the next one to call has it.
 
 The lock is a lease of 3 minutes. When the gateway falls silent for longer, the
 source gives the conversation free by itself. The only timer is the one of a

@@ -732,6 +732,9 @@ struct Look {
     busy: Option<&'static str>,
     /// Background commands and subagents, which end here.
     tasks: Vec<String>,
+    /// Somebody moves it already.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    moving: bool,
     #[serde(flatten)]
     more: Option<More>,
 }
@@ -856,6 +859,10 @@ async fn look(
             .filter(running)
             .map(|t| t.label.clone())
             .collect(),
+        moving: match session.pane_id.as_str() {
+            "" => state.hub.moves.at(&id).is_some(),
+            _ => state.hub.moves.of(&session).is_some(),
+        },
         more: None,
     };
     if query.brief.is_none() {
@@ -890,6 +897,8 @@ struct StateRequest {
     /// One without a window.
     #[serde(default)]
     closed: bool,
+    /// Which move it is. Of two gateways only one can move the conversation.
+    by: Option<String>,
 }
 
 /// How far the move is, which the gateway repeats while it lasts.
@@ -901,7 +910,7 @@ async fn state_is(
     let hub = state.hub.clone();
     let Some(phase) = request.phase else {
         blocking(move || {
-            hub.move_over(&id);
+            hub.move_over(&id, request.by.as_deref());
             Ok(())
         })
         .await?;
@@ -917,7 +926,8 @@ async fn state_is(
         session_of(&state, &id).await?
     };
     let moving = blocking(move || {
-        hub.move_is(&session, &request.to, phase, request.arrived);
+        hub.move_is(&session, &request.to, phase, request.arrived, request.by)
+            .map_err(|_| conflict("moving", "it is being moved already"))?;
         Ok(hub.moves.at(&session.pane_id))
     })
     .await?;
@@ -1292,7 +1302,7 @@ async fn done(
         let hub = state.hub.clone();
         blocking(move || {
             hub.off_the_shelf(&id).map_err(broken)?;
-            hub.move_over(&id);
+            hub.move_over(&id, None);
             Ok(())
         })
         .await?;
@@ -1306,7 +1316,7 @@ async fn done(
         Some(Ok(answer)) => {
             // Its window may have other panes
             let _ = blocking(move || {
-                hub.move_over(&pane);
+                hub.move_over(&pane, None);
                 Ok(())
             })
             .await;

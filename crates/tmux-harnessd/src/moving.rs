@@ -22,12 +22,26 @@ struct Held {
     /// The conversation: another one in the same pane is not meant.
     session: String,
     window: String,
+    /// Which move it is, by the name its gateway gave it. Unknown after a
+    /// restart, and of an older gateway.
+    by: Option<String>,
     moving: Moving,
     renewed: Instant,
     told: Instant,
     /// When the line last changed, and in which step.
     drawn: Option<(Instant, MovePhase)>,
 }
+
+impl Held {
+    fn is_of_another(&self, by: Option<&str>) -> bool {
+        let differ = matches!((&self.by, by), (Some(held), Some(by)) if held != by);
+        differ && self.renewed.elapsed() < LEASE
+    }
+}
+
+/// Another move of the conversation goes on.
+#[derive(Debug)]
+pub struct Taken;
 
 /// By pane; one without a window by its id.
 #[derive(Default)]
@@ -148,27 +162,38 @@ impl Hub {
     }
 
     /// The gateway says where the move is. Runs tmux, unless the conversation
-    /// has no window; then its id stands for the pane.
+    /// has no window; then its id stands for the pane. `by`: which move it is.
+    /// Refused while another one goes on: two gateways can move at once.
     pub fn move_is(
         &self,
         session: &SessionInfo,
         to: &str,
         phase: MovePhase,
         arrived: Option<String>,
-    ) {
+        by: Option<String>,
+    ) -> Result<(), Taken> {
         let pane = &session.pane_id;
         let step = {
             let mut all = self.moves.all();
             let now = Instant::now();
+            // Another conversation in the same pane is not meant
+            let other = all.get(pane).is_some_and(|held| {
+                held.is_of_another(by.as_deref()) && held.session == session.id
+            });
+            if other {
+                return Err(Taken);
+            }
             let held = all.entry(pane.clone()).or_insert_with(|| Held {
                 session: session.id.clone(),
                 window: session.window_id.clone(),
+                by: by.clone(),
                 moving: Moving::new(to, phase),
                 renewed: now,
                 told: now,
                 drawn: None,
             });
             held.renewed = now;
+            held.by = by.or(held.by.take());
             held.session.clone_from(&session.id);
             held.moving.arrived = arrived;
             if held.moving.phase != phase || held.moving.to != to {
@@ -188,6 +213,7 @@ impl Hub {
             self.draw_move(pane, &session.window_id);
         }
         self.tell_move(pane);
+        Ok(())
     }
 
     /// So much is packed up. Seldom told on, and seldom drawn.
@@ -225,13 +251,14 @@ impl Hub {
     }
 
     /// The move has ended, one way or the other. `id`: the session or its
-    /// pane. Runs tmux.
-    pub fn move_over(&self, id: &str) {
+    /// pane. `by`: only that move, whoever else moves it. Runs tmux.
+    pub fn move_over(&self, id: &str, by: Option<&str>) {
         let held = {
             let mut all = self.moves.all();
             let pane = all
                 .iter()
                 .find(|(pane, held)| *pane == id || held.session == id)
+                .filter(|(_, held)| !held.is_of_another(by))
                 .map(|(pane, _)| pane.clone());
             pane.and_then(|pane| all.remove(&pane).map(|held| (pane, held.window)))
         };
@@ -244,7 +271,7 @@ impl Hub {
     fn move_silent(&self) {
         for pane in self.moves.silent() {
             tracing::warn!(%pane, "nobody goes on with moving this conversation: it is free again");
-            self.move_over(&pane);
+            self.move_over(&pane, None);
         }
     }
 
@@ -266,6 +293,7 @@ impl Hub {
                 Held {
                     session: session.into(),
                     window: mark.window,
+                    by: None,
                     moving: Moving::new(to, phase),
                     renewed: Instant::now(),
                     told: Instant::now(),
@@ -322,6 +350,7 @@ mod tests {
         let held = |session: &str| Held {
             session: session.into(),
             window: "@1".into(),
+            by: None,
             moving: Moving::new("build", MovePhase::Waiting),
             renewed: Instant::now(),
             told: Instant::now(),
