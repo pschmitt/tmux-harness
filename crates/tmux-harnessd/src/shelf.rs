@@ -13,13 +13,14 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tmux_harness_core::model::{AgentKind, AgentLook, SessionInfo};
+use tmux_harness_core::model::{AgentKind, AgentLook, Moving, SessionInfo};
 use tmux_harness_core::resume::{ClosedRecord, now_secs};
 use tmux_harness_core::run::{TmuxError, failed};
 use tmux_harness_core::tmux;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::hub::{Hub, HubEvent};
+use crate::labels::LabelRequest;
 use crate::order::{self, Target};
 use crate::server::{self, AppState};
 
@@ -75,6 +76,23 @@ pub struct ShelfItem {
     last_words: Option<String>,
     /// Unix seconds.
     shelved_at: u64,
+    /// On its way to another host.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moving: Option<Moving>,
+}
+
+/// What another host needs to have it on its shelf as it was here.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shelved {
+    record: ClosedRecord,
+    #[serde(default)]
+    last_words: Option<String>,
+    /// The name the user gave it.
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    pinned: bool,
 }
 
 /// Empty and in memory only until [`Shelf::open`].
@@ -238,6 +256,7 @@ impl Hub {
             pinned: self.labels.pinned(&id),
             last_words: entry.last_words.clone(),
             shelved_at: record.closed_at,
+            moving: self.moves.at(&id),
             id,
         }
     }
@@ -248,13 +267,67 @@ impl Hub {
         all.iter().map(|e| self.shelf_item(e)).collect()
     }
 
+    /// The shelved conversation as if its window were still there, but without
+    /// a pane, and what the shelf of another host needs of it.
+    pub fn shelved(&self, id: &str) -> Option<(SessionInfo, Shelved)> {
+        let Entry {
+            record, last_words, ..
+        } = self.shelf.find(id)?;
+        let mut session = SessionInfo::bare(record.kind, id, "");
+        session.cwd.clone_from(&record.cwd);
+        session.look.agent_id.clone_from(&record.agent_id);
+        session.title = self.labels.title(id).or(Some(record.label.clone()));
+        session.model.clone_from(&record.model);
+        session.window_name.clone_from(&record.window_name);
+        session.tmux_session_name.clone_from(&record.tmux_session);
+        let shelved = Shelved {
+            record,
+            last_words,
+            title: self.labels.title(id),
+            pinned: self.labels.pinned(id),
+        };
+        Some((session, shelved))
+    }
+
+    /// Puts one of another host on the shelf, under the agent it has here.
+    pub fn shelve_arrived(&self, shelved: Shelved, agent: &str) -> std::io::Result<()> {
+        let mut record = shelved.record;
+        record.command = tmux::agent_command(record.kind, Some(agent));
+        record.agent_id = Some(agent.into());
+        record.token.clear();
+        let entry = Entry {
+            record,
+            last_words: shelved.last_words,
+            pane: String::new(),
+        };
+        let id = entry.id();
+        self.shelf.put(entry)?;
+        let change = LabelRequest {
+            title: shelved.title,
+            pinned: Some(shelved.pinned),
+            rank: None,
+        };
+        if let Err(error) = self.labels.set(&id, &change, now_secs()) {
+            tracing::warn!(%error, "a conversation arrived on the shelf without its name");
+        }
+        self.tell_shelf();
+        Ok(())
+    }
+
+    /// How far the move of a conversation without a window is has changed.
+    pub fn tell_moving(&self, id: &str) {
+        if self.shelf.find(id).is_some() {
+            self.tell_shelf();
+        }
+    }
+
     fn tell_shelf(&self) {
         self.publish(HubEvent::ShelfChanged {
             shelf: self.shelf_items(),
         });
     }
 
-    fn off_the_shelf(&self, id: &str) -> std::io::Result<bool> {
+    pub fn off_the_shelf(&self, id: &str) -> std::io::Result<bool> {
         let was = self.shelf.take(id)?;
         if was {
             self.tell_shelf();
@@ -294,6 +367,17 @@ fn not_there() -> Error {
     (StatusCode::NOT_FOUND, "it is not on the shelf".into())
 }
 
+/// Not opened or thrown away while it is being copied.
+fn stays_put(hub: &Hub, id: &str) -> Result<(), Error> {
+    if hub.moves.at(id).is_some() {
+        return Err((
+            StatusCode::CONFLICT,
+            "it is being moved to another host".into(),
+        ));
+    }
+    Ok(())
+}
+
 async fn list(State(state): State<AppState>) -> Json<Value> {
     Json(json!({ "items": state.hub.shelf_items() }))
 }
@@ -303,6 +387,7 @@ async fn discard(
     AxumPath(id): AxumPath<String>,
 ) -> Result<StatusCode, Error> {
     let hub = state.hub.clone();
+    stays_put(&hub, &id)?;
     let was = tokio::task::spawn_blocking(move || hub.off_the_shelf(&id))
         .await
         .map_err(|_| internal("worker join error"))?
@@ -387,6 +472,7 @@ async fn resume(
     // Goes on when the client hangs up: a window without its entry gone would be opened twice
     let work = tokio::spawn(async move {
         let _one = one;
+        stays_put(&hub, &id)?;
         let entry = hub.shelf.find(&id);
         let open = hub.sessions().into_iter().find(|s| s.id == id);
         if let Some(open) = open.filter(|s| entry.as_ref().is_none_or(|e| e.pane != s.pane_id)) {

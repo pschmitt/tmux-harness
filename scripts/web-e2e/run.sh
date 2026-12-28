@@ -316,7 +316,7 @@ blanked=$!
 run 120 hop "http://127.0.0.1:$((port + 9))/" "$hop" &
 hopped=$!
 # Hosts of its own, on a slow line, with every part killed in every step
-! chosen moves || timeout $((420 * pace)) python3 "$here/moves.py" "$dir/moves" "$target" $((port + 14)) &
+! chosen moves || timeout $((600 * pace)) python3 "$here/moves.py" "$dir/moves" "$target" $((port + 14)) &
 moved=$!
 run 120 tasks "http://127.0.0.1:$((port + 8))/" "$tasks" &
 tasked=$!

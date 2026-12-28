@@ -1,14 +1,13 @@
 <!-- How far a conversation's move to another computer is: a line in a row, or with `full` a banner above it. -->
 <script lang="ts">
   import { ArrowRightLeft, Check, MessageCircleQuestion, RotateCw, TriangleAlert, X } from '@lucide/svelte'
-  import { hops } from './lib/hop.svelte'
+  import { hops, type Movable } from './lib/hop.svelte'
   import { at, hostOf } from './lib/hosts'
   import { details, percent, rule, step } from './lib/moving'
   import { sessions } from './lib/sessions.svelte'
-  import type { Session } from './lib/types'
 
-  /** `bare`: only the line. */
-  let { s, full = false, bare = false }: { s: Session; full?: boolean; bare?: boolean } = $props()
+  /** `bare`: only the line. `closed`: it has no window. */
+  let { s, full = false, bare = false, closed = false }: { s: Movable; full?: boolean; bare?: boolean; closed?: boolean } = $props()
 
   let hop = $derived(hops.of(s))
   let lost = $derived(hops.failed(s))
@@ -47,7 +46,7 @@
       {#if hop && moving.phase !== 'closing'}<button class="plain" disabled={stopping} onclick={cancel}><X />Cancel</button>{/if}
     </div>
     {@render track()}
-    <p>{#if moving.phase === 'asking' && hop?.message}<em>{hop.message}</em>{' '}{/if}{#if details(moving)}<span class="numbers">{details(moving)}.</span>{' '}{/if}{rule(moving)}</p>
+    <p>{#if moving.phase === 'asking' && hop?.message}<em>{hop.message}</em>{' '}{/if}{#if details(moving)}<span class="numbers">{details(moving)}.</span>{' '}{/if}{rule(moving, closed)}</p>
   </section>
 {:else if lost && full}
   <section class="banner lost" aria-label="Not moved">

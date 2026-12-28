@@ -448,6 +448,18 @@ daemon that knows how, else it is refused before anything is copied
 
 The *Resume* dialog says of the copy that stays that the conversation was moved.
 
+Conversations without a window move too (`SendAway.svelte`), and nothing is
+started for it on either side:
+
+- one on the shelf: *Move to another computer* in its menu. It
+  lands on the shelf there with its name, pin and last words, and leaves the one
+  here once it is safely there.
+- one in the *Resume* dialog: *Move* beside *Resume*. It is in the *Resume* dialog
+  there afterwards, or opens there with *Open it there*.
+
+Their progress is on their entry, with *Cancel* in its menu or its banner. They
+cannot be opened here meanwhile. Both hosts need a daemon that knows this.
+
 ### When it is refused
 
 The new order shows at once. When the daemon refuses (see [Moving a

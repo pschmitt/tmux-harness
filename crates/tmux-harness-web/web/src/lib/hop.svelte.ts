@@ -1,13 +1,15 @@
 // Conversations on their way to another computer. The gateway moves them and
 // goes on without this page; the page asks how far it is.
 
-import { ArrowRight } from '@lucide/svelte'
+import { ArrowRight, RotateCw } from '@lucide/svelte'
 import { call, reason } from './api'
 import { at, split } from './hosts'
 import type { Moving } from './moving'
 import { sessions } from './sessions.svelte'
 import { toast } from './toasts.svelte'
-import type { Session } from './types'
+
+/** A conversation; also one without a window, by the id its session had. */
+export interface Movable { id: string; host: string; moving?: Moving }
 
 export interface Note { code: string; text: string; items?: string[] }
 export interface Plan {
@@ -24,6 +26,10 @@ export interface Hop {
   title: string
   phase: 'waiting' | 'copying' | 'cloning' | 'starting' | 'asking' | 'closing' | 'done' | 'failed' | 'cancelled'
   bytes: number
+  /** Of one without a window: how much of it is copied, uncompressed. */
+  copied?: { bytes: number; total?: number; rate?: number }
+  /** It is not opened there. */
+  kept?: boolean
   arrived?: string
   /** Why it failed, or what the agent over there asks. */
   message?: string
@@ -41,30 +47,37 @@ class Hops {
   #asking = false
   onArrived: (old: string, now: string) => void = () => {}
 
-  of(s: Session) {
+  of(s: Movable) {
     return this.all.find((h) => !over(h) && at(h.from, h.session) === s.id)
   }
 
   /** The last try, while nobody has read that it failed. */
-  failed(s: Session) {
+  failed(s: Movable) {
     return this.all.findLast((h) => h.phase === 'failed' && at(h.from, h.session) === s.id)
   }
 
   /** What its daemon says; it does so for every client, whoever moves it. In its first moment only the gateway knows. */
-  moving(s: Session): Moving | undefined {
+  moving(s: Movable): Moving | undefined {
     if (s.moving) return s.moving
     const hop = this.of(s)
-    return hop && { to: sessions.on(hop.to)?.label ?? hop.to, phase: hop.phase as Moving['phase'], bytes: hop.bytes, arrived: hop.arrived }
+    return hop && { to: sessions.on(hop.to)?.label ?? hop.to, phase: hop.phase as Moving['phase'], bytes: hop.bytes, ...hop.copied, arrived: hop.arrived }
   }
 
-  plan(s: Session, to: string) {
-    const [from, session] = split(s.id)
-    return call<Plan>('POST', '/moves/plan', { from, to, session })
+  /** Where it went, when that was a moment ago. */
+  went(s: Movable) {
+    const hop = this.all.findLast((h) => h.phase === 'done' && at(h.from, h.session) === s.id)
+    return hop && (sessions.on(hop.to)?.label ?? hop.to)
   }
 
-  async start(s: Session, to: string, accepted: string[]) {
+  plan(s: Movable, to: string, closed = false) {
     const [from, session] = split(s.id)
-    this.#begun(await call<Hop>('POST', '/moves', { from, to, session, accepted }))
+    return call<Plan>('POST', '/moves/plan', { from, to, session, closed })
+  }
+
+  /** `closed`: it has no window; then `open` opens it over there. */
+  async start(s: Movable, to: string, accepted: string[], closed = false, open = false) {
+    const [from, session] = split(s.id)
+    this.#begun(await call<Hop>('POST', '/moves', { from, to, session, accepted, closed, open }))
   }
 
   #begun(hop: Hop) {
@@ -120,12 +133,13 @@ class Hops {
         const old = at(hop.from, hop.session)
         const now = at(hop.to, hop.arrived!)
         const place = sessions.on(hop.to)?.label ?? hop.to
-        toast(hop.message ? `Moved to ${place}. ${hop.message}` : `Moved to ${place}`, { label: 'Open', icon: ArrowRight, run: () => (location.hash = `#/s/${encodeURIComponent(now)}`) })
+        toast(hop.message ? `Moved to ${place}. ${hop.message}` : `Moved to ${place}`, hop.kept ? undefined : { label: 'Open', icon: ArrowRight, run: () => (location.hash = `#/s/${encodeURIComponent(now)}`) })
         this.onArrived(old, now)
       } else if (hop.phase === 'failed' && this.#seen.delete(hop.id)) {
         const id = at(hop.from, hop.session)
         // The conversation itself says why, to whom looks at it
-        if (location.hash !== `#/s/${encodeURIComponent(id)}`) toast(`“${hop.title}” was not moved.${sessions.find(id) ? '' : ` ${hop.message}`}`, { label: 'Open', icon: ArrowRight, run: () => (location.hash = `#/s/${encodeURIComponent(id)}`) })
+        if (!sessions.find(id)) toast(`“${hop.title}” was not moved. ${hop.message}`, { label: 'Try again', icon: RotateCw, run: () => void this.again(hop) })
+        else if (location.hash !== `#/s/${encodeURIComponent(id)}`) toast(`“${hop.title}” was not moved.`, { label: 'Open', icon: ArrowRight, run: () => (location.hash = `#/s/${encodeURIComponent(id)}`) })
       }
     }
   }

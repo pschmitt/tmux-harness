@@ -175,7 +175,7 @@ exit
         let path = format!("/v1/sessions/{}/transfer/state", pane.replace('%', "%25"));
         let body = json!({ "to": "build", "phase": phase });
         let (status, answer) = self.json("POST", &path, body).await;
-        assert_eq!(status, 204, "{answer}");
+        assert_eq!(status, 200, "{answer}");
     }
 
     async fn session(&self, pane: &str) -> Value {
@@ -208,6 +208,11 @@ exit
             assert!(Instant::now() < end, "{answer}");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    }
+
+    async fn shelf(&self) -> Value {
+        let (_, all) = self.json("GET", "/v1/shelf", Value::Null).await;
+        all["items"].clone()
     }
 
     async fn abandon(&self) {
@@ -759,4 +764,170 @@ async fn one_that_ends_tells_why_and_leaves_nothing() {
     let (status, answer) = there.unpack(&archive, "?move=two").await;
     assert_eq!((status, &answer["code"]), (409, &json!("open")));
     assert_eq!(there.arrival(&["starting"]).await["state"], "running");
+}
+
+/// Shelved, by every agent: it goes from one shelf to the other, and nothing
+/// is opened.
+#[tokio::test]
+async fn a_shelved_one_goes_to_the_other_shelf() {
+    for (agent, id) in [
+        ("claude", format!("claude:{ID}")),
+        ("codex", format!("codex:{ID}")),
+        ("agy", format!("agy:{ID}")),
+        ("opencode", "opencode:ses_one".into()),
+    ] {
+        let shared = Shared::new();
+        let (here, there) = (Host::new(&shared), Host::new(&shared));
+        let pane = here.run(agent, &shared.work());
+        here.look(&pane).await;
+        let label = json!({ "title": "Mine", "pinned": true });
+        let path = format!("/v1/sessions/{}/label", pane.replace('%', "%25"));
+        let (status, answer) = here.json("POST", &path, label).await;
+        assert_eq!(status, 200, "{agent}: {answer}");
+        let path = format!("/v1/sessions/{}/shelve", pane.replace('%', "%25"));
+        let (status, item) = here.json("POST", &path, json!({})).await;
+        assert_eq!(status, 200, "{agent}: {item}");
+        assert_eq!(item["id"], id);
+
+        let own = id.replace(':', "%3A");
+        let part = |what: &str| format!("/v1/sessions/{own}/transfer{what}");
+        // It has to be said that it is closed
+        assert_ne!(here.json("GET", &part(""), Value::Null).await.0, 200);
+        let (status, look) = here.json("GET", &part("?closed=1"), Value::Null).await;
+        assert_eq!(status, 200, "{agent}: {look}");
+        assert_eq!(
+            (&look["title"], &look["busy"]),
+            (&json!("Mine"), &Value::Null)
+        );
+
+        // While it goes it is neither opened nor thrown away
+        let state = json!({ "to": "build", "phase": "copying", "closed": true });
+        let (status, answer) = here.json("POST", &part("/state"), state).await;
+        assert_eq!(
+            (status, &answer["phase"]),
+            (200, &json!("copying")),
+            "{agent}"
+        );
+        let entry = format!("/v1/shelf/{own}");
+        assert_eq!(here.shelf().await[0]["moving"]["to"], "build");
+        let resume = format!("{entry}/resume");
+        assert_eq!(here.json("POST", &resume, json!({})).await.0, 409);
+        assert_eq!(here.json("DELETE", &entry, Value::Null).await.0, 409);
+
+        let (status, head, archive) = here
+            .ask("POST", &part("/archive?closed=1"), b"{\"with\":[]}")
+            .await;
+        assert_eq!(status, 200, "{agent}");
+        let length = head
+            .lines()
+            .find_map(|l| l.strip_prefix("x-tmux-harness-length: "));
+        let length: u64 = length.unwrap().trim().parse().unwrap();
+        let progress = here.shelf().await[0]["moving"].clone();
+        assert_eq!(progress["bytes"], progress["total"], "{agent}: {progress}");
+
+        // Called off: nothing stays
+        let panes = there.panes();
+        let (status, answer) = there.unpack(&archive, "?move=one&keep=1").await;
+        assert_eq!(status, 200, "{agent}: {answer}");
+        there.abandon().await;
+        assert_eq!(there.shelf().await, json!([]), "{agent}");
+        assert!(!there.dir.join(".claude/projects").exists());
+        assert!(files(&there.dir.join(".codex"), ".jsonl").is_empty());
+        assert!(files(&there.dir.join(".gemini"), ".db").is_empty());
+
+        // The daemon ends, and the same arrives once more
+        for _ in 0..2 {
+            let (status, answer) = there.unpack(&archive, "?move=one&keep=1").await;
+            assert_eq!((status, &answer["id"]), (200, &json!(id)), "{answer}");
+            assert_eq!(there.arrival(&[]).await["state"], "kept");
+        }
+        // One that was there before stays when a later move is called off
+        let later = there.unpack(&archive, "?move=two&keep=1").await;
+        assert_eq!(later.0, 200, "{agent}: {}", later.1);
+        let two = json!({ "move": "two" });
+        assert_eq!(
+            there.json("POST", "/v1/transfers/abandon", two).await.0,
+            204
+        );
+        let arrived = there.shelf().await;
+        assert_eq!(arrived.as_array().unwrap().len(), 1, "{arrived}");
+        for (key, value) in [("title", json!("Mine")), ("pinned", json!(true))] {
+            assert_eq!(arrived[0][key], value, "{agent}: {arrived}");
+        }
+        for key in ["id", "cwd", "model", "lastWords", "shelvedAt", "agentId"] {
+            assert_eq!(arrived[0][key], item[key], "{agent}: {key}");
+        }
+        assert_eq!(there.panes(), panes);
+
+        let there_now = json!({ "to": "there", "length": length });
+        let (status, answer) = here
+            .json("POST", &part("/done?closed=1"), there_now.clone())
+            .await;
+        assert_eq!(status, 204, "{agent}: {answer}");
+        assert_eq!(here.shelf().await, json!([]));
+        // Said twice does no harm
+        let (status, _) = here.json("POST", &part("/done?closed=1"), there_now).await;
+        assert_eq!(status, 204, "{agent}");
+
+        if agent == "claude" {
+            let (status, session) = there.json("POST", &resume, json!({})).await;
+            assert_eq!(status, 200, "{session}");
+            let pane = session["paneId"].as_str().unwrap();
+            assert_eq!(there.look(pane).await["conversation"], ID);
+            // Open again, so it goes as an open one
+            let (status, answer) = there.json("GET", &part("?closed=1"), Value::Null).await;
+            assert_eq!((status, &answer["code"]), (409, &json!("opened")));
+        }
+    }
+}
+
+/// Neither open nor shelved: what the agent recorded goes, opened there or not.
+#[tokio::test]
+async fn a_recorded_one_goes_too() {
+    let shared = Shared::new();
+    let (here, there) = (Host::new(&shared), Host::new(&shared));
+    let pane = here.run("claude", &shared.work());
+    here.look(&pane).await;
+    here.tmux(&["kill-pane", "-t", &pane]);
+    let part = |what: &str| format!("/v1/sessions/claude%3A{ID}/transfer{what}");
+    let end = Instant::now() + PATIENCE;
+    loop {
+        let (status, look) = here.json("GET", &part("?closed=1"), Value::Null).await;
+        if status == 200 {
+            assert_eq!(look["conversation"], ID, "{look}");
+            break;
+        }
+        // Until the daemon has seen that it is gone
+        assert!(Instant::now() < end, "{status} {look}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let archive = here.ask("POST", &part("/archive?closed=1"), b"{}").await.2;
+    let panes = there.panes();
+    let (status, answer) = there.unpack(&archive, "?move=one&keep=1").await;
+    assert_eq!(status, 200, "{answer}");
+    let (_, shelf) = there.json("GET", "/v1/shelf", Value::Null).await;
+    assert_eq!((shelf, there.panes()), (json!({ "items": [] }), panes));
+    let (_, shown) = there
+        .json("GET", &format!("/v1/history/claude/{ID}"), Value::Null)
+        .await;
+    assert_eq!(shown["id"], ID, "{shown}");
+
+    // The same, but opened
+    there.abandon().await;
+    let (status, answer) = there.unpack(&archive, "?move=one").await;
+    assert_eq!(status, 200, "{answer}");
+    let now = there.arrival(&["none", "arriving", "starting"]).await;
+    assert_eq!(now["state"], "running", "{now}");
+    let done = json!({ "to": "there", "length": 0 });
+    let (status, answer) = here.json("POST", &part("/done?closed=1"), done).await;
+    // It is longer than that by now, so it went on
+    assert_eq!((status, &answer["code"]), (409, &json!("changed")));
+    let whole = std::fs::metadata(&files(&here.dir, &format!("{ID}.jsonl"))[0]).unwrap();
+    let done = json!({ "to": "there", "length": whole.len() });
+    let (status, answer) = here.json("POST", &part("/done?closed=1"), done).await;
+    assert_eq!(status, 204, "{answer}");
+    let (_, shown) = here
+        .json("GET", &format!("/v1/history/claude/{ID}"), Value::Null)
+        .await;
+    assert_eq!(shown["movedTo"], "there", "{shown}");
 }

@@ -52,6 +52,10 @@ const LARGE: u64 = 256 << 20;
 const LENGTH: &str = "x-tmux-harness-length";
 /// What a daemon has to know for a move.
 const PROTOCOL: u64 = 2;
+/// And for one of a conversation without a window.
+const CLOSED: u64 = 3;
+/// How often it is asked how far the copy of such a one is, which no session tells.
+const COUNT: Duration = Duration::from_secs(1);
 
 /// The moves, each with the step it is in. They are kept in a file, so that a
 /// gateway that starts again goes on with them.
@@ -102,6 +106,13 @@ struct Move {
     /// Sent so far, compressed.
     #[serde(default)]
     bytes: u64,
+    /// How much is copied, uncompressed, of how much and how fast: of a
+    /// conversation without a window. Of the others their session says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    copied: Option<Copied>,
+    /// It has no window, here or there: it is only recorded, or on the shelf.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    kept: bool,
     /// What it is called over there, once it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     arrived: Option<String>,
@@ -112,6 +123,15 @@ struct Move {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     said: Vec<String>,
     own: Own,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Copied {
+    bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rate: Option<u64>,
 }
 
 /// What only the gateway needs of a move.
@@ -126,6 +146,8 @@ struct Own {
     label: String,
     conversation: String,
     clone: bool,
+    /// It has no window here.
+    closed: bool,
     /// The agent was at work: it has to be calm for a while.
     busy: bool,
     /// How long the conversation was when it was copied.
@@ -195,6 +217,7 @@ impl Moves {
         // Not for every part of the copy
         let bytes = Move {
             bytes: it.bytes,
+            copied: it.copied.clone(),
             ..before
         };
         if *it != bytes {
@@ -356,6 +379,12 @@ async fn read(response: Response) -> Result<Value, Refusal> {
     })
 }
 
+/// The path of the source's part in a move.
+fn transfer(session: &str, what: &str, closed: bool) -> String {
+    let query = if closed { "?closed=1" } else { "" };
+    format!("{}/transfer{what}{query}", session_path(session))
+}
+
 fn session_path(session: &str) -> String {
     let mut path = String::from("/v1/sessions/");
     for byte in session.bytes() {
@@ -380,6 +409,12 @@ pub struct Wanted {
     /// The `code`s of the notes the user has seen.
     #[serde(default)]
     accepted: Vec<String>,
+    /// It has no window: `session` is what its session was called.
+    #[serde(default)]
+    closed: bool,
+    /// Such a one is to be opened over there.
+    #[serde(default)]
+    open: bool,
 }
 
 #[derive(Serialize)]
@@ -447,12 +482,16 @@ async fn look(config: &Config, wanted: &Wanted) -> Result<Plan, Refusal> {
         (Some(StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED), "") => old(name),
         _ => r,
     };
-    let knows = |answer: &Value| answer["protocol"].as_u64().unwrap_or(1) >= PROTOCOL;
-    let path = format!("{}/transfer", session_path(&wanted.session));
-    let source = from
-        .ask(Method::GET, &path, None)
-        .await
-        .map_err(|r| outdated(r, &wanted.from))?;
+    let needed = if wanted.closed { CLOSED } else { PROTOCOL };
+    let knows = |answer: &Value| answer["protocol"].as_u64().unwrap_or(1) >= needed;
+    let path = transfer(&wanted.session, "", wanted.closed);
+    let source = from.ask(Method::GET, &path, None).await.map_err(|r| {
+        // An older one looks for an open session
+        if wanted.closed && r.code == "unknown_session" {
+            return old(&wanted.from);
+        }
+        outdated(r, &wanted.from)
+    })?;
     if !knows(&source) {
         return Err(old(&wanted.from));
     }
@@ -667,6 +706,8 @@ impl Move {
             to: self.to.clone(),
             session: self.session.clone(),
             accepted: self.own.accepted.clone(),
+            closed: self.own.closed,
+            open: !self.kept,
         }
     }
 }
@@ -704,8 +745,15 @@ async fn begin(config: Arc<Config>, moves: Moves, wanted: Wanted) -> Response {
             to: wanted.to.clone(),
             session: wanted.session.clone(),
             title: plan.title,
-            phase: Phase::Waiting,
+            // Without a window there is nothing to wait for
+            phase: if wanted.closed {
+                Phase::Copying
+            } else {
+                Phase::Waiting
+            },
             bytes: 0,
+            copied: None,
+            kept: wanted.closed && !wanted.open,
             arrived: None,
             message: None,
             said: Vec::new(),
@@ -715,6 +763,8 @@ async fn begin(config: Arc<Config>, moves: Moves, wanted: Wanted) -> Response {
                 host: plan.host,
                 label: plan.label,
                 conversation: plan.conversation,
+                closed: wanted.closed,
+                litter: wanted.closed,
                 busy: plan.busy.is_some(),
                 ..Own::default()
             },
@@ -884,14 +934,21 @@ impl Teller {
         let Some(it) = self.moves.get(self.id).filter(|m| !m.phase.over()) else {
             return Ok(());
         };
-        let body = json!({ "to": it.own.label, "phase": it.phase, "arrived": it.arrived });
-        self.send(&it, body).await
+        let body = json!({
+            "to": it.own.label, "phase": it.phase, "arrived": it.arrived, "closed": it.own.closed,
+        });
+        let now = self.send(&it, body).await?;
+        if it.own.closed && it.phase == Phase::Copying {
+            let copied: Option<Copied> = serde_json::from_value(now).ok();
+            self.moves.change(self.id, |m| m.copied = copied);
+        }
+        Ok(())
     }
 
-    async fn send(&self, it: &Move, body: Value) -> Result<(), Refusal> {
-        let path = format!("{}/transfer/state", session_path(&it.session));
+    async fn send(&self, it: &Move, body: Value) -> Result<Value, Refusal> {
+        let path = transfer(&it.session, "/state", false);
         let from = Daemon::of(&self.config, &it.from).await?;
-        from.ask(Method::POST, &path, Some(body)).await.map(drop)
+        from.ask(Method::POST, &path, Some(body)).await
     }
 
     async fn keep_telling(&self) {
@@ -903,7 +960,10 @@ impl Teller {
                 sleep(LOOK).await;
                 continue;
             }
-            let _ = timeout(RENEW, steps.changed()).await;
+            let counts = |m: Move| m.own.closed && m.phase == Phase::Copying;
+            let counts = self.moves.get(self.id).is_some_and(counts);
+            let pause = if counts { COUNT } else { RENEW };
+            let _ = timeout(pause, steps.changed()).await;
         }
     }
 
@@ -988,7 +1048,12 @@ async fn carry(teller: &Teller) -> Result<Option<String>, Stop> {
             Err(Stop::WentOn) if tries + 1 < TRIES => {
                 tries += 1;
                 moves.change(id, |m| (m.bytes, m.own.busy, m.arrived) = (0, true, None));
-                moves.enter(id, Phase::Waiting)?;
+                let again = if it.own.closed {
+                    Phase::Copying
+                } else {
+                    Phase::Waiting
+                };
+                moves.enter(id, again)?;
             }
             Err(Stop::Lost(why)) if since(&mut broken) < BACK => {
                 tracing::info!(why, "copying a conversation once more");
@@ -1008,7 +1073,7 @@ async fn carry(teller: &Teller) -> Result<Option<String>, Stop> {
 
 /// Until the agent has finished its turn.
 async fn wait(config: &Config, moves: &Moves, it: &Move) -> Result<(), Stop> {
-    let path = format!("{}/transfer?brief=1", session_path(&it.session));
+    let path = transfer(&it.session, "?brief=1", false);
     let until = Instant::now() + PATIENCE;
     // Between two steps an agent can look done for a moment
     let mut calm = if it.own.busy { 0 } else { CALM };
@@ -1050,7 +1115,7 @@ async fn copy(teller: &Teller, it: &Move) -> Result<(), Stop> {
     }
     let (from, to) = tokio::join!(Daemon::of(config, &it.from), Daemon::of(config, &it.to));
     let (from, to) = (from?, to?);
-    let path = format!("{}/transfer/archive", session_path(&it.session));
+    let path = transfer(&it.session, "/archive", it.own.closed);
     let body = Body::from(json!({ "with": plan.folders }).to_string());
     let archive = from
         .send(Method::POST, &path, body)
@@ -1108,6 +1173,9 @@ async fn copy(teller: &Teller, it: &Move) -> Result<(), Stop> {
     let mut path = format!("/v1/transfers?move={}", it.own.token);
     if clone {
         path += "&clone=1";
+    }
+    if it.kept {
+        path += "&keep=1";
     }
     let arriving = async {
         let answer = to
@@ -1172,7 +1240,7 @@ async fn settle(config: &Config, moves: &Moves, it: &Move) -> Result<(), Stop> {
         };
         let mut pause = Duration::from_millis(500);
         match now["state"].as_str().unwrap_or_default() {
-            "running" => return arrived(moves, it.id, session),
+            "running" | "kept" => return arrived(moves, it.id, session),
             "arriving" => pause = LOOK,
             "asking" => {
                 quiet = None;
@@ -1223,7 +1291,7 @@ fn arrived(moves: &Moves, id: u64, session: Option<String>) -> Result<(), Stop> 
 
 /// It runs over there: the one here goes.
 async fn close(config: &Config, it: &Move) -> Result<Option<String>, Stop> {
-    let path = format!("{}/transfer/done", session_path(&it.session));
+    let path = transfer(&it.session, "/done", it.own.closed);
     let body = json!({ "to": it.own.host, "length": it.own.length });
     let message = match insist(config, &it.from, &path, &body, BACK).await {
         Ok(_) => None,
@@ -1238,6 +1306,8 @@ async fn close(config: &Config, it: &Move) -> Result<Option<String>, Stop> {
             tracing::info!("a conversation went on while it was moved, so once more");
             return Err(Stop::WentOn);
         }
+        // The one here is in use, so the copy goes
+        Err(r) if r.code == "opened" => return Err(failed(r.message)),
         // Closed by hand, or before the gateway ended
         Err(r) if r.code == "unknown_session" => None,
         Err(r) => Some(format!(
@@ -1290,6 +1360,8 @@ mod tests {
             title: String::new(),
             phase,
             bytes: 0,
+            copied: None,
+            kept: false,
             arrived: None,
             message: None,
             said: Vec::new(),

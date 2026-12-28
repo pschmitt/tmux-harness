@@ -1,7 +1,7 @@
 // What the context menu holds for each kind of thing.
 import { words } from './attachment'
 import {
-  ArchiveRestore, ArrowDownUp, Ban, Brain, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, GitBranch, History,
+  ArchiveRestore, ArrowDownUp, ArrowRightLeft, Ban, Brain, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, GitBranch, History,
   Link, Maximize, MessageSquare, Square, Palette, Settings, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
   PanelLeft, Pin, PinOff, Search, SlidersHorizontal, TextCursorInput, TextQuote, TextSelect, Trash2, X,
 } from '@lucide/svelte'
@@ -15,7 +15,8 @@ import { finding } from './finding.svelte'
 import { windowKey } from './hosts'
 import { phone, touch as coarse } from './layout'
 import { label } from './label.svelte'
-import { manage } from './manage.svelte'
+import { hops } from './hop.svelte'
+import { manage, managing } from './manage.svelte'
 import { join, type MenuItem } from './menu'
 import { menu, type At } from './menu.svelte'
 import { folded, prefs, setSlim } from './prefs.svelte'
@@ -109,9 +110,16 @@ export function conversationMenu(s: Session, { phase = s.state as string | undef
 
 /** For a conversation on the shelf. */
 export function shelfMenu(s: Shelved): MenuItem[] {
+  if (hops.moving(s)) {
+    const hop = hops.of(s)
+    return join([{ heading: s.title }], hop && hop.phase !== 'closing' && [{ label: 'Cancel the move', icon: X, run: () => void hops.cancel(hop) }])
+  }
   return join(
     [{ heading: s.title, detail: s.lastWords }],
-    [{ label: 'Unshelve', icon: ArchiveRestore, run: () => void shelf.resume(s.id) }],
+    [
+      { label: 'Unshelve', icon: ArchiveRestore, run: () => void shelf.resume(s.id) },
+      sessions.several && { label: 'Move to another computer', icon: ArrowRightLeft, run: () => (managing.away = { id: s.id, host: s.host, title: s.title, shelved: true }) },
+    ],
     copies(s.title, [copying('Copy title', () => s.title), copying('Copy working directory', () => s.cwd, Folder)]),
     [{ label: 'Remove from the shelf', icon: Trash2, danger: true, run: () => void shelf.remove(s.id) }],
   )

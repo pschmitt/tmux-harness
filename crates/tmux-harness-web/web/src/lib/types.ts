@@ -80,6 +80,8 @@ export interface Shelved {
   lastWords?: string
   /** Unix seconds. */
   shelvedAt: number
+  /** On its way to another computer. */
+  moving?: Moving
 }
 
 export interface Session {

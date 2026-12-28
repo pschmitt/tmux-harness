@@ -95,6 +95,8 @@ The first message, and one whenever something changes:
   with 409 `moving`, except for answers and stopping during `waiting`. With
   `asking`, the session `arrived` of the other host waits for the user.
   When `moving` goes, the move is over ([While it moves](design.md#while-it-moves)).
+  An item of the `shelf` has the same while it moves; unshelving and discarding
+  it answer 409 then ([Without a window](design.md#without-a-window)).
 - `gone`: panes without a session now.
 
 A field that changed five times while nobody could listen is sent once.

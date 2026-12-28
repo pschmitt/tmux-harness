@@ -1,14 +1,17 @@
 <script lang="ts">
-  import { ArrowLeft, Folder, Search, ArrowRight, History, Play, TriangleAlert, X } from '@lucide/svelte'
+  import { ArrowLeft, ArrowRightLeft, Folder, Search, ArrowRight, History, Play, TriangleAlert, X } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import HostPicker from './HostPicker.svelte'
   import { setViewer } from './ImageViewer.svelte'
   import { setTasks } from './lib/tasks'
   import Message from './Message.svelte'
+  import MoveBar from './MoveBar.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import Select from './Select.svelte'
   import { ApiError, call, pause, reason } from './lib/api'
+  import { hops } from './lib/hop.svelte'
   import { at, daemon, split } from './lib/hosts'
+  import { managing } from './lib/manage.svelte'
   import { phone, touch } from './lib/layout'
   import { day, keyOf, merge, pieces } from './lib/recorded'
   import { sessions } from './lib/sessions.svelte'
@@ -71,6 +74,10 @@
     return color && `color-mix(in oklab, ${color} 70%, var(--text))`
   }
   const kindOf = (i: Recorded) => i.kind ?? i.agent
+  /** By the id its session had, as moves have it. */
+  let movable = $derived(item && { id: at(host, `${kindOf(item)}:${item.id}`), host })
+  let moving = $derived(movable && hops.moving(movable))
+  let movedTo = $derived(movable && (hops.went(movable) ?? item!.movedTo))
 
   onMount(() => {
     box.showModal()
@@ -270,6 +277,7 @@
             <p><span style:--agent-ink={inkOf(item)}><ProgramIcon of={kindOf(item)} />{nameOf(item.agent)}</span><span><Folder />{shortPath(item.cwd ?? '')}</span><span>{new Date(item.updatedAt * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span></p>
           </div>
         </header>
+        {#if movable}<MoveBar s={movable} full closed />{/if}
         {#if said?.key === key}
           {#key key}
             <!-- What it came to is at the end -->
@@ -287,13 +295,16 @@
             <p class="warn" role="alert">It is open outside tmux. Two agents writing to one conversation can damage it.</p>
           {:else if refused}<p class="problem" role="alert">{refused}</p>
           {:else if item.missing}<p>Its folder is gone, so it can only be read.</p>
-          {:else if item.movedTo && !item.session}<p>It was moved to {item.movedTo} and goes on there. This is the copy from before.</p>
+          {:else if movedTo && !item.session}<p>It was moved to {movedTo} and is there now. This is the copy from before.</p>
           {:else if item.remote}<p>Recorded on another machine. It is fetched first.</p>{/if}
+          {#if sessions.several && !item.session && !item.missing && !item.remote && !movedTo && !moving}
+            <button onclick={() => (managing.away = { ...movable!, title: item!.title || 'Untitled' })}><ArrowRightLeft />Move</button>
+          {/if}
           {#if tmuxSessions.length > 1 && !item.session && !item.missing}
             <div class="into">in <Select label="tmux session" bind:value={tmux} options={[{ value: '', label: 'any tmux session' }, ...tmuxSessions.map(([id, name]) => ({ value: id, label: name }))]} /></div>
           {/if}
           {#if elsewhere === key}<button class="danger" disabled={opening} onclick={() => open(item!, true)}><TriangleAlert />Resume it anyway</button>
-          {:else if !item.missing}<button class="primary" disabled={opening} onclick={() => open(item!)}>{#if item.session}<ArrowRight />{:else}<Play />{/if}{item.session ? 'Go to it' : opening ? 'Resuming' : 'Resume'}</button>{/if}
+          {:else if !item.missing}<button class="primary" disabled={opening || !!moving} onclick={() => open(item!)}>{#if item.session}<ArrowRight />{:else}<Play />{/if}{item.session ? 'Go to it' : opening ? 'Resuming' : 'Resume'}</button>{/if}
         </footer>
       </section>
     {/if}

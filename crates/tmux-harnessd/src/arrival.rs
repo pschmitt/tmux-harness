@@ -17,6 +17,7 @@ use tmux_harness_core::model::AgentKind;
 use tmux_harness_core::resume::{is_plain_id, state_dir};
 use tmux_harness_core::run::{Tmux, TmuxError, Tool, failed};
 
+use crate::hub::Hub;
 use crate::server::AppState;
 use crate::transfer::{Error, blocking, broken, error, git, private_dirs, set_aside};
 
@@ -64,6 +65,10 @@ pub struct Receipt {
     pub cloned: Option<Cloned>,
     /// OpenCode did not have the session before.
     pub imported: bool,
+    /// It was put on the shelf.
+    pub shelved: bool,
+    /// All of it is here, and it was not to be opened.
+    pub kept: bool,
 }
 
 fn receipts() -> PathBuf {
@@ -94,6 +99,12 @@ impl Receipt {
         }
     }
 
+    /// The id of its session.
+    pub fn session(&self) -> String {
+        let kind = self.kind.map_or("", |k| k.as_str());
+        format!("{kind}:{}", self.conversation)
+    }
+
     /// Its pane, also when the daemon ended before it could note it: what
     /// opens a conversation names it.
     fn find_pane(&self) -> Result<Option<Pane>, TmuxError> {
@@ -108,7 +119,14 @@ impl Receipt {
 
     /// Takes everything back that this move did, except for what was changed
     /// since. The conversation itself is not deleted but set aside.
-    pub fn undo(&mut self, with_clone: bool) {
+    pub fn undo(&mut self, hub: &Hub, with_clone: bool) {
+        self.kept = false;
+        if self.shelved {
+            if let Err(error) = hub.off_the_shelf(&self.session()) {
+                tracing::warn!(%error, "a conversation that did not arrive stays on the shelf");
+            }
+            self.shelved = false;
+        }
         if let Ok(Some(pane)) = self.find_pane() {
             close(&pane);
         }
@@ -307,6 +325,8 @@ enum Stage {
     Running,
     /// It ended.
     Ended,
+    /// It is here, and is not to be opened.
+    Kept,
 }
 
 #[derive(Debug, Serialize)]
@@ -366,6 +386,12 @@ pub async fn arrival(
     let Some((receipt, noted, pane, said)) = found else {
         return Ok(Json(Stage::None.into()));
     };
+    if receipt.kept {
+        return Ok(Json(Arrival {
+            session: Some(receipt.session()),
+            ..Stage::Kept.into()
+        }));
+    }
     let Some(pane) = pane else {
         // Never opened, or closed by hand
         return Ok(Json(if noted { Stage::Ended } else { Stage::None }.into()));
@@ -380,8 +406,7 @@ pub async fn arrival(
     let Some(session) = state.hub.find(&pane.id) else {
         return Ok(Json(Stage::Starting.into()));
     };
-    let kind = receipt.kind.map_or("", |k| k.as_str());
-    let own = session.id == format!("{kind}:{}", receipt.conversation);
+    let own = session.id == receipt.session();
     let asks = session.dialog.is_some() || session.state.as_deref() == Some("waiting");
     let stage = match (own, asks) {
         (true, _) => Stage::Running,
@@ -416,9 +441,10 @@ pub async fn abandon(
     }
     let _one = crate::transfer::RECEIVING.lock().await;
     abandoned(false);
+    let hub = state.hub.clone();
     blocking(move || {
         if let Some(mut receipt) = Receipt::load(&request.token) {
-            receipt.undo(true);
+            receipt.undo(&hub, true);
             receipt.forget();
         }
         Ok(())
@@ -473,7 +499,7 @@ mod tests {
             aside: vec![(at("old"), at("old.kept"))],
             ..Receipt::default()
         };
-        receipt.undo(true);
+        receipt.undo(&Hub::new(), true);
         assert!(!at("own").exists());
         assert!(!at("shared/b").exists());
         assert!(at("shared/changed").exists() && at("shared/theirs").exists());

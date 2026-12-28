@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { details, left, percent, step, type Moving } from './moving'
+import { details, left, percent, rule, step, type Moving } from './moving'
 
 const MB = 1024 * 1024
 const copying: Moving = { to: 'build', phase: 'copying', bytes: 150 * MB, total: 600 * MB, rate: 15 * MB }
@@ -19,4 +19,9 @@ test('what is not known is not made up', () => {
   expect(left({ ...copying, bytes: 600 * MB })).toBeUndefined()
   expect(percent({ ...copying, phase: 'starting' })).toBeUndefined()
   expect(step({ ...copying, phase: 'asking' })).toBe('Waiting for your answer on build')
+})
+
+test('why nothing can be done with it meanwhile', () => {
+  expect(rule(copying)).toContain('Read-only here until it runs on build')
+  expect(rule(copying, true)).toBe('It stays closed here until it is on build.')
 })

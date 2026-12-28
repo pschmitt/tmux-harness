@@ -2,11 +2,12 @@
 <script lang="ts">
   import { ArrowLeft, Monitor, ArrowRight } from '@lucide/svelte'
   import { reason } from './lib/api'
-  import { hops, type Plan } from './lib/hop.svelte'
+  import { hops, type Movable, type Plan } from './lib/hop.svelte'
   import { sessions } from './lib/sessions.svelte'
-  import type { Session } from './lib/types'
 
-  let { session, asking = $bindable(), ondone }: { session: Session; asking: boolean; ondone: () => void } = $props()
+  /** `closed`: it has no window. */
+  let { session, closed, asking = $bindable(), ondone }: { session: Movable; closed?: 'shelved' | 'recorded'; asking: boolean; ondone: () => void } = $props()
+  let open = $state(false)
 
   let others = $derived(sessions.hosts.filter((h) => h.name !== session.host))
   let to = $state.raw<string>()
@@ -21,7 +22,7 @@
     plan = undefined
     problem = ''
     try {
-      const found = await hops.plan(session, name)
+      const found = await hops.plan(session, name, !!closed)
       // Left meanwhile
       if (to !== name) return
       if (found.notes.length) plan = found
@@ -34,7 +35,7 @@
   async function go() {
     busy = true
     try {
-      await hops.start(session, to!, plan?.notes.map((n) => n.code) ?? [])
+      await hops.start(session, to!, plan?.notes.map((n) => n.code) ?? [], !!closed, open)
       ondone()
     } catch (error) {
       problem = reason(error)
@@ -46,6 +47,8 @@
 
 {#if to === undefined}
   <h3>To another computer</h3>
+  {#if closed === 'shelved'}<p class="quiet">It goes from this shelf to the one there.</p>
+  {:else if closed}<label class="open"><input type="checkbox" bind:checked={open} />Open it there</label>{/if}
   <div class="list">
     {#each others as h (h.name)}
       <button disabled={h.link !== 'live'} onclick={() => pick(h.name)}><Monitor /><b>{h.label}</b>{#if h.link !== 'live'}<small>Not connected</small>{/if}</button>
@@ -83,6 +86,9 @@
   .list { display: grid; gap: 0.4rem; }
   .list button { justify-content: flex-start; min-height: 2.75rem; text-align: left; }
   .list b { flex: 1; font-weight: inherit; overflow-wrap: anywhere; }
+  .open { display: flex; align-items: center; gap: 0.6rem; min-height: 2.75rem; margin-bottom: 0.4rem; cursor: pointer; }
+  .open input { width: 1.15rem; height: 1.15rem; accent-color: var(--link); }
+  p.quiet { margin: 0 0 0.6rem; }
   small { color: var(--quiet); font-size: 0.86rem; font-weight: 400; white-space: nowrap; }
   ul { display: grid; gap: 0.75rem; max-height: 50dvh; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
   li { padding: 0.7rem 0.9rem; border: 1px solid var(--edge); border-radius: 14px; overflow-wrap: anywhere; }

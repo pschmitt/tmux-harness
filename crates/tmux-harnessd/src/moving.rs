@@ -29,6 +29,7 @@ struct Held {
     drawn: Option<(Instant, MovePhase)>,
 }
 
+/// By pane; one without a window by its id.
 #[derive(Default)]
 pub struct Moves(Mutex<HashMap<String, Held>>);
 
@@ -44,6 +45,11 @@ impl Moves {
         let unnamed = |id: &str| id.contains(":pane-");
         let same = held.session == session.id || unnamed(&held.session) || unnamed(&session.id);
         same.then(|| held.moving.clone())
+    }
+
+    /// How far the conversation without a window is.
+    pub fn at(&self, id: &str) -> Option<Moving> {
+        self.all().get(id).map(|held| held.moving.clone())
     }
 
     /// The panes whose move nobody has spoken of for too long.
@@ -108,6 +114,9 @@ fn line(moving: &Moving) -> String {
 impl Hub {
     /// Draws what is held of the pane, or takes it away. Runs tmux.
     fn draw_move(&self, pane: &str, window: &str) {
+        if window.is_empty() {
+            return;
+        }
         // One at a time, each with what is true when its turn comes
         static DRAWING: Mutex<()> = Mutex::new(());
         let _one = DRAWING.lock().unwrap_or_else(|e| e.into_inner());
@@ -133,7 +142,13 @@ impl Hub {
         }
     }
 
-    /// The gateway says where the move is. Runs tmux.
+    fn tell_move(&self, pane: &str) {
+        self.redecorate(pane);
+        self.tell_moving(pane);
+    }
+
+    /// The gateway says where the move is. Runs tmux, unless the conversation
+    /// has no window; then its id stands for the pane.
     pub fn move_is(
         &self,
         session: &SessionInfo,
@@ -172,7 +187,7 @@ impl Hub {
         if step {
             self.draw_move(pane, &session.window_id);
         }
-        self.redecorate(pane);
+        self.tell_move(pane);
     }
 
     /// So much is packed up. Seldom told on, and seldom drawn.
@@ -206,7 +221,7 @@ impl Hub {
         if draw {
             self.draw_move(pane, &window);
         }
-        self.redecorate(pane);
+        self.tell_move(pane);
     }
 
     /// The move has ended, one way or the other. `id`: the session or its
@@ -222,7 +237,7 @@ impl Hub {
         };
         if let Some((pane, window)) = held {
             self.draw_move(&pane, &window);
-            self.redecorate(&pane);
+            self.tell_move(&pane);
         }
     }
 

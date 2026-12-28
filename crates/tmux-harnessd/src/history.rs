@@ -320,6 +320,18 @@ fn find(agent: &str, id: &str, gone: &AtomicBool) -> Option<Session> {
     found
 }
 
+/// The recorded conversation with the id that its session had. Reads files.
+pub(crate) fn recorded(id: &str) -> Option<Session> {
+    let mut found = None;
+    discover(&agents(), &CACHE, |session| {
+        if registry_id(&session) == id {
+            found = Some(session);
+        }
+        found.is_none()
+    });
+    found
+}
+
 fn unknown() -> Error {
     error(
         StatusCode::NOT_FOUND,
@@ -387,10 +399,18 @@ async fn resume(
         return Ok(Json(session));
     }
     let open = open_sessions(state.hub.sessions());
+    let hub = state.hub.clone();
     let session = reading(move |gone| {
         let session = find(&request.agent, &request.id, gone).ok_or_else(unknown)?;
         if let Some(open) = open.get(&registry_id(&session)) {
             return Ok(open.clone());
+        }
+        if hub.moves.at(&registry_id(&session)).is_some() {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "moving",
+                "it is being moved to another host",
+            ));
         }
         launch(&session, request.tmux_session.as_deref(), request.force)
     })

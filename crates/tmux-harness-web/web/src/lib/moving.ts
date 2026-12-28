@@ -53,5 +53,7 @@ export function details(moving: Moving) {
 }
 
 /** What can still be done with it here. */
-export const rule = ({ phase, to }: Moving) =>
-  phase === 'waiting' ? 'It takes no new prompts. What it asks can still be answered.' : `Read-only here until it runs on ${to}.`
+/** `closed`: it has no window. */
+export const rule = ({ phase, to }: Moving, closed = false) =>
+  closed ? `It stays closed here until it is on ${to}.`
+  : phase === 'waiting' ? 'It takes no new prompts. What it asks can still be answered.' : `Read-only here until it runs on ${to}.`

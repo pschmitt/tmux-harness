@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use tmux_harness_core::{
     activity::TaskStatus,
     config,
-    model::{AgentKind, MovePhase, SessionInfo},
+    model::{AgentKind, MovePhase, Moving, SessionInfo},
     resume::{agent_session_of, is_plain_id, now_secs, state_dir},
     run::Tool,
     tmux,
@@ -32,12 +32,15 @@ use tokio::io::AsyncWriteExt;
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 
 use crate::arrival::{Arriving, Cloned, Put, Receipt};
+use crate::hub::Hub;
 use crate::order::{self, Target};
 use crate::server::{self, AppState};
+use crate::shelf::Shelved;
 
 const FORMAT: u32 = 1;
-/// What both hosts have to know for a move. 2: its state, and what became of it over there.
-const PROTOCOL: u32 = 2;
+/// What both hosts have to know for a move. 2: its state, and what became of it
+/// over there. 3: conversations without a window.
+const PROTOCOL: u32 = 3;
 const GIT: Duration = Duration::from_secs(15);
 const CLONE: Duration = Duration::from_secs(15 * 60);
 const EXPORT: Duration = Duration::from_secs(120);
@@ -151,6 +154,9 @@ struct Manifest {
     repo: Option<Repo>,
     /// The folders whose contents follow as `with/N/…`.
     with: Vec<PathBuf>,
+    /// It was on the shelf.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shelved: Option<Shelved>,
 }
 
 /// The git checkout a conversation works in.
@@ -307,6 +313,7 @@ fn agent_of<'a>(session: &SessionInfo, agents: &'a Agents) -> Option<(&'a String
 fn conversation(session: &SessionInfo) -> Result<Conversation, Error> {
     let kind = session.agent;
     let id = match kind {
+        _ if session.pane_id.is_empty() => session.id.split_once(':').map(|(_, id)| id.to_owned()),
         AgentKind::Opencode => tmux::opencode_exact_session(&session.pane_id, &session.cwd),
         _ => agent_session_of(kind, &session.id, &session.transcript_path),
     };
@@ -703,6 +710,7 @@ fn clone(repo: &Repo) -> Result<(), Error> {
 struct LookQuery {
     /// Only whether it is busy.
     brief: Option<String>,
+    closed: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -740,6 +748,9 @@ fn title(session: &SessionInfo) -> String {
 
 /// Also looks at the screen: a question is there before the registry knows.
 async fn busy(session: &SessionInfo) -> Option<&'static str> {
+    if session.pane_id.is_empty() {
+        return None;
+    }
     match session.state.as_deref() {
         _ if session.dialog.is_some() => return Some("waiting"),
         Some("working") => return Some("working"),
@@ -757,12 +768,71 @@ async fn session_of(state: &AppState, id: &str) -> Result<SessionInfo, Error> {
         .map_err(|status| error(status, "unknown_session", "the conversation is not open"))
 }
 
+/// A conversation without a window, shelved or only recorded. It has no pane.
+async fn closed(state: &AppState, id: &str) -> Result<(SessionInfo, Option<Shelved>), Error> {
+    if state.hub.find(id).is_some() {
+        return Err(conflict("opened", "it is open here by now"));
+    }
+    let (hub, id) = (state.hub.clone(), id.to_owned());
+    blocking(move || {
+        let (session, shelved) = if let Some((session, shelved)) = hub.shelved(&id) {
+            (session, Some(shelved))
+        } else {
+            let found = crate::history::recorded(&id).ok_or_else(|| {
+                error(
+                    StatusCode::NOT_FOUND,
+                    "unknown_conversation",
+                    "there is no such conversation",
+                )
+            })?;
+            if found.remote.is_some() {
+                return Err(conflict("not_here", "it is recorded on another host"));
+            }
+            let mut session = SessionInfo::bare(found.kind, &id, "");
+            session.cwd = found.cwd.to_string_lossy().into_owned();
+            session.look.agent_id = Some(found.key.0);
+            let folder = found.cwd.file_name().map(|n| n.to_string_lossy());
+            session.window_name = folder.unwrap_or_default().into_owned();
+            session.title = hub.labels.title(&id).or(Some(found.title));
+            (session, None)
+        };
+        let agent = session.look.agent_id.clone().unwrap_or_default();
+        let conversation = id.split_once(':').map_or("", |(_, id)| id);
+        if active_sessions(&agents()).contains_key(&(agent, conversation.to_owned())) {
+            return Err(conflict("opened", "it is open in a terminal here"));
+        }
+        Ok((session, shelved))
+    })
+    .await
+}
+
+#[derive(Deserialize, Default)]
+struct Which {
+    /// One without a window. It is said, not guessed: a daemon that has just
+    /// started does not know yet what is open.
+    closed: Option<String>,
+}
+
+async fn session_or_closed(
+    state: &AppState,
+    id: &str,
+    which: &Which,
+) -> Result<(SessionInfo, Option<Shelved>), Error> {
+    if which.closed.is_some() {
+        return closed(state, id).await;
+    }
+    Ok((session_of(state, id).await?, None))
+}
+
 async fn look(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     Query(query): Query<LookQuery>,
 ) -> Result<Json<Look>, Error> {
-    let session = session_of(&state, &id).await?;
+    let which = Which {
+        closed: query.closed,
+    };
+    let (session, _) = session_or_closed(&state, &id, &which).await?;
     let running = |t: &&tmux_harness_core::activity::Task| t.status == TaskStatus::Running;
     let mut look = Look {
         protocol: PROTOCOL,
@@ -804,6 +874,9 @@ struct StateRequest {
     phase: Option<MovePhase>,
     /// The session over there.
     arrived: Option<String>,
+    /// One without a window.
+    #[serde(default)]
+    closed: bool,
 }
 
 /// How far the move is, which the gateway repeats while it lasts.
@@ -811,7 +884,7 @@ async fn state_is(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     Json(request): Json<StateRequest>,
-) -> Result<StatusCode, Error> {
+) -> Result<Json<Option<Moving>>, Error> {
     let hub = state.hub.clone();
     let Some(phase) = request.phase else {
         blocking(move || {
@@ -819,16 +892,24 @@ async fn state_is(
             Ok(())
         })
         .await?;
-        return Ok(StatusCode::NO_CONTENT);
+        return Ok(Json(None));
     };
-    let session = session_of(&state, &id).await?;
-    blocking(move || {
+    let session = if request.closed {
+        // Its id stands for the pane
+        let kind = id
+            .split_once(':')
+            .and_then(|(kind, _)| AgentKind::parse(kind));
+        SessionInfo::bare(kind.ok_or_else(unknown)?, &id, &id)
+    } else {
+        session_of(&state, &id).await?
+    };
+    let moving = blocking(move || {
         hub.move_is(&session, &request.to, phase, request.arrived);
-        Ok(())
+        Ok(hub.moves.at(&session.pane_id))
     })
     .await?;
     crate::moving::expect_more(&state.hub);
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(moving))
 }
 
 #[derive(Deserialize)]
@@ -860,20 +941,28 @@ const LENGTH: &str = "x-tmux-harness-length";
 async fn archive(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    Query(which): Query<Which>,
     Json(request): Json<ArchiveRequest>,
 ) -> Result<Response, Error> {
-    let session = session_of(&state, &id).await?;
+    let (session, shelved) = session_or_closed(&state, &id, &which).await?;
     if let Some(busy) = busy(&session).await {
         return Err(conflict("busy", format!("the agent is {busy}")));
     }
-    let pane = session.pane_id.clone();
+    let pane = match which.closed {
+        Some(_) => id,
+        None => session.pane_id.clone(),
+    };
     let (name, window, tmux_session) = (
         title(&session),
         session.window_name.clone(),
         session.tmux_session_name.clone(),
     );
-    let shown = server::exact_conversation(&session).await;
-    let model = server::resume_model(&session, shown.as_deref()).await;
+    let model = if which.closed.is_some() {
+        session.model.clone()
+    } else {
+        let shown = server::exact_conversation(&session).await;
+        server::resume_model(&session, shown.as_deref()).await
+    };
     let (it, manifest, length) = blocking(move || {
         let it = conversation(&session)?;
         let with = request.with.into_iter();
@@ -891,6 +980,7 @@ async fn archive(
             with: with
                 .filter(|path| it.folders.iter().any(|f| f.path == *path))
                 .collect(),
+            shelved,
         };
         let length = it.transcript.as_ref().and_then(|t| t.metadata().ok());
         Ok((it, manifest, length.map_or(0, |m| m.len())))
@@ -1056,14 +1146,37 @@ fn went_on(it: &Conversation, length: u64) -> io::Result<bool> {
     }))
 }
 
+/// Codex keeps a thread for a while, also when its window is closed.
+async fn release(rollout: Option<&Path>, thread: &str) {
+    let home = rollout.and_then(tmux_harness_core::branch::codex_home);
+    if let Some(home) = home
+        && let Err(error) = crate::codex::release(home, thread).await
+    {
+        tracing::warn!(%error, "Codex may keep a conversation that left for a while");
+    }
+}
+
+fn has_left(session: &str) -> bool {
+    let conversation = session.split_once(':').map_or("", |(_, id)| id);
+    moved_marker(conversation).is_some_and(|marker| marker.exists())
+}
+
 /// The conversation runs on another host by now: closes it here, unless it
 /// went on since it was packed up.
 async fn done(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    Query(which): Query<Which>,
     Json(request): Json<DoneRequest>,
 ) -> Result<Response, Error> {
-    let session = session_of(&state, &id).await?;
+    let session = match session_or_closed(&state, &id, &which).await {
+        Ok((session, _)) => session,
+        // The gateway did not hear the answer, and says it once more
+        Err(_) if which.closed.is_some() && state.hub.find(&id).is_none() && has_left(&id) => {
+            return Ok(StatusCode::NO_CONTENT.into_response());
+        }
+        Err(error) => return Err(error),
+    };
     let place = order::queue(&session.pane_id);
     let changed = || conflict("changed", "the conversation went on here meanwhile");
     if busy(&session).await.is_some() {
@@ -1087,6 +1200,17 @@ async fn done(
         Ok((it.id, codex))
     })
     .await?;
+    if which.closed.is_some() {
+        let hub = state.hub.clone();
+        blocking(move || {
+            hub.off_the_shelf(&id).map_err(broken)?;
+            hub.move_over(&id);
+            Ok(())
+        })
+        .await?;
+        release(codex.as_deref(), &marker).await;
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
     let target = Target::named(session, &id).for_the_move();
     let (hub, pane) = (state.hub.clone(), target.session.pane_id.clone());
     let closed = order::complete(server::close(state, place, target)).await;
@@ -1098,14 +1222,7 @@ async fn done(
                 Ok(())
             })
             .await;
-            let home = codex
-                .as_deref()
-                .and_then(tmux_harness_core::branch::codex_home);
-            if let Some(home) = home
-                && let Err(error) = crate::codex::release(home, &marker).await
-            {
-                tracing::warn!(%error, "Codex may keep a conversation that left for a while");
-            }
+            release(codex.as_deref(), &marker).await;
             Ok(answer.into_response())
         }
         other => {
@@ -1202,6 +1319,8 @@ struct ReceiveQuery {
     /// that does not say.
     #[serde(rename = "move")]
     token: Option<String>,
+    /// Do not open it: it goes on the shelf if it was on one, else it is only recorded.
+    keep: Option<String>,
 }
 
 /// Takes an archive, puts everything in its place and opens the conversation.
@@ -1209,7 +1328,7 @@ async fn receive(
     State(state): State<AppState>,
     Query(query): Query<ReceiveQuery>,
     body: Body,
-) -> Result<Json<SessionInfo>, Error> {
+) -> Result<Response, Error> {
     let arriving = query.token.as_deref().map(Arriving::of);
     let made = Made::dir().map_err(broken)?;
     let file = made.0.join("archive");
@@ -1225,10 +1344,11 @@ async fn receive(
     let _one = RECEIVING.lock().await;
     // What an earlier try of this move left, except for the clone
     let token = query.token.clone();
+    let hub = state.hub.clone();
     let before = blocking(move || {
         let mut before = token.as_deref().and_then(Receipt::load);
         if let Some(before) = &mut before {
-            before.undo(false);
+            before.undo(&hub, false);
             before.save().map_err(broken)?;
         }
         Ok(before)
@@ -1271,11 +1391,16 @@ async fn receive(
         };
         let noted = !receipt.token.is_empty();
         let clone = query.clone.is_some();
-        let settled = settle_in(&file, &manifest, &agent.config_dir, clone, &mut receipt);
+        let how = How {
+            clone,
+            keep: query.keep.is_some(),
+        };
+        let dir = &agent.config_dir;
+        let settled = settle_in(&shared.hub, &file, &manifest, dir, how, &mut receipt);
         let session = settled.inspect_err(|_| {
             // Nothing half here
             if noted {
-                receipt.undo(true);
+                receipt.undo(&shared.hub, true);
                 receipt.forget();
             }
         })?;
@@ -1283,24 +1408,36 @@ async fn receive(
         Ok((session, manifest))
     })
     .await?;
+    let Some(session) = session else {
+        let id = format!("{}:{}", manifest.kind.as_str(), manifest.id);
+        return Ok(Json(serde_json::json!({ "id": id })).into_response());
+    };
     if manifest.kind == AgentKind::Opencode
         && let Some(model) = manifest.model
     {
         crate::opencode::restore_model(manifest.id, model);
     }
     state.hub.rescan().await;
-    Ok(Json(state.hub.find(&session.pane_id).unwrap_or(session)))
+    let session = state.hub.find(&session.pane_id).unwrap_or(session);
+    Ok(Json(session).into_response())
 }
 
-/// Puts everything in its place and opens the conversation. What it is about to
-/// do is in the receipt before it is done.
+struct How {
+    clone: bool,
+    /// Not to be opened.
+    keep: bool,
+}
+
+/// Puts everything in its place and opens the conversation, if it is to be. What
+/// it is about to do is in the receipt before it is done.
 fn settle_in(
+    hub: &Hub,
     file: &Path,
     manifest: &Manifest,
     config_dir: &Path,
-    may_clone: bool,
+    how: How,
     receipt: &mut Receipt,
-) -> Result<SessionInfo, Error> {
+) -> Result<Option<SessionInfo>, Error> {
     let noted = !receipt.token.is_empty();
     let note = |receipt: &Receipt| {
         if noted {
@@ -1311,7 +1448,7 @@ fn settle_in(
     };
     let cwd = Path::new(&manifest.cwd);
     if !cwd.is_dir()
-        && may_clone
+        && how.clone
         && let Some(repo) = &manifest.repo
     {
         let root = Path::new(&repo.root);
@@ -1340,6 +1477,19 @@ fn settle_in(
         receipt.aside.push((from, kept));
         note(receipt)
     })?;
+    if how.keep {
+        not_abandoned(receipt)?;
+        if let Some(shelved) = &manifest.shelved {
+            // One that is there from before stays when this comes to nothing
+            receipt.shelved = hub.shelved(&receipt.session()).is_none();
+            note(receipt)?;
+            hub.shelve_arrived(shelved.clone(), &manifest.agent)
+                .map_err(broken)?;
+        }
+        receipt.kept = true;
+        note(receipt)?;
+        return Ok(None);
+    }
     receipt.others = Some(crate::arrival::panes_opening(&manifest.id));
     note(receipt)?;
     not_abandoned(receipt)?;
@@ -1349,7 +1499,7 @@ fn settle_in(
         receipt.pane = Some(session.pane_id.clone());
         note(receipt)?;
     }
-    Ok(session)
+    Ok(Some(session))
 }
 
 fn not_abandoned(receipt: &Receipt) -> Result<(), Error> {
@@ -1723,6 +1873,7 @@ mod tests {
             tmux_session: String::new(),
             repo: None,
             with: vec!["/tmp/x".into()],
+            shelved: None,
         }
     }
 

@@ -546,12 +546,12 @@ Nothing here is on its list of what a browser may ask for.
 
 | Request | At | Does |
 |---|---|---|
-| `GET /v1/sessions/{id}/transfer` | source | `host`, `title`, `busy` (`working`, `waiting` or absent), `tasks` that run, `kind`, `agent`, `conversation`, `cwd`, `bytes`, `folders` (`path`, `bytes`, `files`), `repo` (`root`, `remote`, `branch`, `head`, `dirty`, `dirtyCount`, `unpushed`). `?brief=1`: only the first four. `protocol` is 2 for what is described here; the gateway refuses an older daemon |
+| `GET /v1/sessions/{id}/transfer` | source | `host`, `title`, `busy` (`working`, `waiting` or absent), `tasks` that run, `kind`, `agent`, `conversation`, `cwd`, `bytes`, `folders` (`path`, `bytes`, `files`), `repo` (`root`, `remote`, `branch`, `head`, `dirty`, `dirtyCount`, `unpushed`). `?brief=1`: only the first four. `protocol` is 3 for what is described here; the gateway refuses a daemon with less than 2, and one with less than 3 for a conversation without a window |
 | `POST /v1/transfers/check` | target | of `kind`, `agent`, `conversation`, `cwd`, `repo`: whether the `agent` is configured, the conversation `open` here, the `directory` there, the place of the project `vacant`, its `commit` (`same`, `newer`, `other`, `none`), and `protocol` |
-| `POST /v1/sessions/{id}/transfer/state` `{to, phase, arrived}` | source | says how far it is, see [While it moves](#while-it-moves). `phase: null`: it is over |
+| `POST /v1/sessions/{id}/transfer/state` `{to, phase, arrived}` | source | says how far it is, see [While it moves](#while-it-moves), and answers with `moving` as it is now. `phase: null`: it is over |
 | `POST /v1/sessions/{id}/transfer/archive` `{with}` | source | the archive, with those of the `folders`; `x-tmux-harness-length` is the transcript's length. 409 `busy` during a turn |
-| `POST /v1/transfers[?move=TOKEN][&clone=1]` | target | takes the archive, clones the project if asked to and its folder is missing, puts everything in place and opens the conversation; answers with the session |
-| `POST /v1/transfers/arrival` `{move}` | target | `state`: `none`, `arriving`, `starting`, `asking` (with the `question`), `running` or `ended` (with `status` and the last lines, `said`); see [Arriving](#arriving) |
+| `POST /v1/transfers[?move=TOKEN][&clone=1][&keep=1]` | target | takes the archive, clones the project if asked to and its folder is missing, puts everything in place and opens the conversation; answers with the session. `keep=1`: does not open it, see [Without a window](#without-a-window) |
+| `POST /v1/transfers/arrival` `{move}` | target | `state`: `none`, `arriving`, `starting`, `asking` (with the `question`), `running`, `kept` (all of it is there and stays closed) or `ended` (with `status` and the last lines, `said`); see [Arriving](#arriving) |
 | `POST /v1/transfers/abandon` `{move}` | target | takes away what that move put there |
 | `POST /v1/transfers/settled` `{move}` | target | it stays: forgets the receipt |
 | `POST /v1/sessions/{id}/transfer/done` `{to, length}` | source | closes the window as `close` does. 409 `changed` when the conversation went on after `length` |
@@ -654,6 +654,35 @@ After a failure or *Cancel*, `abandon` closes that pane, removes the files that
 the move wrote and puts back what it had set aside. A clone is only removed if
 nothing in it changed. When the other host is away by then, the gateway tries for
 10 minutes, and again at its next start or when the move is tried again.
+
+#### Without a window
+
+Shelved and recorded conversations move in the same steps, of all four agents.
+The gateway says that it is one (`?closed=1` for `transfer`, `archive` and
+`done`, `"closed": true` in `state`), because a daemon that has just started does
+not know yet what is open. The id is the one its session had. When it was opened
+here meanwhile, or runs in a terminal outside of tmux, the answer is 409
+`opened`; the move then fails and the copy is taken away.
+
+- There is no turn to wait for, so it begins with `copying`. There is no pane
+  either: no lock and no line in tmux. Opening it here and taking it off the shelf
+  are refused with 409 meanwhile. This hold is only in memory; after a
+  restart of the daemon it is back when the gateway tells the next time, within
+  a second while it copies and 15 seconds later on.
+- An item of the shelf has `moving` like a session, and `shelf.changed` tells it
+  to everybody. A recorded one is in no list that is followed, so the gateway's
+  own `GET /moves` has its progress (`copied`), which it gets by asking once a
+  second while such a one is copied.
+- A shelved one lands on the shelf there, with its name, pin, last words, model
+  and the time it was shelved. A recorded one is only recorded there, and opened
+  if the user wants that (then it goes on like any other: `starting`, `asking`).
+  The receipt has what was put on the shelf, so `abandon` takes it off again.
+- `done` writes the note `moved/ID` and takes it off the shelf here. Said twice,
+  it answers the same.
+- Codex, OpenCode and Antigravity need no agent running for it on either side;
+  OpenCode's export and import are run as commands.
+- A daemon without this (`protocol` 2, or one that knows no shelf at all) is
+  refused before anything is copied, as the conversation would be opened there.
 
 ### Closing and resuming
 

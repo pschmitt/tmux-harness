@@ -10,6 +10,7 @@
   import Harness from './Harness.svelte'
   import Resume from './Resume.svelte'
   import Manage from './Manage.svelte'
+  import SendAway from './SendAway.svelte'
   import Moving from './Moving.svelte'
   import NewSession from './NewSession.svelte'
   import Palette, { type Command } from './Palette.svelte'
@@ -335,7 +336,7 @@
     return () => stop.abort()
   })
   // Somebody else moves one, or did before this page was loaded
-  $effect(() => { if (sessions.all.some((s) => s.moving)) void hops.follow() })
+  $effect(() => { if (sessions.all.some((s) => s.moving) || shelf.all.some((s) => s.moving)) void hops.follow() })
   void account.check()
   if (prefs.bell) void push.join()
 
@@ -437,6 +438,7 @@
 
 {#if shared.waiting}<Share onopen={open} />{/if}
 {#if managing.asked}<Manage />{/if}
+{#if managing.away}<SendAway />{/if}
 <Moving />
 <CloseDialog />
 <ContextMenu {current} />

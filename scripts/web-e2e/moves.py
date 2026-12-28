@@ -226,7 +226,7 @@ class OnlyHere:
     def __init__(self, folder, here, there):
         self.folder, self.away = folder, folder.with_name(folder.name + "-away")
         self.log = []
-        here.relay.sees = lambda path: self.show() if re.search("/transfer(/archive)?$", path) else None
+        here.relay.sees = lambda path: self.show() if re.search(r"/transfer(/archive)?(\?closed=1)?$", path) else None
         there.relay.sees = lambda path: self.hide() if re.match(r"/v1/transfers(/check|\?)", path) else None
 
     def show(self):
@@ -530,15 +530,182 @@ def page(here, there):
     assert not errs, errs
 
 
+def shelf(host):
+    return {i["id"]: i for i in host.ask("GET", "/v1/shelf")[1]["items"]}
+
+
+def put_aside(host, name, megabytes=0, cwd=None):
+    id = talk(host, name, cwd, megabytes)
+    pane = host.session(f"claude:{id}")["paneId"].replace("%", "%25")
+    assert host.ask("POST", f"/v1/sessions/{pane}/label", {"title": f"Mine: {name}", "pinned": True})[0] == 200
+    status, answer = host.ask("POST", f"/v1/sessions/{pane}/shelve", {})
+    assert status == 200, answer
+    until("it is on the shelf", lambda: f"claude:{id}" in shelf(host) and not host.session(f"claude:{id}"))
+    return id
+
+
+def closed(here, there, gateway):
+    """Without a window, from shelf to shelf: also this survives whatever ends."""
+    windows = there.windows()
+    for phase in ("copying", "cloning", "closing"):
+        for victim, part in {"gateway": gateway, "here": here, "there": there}.items():
+            name = f"closed-{phase}-{victim}"
+            cwd = None
+            if phase == "cloning":
+                cwd = project(name, base / f"{name}.git")
+                (there.home / ".gitconfig").write_text(f'[url "{base}/{name}.git"]\n insteadOf = https://example.invalid/{name}.git\n')
+            id = put_aside(here, name, 3, cwd)
+            session = f"claude:{id}"
+            before = shelf(here)[session]
+            if cwd:
+                OnlyHere(cwd, here, there)
+            there.relay.rate = 700_000 if phase == "copying" else None
+            there.flag("slow-git", phase == "cloning")
+            here.relay.hold = "/transfer/done" if phase == "closing" else None
+            want = {"from": "", "to": "there", "session": session, "accepted": ["clone"], "closed": True}
+            status, answer = gateway.ask("POST", "/moves", want)
+            assert status == 200, (name, answer)
+            until(f"{name}: held", lambda: (gateway.move(session) or {}).get("phase") == phase)
+            until(f"{name}: told", lambda: (shelf(here)[session].get("moving") or {}).get("phase") == phase)
+            part.kill(signal.SIGKILL)
+            time.sleep(0.5)
+            part.start()
+            until(f"{name}: known again", lambda: shelf(here)[session].get("moving"))
+            assert here.ask("POST", f"/v1/shelf/{session}/resume", {})[0] == 409, name
+            there.relay.rate = here.relay.hold = None
+            there.flag("slow-git", False)
+            moved = until(f"{name}: over", lambda: (m := gateway.move(session)) and m["phase"] in ("done", "failed") and m)
+            assert moved["phase"] == "done" and not moved.get("message") and moved["kept"], (name, moved)
+            assert session not in shelf(here) and shelf(there)[session] == before, (name, before, shelf(there))
+            assert there.windows() == windows, (name, there.windows())
+            assert there.transcript(id).read_bytes() == here.transcript(id).read_bytes(), name
+            assert not list((there.home / "state/tmux-harness/transfers/receipts").glob("*")), name
+            assert there.ask("DELETE", f"/v1/shelf/{session}")[0] < 300
+            step(f"on the shelf, {phase}, {victim} gets SIGKILL")
+
+    id = put_aside(here, "stays", 3)
+    session = f"claude:{id}"
+    want = {"from": "", "to": "there", "session": session, "accepted": [], "closed": True}
+    there.relay.rate = 300_000
+    assert gateway.ask("POST", "/moves", want)[0] == 200
+    until("it is copied", lambda: (shelf(here)[session].get("moving") or {}).get("bytes", 0) > 0)
+    assert gateway.ask("POST", f"/moves/{gateway.move(session)['id']}/cancel")[0] == 204
+    there.relay.rate = None
+    until("it is free again", lambda: not shelf(here)[session].get("moving"))
+    assert session not in shelf(there) and not there.transcript(id)
+    # Opened here at the last moment: it stays, and the copy goes
+    here.relay.hold = "/transfer/done"
+    assert until("the last one is cleared up", lambda: (a := gateway.ask("POST", "/moves", want)) and a[0] == 200)
+    until("it is there", lambda: session in shelf(there) and gateway.move(session)["phase"] == "closing")
+    here.tmux("new-window", "-d", "-t", "main:", "-n", "byhand", "-c", str(base / "work/app"), f"claude --resume {id}")
+    until("it is open", lambda: here.session(session))
+    here.relay.hold = None
+    lost = until("it fails", lambda: (m := gateway.move(session)) and m["phase"] == "failed" and m)
+    assert "open" in lost["message"], lost
+    until("nothing is left", lambda: session not in shelf(there) and not there.transcript(id))
+    here.tmux("kill-window", "-t", "main:byhand")
+    step("a shelved one that is called off or opened meanwhile stays here")
+
+
+def closed_page(here, there):
+    from playwright.sync_api import expect, sync_playwright
+
+    expect.set_options(timeout=20000)
+    errs = []
+    url = f"http://127.0.0.1:{port}/"
+    first, second = put_aside(here, "shelved", 6), put_aside(here, "other")
+    recorded = {name: talk(here, name, megabytes=4) for name in ("recorded", "reopened")}
+    for name in recorded:
+        here.tmux("kill-window", "-t", f"main:{name}")
+    until("they are closed", lambda: not any(here.session(f"claude:{id}") for id in recorded.values()))
+    windows = there.windows()
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        g = b.new_page(viewport={"width": 1280, "height": 860}, color_scheme="dark")
+        phone = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="light", reduced_motion="reduce")
+        m = phone.new_page()
+        for one in (g, m):
+            one.on("pageerror", lambda e: errs.append(str(e)))
+            one.set_default_timeout(20000)
+            one.goto(url)
+        mine = lambda on, name: on.get_by_role("region", name="Shelf").first.locator(".shelved", has_text=f"Mine: {name}")
+        fold = g.get_by_role("region", name="Shelf").first.get_by_role("button", name=re.compile("^Shelf"))
+        fold.click()
+        expect(mine(g, "other")).to_be_visible()
+        there.relay.rate = 450_000
+        mine(g, "shelved").click(button="right")
+        g.get_by_role("menuitem", name="Move to another computer").click()
+        away = g.get_by_role("dialog", name="Move “Mine: shelved”")
+        expect(away).to_contain_text("from this shelf to the one there")
+        time.sleep(0.4)
+        g.screenshot(path="moves-shelf-where.png")
+        away.get_by_role("button", name="there").click()
+        expect(away).to_have_count(0)
+        expect(mine(g, "shelved")).to_contain_text(re.compile(r"\d+%"))
+        expect(g.get_by_role("region", name="Shelf").first.get_by_role("progressbar")).to_have_count(1)
+        expect(m.get_by_role("progressbar").first).to_be_visible()
+        assert g.locator(".toast").count() == 0
+        g.screenshot(path="moves-shelf.png")
+        m.screenshot(path="moves-phone-shelf.png")
+        # It cannot be opened meanwhile, and its menu calls the move off
+        mine(g, "shelved").click(force=True)
+        time.sleep(0.5)
+        assert not here.session(f"claude:{first}")
+        mine(g, "shelved").click(button="right", force=True)
+        expect(g.get_by_role("menuitem")).to_have_text(["Cancel the move"])
+        g.keyboard.press("Escape")
+        there.relay.rate = None
+        expect(g.locator(".toast")).to_contain_text("Moved to there")
+        until("it is on the other shelf", lambda: f"claude:{first}" in shelf(there) and list(shelf(here)) == [f"claude:{second}"])
+        expect(mine(g, "shelved")).to_contain_text("there")
+        assert there.windows() == windows, there.windows()
+        step("from shelf to shelf, with its progress on the entry")
+
+        there.relay.rate = 450_000
+        g.keyboard.press("Alt+h")
+        history = g.get_by_role("dialog", name="Resume a conversation")
+        history.locator(".row", has_text="Work on recorded").click()
+        history.get_by_role("button", name="Move", exact=True).click()
+        away = g.get_by_role("dialog", name=re.compile("^Move “"))
+        box = away.get_by_role("checkbox", name="Open it there")
+        expect(box).not_to_be_checked()
+        time.sleep(0.4)
+        g.screenshot(path="moves-recorded-where.png")
+        away.get_by_role("button", name="there").click()
+        banner = history.get_by_role("region", name="Moving to another computer")
+        expect(banner).to_contain_text(re.compile(r"Copying, \d+%"))
+        expect(banner).to_contain_text(re.compile(r"MB of .* MB"))
+        expect(banner).to_contain_text("stays closed here")
+        expect(history.get_by_role("button", name="Resume", exact=True)).to_be_disabled()
+        g.screenshot(path="moves-recorded.png")
+        there.relay.rate = None
+        expect(history).to_contain_text("It was moved to there")
+        assert there.transcript(recorded["recorded"]) and there.windows() == windows, there.windows()
+        history.locator(".row", has_text="Work on reopened").click()
+        history.get_by_role("button", name="Move", exact=True).click()
+        away.get_by_role("checkbox", name="Open it there").check()
+        away.get_by_role("button", name="there").click()
+        until("it runs there", lambda: there.session(f"claude:{recorded['reopened']}"))
+        expect(history).to_contain_text("It was moved to there")
+        assert there.windows() == [*windows, "app"], there.windows()
+        step("a recorded one goes and stays closed, or opens there")
+        b.close()
+    assert not errs, errs
+
+
 (base / "work/app").mkdir(parents=True)
 hosts = [Host("here"), Host("there")]
 gateway = Gateway(*hosts)
 relay = subprocess.Popen(["socat", f"TCP-LISTEN:{port},bind=127.0.0.1,fork,reuseaddr", f"UNIX-CONNECT:{gateway.sock}"])
 try:
     until("the other host", lambda: gateway.ask("GET", "/h/there/v1/health")[0] == 200)
-    parts = os.environ.get("PARTS", "page leftovers restarts").split()
+    parts = os.environ.get("PARTS", "page closed-page leftovers closed restarts").split()
     if "page" in parts:
         page(*hosts)
+    if "closed-page" in parts:
+        closed_page(*hosts)
+    if "closed" in parts:
+        closed(*hosts, gateway)
     if "leftovers" in parts:
         leftovers(*hosts, gateway)
     if "restarts" in parts:
