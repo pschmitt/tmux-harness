@@ -1705,7 +1705,11 @@ def composer(url):
         expect(g.locator("dialog[open]")).to_have_count(0)
         step("Ctrl U deletes to the start of the line, Ctrl J starts one")
 
+        # The closed dialog gives the focus back, twice (lib/outside.ts); a / in between is the page's shortcut
+        expect(box).to_be_focused()
+        g.wait_for_timeout(300)
         box.press_sequentially("/")
+        expect(box).to_have_value("/")
         expect(options.first).to_be_visible()
         expect(box).to_have_attribute("aria-expanded", "true")
         first = chosen.get_attribute("id")
