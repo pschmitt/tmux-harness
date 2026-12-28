@@ -57,8 +57,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Feed {
     pub fn new(config: Arc<Config>) -> Arc<Self> {
-        let names = config.remotes.iter().map(|r| r.name.clone());
-        let hosts: Vec<String> = std::iter::once(String::new()).chain(names).collect();
+        let hosts = config.everywhere();
         // Without a random number every client starts over, which is right as well
         let epoch = random::<6>().unwrap_or_else(|_| "0".into());
         Arc::new(Self {

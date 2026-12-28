@@ -30,7 +30,7 @@ use p256::{PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::Notify;
+use tokio::sync::watch;
 use tokio::time::sleep;
 
 use crate::Config;
@@ -65,21 +65,130 @@ struct Subscription {
     /// The sign-in that made it, and until when that lasts; `None` where the
     /// gateway has no sign-in of its own.
     sign_in: Option<(String, u64)>,
+    /// When it became what it is, in milliseconds since 1970: of two that
+    /// gateways have, the later one counts.
+    #[serde(default)]
+    at: u64,
 }
 
+impl Subscription {
+    fn over(&self) -> bool {
+        self.sign_in
+            .as_ref()
+            .is_some_and(|(_, until)| *until <= now())
+    }
+}
+
+/// All that is kept, and what two gateways tell each other.
 #[derive(Clone, Default, Serialize, Deserialize)]
-struct Kept {
+pub struct Kept {
     /// The private key that signs, base64url.
     key: String,
+    /// When the key was made; 0 for one from before there could be two gateways.
+    #[serde(default)]
+    made: u64,
     subscriptions: Vec<Subscription>,
+    /// Addresses that are not to be called any more, as hashes, and since when.
+    #[serde(default)]
+    gone: Vec<(String, u64)>,
+}
+
+/// How long it is known that a subscription has ended. The other gateway was
+/// never away for longer.
+const GONE: u64 = 90 * 24 * 3600 * 1000;
+
+fn millis() -> u64 {
+    let since = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+    since.as_millis() as u64
+}
+
+fn digest(text: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(text.as_bytes()))
+}
+
+fn parse(key: &str) -> Option<SecretKey> {
+    SecretKey::from_slice(&decode(key)?).ok()
+}
+
+impl Kept {
+    fn ended(&self, endpoint: &str) -> Option<u64> {
+        let hash = digest(endpoint);
+        let gone = self.gone.iter().find(|(gone, _)| *gone == hash);
+        gone.map(|(_, at)| *at)
+    }
+
+    fn end(&mut self, hash: String, at: u64) {
+        match self.gone.iter_mut().find(|(gone, _)| *gone == hash) {
+            Some((_, known)) => *known = at.max(*known),
+            None => self.gone.push((hash, at)),
+        }
+    }
+
+    /// Returns whether anything is new. Both gateways come to the same.
+    fn merge(&mut self, other: Self) -> bool {
+        // Whoever compares two keys chooses the same: the older one, which has the browsers
+        let rank = |kept: &Self| (kept.made, digest(&kept.key));
+        let mut new = false;
+        let mut theirs = other.subscriptions;
+        if other.key != self.key && parse(&other.key).is_some() {
+            if (other.made, digest(&other.key)) < rank(self) {
+                (self.key, self.made) = (other.key, other.made);
+                // The push services take only the key that a browser subscribed with
+                self.subscriptions.clear();
+                new = true;
+            } else {
+                theirs.clear();
+            }
+        }
+        for (hash, at) in other.gone {
+            let known = self.gone.iter().find(|(gone, _)| *gone == hash);
+            if known.is_none_or(|(_, known)| *known < at) && at + GONE > millis() {
+                self.end(hash, at);
+                new = true;
+            }
+        }
+        for one in theirs {
+            let known = self
+                .subscriptions
+                .iter()
+                .position(|s| s.endpoint == one.endpoint);
+            let newer = known.is_none_or(|n| self.subscriptions[n].at < one.at);
+            let ended = self.ended(&one.endpoint).is_some_and(|at| at >= one.at);
+            if !newer || ended || one.over() {
+                continue;
+            }
+            if let Some(n) = known {
+                self.subscriptions.remove(n);
+            }
+            self.subscriptions.push(one);
+            new = true;
+        }
+        let before = self.subscriptions.len();
+        let gone = std::mem::take(&mut self.gone);
+        self.subscriptions.retain(|s| {
+            let hash = digest(&s.endpoint);
+            !gone.iter().any(|(gone, at)| *gone == hash && *at >= s.at)
+        });
+        self.gone = gone;
+        self.limit();
+        new || self.subscriptions.len() != before
+    }
+
+    /// The oldest go first, on each gateway the same ones.
+    fn limit(&mut self) {
+        self.subscriptions
+            .sort_by(|a, b| (a.at, &a.endpoint).cmp(&(b.at, &b.endpoint)));
+        let over = self.subscriptions.len().saturating_sub(MAX);
+        self.subscriptions.drain(..over);
+        self.gone.retain(|(_, at)| at + GONE > millis());
+    }
 }
 
 pub struct Push {
     path: PathBuf,
-    key: SecretKey,
     kept: Mutex<Kept>,
-    /// The subscriptions are others now.
-    changed: Notify,
+    /// Counts what was saved.
+    changed: watch::Sender<u64>,
     http: reqwest::Client,
     /// A push service on this machine, for the tests.
     local: Option<String>,
@@ -212,16 +321,13 @@ impl Push {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Kept::default(),
             Err(e) => return Err(e),
         };
-        let key = if kept.key.is_empty() {
-            let key = new_key()?;
-            kept.key = URL_SAFE_NO_PAD.encode(key.to_bytes());
+        if kept.key.is_empty() {
+            kept.key = URL_SAFE_NO_PAD.encode(new_key()?.to_bytes());
+            kept.made = millis();
             save(&path, &kept)?;
-            key
-        } else {
-            decode(&kept.key)
-                .and_then(|bytes| SecretKey::from_slice(&bytes).ok())
-                .ok_or_else(|| io::Error::other("no key in it"))?
-        };
+        } else if parse(&kept.key).is_none() {
+            return Err(io::Error::other("no key in it"));
+        }
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(20))
@@ -229,9 +335,8 @@ impl Push {
             .map_err(io::Error::other)?;
         Ok(Arc::new(Self {
             path,
-            key,
             kept: Mutex::new(kept),
-            changed: Notify::new(),
+            changed: watch::channel(0).0,
             http,
             local,
         }))
@@ -241,23 +346,46 @@ impl Push {
         self.kept.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Changes the subscriptions; nothing is written when they stay the same.
-    fn change(&self, change: impl FnOnce(&mut Vec<Subscription>) -> bool) -> io::Result<()> {
+    /// Tells when something was saved.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+
+    pub fn all(&self) -> Kept {
+        self.kept().clone()
+    }
+
+    /// Takes what the other gateway knows.
+    pub fn merge(&self, other: Kept) -> io::Result<()> {
+        self.change(|kept| kept.merge(other))
+    }
+
+    fn key(&self) -> Option<SecretKey> {
+        parse(&self.kept().key)
+    }
+
+    /// Nothing is written when it stays the same.
+    fn change(&self, change: impl FnOnce(&mut Kept) -> bool) -> io::Result<()> {
         let mut kept = self.kept();
         let mut new = kept.clone();
-        if change(&mut new.subscriptions) {
+        if change(&mut new) {
             save(&self.path, &new)?;
             *kept = new;
-            self.changed.notify_one();
+            self.changed.send_modify(|n| *n += 1);
         }
         Ok(())
     }
 
     fn drop_where(&self, gone: impl Fn(&Subscription) -> bool) -> io::Result<()> {
-        self.change(|all| {
-            let before = all.len();
-            all.retain(|s| !gone(s));
-            all.len() != before
+        self.change(|kept| {
+            let all = std::mem::take(&mut kept.subscriptions);
+            let (over, left): (Vec<_>, _) = all.into_iter().partition(gone);
+            kept.subscriptions = left;
+            for one in &over {
+                kept.end(digest(&one.endpoint), millis().max(one.at));
+            }
+            kept.limit();
+            !over.is_empty()
         })
     }
 
@@ -298,7 +426,10 @@ impl Push {
             return Sent::Refused("the message cannot be encrypted".into());
         };
         let audience = url.origin().ascii_serialization();
-        let signed = authorization(&self.key, &audience, now() + TOKEN_AGE);
+        let Some(own) = self.key() else {
+            return Sent::Refused("there is no key".into());
+        };
+        let signed = authorization(&own, &audience, now() + TOKEN_AGE);
         let answer = self
             .http
             .post(url)
@@ -335,25 +466,73 @@ impl Push {
         sent
     }
 
-    /// `last` is the number of the conversation's newest notice, `n` of this one.
-    async fn deliver(self: Arc<Self>, to: Subscription, notice: Notice, n: u64, last: Counter) {
+    /// `last` is the number of the conversation's newest notice, `n` of this
+    /// one. Returns whether the push service has it.
+    async fn deliver(
+        self: Arc<Self>,
+        to: Subscription,
+        notice: Notice,
+        n: u64,
+        last: Counter,
+    ) -> bool {
         let mut waits = RETRIES.iter();
         loop {
             let (why, wait) = match self.send(&to, &notice).await {
-                Sent::Done | Sent::Gone => return,
+                Sent::Done => return true,
+                Sent::Gone => return false,
                 Sent::Refused(why) => (why, None),
                 Sent::Later(why) => (why, waits.next()),
             };
             let Some(wait) = wait else {
                 let service = self.accepts(&to.endpoint).map_or("?", |(_, name)| name);
                 tracing::warn!(service, why, "push: a notification is lost");
-                return;
+                return false;
             };
             tracing::debug!(why, "push: trying again");
             sleep(Duration::from_secs(*wait)).await;
             // A newer one says what is so now
             if last.load(Relaxed) != n {
+                return false;
+            }
+        }
+    }
+
+    /// Tells all browsers. Of two gateways the preferred one does it and says
+    /// so; the other one waits for that, and does it when it does not hear it.
+    async fn spread(self: Arc<Self>, config: Arc<Config>, feed: Arc<Feed>, ring: Ring) {
+        let Ring {
+            notice,
+            n,
+            last,
+            state,
+        } = ring;
+        if let Some(peer) = config.peer.as_ref().filter(|peer| !peer.preferred()) {
+            if peer.rings(&state.key()).await {
                 return;
+            }
+            // Meanwhile somebody may have seen to it
+            let sessions = feed.world().sessions();
+            if last.load(Relaxed) != n
+                || !sessions.iter().any(|s| News::of(s) == Some(state.clone()))
+            {
+                return;
+            }
+            tracing::info!(
+                host = peer.name(),
+                "push: the other gateway did not send it, so this one does"
+            );
+        }
+        let mut sending = tokio::task::JoinSet::new();
+        for to in self.current(&config) {
+            sending.spawn(self.clone().deliver(to, notice.clone(), n, last.clone()));
+        }
+        let mut told = false;
+        while let Some(sent) = sending.join_next().await {
+            if sent.unwrap_or(false)
+                && !std::mem::replace(&mut told, true)
+                && let Some(peer) = &config.peer
+            {
+                peer.rang(state.key());
             }
         }
     }
@@ -383,20 +562,21 @@ impl Push {
 
     /// Says goodbye to the browsers whose sign-in has run out: silence would
     /// look as if nothing needed the user.
-    fn expire(self: &Arc<Self>) {
-        let over = |s: &Subscription| s.sign_in.as_ref().is_some_and(|(_, until)| *until <= now());
-        let ended: Vec<_> = self
-            .kept()
-            .subscriptions
-            .iter()
-            .filter(|s| over(s))
-            .cloned()
-            .collect();
-        if ended.is_empty() {
-            return;
-        }
-        if let Err(error) = self.drop_where(over) {
+    fn expire(self: &Arc<Self>, config: &Config) {
+        let mut ended = Vec::new();
+        // Each gateway sees that by itself, so the other one is not told: it could
+        // take that for the goodbye
+        let dropped = self.change(|kept| {
+            let all = std::mem::take(&mut kept.subscriptions);
+            (ended, kept.subscriptions) = all.into_iter().partition(Subscription::over);
+            !ended.is_empty()
+        });
+        if let Err(error) = dropped {
             tracing::warn!(%error, "push: subscriptions that ran out are still saved");
+        }
+        let other = config.peer.as_ref();
+        if other.is_some_and(|peer| !peer.preferred() && peer.around()) {
+            return;
         }
         let notice = Notice {
             body: json!({ "title": "Signed out", "body": "Sign in again to keep getting notifications." }),
@@ -428,6 +608,37 @@ fn save(path: &std::path::Path, kept: &Kept) -> io::Result<()> {
 
 type Counter = Arc<AtomicU64>;
 
+/// Which news it is, on both gateways the same.
+#[derive(Clone, PartialEq)]
+struct News {
+    id: String,
+    state: String,
+    since: Value,
+}
+
+impl News {
+    fn of(session: &Value) -> Option<Self> {
+        Some(Self {
+            id: session["id"].as_str()?.into(),
+            state: session["state"].as_str().unwrap_or_default().into(),
+            since: session["since"].clone(),
+        })
+    }
+
+    fn key(&self) -> String {
+        format!("{} {} {}", self.id, self.state, self.since)
+    }
+}
+
+/// A conversation rings.
+struct Ring {
+    notice: Notice,
+    /// The number of the notice, and that of the conversation's newest one.
+    n: u64,
+    last: Counter,
+    state: News,
+}
+
 /// What was last known of the conversations, to tell what is new.
 #[derive(Default)]
 struct Bell {
@@ -437,8 +648,8 @@ struct Bell {
 }
 
 impl Bell {
-    /// The conversations that ring now, with the number of the notice.
-    fn ring(&mut self, all: &[Value], at: u64) -> Vec<(Notice, u64, Counter)> {
+    /// The conversations that ring now.
+    fn ring(&mut self, all: &[Value], at: u64) -> Vec<Ring> {
         let mut rings = Vec::new();
         let mut known = HashMap::new();
         for s in all {
@@ -456,8 +667,16 @@ impl Bell {
                 let old = s["since"]
                     .as_u64()
                     .is_some_and(|since| since < self.since || since + STALE < at);
-                if !old && (asks || (state == "done" && was == "working")) {
-                    rings.push((notice(id, s, asks), n, count.clone()));
+                if !old
+                    && (asks || (state == "done" && was == "working"))
+                    && let Some(state) = News::of(s)
+                {
+                    rings.push(Ring {
+                        notice: notice(id, s, asks),
+                        n,
+                        last: count.clone(),
+                        state,
+                    });
                 }
             }
             known.insert(id.to_string(), (state.to_string(), count));
@@ -564,10 +783,14 @@ fn verdicts(dialog: &Value) -> Vec<Value> {
 
 /// Follows the hosts for as long as a browser wants to be told.
 pub async fn watch(config: Arc<Config>, push: Arc<Push>, feed: Arc<Feed>) {
+    let mut subscriptions = push.changes();
     loop {
-        push.expire();
+        push.expire(&config);
+        subscriptions.mark_unchanged();
         if push.current(&config).is_empty() {
-            push.changed.notified().await;
+            if subscriptions.changed().await.is_err() {
+                return;
+            }
             continue;
         }
         let _listening = feed.listen();
@@ -584,14 +807,14 @@ pub async fn watch(config: Arc<Config>, push: Arc<Push>, feed: Arc<Feed>) {
             let end = push.next_end().unwrap_or(3600).min(3600);
             tokio::select! {
                 changed = changes.changed() => if changed.is_err() { return },
-                _ = push.changed.notified() => {
+                _ = subscriptions.changed() => {
                     if push.current(&config).is_empty() {
                         break;
                     }
                     continue;
                 }
                 _ = sleep(Duration::from_secs(end + 1)) => {
-                    push.expire();
+                    push.expire(&config);
                     continue;
                 }
             }
@@ -606,11 +829,8 @@ pub async fn watch(config: Arc<Config>, push: Arc<Push>, feed: Arc<Feed>) {
                 seen.fill(world.last());
                 world.sessions()
             };
-            for (notice, n, last) in bell.ring(&all, now()) {
-                for to in push.current(&config) {
-                    let sending = push.clone().deliver(to, notice.clone(), n, last.clone());
-                    tokio::spawn(sending);
-                }
+            for ring in bell.ring(&all, now()) {
+                tokio::spawn(push.clone().spread(config.clone(), feed.clone(), ring));
             }
         }
     }
@@ -632,7 +852,8 @@ fn failed(error: io::Error) -> Response {
 
 /// `GET /push`: the key a browser subscribes with; `null` where there is no push.
 pub async fn about(State(config): State<Arc<Config>>) -> Response {
-    let key = config.push.as_ref().map(|p| public(&p.key));
+    let key = config.push.as_ref().and_then(|p| p.key());
+    let key = key.map(|key| public(&key));
     Json(json!({ "key": key.map(|k| URL_SAFE_NO_PAD.encode(k)) })).into_response()
 }
 
@@ -683,8 +904,10 @@ pub async fn subscribe(
         auth: URL_SAFE_NO_PAD.encode(secret),
         user,
         sign_in: session.map(|s| (s.sign_in(), s.expires())),
+        at: 0,
     };
-    let saved = push.change(|all| {
+    let saved = push.change(|kept| {
+        let all = &mut kept.subscriptions;
         let same = |s: &Subscription| {
             (&s.endpoint, &s.p256dh, &s.auth, &s.user, &s.sign_in)
                 == (
@@ -698,11 +921,13 @@ pub async fn subscribe(
         if all.iter().any(same) {
             return false;
         }
-        all.retain(|s| s.endpoint != new.endpoint);
-        if all.len() >= MAX {
-            all.remove(0);
-        }
-        all.push(new);
+        // Later than all that is known of it, whatever the clocks say
+        let known = all.iter().find(|s| s.endpoint == new.endpoint);
+        let known = known.map(|s| s.at).max(kept.ended(&new.endpoint));
+        let at = millis().max(known.map_or(0, |at| at + 1));
+        kept.subscriptions.retain(|s| s.endpoint != new.endpoint);
+        kept.subscriptions.push(Subscription { at, ..new });
+        kept.limit();
         true
     });
     match saved {
@@ -863,7 +1088,7 @@ mod tests {
         let mut rings = |state: &str, since, now| {
             let rung = bell.ring(&at(state, since), now);
             rung.first()
-                .map(|(notice, n, _)| (notice.body["body"].as_str().unwrap().to_string(), *n))
+                .map(|r| (r.notice.body["body"].as_str().unwrap().to_string(), r.n))
         };
         assert_eq!(
             rings("waiting", 1001, 1001),
@@ -934,24 +1159,87 @@ mod tests {
         assert_eq!(notice.topic.len(), 32);
     }
 
+    fn subscribe(push: &Push, id: &str, at: u64) {
+        let new = Subscription {
+            endpoint: format!("https://fcm.googleapis.com/{id}"),
+            p256dh: String::new(),
+            auth: String::new(),
+            user: "alice".into(),
+            sign_in: Some((id.into(), now() + 60)),
+            at,
+        };
+        push.change(|kept| {
+            kept.subscriptions.push(new);
+            true
+        })
+        .unwrap();
+    }
+
+    fn endpoints(push: &Push) -> Vec<String> {
+        let all = push.all().subscriptions.into_iter();
+        let mut all: Vec<_> = all
+            .map(|s| s.endpoint.rsplit('/').next().unwrap().to_string())
+            .collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn two_gateways_come_to_the_same_subscriptions() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| Push::new(dir.path().join(name), None).unwrap();
+        let first = at("first");
+        // As one from before there could be two
+        first
+            .change(|kept| {
+                kept.made = 0;
+                true
+            })
+            .unwrap();
+        subscribe(&first, "one", 0);
+        let second = at("second");
+        subscribe(&second, "lost", 5);
+        let key = |push: &Push| public(&push.key().unwrap());
+        let own = key(&first);
+        assert_ne!(own, key(&second));
+
+        // Whoever hears first, the key with the browsers stays
+        first.merge(second.all()).unwrap();
+        second.merge(first.all()).unwrap();
+        assert_eq!((key(&first), key(&second)), (own.clone(), own));
+        assert_eq!(endpoints(&first), ["one"]);
+        assert_eq!(endpoints(&second), ["one"], "made for a key that is gone");
+
+        subscribe(&second, "two", 7);
+        first.merge(second.all()).unwrap();
+        assert_eq!(endpoints(&first), ["one", "two"]);
+
+        // One that ended does not come back, unless the browser subscribes again
+        let stale = first.all();
+        second.end("one");
+        second.merge(stale).unwrap();
+        first.merge(second.all()).unwrap();
+        assert_eq!(endpoints(&first), ["two"]);
+        assert_eq!(endpoints(&second), ["two"]);
+        subscribe(&first, "one", millis() + 1);
+        second.merge(first.all()).unwrap();
+        assert_eq!(endpoints(&second), ["one", "two"]);
+
+        let (mut one, mut two) = (first.changes(), second.changes());
+        one.mark_unchanged();
+        two.mark_unchanged();
+        first.merge(second.all()).unwrap();
+        second.merge(first.all()).unwrap();
+        assert!(!one.has_changed().unwrap() && !two.has_changed().unwrap());
+    }
+
     #[test]
     fn keeps_subscriptions_with_their_sign_in() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("push.json");
         let push = Push::new(path.clone(), None).unwrap();
         for id in ["one", "two"] {
-            let new = Subscription {
-                endpoint: format!("https://fcm.googleapis.com/{id}"),
-                p256dh: String::new(),
-                auth: String::new(),
-                user: "alice".into(),
-                sign_in: Some((id.into(), now() + 60)),
-            };
-            push.change(|all| {
-                all.push(new);
-                true
-            })
-            .unwrap();
+            subscribe(&push, id, 1);
         }
         push.end("one");
         let mode = std::os::unix::fs::PermissionsExt::mode(
@@ -960,8 +1248,8 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
         let again = Push::new(path, None).unwrap();
         assert_eq!(
-            public(&again.key),
-            public(&push.key),
+            public(&again.key().unwrap()),
+            public(&push.key().unwrap()),
             "browsers know this key"
         );
         let left: Vec<_> = again

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import { ArrowUp, CloudOff, Folder, FolderSearch, Server, SlidersHorizontal } from '@lucide/svelte'
   import FolderPicker from './FolderPicker.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
@@ -11,7 +12,17 @@
   /** Starts a conversation with its first message, from the start page. `slim`: its fields fit on one line, for a phone. `onmore` opens the dialog that has the rest. */
   let { onopen, slim = false, onmore }: { onopen: (id: string) => void; slim?: boolean; onmore?: (host: string, agent: string) => void } = $props()
 
-  const starter = new Starter('')
+  const starter = new Starter(sessions.near(''))
+  /** Until something is chosen it goes to a computer that is there. */
+  let chosen = $state(false)
+  $effect(() => {
+    const host = sessions.near('')
+    untrack(() => {
+      if (chosen || host === starter.host) return
+      starter.host = host
+      starter.moved()
+    })
+  })
   let choosing = $state(false)
   let ready = $derived(starter.ready && !!draft.text.trim())
   let folders = $derived([...new Set([starter.folder, ...starter.recent])])
@@ -33,30 +44,30 @@
   <textarea bind:value={draft.text} onkeydown={keys} rows={slim ? 1 : 2} aria-label="Prompt of a new conversation" placeholder="What should an agent do?" autocapitalize="sentences"></textarea>
   <div class="with">
     <span class="agent" style:--agent={starter.agent?.color}>
-      <Select pill label="Agent" bind:value={starter.agentId} options={starter.agents.map((a) => ({ value: a.id, label: a.label, mark: a }))} onchange={() => (starter.model = '')}
+      <Select pill label="Agent" bind:value={starter.agentId} options={starter.agents.map((a) => ({ value: a.id, label: a.label, mark: a }))} onchange={() => { chosen = true; starter.model = '' }}
         more={onmore && [{ label: 'Model and more…', icon: SlidersHorizontal, run: () => onmore(starter.host, starter.agentId) }]}>
         {#snippet icon()}<ProgramIcon of={starter.agent?.kind ?? ''} />{/snippet}
       </Select>
     </span>
     <Select
       pill label="Folder" title={shortPath(starter.folder)} value={starter.folder} options={folders.map((path) => ({ value: path, label: slim ? nameOf(path) : shortPath(path), hint: slim ? shortPath(path).split('/').slice(0, -1).join('/') : undefined, icon: Folder }))}
-      more={[{ label: 'Another folder…', icon: FolderSearch, run: () => (choosing = true) }]} onchange={(path) => starter.use(path)}
+      more={[{ label: 'Another folder…', icon: FolderSearch, run: () => (choosing = true) }]} onchange={(path) => { chosen = true; starter.use(path) }}
     >{#snippet icon()}<Folder />{/snippet}</Select>
     {#if sessions.several}
       <Select
-        pill label="Computer" bind:value={starter.host} onchange={() => starter.moved()}
+        pill label="Computer" bind:value={starter.host} onchange={() => { chosen = true; starter.moved() }}
         options={sessions.hosts.map((h) => ({ value: h.name, label: h.label, icon: Server, disabled: h.link !== 'live' && sessions.link === 'live', hint: h.link === 'live' ? undefined : 'Not connected' }))}
       >{#snippet icon()}<Server />{/snippet}</Select>
     {/if}
     <button class="primary icon" aria-label="Start" title="Start in {nameOf(starter.folder)} (Enter)" disabled={!ready}><ArrowUp /></button>
   </div>
   {#if starter.problem}<p class="problem" role="alert">{starter.problem}</p>{/if}
-  {#if starter.waits && !starter.problem && sessions.on(starter.host)?.link !== 'connecting'}<p class="waits" role="status"><CloudOff />No connection. It starts once there is one.</p>{/if}
+  {#if starter.waits && !starter.problem && sessions.on(starter.host)?.link !== 'connecting'}<p class="waits" role="status"><CloudOff />{starter.why}</p>{/if}
 </form>
 
 {#if choosing}
   <dialog aria-labelledby="folder-title" {@attach (box) => box.showModal()} onclose={() => (choosing = false)}>
-    <FolderPicker host={starter.host} folder={starter.folder} onuse={(path) => { starter.use(path); choosing = false }} onback={() => (choosing = false)} />
+    <FolderPicker host={starter.host} folder={starter.folder} onuse={(path) => { chosen = true; starter.use(path); choosing = false }} onback={() => (choosing = false)} />
   </dialog>
 {/if}
 

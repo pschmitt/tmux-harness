@@ -4515,7 +4515,7 @@ def look_at_board(b, url, errs, expect):
 
         g.route_web_socket(re.compile("/v1/events"), events)
         if hosts:
-            g.route("**/hosts", lambda r: r.fulfill(json=list(hosts)))
+            g.route("**/hosts", lambda r: r.fulfill(json={"here": "", "hosts": [{"name": h, "label": h} for h in ["", *hosts]]}))
             g.route("**/h/asleep/**", lambda r: r.fulfill(status=502, body="No route to host"))
         g.goto(url)
         expect(g.locator("main :is(.ask, .item, .answer)").first).to_be_visible()

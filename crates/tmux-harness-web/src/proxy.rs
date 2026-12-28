@@ -129,10 +129,7 @@ pub async fn forward(
         Ok(lease) => lease,
         Err(answer) => return answer,
     };
-    let socket = match &at.0 {
-        Some(remote) => remote.socket(),
-        None => config.daemon.clone(),
-    };
+    let socket = at.daemon(&config);
     match pass_on(&socket, lease, req).await {
         Ok(response) => response,
         Err(error) if over_limit(error.as_ref()) => too_large(),
@@ -361,6 +358,9 @@ mod tests {
             font: Vec::new(),
             keys: None,
             moves: None,
+            name: None,
+            unnamed: None,
+            peer: None,
         }))
     }
 

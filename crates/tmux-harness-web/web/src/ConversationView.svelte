@@ -354,7 +354,7 @@
           <small class={{ queued, problem: out?.state === 'unsure' || out?.state === 'failed' }} title={queued ? 'The agent gets to it when its turn ends' : undefined}>
             {#if queued}<Timer />Queued
             {:else if out?.state === 'sending'}Sending
-            {:else if out?.state === 'waiting'}<CloudOff />{host?.link === 'live' && moving ? `Goes out on ${moving.to}` : host?.link === 'live' && session?.dialog ? 'Goes out once the question is answered' : host?.link === 'live' && out.note && out.note !== LOST ? `Trying again. ${out.note}` : 'Goes out once there is a connection'}
+            {:else if out?.state === 'waiting'}<CloudOff />{host?.link === 'live' && moving ? `Goes out on ${moving.to}` : host?.link === 'live' && session?.dialog ? 'Goes out once the question is answered' : host?.link === 'live' && out.note && out.note !== LOST ? `Trying again. ${out.note}` : host && sessions.link === 'live' && host.link === 'lost' ? `Goes out once ${host.label} is back` : 'Goes out once there is a connection'}
             {:else if out?.state === 'unsure'}It may have arrived. {out.note}
             {:else if out?.state === 'failed'}Not sent. {out.note}
             {:else}Sent{/if}

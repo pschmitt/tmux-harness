@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Map, Value, json};
 
+use crate::remote::Known;
+
 /// Panes that are gone, remembered for each host.
 const GONE: usize = 200;
 /// Fields somebody waits for; what else changes can come a bit later.
@@ -40,6 +42,9 @@ impl Link {
 struct Host {
     name: String,
     label: String,
+    /// The label is what its daemon says. One that is given never changes:
+    /// clients know a host by it also while it is away.
+    told: bool,
     link: Link,
     problem: Option<String>,
     /// When one of the three above changed.
@@ -64,10 +69,12 @@ pub struct World {
 }
 
 impl World {
-    /// `hosts`: their names; the one we run on is "".
-    pub fn new(epoch: String, hosts: impl IntoIterator<Item = String>) -> Self {
-        let host = |name: String| Host {
-            label: name.clone(),
+    /// One of the `hosts` has no name; without a label either its daemon says
+    /// what to call it.
+    pub fn new(epoch: String, hosts: impl IntoIterator<Item = Known>) -> Self {
+        let host = |Known { name, label }| Host {
+            told: label.is_empty(),
+            label,
             name,
             link: Link::Connecting,
             problem: None,
@@ -196,7 +203,7 @@ impl World {
         match frame["type"].as_str().unwrap_or_default() {
             "snapshot" => {
                 if let Some(label) = frame["host"].as_str()
-                    && self.hosts[host].name.is_empty()
+                    && self.hosts[host].told
                     && self.hosts[host].label != label
                 {
                     let now = self.change(host, false);
@@ -396,7 +403,13 @@ mod tests {
     use super::*;
 
     fn world() -> World {
-        let mut world = World::new("e".into(), ["".to_string(), "far".to_string()]);
+        let mut world = World::new(
+            "e".into(),
+            [("", ""), ("far", "far")].map(|(name, label)| Known {
+                name: name.into(),
+                label: label.into(),
+            }),
+        );
         world.take(
             0,
             json!({ "type": "snapshot", "host": "here", "sessions": [

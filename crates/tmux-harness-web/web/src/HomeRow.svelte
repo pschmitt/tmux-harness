@@ -9,6 +9,7 @@
   import { context } from './lib/menu.svelte'
   import { conversationMenu } from './lib/menus'
   import { movable } from './lib/move.svelte'
+  import { clock } from './lib/offline.svelte'
   import { outbox } from './lib/outbox.svelte'
   import { seen } from './lib/seen.svelte'
   import { sessions } from './lib/sessions.svelte'
@@ -25,7 +26,7 @@
 </script>
 
 <div class={["slot", s.state ?? 'idle']} {@attach context(() => conversationMenu(s))} {@attach swipeAway(() => s)}>
-  <a href="#/s/{encodeURIComponent(s.id)}" {@attach movable(() => s, touch)} {@attach takesFiles(() => s.id)}>
+  <a href="#/s/{encodeURIComponent(s.id)}" class={{ stale: sessions.stale(s) }} {@attach movable(() => s, touch)} {@attach takesFiles(() => s.id)}>
     <AgentMark agent={s.agent} color={s.color} />
     <span class="title">{s.title || s.windowName}</span>
     <span class="when">
@@ -34,7 +35,7 @@
       <TaskCount session={s} />
       {#if outbox.entries.some((e) => e.to === s.id && !outbox.busy.includes(e.id))}<CloudOff role="img" aria-label="A prompt is not sent yet" />{/if}
       {#if seen.isNew(s)}<i role="img" aria-label="New" title="New since you looked"></i>{/if}
-      {#if what.since}<time title="How long this step has run">{lasting((now - what.since) / 1000)}</time>{:else if s.since}<time>{ago(s.since, now / 1000)}</time>{/if}
+      {#if sessions.stale(s)}<span title="Its computer is away. This is from then"><CloudOff aria-hidden="true" /><time>{clock(sessions.stale(s)!)}</time></span>{:else if what.since}<time title="How long this step has run">{lasting((now - what.since) / 1000)}</time>{:else if s.since}<time>{ago(s.since, now / 1000)}</time>{/if}
     </span>
     {#if hops.moving(s)}<span class="says"><MoveBar {s} /></span>
     {:else if !idle}<span class="says">{line || 'Nothing said yet'}</span>{/if}
@@ -44,6 +45,8 @@
 <style>
   .slot { position: relative; isolation: isolate; touch-action: pan-y pinch-zoom; }
   a { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 0.75rem; align-items: center; margin-inline: -0.6rem; padding: 0.6rem; border-radius: 13px; color: inherit; line-height: 1.35; text-decoration: none; transition: background 0.15s; }
+  .stale { opacity: 0.6; }
+  .when span { display: inline-flex; align-items: center; gap: 0.3rem; }
   a:hover { background: color-mix(in oklab, var(--quiet) 11%, transparent); }
   a :global(.mark) { grid-row: 1 / 3; width: 2.25rem; height: 2.25rem; border-radius: 12px; }
   .title, .says { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

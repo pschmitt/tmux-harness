@@ -40,6 +40,8 @@ pub struct Remote {
     /// Its terminals come through mosh, which bears a bad line better.
     pub mosh: bool,
     dir: PathBuf,
+    /// A gateway like this one runs there too, and its socket is wanted.
+    peer: bool,
     state: Mutex<Link>,
 }
 
@@ -69,6 +71,13 @@ impl At {
         self.0.as_ref().map_or("this one", |remote| &remote.name)
     }
 
+    pub fn daemon(&self, config: &Config) -> PathBuf {
+        match &self.0 {
+            Some(remote) => remote.socket(),
+            None => config.daemon.clone(),
+        }
+    }
+
     pub async fn ready(&self) -> Result<Option<Lease>, Response> {
         let Some(remote) = &self.0 else {
             return Ok(None);
@@ -81,32 +90,105 @@ impl At {
     }
 }
 
+/// A host as the page and the apps know it.
+pub struct Known {
+    /// Empty for the one whose ids are bare.
+    pub name: String,
+    /// What to call it; empty while only its daemon knows.
+    pub label: String,
+}
+
+impl Config {
+    /// What the ids of this host begin with.
+    pub fn own(&self) -> &str {
+        match (&self.name, &self.unnamed) {
+            (Some(name), Some(unnamed)) if name != unnamed => name,
+            _ => "",
+        }
+    }
+
+    fn known(&self, name: &str) -> Known {
+        let bare = self.unnamed.as_deref() == Some(name) && !name.is_empty();
+        Known {
+            name: if bare { String::new() } else { name.into() },
+            label: name.into(),
+        }
+    }
+
+    /// This host, then the remotes in their order.
+    pub fn everywhere(&self) -> Vec<Known> {
+        let own = Known {
+            name: self.own().into(),
+            label: self.name.clone().unwrap_or_default(),
+        };
+        let remotes = self.remotes.iter().map(|r| self.known(&r.name));
+        std::iter::once(own).chain(remotes).collect()
+    }
+
+    /// The one name of a host that goes by two: the unnamed one has a name as well.
+    pub fn named(&self, name: &str) -> String {
+        let bare = [&self.unnamed, &self.name].map(Option::as_deref);
+        match name {
+            _ if bare[0] == Some(name) => String::new(),
+            _ if bare[1] == Some(name) => self.own().into(),
+            name => name.into(),
+        }
+    }
+
+    /// The host with this name, `None` when there is none.
+    pub fn at(&self, name: &str) -> Option<At> {
+        let name = self.named(name);
+        if name == self.own() {
+            return Some(At(None));
+        }
+        let mut remotes = self.remotes.iter();
+        let remote = remotes.find(|r| self.known(&r.name).name == name)?;
+        Some(At(Some(remote.clone())))
+    }
+}
+
 /// Takes `/h/HOST` off the path. An unknown host is left for the routes to
 /// refuse, after the checks: strangers do not learn which ones there are.
 pub async fn route(State(config): State<Arc<Config>>, mut req: Request, next: Next) -> Response {
-    let mut at = At(None);
+    // Without a name in front it is the host that has none, which may be a remote
+    let mut at = config.at("").unwrap_or(At(None));
     let path = req.uri().path_and_query().map_or("", |p| p.as_str());
     if let Some((name, rest)) = path.strip_prefix("/h/").and_then(|p| p.split_once('/'))
         && (rest.starts_with("v1/") || rest.starts_with("term/"))
-        && let Some(remote) = config.remotes.iter().find(|r| r.name == name)
+        && let Some(named) = (!name.is_empty()).then(|| config.at(name)).flatten()
         && let Ok(uri) = format!("/{rest}").parse()
     {
-        at = At(Some(remote.clone()));
+        at = named;
         *req.uri_mut() = uri;
     }
     req.extensions_mut().insert(at);
     next.run(req).await
 }
 
+/// `GET /hosts`: all of them, and which one this gateway runs on.
 pub async fn list(State(config): State<Arc<Config>>) -> Response {
-    let names: Vec<&str> = config.remotes.iter().map(|r| r.name.as_str()).collect();
-    Json(names).into_response()
+    let hosts: Vec<_> = config
+        .everywhere()
+        .into_iter()
+        .map(|h| serde_json::json!({ "name": h.name, "label": h.label }))
+        .collect();
+    Json(serde_json::json!({ "here": config.own(), "hosts": hosts })).into_response()
 }
 
 impl Remote {
     /// `spec`: `NAME` or `NAME=DESTINATION`. `ssh`: the program and its first
     /// arguments. `dir`: where the sockets go, ours alone.
     pub fn new(spec: &str, ssh: &[String], mosh: bool, dir: PathBuf) -> Result<Arc<Self>, String> {
+        Self::with_peer(spec, ssh, mosh, dir, false)
+    }
+
+    pub fn with_peer(
+        spec: &str,
+        ssh: &[String],
+        mosh: bool,
+        dir: PathBuf,
+        peer: bool,
+    ) -> Result<Arc<Self>, String> {
         let (name, destination) = spec.split_once('=').unwrap_or((spec, spec));
         let plain = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
         if name.is_empty() || !name.chars().all(plain) || name.starts_with('.') {
@@ -123,6 +205,7 @@ impl Remote {
             ssh: ssh.to_vec(),
             mosh,
             dir,
+            peer,
             state: Mutex::default(),
         }))
     }
@@ -130,6 +213,12 @@ impl Remote {
     /// The daemon's socket over there, once `ready`.
     pub fn socket(&self) -> PathBuf {
         self.dir.join(format!("{}.sock", self.name))
+    }
+
+    /// The socket of the gateway over there, once `ready`: where it is as a
+    /// system service, and where when its user runs it.
+    pub fn peer_sockets(&self) -> [PathBuf; 2] {
+        ["peer", "peer-user"].map(|end| self.dir.join(format!("{}.{end}", self.name)))
     }
 
     fn control(&self) -> PathBuf {
@@ -262,7 +351,13 @@ impl Remote {
     }
 
     async fn connect(&self) -> Result<Child, String> {
-        for old in [self.control(), self.socket()] {
+        let [by_service, by_user] = self.peer_sockets();
+        for old in [
+            self.control(),
+            self.socket(),
+            by_service.clone(),
+            by_user.clone(),
+        ] {
             match std::fs::remove_file(&old) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => {
                     return Err(format!("{}: {e}", old.display()));
@@ -305,19 +400,28 @@ impl Remote {
                 }
             }
         };
-        let forward = format!(
-            "{}:{runtime}/tmux-harness/default.sock",
-            self.socket().display()
-        );
-        let output = self
-            .ssh()
-            .args(["-O", "forward", "-L", &forward, "--", &self.destination])
-            .stdin(Stdio::null())
-            .output()
-            .await
-            .map_err(|e| format!("{}: {e}", self.ssh[0]))?;
-        if !output.status.success() {
-            return Err(tidy(&String::from_utf8_lossy(&output.stderr)));
+        let mut forwards = vec![(
+            self.socket(),
+            format!("{runtime}/tmux-harness/default.sock"),
+        )];
+        if self.peer {
+            // As a system service it has a directory of its own, else one of its user's
+            let there = |run: &str| format!("{run}/tmux-harness-web/{}", crate::peer::SOCKET);
+            forwards.push((by_service, there("/run")));
+            forwards.push((by_user, there(&runtime)));
+        }
+        for (here, there) in forwards {
+            let forward = format!("{}:{there}", here.display());
+            let output = self
+                .ssh()
+                .args(["-O", "forward", "-L", &forward, "--", &self.destination])
+                .stdin(Stdio::null())
+                .output()
+                .await
+                .map_err(|e| format!("{}: {e}", self.ssh[0]))?;
+            if !output.status.success() {
+                return Err(tidy(&String::from_utf8_lossy(&output.stderr)));
+            }
         }
         Ok(master)
     }

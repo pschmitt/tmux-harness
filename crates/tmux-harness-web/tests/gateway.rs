@@ -92,7 +92,17 @@ where
 }
 
 struct Gateway {
-    dir: tempfile::TempDir,
+    dir: PathBuf,
+    /// Removed at the end, unless others need it too.
+    _keep: Option<tempfile::TempDir>,
+    /// Where it runs, when it can end before the test does.
+    runs: Option<tokio::runtime::Runtime>,
+}
+
+impl Drop for Gateway {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 /// `other` answers through a stand-in for ssh, `asleep` does not.
@@ -186,6 +196,9 @@ impl Gateway {
             remotes: remotes(dir.path()),
             keys: Some(serde_json::json!([["ESC"]])),
             moves: None,
+            name: None,
+            unnamed: None,
+            peer: None,
             font: vec![
                 format!("bold={}", font(dir.path()).display())
                     .parse()
@@ -194,11 +207,22 @@ impl Gateway {
         };
         let listener = listen::bind(&dir.path().join("web.sock")).unwrap();
         tokio::spawn(async { axum::serve(listener, router(config)).await });
-        Self { dir }
+        Self {
+            dir: dir.path().into(),
+            _keep: Some(dir),
+            runs: None,
+        }
+    }
+
+    /// As when it is killed.
+    fn stop(&mut self) {
+        if let Some(runs) = self.runs.take() {
+            runs.shutdown_background();
+        }
     }
 
     fn socket(&self) -> PathBuf {
-        self.dir.path().join("web.sock")
+        self.dir.join("web.sock")
     }
 
     async fn ask(&self, head: &str, body: &str) -> String {
@@ -360,7 +384,7 @@ async fn a_terminal_is_a_client_of_the_users_session() {
     let answer = g.ask(&list, "").await;
     assert!(answer.ends_with("[]"), "without a server: {answer}");
 
-    let tmux = Tmux(g.dir.path().join("tmux.sock"));
+    let tmux = Tmux(g.dir.join("tmux.sock"));
     tmux.run(&[
         "new-session",
         "-d",
@@ -857,7 +881,9 @@ async fn signs_in_with_openid_connect() {
 async fn reaches_other_hosts() {
     let g = Gateway::start(true);
     let get = async |path: &str| g.ask(&format!("GET {path} HTTP/1.1{ALICE}"), "").await;
-    assert!(get("/hosts").await.ends_with(r#"["other","asleep"]"#));
+    assert!(get("/hosts").await.ends_with(
+        r#"{"here":"","hosts":[{"label":"","name":""},{"label":"other","name":"other"},{"label":"asleep","name":"asleep"}]}"#
+    ));
     // Twice: the second one finds the connection open
     for _ in 0..2 {
         let answer = get("/h/other/v1/health").await;
@@ -1553,7 +1579,7 @@ async fn a_browser_that_is_closed_is_told() {
     assert_eq!(key.len(), 87, "an uncompressed point: {key}");
     let answer = post("/push/subscribe", &ours).await;
     assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
-    let on_disk = || std::fs::read_to_string(g.dir.path().join("push.json")).unwrap();
+    let on_disk = || std::fs::read_to_string(g.dir.join("push.json")).unwrap();
     assert!(on_disk().contains("/ours"));
 
     // What asked before is no news
@@ -1601,4 +1627,423 @@ async fn a_browser_that_is_closed_is_told() {
     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
     state.send_replace("done");
     assert!(browser.next().await.is_none(), "signed out");
+}
+
+/// Two gateways under one address: `desk`, whose host has no name in the ids,
+/// is the preferred one, and `build` the other. The daemons run on when a
+/// gateway ends.
+mod mesh {
+    use super::*;
+    use axum::http::StatusCode;
+    use serde_json::{Value, json};
+    use std::time::{Duration, Instant};
+    use tmux_harness_web::peer::{Peer, SOCKET};
+
+    struct Mesh {
+        root: tempfile::TempDir,
+        provider: Arc<provider::Provider>,
+        keys: tempfile::TempDir,
+        push: Option<String>,
+    }
+
+    impl Mesh {
+        async fn new(push: Option<String>, daemon: impl Fn(&'static str) -> Router) -> Self {
+            // The key is there before both, for reading alone
+            let (_, provider, keys) = login().await;
+            let key = keys.path().join("key");
+            let only = std::os::unix::fs::PermissionsExt::from_mode(0o400);
+            std::fs::set_permissions(&key, only).unwrap();
+            let mesh = Self {
+                root: tempfile::tempdir().unwrap(),
+                provider,
+                keys,
+                push,
+            };
+            for name in ["desk", "build"] {
+                std::fs::create_dir_all(mesh.at(name).join("tmux-harness")).unwrap();
+                let socket = mesh.at(name).join("tmux-harness/default.sock");
+                let listener = listen::bind(&socket).unwrap();
+                let shelf = get(move || async move { name });
+                let daemon = daemon(name).route("/v1/shelf", shelf);
+                tokio::spawn(async { axum::serve(listener, daemon).await });
+            }
+            let script = format!(
+                r#"case "$*" in *" -- desk"*) host=desk;; *" -- build"*) host=build;; *) host=asleep;; esac
+export XDG_RUNTIME_DIR={}/$host
+if [ $host = asleep ] || [ -e "$XDG_RUNTIME_DIR/off" ]; then echo "No route to host" >&2; exit 255; fi
+while [ $# -gt 1 ]; do
+  [ "$1" = -L ] && {{ case $2 in *:/run/*) ;; *) ln -s "${{2#*:}}" "${{2%%:*}}";; esac; exit; }}
+  shift
+done
+exec sh -c "$1"
+"#,
+                mesh.root.path().display()
+            );
+            std::fs::write(mesh.root.path().join("ssh"), script).unwrap();
+            mesh
+        }
+
+        fn at(&self, name: &str) -> PathBuf {
+            self.root.path().join(name)
+        }
+
+        /// With the key of both, unless it has one of its own.
+        fn login(&self, name: &str) -> Arc<Login> {
+            let own = self.at(name).join("key");
+            let key = if own.exists() {
+                own
+            } else {
+                self.keys.path().join("key")
+            };
+            let text = |s: &str| s.to_string();
+            Login::new(
+                &self.provider.url,
+                text("agents"),
+                text("agents-users"),
+                text("groups"),
+                &key,
+            )
+            .unwrap()
+        }
+
+        fn start(&self, name: &'static str) -> Gateway {
+            let dir = self.at(name);
+            let daemon = dir.join("tmux-harness/default.sock");
+            let script = self.root.path().join("ssh").display().to_string();
+            let ssh = ["sh".to_string(), script];
+            let (other, preferred) = match name {
+                "desk" => ("build", true),
+                _ => ("desk", false),
+            };
+            let remote =
+                |name, peer| Remote::with_peer(name, &ssh, false, dir.clone(), peer).unwrap();
+            let runs = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap();
+            let _in = runs.enter();
+            let remotes = vec![remote(other, true), remote("asleep", false)];
+            let run = dir.join("tmux-harness-web");
+            std::fs::create_dir_all(&run).unwrap();
+            let peer = Peer::new(preferred, run.join(SOCKET), remotes[0].clone());
+            let push = self.push.clone();
+            let config = Config {
+                daemon,
+                tmux: None,
+                hosts: vec!["agents.example.org".into()],
+                users: vec!["alice".into()],
+                apps: Some(Apps::new(dir.join("apps.json")).unwrap()),
+                login: Some(self.login(name)),
+                push: push
+                    .is_some()
+                    .then(|| Push::new(dir.join("push.json"), push).unwrap()),
+                remotes,
+                keys: None,
+                moves: Some(dir.join("moves.json")),
+                name: Some(name.into()),
+                unnamed: Some("desk".into()),
+                peer: Some(peer),
+                font: Vec::new(),
+            };
+            let listener = listen::bind(&dir.join("web.sock")).unwrap();
+            runs.spawn(async { axum::serve(listener, router(config)).await });
+            drop(_in);
+            Gateway {
+                dir,
+                _keep: None,
+                runs: Some(runs),
+            }
+        }
+    }
+
+    async fn with(g: &Gateway, token: &str, method: &str, path: &str, what: Value) -> String {
+        let head = format!(
+            "{method} {path} HTTP/1.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json"
+        );
+        g.ask(&head, &what.to_string()).await
+    }
+
+    async fn status(g: &Gateway, token: &str) -> u16 {
+        let answer = with(g, token, "GET", "/app/v1", Value::Null).await;
+        answer.split(' ').nth(1).unwrap().parse().unwrap()
+    }
+
+    /// Waits until the two know each other: only then an unknown token is refused.
+    async fn joined(gateways: &[&Gateway]) {
+        let end = Instant::now() + Duration::from_secs(30);
+        for g in gateways {
+            while status(g, "thw_unknown").await != 401 {
+                assert!(Instant::now() < end, "they do not find each other");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_host_has_one_name_on_both() {
+        let mesh = Mesh::new(None, |_| daemon()).await;
+        let (desk, build) = (mesh.start("desk"), mesh.start("build"));
+        let cookie = session(&desk, &mesh.provider).await;
+        let get = async |g: &Gateway, path: &str| {
+            let head =
+                format!("GET {path} HTTP/1.1\r\nX-Forwarded-Proto: https\r\nCookie: {cookie}");
+            g.ask(&head, "").await
+        };
+        // Signed in on the one, and so on the other
+        let hosts = body(&get(&build, "/hosts").await);
+        assert_eq!(hosts["here"], "build", "{hosts}");
+        assert_eq!(
+            hosts["hosts"],
+            json!([{ "name": "build", "label": "build" }, { "name": "", "label": "desk" }, { "name": "asleep", "label": "asleep" }]),
+        );
+        let hosts = body(&get(&desk, "/hosts").await);
+        assert_eq!(
+            (&hosts["here"], &hosts["hosts"][0]),
+            (&json!(""), &json!({ "name": "", "label": "desk" })),
+        );
+        for g in [&desk, &build] {
+            for (path, whose) in [
+                ("/v1/shelf", "desk"),
+                ("/h/desk/v1/shelf", "desk"),
+                ("/h/build/v1/shelf", "build"),
+            ] {
+                let answer = get(g, path).await;
+                assert!(
+                    answer.ends_with(&format!("\r\n\r\n{whose}")),
+                    "{path}: {answer}"
+                );
+            }
+            let answer = get(g, "/h/nobody/v1/shelf").await;
+            assert!(answer.starts_with("HTTP/1.1 404"), "{answer}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_app_can_go_to_the_other_one() {
+        let mesh = Mesh::new(None, |_| daemon()).await;
+        // Nothing is known of the other one yet: no answer that ends an app
+        let build = mesh.start("build");
+        assert_eq!(status(&build, "thw_unknown").await, 503);
+        let answer = with(&build, "thw_unknown", "GET", "/app/v1", Value::Null).await;
+        assert!(
+            answer.contains("not_known_yet") && answer.contains("retry-after: 5"),
+            "{answer}"
+        );
+        assert_eq!(status(&build, "no token of ours").await, 401);
+
+        let mut desk = mesh.start("desk");
+        joined(&[&desk, &build]).await;
+        let cookie = session(&desk, &mesh.provider).await;
+        let (token, id) = paired(&desk, &cookie).await;
+        // At once: the first one may be gone now
+        assert_eq!(status(&build, &token).await, 200);
+        let (second, _) = paired(&build, &cookie).await;
+        assert_eq!(status(&desk, &second).await, 200);
+
+        let mut app = Listening::start(&desk, &token, "pace=0").await;
+        let two = |v: &Value| host(v, "")["sessions"][0]["set"]["title"] == "Two";
+        let last = app.until(two).await;
+        assert_eq!(host(&last, "")["label"].as_str().unwrap_or("desk"), "desk");
+        desk.stop();
+        while app.next().await.is_some() {}
+
+        // What it knows from the one counts for nothing on the other
+        let at = last["at"].as_str().unwrap();
+        let mut app = Listening::start(&build, &token, &format!("pace=0&since={at}")).await;
+        let first = app.next().await.unwrap();
+        for name in ["", "build", "asleep"] {
+            assert_eq!(host(&first, name)["full"], true, "{first}");
+            let label = if name.is_empty() { "desk" } else { name };
+            assert_eq!(host(&first, name)["label"], label, "{first}");
+        }
+        app.until(two).await;
+
+        assert_eq!(
+            status(&build, "thw_unknown").await,
+            503,
+            "let in there, perhaps"
+        );
+        let head = format!(
+            "POST /auth/apps/{id}/revoke HTTP/1.1\r\nX-Forwarded-Proto: https\r\nCookie: {cookie}{OURS}"
+        );
+        assert!(build.ask(&head, "").await.starts_with("HTTP/1.1 204"));
+        assert_eq!(status(&build, &token).await, 401);
+        while app.next().await.is_some() {}
+
+        // The one that was away hears of it, and does not bring the app back
+        let desk = mesh.start("desk");
+        joined(&[&desk, &build]).await;
+        for g in [&desk, &build] {
+            assert_eq!(status(g, &token).await, 401);
+            assert_eq!(status(g, &second).await, 200);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_with_another_key_is_told_nothing() {
+        let mesh = Mesh::new(None, |_| daemon()).await;
+        std::fs::write(mesh.at("build").join("key"), [7; 32]).unwrap();
+        let (desk, build) = (mesh.start("desk"), mesh.start("build"));
+        let cookie = session(&desk, &mesh.provider).await;
+        let (token, _) = paired(&desk, &cookie).await;
+        // They have found each other by then
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(status(&desk, &token).await, 200);
+        assert_eq!(status(&build, &token).await, 503);
+        assert!(!mesh.at("build").join("apps.json").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_host_that_was_never_reached_has_its_name() {
+        let mesh = Mesh::new(None, |_| daemon()).await;
+        std::fs::write(mesh.at("desk").join("off"), "").unwrap();
+        // It was let in before
+        let build = mesh.start("build");
+        let cookie = session(&build, &mesh.provider).await;
+        let (token, _) = paired(&build, &cookie).await;
+        let mut app = Listening::start(&build, &token, "pace=0").await;
+        let first = app.next().await.unwrap();
+        assert_eq!(host(&first, "")["label"], "desk", "{first}");
+        let off = |v: &Value| host(v, "")["problem"] == "No route to host";
+        if !off(&first) {
+            app.until(off).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_move_is_known_to_both() {
+        let mesh = Mesh::new(None, |_| movable()).await;
+        let (mut desk, build) = (mesh.start("desk"), mesh.start("build"));
+        joined(&[&desk, &build]).await;
+        let cookie = session(&desk, &mesh.provider).await;
+        let (token, _) = paired(&desk, &cookie).await;
+        let begin = async |g: &Gateway, from: &str, to: &str, session: &str| {
+            let wanted =
+                json!({ "from": from, "to": to, "session": session, "accepted": ["tasks"] });
+            with(g, &token, "POST", "/app/v1/moves", wanted).await
+        };
+        let act = async |g: &Gateway, id: &Value, what: &str| {
+            let path = format!("/app/v1/moves/{id}/{what}");
+            with(g, &token, "POST", &path, json!({})).await
+        };
+        let phase = |id: &Value, phase: &'static str| {
+            let id = id.clone();
+            move |v: &Value| {
+                let mut all = v["moves"].as_array().into_iter().flatten();
+                all.any(|m| m["id"] == id && m["phase"] == phase)
+            }
+        };
+        let mut app = Listening::start(&build, &token, "pace=0").await;
+        let one = body(&begin(&desk, "", "build", "claude:a").await)["id"].clone();
+        app.until(phase(&one, "waiting")).await;
+        let answer = begin(&build, "desk", "build", "claude:a").await;
+        assert!(answer.contains("being moved already"), "{answer}");
+        let two = body(&begin(&build, "build", "", "claude:b").await)["id"].clone();
+        let parity = |id: &Value| id.as_u64().unwrap() % 2;
+        assert_eq!((parity(&one), parity(&two)), (0, 1));
+        assert!(two.as_u64().unwrap() < 1 << 53);
+
+        // Called off on the one that does not run it
+        let answer = act(&build, &json!(12345), "cancel").await;
+        assert!(answer.starts_with("HTTP/1.1 409"), "{answer}");
+        let answer = act(&build, &one, "cancel").await;
+        assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+        app.until(phase(&one, "cancelled")).await;
+        assert!(
+            act(&build, &one, "dismiss")
+                .await
+                .starts_with("HTTP/1.1 204")
+        );
+        let answer = act(&desk, &two, "cancel").await;
+        assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+
+        // It is still told of while that one is away, which goes on once it is back
+        let three = body(&begin(&desk, "", "build", "claude:a").await)["id"].clone();
+        app.until(phase(&three, "waiting")).await;
+        desk.stop();
+        while status(&build, "thw_unknown").await != 503 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let mut late = Listening::start(&build, &token, "").await;
+        assert!(phase(&three, "waiting")(&late.next().await.unwrap()));
+        let answer = act(&build, &three, "cancel").await;
+        assert!(
+            answer.starts_with("HTTP/1.1 409") && answer.contains("desk moves it"),
+            "{answer}"
+        );
+        let desk = mesh.start("desk");
+        joined(&[&desk, &build]).await;
+        let answer = act(&build, &three, "cancel").await;
+        assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_of_them_sends_a_notification() {
+        let mut browser = browser::start().await;
+        let (state, states) = tokio::sync::watch::channel("working");
+        let mesh = Mesh::new(Some(browser.url.clone()), |name| match name {
+            "desk" => asking(states.clone()),
+            _ => daemon_with(|_: WebSocketUpgrade| async {
+                axum::response::IntoResponse::into_response(StatusCode::NOT_FOUND)
+            }),
+        })
+        .await;
+        let mut desk = mesh.start("desk");
+        let cookie = session(&desk, &mesh.provider).await;
+        let signed = format!("X-Forwarded-Proto: https\r\nCookie: {cookie}{OURS}");
+        let key = async |g: &Gateway| {
+            let answer = g.ask(&format!("GET /push HTTP/1.1\r\n{signed}"), "").await;
+            body(&answer)["key"].clone()
+        };
+        let head =
+            format!("POST /push/subscribe HTTP/1.1\r\n{signed}\r\nContent-Type: application/json");
+        let ours = browser.subscription(&format!("{}ours", browser.url));
+        assert!(desk.ask(&head, &ours).await.starts_with("HTTP/1.1 204"));
+
+        let build = mesh.start("build");
+        joined(&[&desk, &build]).await;
+        assert_eq!(key(&desk).await, key(&build).await, "the browser knows it");
+        let there = std::fs::read_to_string(mesh.at("build").join("push.json")).unwrap();
+        assert!(there.contains("/ours"));
+        let second = Duration::from_millis(1500);
+        tokio::time::sleep(second).await;
+        state.send_replace("waiting");
+        let (_, said) = browser.next().await.expect("the preferred one rings");
+        assert_eq!(said["id"], "claude:a");
+
+        // The other one would have by now
+        let end = Instant::now() + Duration::from_secs(23);
+        while Instant::now() < end {
+            assert!(browser.next().await.is_none(), "it rings twice");
+        }
+
+        state.send_replace("working");
+        tokio::time::sleep(second).await;
+        desk.stop();
+        state.send_replace("waiting");
+        let end = Instant::now() + Duration::from_secs(30);
+        let said = loop {
+            if let Some((_, said)) = browser.next().await {
+                break said;
+            }
+            assert!(Instant::now() < end, "the notification is lost");
+        };
+        assert_eq!(
+            said["id"], "claude:a",
+            "as before, so it replaces the first"
+        );
+
+        // Signed out here, and so there
+        let answer = build
+            .ask(&format!("POST /auth/logout HTTP/1.1\r\n{signed}"), "")
+            .await;
+        assert!(!answer.starts_with("HTTP/1.1 4"), "{answer}");
+        let desk = mesh.start("desk");
+        joined(&[&desk, &build]).await;
+        for name in ["desk", "build"] {
+            let kept = std::fs::read_to_string(mesh.at(name).join("push.json")).unwrap();
+            assert!(!kept.contains("/ours"), "{name}");
+        }
+    }
 }

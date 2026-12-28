@@ -1,6 +1,6 @@
 import { backoff, call } from './api'
 import { adoptWindow, term, windowId } from './hosts'
-import { sessions } from './sessions.svelte'
+import { sessions, type Host } from './sessions.svelte'
 import type { Session, TmuxWindow } from './types'
 
 function kept(): string[] {
@@ -11,10 +11,13 @@ function kept(): string[] {
   }
 }
 
+/** Not one that nobody has reached yet, or that all are cut off from. */
+const gone = (h: Host) => h.link !== 'live' && (!!h.name || sessions.link === 'live')
+
 /** All tmux windows. The daemons tell when they change; older ones do not, so they are also read when one may look at them. */
 class Windows {
   #of = $state.raw<Record<string, TmuxWindow[]>>({})
-  all = $derived(sessions.hosts.flatMap((h) => (h.name && h.link !== 'live' ? [] : (this.#of[h.name] ?? []))))
+  all = $derived(sessions.hosts.flatMap((h) => (gone(h) ? [] : (this.#of[h.name] ?? []))))
 
   /** The ids of those the user put in an order, in this browser. */
   #order = $state.raw<string[]>(kept())
@@ -48,7 +51,7 @@ class Windows {
   async refresh(only?: string[]) {
     clearTimeout(this.#again)
     let failed = false
-    const live = sessions.hosts.filter((h) => (!h.name || h.link === 'live') && (!only || only.includes(h.name)))
+    const live = sessions.hosts.filter((h) => !gone(h) && (!only || only.includes(h.name)))
     for (const { name } of live) this.#stale.delete(name)
     await Promise.all(live.map(async ({ name }) => {
       try {

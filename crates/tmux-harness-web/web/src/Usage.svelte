@@ -26,7 +26,7 @@
   let each = $derived(
     sessions.hosts.flatMap((host) =>
       (usage.byHost[host.name] ?? [])
-        .filter((u) => meters(u).length && (!host.name || host.link === 'live'))
+        .filter((u) => meters(u).length && (host.link === 'live' || (!host.name && sessions.link !== 'live')))
         .map((u) => {
           const one = usage.agent(host.name, u.agentId) ?? sessions.all.find((s) => s.host === host.name && account(s) === u.agentId)
           return { key: `${host.name}/${u.agentId}`, host: host.name, usage: u, label: one?.label ?? names[u.agentId] ?? u.agentId, color: one?.color ?? program(kind(u.agentId)).color, on: host.label }

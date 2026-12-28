@@ -63,8 +63,9 @@
 
   /** The height of what floats over the list. */
   let top = $state(0)
+  const away = (h: Host) => h.link !== 'live' && (!!h.name || sessions.link === 'live')
   function runs(h: Host) {
-    if (h.name && h.link !== 'live') return h.link === 'connecting' ? 'Connecting' : 'No answer'
+    if (away(h)) return h.link === 'connecting' ? 'Connecting' : 'No answer'
     const n = sessions.all.filter((s) => s.host === h.name).length
     return n ? `${n} open` : 'Nothing runs'
   }
@@ -158,7 +159,7 @@
             <h2><Server />Computers</h2>
             <div class="hosts">
               {#each sessions.hosts as h (h.name)}
-                {const off = $derived(!!h.name && h.link !== 'live')}
+                {const off = $derived(away(h))}
                 <div class={{ host: true, off }} title={h.problem} {@attach context(() => hostMenu(h.name))}>
                   <Server /><b>{h.label || 'This computer'}</b><span>{runs(h)}</span>
                   <button class="plain icon" disabled={off} aria-label="Start a conversation on {h.label}" title="Start a conversation on {h.label}" onclick={() => onnew(h.name)}><Plus /></button>

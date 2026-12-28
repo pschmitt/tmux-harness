@@ -19,14 +19,17 @@ An app gets a token of its own by *pairing*:
    what the user knows the device by. The answer is `{"id","name","token"}`.
    A code that does not work gets `403` with `"code": "code_invalid"`.
 3. From then on each request carries `Authorization: Bearer TOKEN`. On `401`
-   the token has ended, and the app has to be paired again.
+   the token has ended, and the app has to be paired again. On `503` with
+   `"code": "not_known_yet"` that is not known at the moment: keep the token and
+   try again, after the seconds in `Retry-After`. It comes from one of [two
+   gateways](web.md#two-gateways) that cannot ask the other one.
 
 A token is worth as much as a shell on every host: whoever has it can tell the
 agents what to do. An app keeps it where other apps cannot read it, sends it
 over HTTPS only, and checks that the certificate is the host's.
 
-The gateway keeps the SHA-256 of each token, in `apps.json` beside the session
-key. `GET /auth/apps` lists a user's apps for the page, and
+The gateway keeps the SHA-256 of each token, in `apps.json` in its state
+directory. `GET /auth/apps` lists a user's apps for the page, and
 `POST /auth/apps/{id}/revoke` ends one at once, its open connection included.
 An app ends its own with `POST /app/v1/unpair`.
 A token also ends after 90 days without use, and with its user's place in
@@ -81,10 +84,15 @@ The first message, and one whenever something changes:
 - `full` means: forget what was known of this host, this is all there is.
   Otherwise a message holds only what is new since the last one, or since
   `since`. A first message without hosts says that nothing is.
-- `host` is `""` for the gateway's own. `link` is `connecting`, `live` or
+- `host` is `""` for the gateway's own, or with [two
+  gateways](web.md#two-gateways) for the same host on both. `label` is what to
+  call it; there it is always the host's name, also of one that is `lost` or was
+  never reached. `link` is `connecting`, `live` or
   `lost`, with a `problem` that says why. `label`, `link` and `problem` come
   together: without a `problem` there is none. The sessions of a lost host stay
   as they were. The gateway goes on trying; the app has nothing to do.
+- An `at` of another gateway, or from before a restart, counts for nothing: every
+  host is `full` then.
 - `usage` is the whole list of the accounts' limits.
 - `shelf` is the whole list of shelved conversations, as `GET /v1/shelf`
   answers. A `full` host without it has a daemon that knows no shelf.
@@ -176,7 +184,13 @@ called over there. `message` says why it failed, or what the agent over there
 asks, and `said` has the last lines of an agent that ended there. How much is
 copied is in `moving` of the session; one without a window has `copied` here
 (`bytes`, `total`, `rate`), and `kept` when it stays closed. An `id` is never used
-again. One that is over is told of for ten minutes, a failure for a day.
+again, is below 2^53, and of two gateways each has its own: with one that it does not
+know, a gateway does nothing (409, or 204 to a `dismiss`). One that is over is told of for ten minutes, a failure for a day.
+
+With [two gateways](web.md#two-gateways), each lists the moves of the other one too,
+as they were when it last heard of them, until it is restarted itself. `cancel` goes to the one
+that runs the move, and is refused with a message while that one is away. `again` starts
+a new one where it is asked for.
 
 A move takes the conversation, not what is typed in the agent's terminal and not
 sent.

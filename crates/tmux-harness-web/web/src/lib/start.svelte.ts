@@ -64,6 +64,7 @@ export class Starter {
   #away = $state(false)
   /** It cannot start now, and will once its host is there. */
   waits = $derived(!this.#live || this.#away)
+  why = $derived(sessions.link === 'live' ? `${sessions.on(this.host)?.label || 'That computer'} is not connected. It starts once it is.` : 'No connection. It starts once there is one.')
   ready = $derived(!this.busy && !!this.agent && (this.found || this.waits))
 
   constructor(host: string, wanted = '') {

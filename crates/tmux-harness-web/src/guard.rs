@@ -28,14 +28,14 @@ pub async fn check(State(config): State<Arc<Config>>, mut req: Request, next: Ne
         }
         // A token is never looked at beside a session: it alone says who asks
         None if apps::bearer(req.headers()).is_some() => {
-            let token = apps::bearer(req.headers()).unwrap_or_default();
-            match apps::authenticate(&config, token) {
-                Some(app) if for_apps(&req) => {
+            let token = apps::bearer(req.headers()).unwrap_or_default().to_string();
+            match apps::authenticate(&config, &token).await {
+                Ok(app) if for_apps(&req) => {
                     req.extensions_mut().insert(app);
                     next.run(req).await
                 }
-                Some(_) => StatusCode::NOT_FOUND.into_response(),
-                None => (StatusCode::UNAUTHORIZED, "This app is not connected.").into_response(),
+                Ok(_) => StatusCode::NOT_FOUND.into_response(),
+                Err(answer) => answer,
             }
         }
         None if req.uri().path() == PAIR => next.run(req).await,
@@ -145,6 +145,9 @@ mod tests {
             font: Vec::new(),
             keys: None,
             moves: None,
+            name: None,
+            unnamed: None,
+            peer: None,
         }
     }
 

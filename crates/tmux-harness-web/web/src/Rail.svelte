@@ -27,7 +27,7 @@
   } = $props()
 
   let all = $derived(grouped(sessions.all).flatMap((g) => g.sessions))
-  let away = $derived(awayRows(sessions.hosts.filter((h) => h.name && h.link !== 'live')))
+  let away = $derived(awayRows(sessions.away))
   const says = (s: Session) => `${s.title || s.windowName}, ${stateLabel[s.state ?? 'idle'].toLowerCase()}${s.host ? `, on ${sessions.on(s.host)?.label}` : ''}`
   function rows(event: KeyboardEvent) {
     const by = { ArrowDown: 1, ArrowUp: -1 }[event.key]

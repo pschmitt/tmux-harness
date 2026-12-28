@@ -63,6 +63,8 @@ jobs:
             parts: board move menus
           - name: moves
             parts: moves
+          - name: mesh
+            parts: mesh
     steps:
       - uses: actions/checkout@v7
       - uses: pschmitt/ci-workflows/.github/actions/nix-setup@main

@@ -13,6 +13,7 @@ mod feed;
 pub mod font;
 mod guard;
 pub mod listen;
+pub mod peer;
 mod proxy;
 pub mod push;
 pub mod remote;
@@ -47,6 +48,13 @@ pub struct Config {
     pub push: Option<Arc<push::Push>>,
     /// Other hosts whose agents and terminals the page shows too.
     pub remotes: Vec<Arc<remote::Remote>>,
+    /// What this host is called; `None`: only its daemon knows.
+    pub name: Option<String>,
+    /// The host whose ids are bare; `None`: this one. The same one on all
+    /// gateways that share an address, so that an id means the same on each.
+    pub unnamed: Option<String>,
+    /// The other gateway under the same address.
+    pub peer: Option<Arc<peer::Peer>>,
     /// The font of the terminals; empty: the page's own.
     pub font: Vec<font::Face>,
     /// The keys below a terminal on a touch screen, as TermuxPP's
@@ -62,7 +70,10 @@ pub fn router(config: Config) -> Router {
     if let Some(push) = &config.push {
         tokio::spawn(push::watch(config.clone(), push.clone(), feed.clone()));
     }
-    let moves = transfer::Moves::load(config.moves.clone());
+    let moves = transfer::Moves::load(config.moves.clone(), config.peer.clone());
+    if config.peer.is_some() {
+        tokio::spawn(peer::run(config.clone(), moves.clone()));
+    }
     transfer::take_up(&config, &moves);
     let routes = Router::new()
         .route("/hosts", get(remote::list))

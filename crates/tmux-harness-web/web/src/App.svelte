@@ -61,7 +61,7 @@
   /** The tmux window whose terminal is open, as in `windowKey`. */
   let terminal = $state(terminalFromHash())
   /** The host of what is open: where new things go. */
-  let here = $derived(hostOf(current || terminal))
+  let here = $derived(sessions.near(hostOf(current || terminal)))
   /** The host the open sheet starts with. */
   let place = $state('')
   let withAgent = $state('')

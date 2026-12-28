@@ -70,7 +70,7 @@ function copies(title: string, items: MenuItem[]): MenuItem[] {
 export function conversationMenu(s: Session, { phase = s.state as string | undefined } = {}): MenuItem[] {
   const can = choices(s.agent)
   const dialog = s.state === 'waiting' ? s.dialog : undefined
-  const verdict = verdicts(dialog)
+  const verdict = sessions.stale(s) ? [] : verdicts(dialog)
   const pick = (what: 'model' | 'mode' | 'effort') => () => (controls.picking = { id: s.id, what })
   const title = s.title || s.windowName
   return join(
@@ -154,9 +154,12 @@ export function pageMenu(): MenuItem[] {
   )
 }
 
+/** While no host is there, what is to start on the unnamed one waits. */
+const off = (host: string) => sessions.on(host)?.link !== 'live' && (!!host || sessions.link === 'live')
+
 /** For an account's usage limits. */
 export function agentMenu(host: string, agent: string, label: string): MenuItem[] {
-  const disabled = !!host && sessions.on(host)?.link !== 'live'
+  const disabled = off(host)
   const where = sessions.several ? ` on ${sessions.on(host)?.label}` : ''
   return join(
     [{ heading: `${label}${where}` }],
@@ -171,7 +174,7 @@ export function agentMenu(host: string, agent: string, label: string): MenuItem[
 export function hostMenu(host: string): MenuItem[] {
   const on = sessions.on(host)
   const where = sessions.several ? ` on ${on?.label}` : ''
-  const disabled = !!host && on?.link !== 'live'
+  const disabled = off(host)
   return join([
     { label: `New conversation${where}`, icon: Plus, disabled, run: () => app.start('new', host) },
     { label: `New terminal${where}`, icon: SquareTerminal, disabled, run: () => app.newTerminal(host) },

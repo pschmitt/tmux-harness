@@ -1,4 +1,4 @@
-import { ApiError, BACK, backoff, call, listen, pause } from './api'
+import { ApiError, BACK, away, backoff, call, listen, pause } from './api'
 import { grace } from './grace'
 import { adoptSession, at, daemon } from './hosts'
 import { byRank } from './order'
@@ -8,19 +8,28 @@ import type { Dialog, Session, Shelved, State } from './types'
 import { usage } from './usage.svelte'
 
 export interface Host {
-  /** Empty for the one that serves this page. */
+  /** Empty for the one whose ids bear no name. Mostly it serves this page, but there can be two servers. */
   name: string
   /** What to call it. */
   label: string
   /** `connecting` until the first snapshot. */
   link: 'connecting' | 'live' | 'lost'
   problem?: string
+  /** What is shown of it was kept then (Unix milliseconds), as it has not answered yet. */
+  asOf?: number
+  /** It was last there then. */
+  left?: number
 }
+
+/** What the server says of itself and of the hosts it reaches. */
+interface Hosts { here: string; hosts: { name: string; label: string }[] }
 
 /** A connection that comes back within this was never gone. A phone drops it whenever the page is left. */
 const GRACE = 10_000
 /** After this long without a word what was kept is shown. */
 const PATIENCE = 3000
+/** All streams come back at about the same time. */
+const TOGETHER = 1000
 
 /** The sessions of all hosts, kept current by their event streams. */
 class Sessions {
@@ -29,7 +38,13 @@ class Sessions {
   /** Whether it needs saying which host something is on. */
   several = $derived(this.hosts.length > 1)
   /** When what is shown was kept (Unix milliseconds), as no host has answered yet. */
-  asOf = $state<number>()
+  asOf = $derived(this.hosts.some((h) => h.link === 'live' || h.left) ? undefined : Math.max(0, ...this.hosts.map((h) => h.asOf ?? 0)) || undefined)
+  /** The host that serves this page. Another one can take over while the page is open. */
+  here = $state('')
+  /** Of the way to the hosts: when one is there, so is the server. */
+  link = $derived<Host['link']>(this.hosts.some((h) => h.link === 'live') ? 'live' : this.on('')!.link)
+  /** Those that are missing while others are there. */
+  away = $derived(this.hosts.filter((h) => h.link !== 'live' && h.label && (h.name || (this.link === 'live' && (h.link === 'lost' || this.here)))))
   onReplaced: (old: string, now: string) => void = () => {}
   /** The tmux windows of a host are not what they were, or may not be. */
   onWindows: (host: string) => void = () => {}
@@ -38,47 +53,92 @@ class Sessions {
   /** Calls off saying that a host is lost. */
   #doubts = new Map<string, () => void>()
 
-  get host() { return this.hosts[0]!.label }
-  get link() { return this.hosts[0]!.link }
+  get host() { return this.on(this.here)?.label }
+
+  /** That host, or if it is away the one that serves this page: for what is about to start. */
+  near(host: string) {
+    return this.on(host)?.link !== 'live' && this.on(this.here)?.link === 'live' ? this.here : host
+  }
+
+  /** When a conversation was last heard of, if its host is away while others are there. */
+  stale(s: Session) {
+    const host = this.on(s.host)
+    return this.link === 'live' && host && host.link !== 'live' ? (host.asOf ?? host.left) : undefined
+  }
+
+  /** Ends following a host that is not there any more. */
+  #followed = new Map<string, AbortController>()
+  /** Until the page needs none of them. */
+  #all!: AbortSignal
+  #start(host: Host) {
+    if (this.#followed.has(host.name)) return
+    const one = new AbortController()
+    this.#followed.set(host.name, one)
+    void this.#follow(host, AbortSignal.any([this.#all, one.signal]))
+  }
 
   follow(signal: AbortSignal) {
-    void this.#follow(this.hosts[0]!, signal)
+    this.#all = signal
+    signal.addEventListener('abort', () => this.#followed.clear())
+    this.#start(this.on('')!)
     void this.#others(signal)
     const late = setTimeout(() => void this.#recall(), PATIENCE)
     signal.addEventListener('abort', () => clearTimeout(late))
   }
 
-  #recalled = false
-  /** Without an answer of the first host: the lists as they were last seen. */
+  #recalled = new Set<string>()
+  /** The lists as they were last seen: all of them while no host answers, and that of the unnamed one while it is away. */
   async #recall() {
-    if (this.#recalled || this.link === 'live') return
-    this.#recalled = true
+    if (this.link === 'live' && (this.on('')?.link !== 'lost' || this.#recalled.has(''))) return
+    const wanted = (name: string) => !this.#recalled.has(name) && (this.link !== 'live' || (!name && this.on('')?.link === 'lost'))
     for (const kept of (await all<List>('lists')).sort((a, b) => a.id.localeCompare(b.id))) {
       // It may have come meanwhile
-      if (this.on('')?.link === 'live') return
+      if (!wanted(kept.id)) continue
+      this.#recalled.add(kept.id)
       if (!this.on(kept.id)) this.hosts.push({ name: kept.id, label: kept.label, link: 'connecting' })
       const host = this.on(kept.id)!
       host.label ||= kept.label
       if (host.link === 'live' || this.all.some((s) => s.host === kept.id)) continue
       this.all = [...this.all, ...kept.sessions]
-      this.asOf = Math.max(this.asOf ?? 0, kept.at)
+      host.asOf = kept.at
     }
   }
 
   async #others(signal: AbortSignal) {
     for (let failures = 0; !signal.aborted; await pause(backoff(failures++), signal)) {
       try {
-        const names = await call<string[]>('GET', '/hosts')
-        // Some may be there from what was kept
-        this.hosts = this.hosts.filter((h) => !h.name || names.includes(h.name))
+        const { here, hosts } = await call<Hosts>('GET', '/hosts')
+        if (signal.aborted) return
+        this.here = here
+        // Some may be there from what was kept, or from the server that was asked before
+        const there = (name: string) => !name || hosts.some((h) => h.name === name)
+        for (const { name } of this.hosts) {
+          if (there(name)) continue
+          this.#followed.get(name)?.abort()
+          this.#followed.delete(name)
+          this.#doubts.get(name)?.()
+          this.#doubts.delete(name)
+        }
+        this.hosts = this.hosts.filter((h) => there(h.name))
         this.all = this.all.filter((s) => this.on(s.host))
-        this.hosts.push(...names.filter((name) => !this.on(name)).map((name) => ({ name, label: name, link: 'connecting' as const })))
-        for (const host of this.hosts.slice(1)) void this.#follow(host, signal)
+        for (const { name, label } of hosts) {
+          const known = this.on(name)
+          if (!known) this.hosts.push({ name, label: label || name, link: 'connecting' })
+          else if (label) known.label = label
+          this.#start(this.on(name)!)
+        }
         return
       } catch {
-        // The first host says that the connection is gone
+        // That the connection is gone the hosts say
       }
     }
+  }
+
+  #asking = 0
+  /** Another server may answer after a gap, and reach other hosts. */
+  #again() {
+    clearTimeout(this.#asking)
+    this.#asking = setTimeout(() => void this.#others(this.#all), TOGETHER) as unknown as number
   }
 
   async #follow(host: Host, signal: AbortSignal) {
@@ -88,17 +148,19 @@ class Sessions {
     while (!signal.aborted) {
       const { opened } = await listen(daemon(name, 'events?steps=1&windows=1'), (frame) => {
         failures = 0
+        if (known && frame.type === 'snapshot') this.#again()
         known = true
         this.#take(host, frame)
       }, signal)
       if (signal.aborted) return
       this.#doubt(host)
-      if (!name && !known) void this.#recall()
+      if (!known) void this.#recall()
       let off = false
-      if (name && !opened) {
+      if (!opened) {
         // A refused socket does not say why
         const problem = await call('GET', daemon(name, 'health')).then(() => undefined, (error) => error)
-        if (problem instanceof ApiError && problem.status !== 401) {
+        // For the unnamed one it is mostly the server itself that is not well
+        if (problem instanceof ApiError && problem.status !== 401 && (name || away(problem))) {
           off = true
           host.problem = problem.message
           if (host.link === 'lost') this.#forget(host)
@@ -106,14 +168,16 @@ class Sessions {
       }
       // A laptop may sleep for days. One that was there a moment ago is likely back soon,
       // and without a network here nothing is known about it
-      // The page's own server is looked for more often while someone waits for it
-      const longest = off && (!known || failures > 12) ? 60_000 : !name && !document.hidden ? 4000 : undefined
+      // While no host is there someone waits, so it is looked for more often
+      const waited = !name && !document.hidden && this.link !== 'live'
+      const longest = waited ? 4000 : off && (!known || failures > 12) ? 60_000 : undefined
       await pause(backoff(failures++, longest), signal)
     }
   }
 
   /** Its stream has ended. What was live stays as it was for a while. */
   #doubt(host: Host) {
+    if (host.link === 'live') host.left ??= Date.now()
     if (host.link !== 'live') host.link = 'lost'
     else if (!this.#doubts.has(host.name)) {
       this.#doubts.set(host.name, grace(GRACE, () => {
@@ -124,7 +188,9 @@ class Sessions {
     }
   }
 
+  /** What a host that is off had. That of the unnamed one stays to be read. */
   #forget(host: Host) {
+    if (!host.name) return
     this.all = this.all.filter((s) => s.host !== host.name)
   }
 
@@ -153,10 +219,9 @@ class Sessions {
     const { name } = host
     switch (frame.type) {
       case 'snapshot':
-        if (!name) {
-          host.label = frame.host
-          this.asOf = undefined
-        }
+        // The server has not told a name
+        if (!name) host.label ||= frame.host
+        host.asOf = host.left = undefined
         this.all = [...this.all.filter((s) => s.host !== name), ...frame.sessions.map((s: Session) => adoptSession(name, s))]
         this.onShelf(name, frame.shelf)
         this.#doubts.get(name)?.()

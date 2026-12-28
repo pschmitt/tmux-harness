@@ -21,8 +21,9 @@ use tokio::sync::watch;
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::Config;
+use crate::peer::Peer;
 use crate::proxy::pass_on;
-use crate::remote::{Lease, Remote};
+use crate::remote::Lease;
 
 /// How often it is asked whether the agent is done.
 const LOOK: Duration = Duration::from_secs(2);
@@ -66,6 +67,9 @@ const COUNT: Duration = Duration::from_secs(1);
 #[derive(Clone)]
 pub struct Moves {
     all: Arc<Mutex<Vec<Move>>>,
+    /// Those that the other gateway runs, as it last told of them.
+    theirs: Arc<Mutex<Vec<Move>>>,
+    peer: Option<Arc<Peer>>,
     file: Option<PathBuf>,
     /// Changes with every step of any move.
     steps: Arc<watch::Sender<u64>>,
@@ -101,7 +105,7 @@ impl Phase {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Move {
+pub struct Move {
     id: u64,
     from: String,
     to: String,
@@ -175,13 +179,13 @@ fn now() -> u64 {
 
 impl Default for Moves {
     fn default() -> Self {
-        Self::load(None)
+        Self::load(None, None)
     }
 }
 
 impl Moves {
     /// What the file has; without one they are gone with the gateway.
-    pub fn load(file: Option<PathBuf>) -> Self {
+    pub fn load(file: Option<PathBuf>, peer: Option<Arc<Peer>>) -> Self {
         let read = file.as_ref().map(std::fs::read);
         let all = match read {
             Some(Ok(bytes)) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
@@ -192,6 +196,8 @@ impl Moves {
         };
         Self {
             all: Arc::new(Mutex::new(all)),
+            theirs: Arc::default(),
+            peer,
             file,
             steps: Arc::new(watch::channel(0).0),
             news: Arc::new(watch::channel(0).0),
@@ -254,20 +260,84 @@ impl Moves {
         self.news.subscribe()
     }
 
-    /// Those there is something to say of; the others are forgotten.
-    fn told(&self) -> Vec<Move> {
+    /// Those of this gateway there is something to say of; the others are forgotten.
+    pub fn own(&self) -> Vec<Move> {
         let mut all = self.all();
-        let old = |m: &Move| {
-            let long = if m.phase == Phase::Failed {
-                FAILED
-            } else {
-                TOLD
-            };
-            let since = |at| now().saturating_sub(at);
-            m.phase.over() && (m.own.read || m.own.ended.is_some_and(|at| since(at) > long))
+        all.retain(|m| m.own.litter || !m.old());
+        all.iter().filter(|m| !m.old()).cloned().collect()
+    }
+
+    fn theirs(&self) -> MutexGuard<'_, Vec<Move>> {
+        self.theirs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Those of both gateways, for each conversation the last one.
+    fn told(&self) -> Vec<Move> {
+        let mut all = self.own();
+        all.extend(self.theirs().iter().filter(|m| !m.old()).cloned());
+        let last = |m: &Move| {
+            let same = |o: &&Move| o.from == m.from && o.session == m.session;
+            all.iter().filter(same).all(|o| o.id <= m.id)
         };
-        all.retain(|m| m.own.litter || !old(m));
-        all.iter().filter(|m| !old(m)).cloned().collect()
+        all.iter().filter(|m| last(m)).cloned().collect()
+    }
+
+    /// What the other gateway moves. It stays when that one goes away: where a
+    /// conversation went is still to be told.
+    pub fn heard(&self, all: Vec<Move>) {
+        let new = {
+            let mut theirs = self.theirs();
+            let new = *theirs != all;
+            *theirs = all;
+            new
+        };
+        if new {
+            self.tell();
+        }
+    }
+
+    fn their(&self, id: u64) -> Option<Move> {
+        self.theirs().iter().find(|m| m.id == id).cloned()
+    }
+
+    /// Calls a move of this gateway off, or says why not.
+    pub fn call_off(&self, id: u64) -> Result<(), String> {
+        let off = self.change(id, |m| {
+            // From then on there is only the one over there
+            let on = !m.phase.over() && m.phase != Phase::Closing;
+            if on {
+                m.phase = Phase::Cancelled;
+            }
+            on
+        });
+        if off == Some(true) {
+            Ok(())
+        } else {
+            Err("It has moved already.".into())
+        }
+    }
+
+    /// Somebody has read how it ended; `false`: it has not ended yet.
+    pub fn read(&self, id: u64) -> bool {
+        let over = self.change(id, |m| {
+            m.own.read |= m.phase.over();
+            m.phase.over()
+        });
+        over != Some(false)
+    }
+
+    /// Never one that there was: a client may remember it. Of two gateways one
+    /// has the even numbers, so that the id of the one never means a move of
+    /// the other. Far below 2^53, up to which JavaScript counts.
+    fn next_id(&self, all: &[Move]) -> u64 {
+        let after = |least| all.iter().map(|m| m.id + 1).fold(least, u64::max);
+        match &self.peer {
+            None => after(now()),
+            Some(peer) => {
+                let id = after(now() * 2);
+                id + u64::from(id % 2 != u64::from(!peer.preferred()))
+            }
+        }
     }
 
     /// As in the stream of an app.
@@ -322,25 +392,20 @@ struct Daemon {
 
 impl Daemon {
     async fn of(config: &Config, name: &str) -> Result<Self, Refusal> {
-        if name.is_empty() {
-            let socket = config.daemon.clone();
-            return Ok(Self {
-                socket,
-                lease: None,
-            });
-        }
-        let remote: &Arc<Remote> = config
-            .remotes
-            .iter()
-            .find(|r| r.name == name)
+        let at = config
+            .at(name)
             .ok_or_else(|| Refusal::last("there is no such computer"))?;
-        let lease = remote
-            .ready()
-            .await
-            .map_err(|why| format!("{name} does not answer: {why}"))?;
+        let lease = match &at.0 {
+            Some(remote) => {
+                let ready = remote.ready().await;
+                let called = &remote.name;
+                Some(ready.map_err(|why| format!("{called} does not answer: {why}"))?)
+            }
+            None => None,
+        };
         Ok(Self {
-            socket: remote.socket(),
-            lease: Some(lease),
+            socket: at.daemon(config),
+            lease,
         })
     }
 
@@ -501,6 +566,9 @@ pub struct Plan {
     /// The folders that go along.
     #[serde(skip)]
     folders: Vec<String>,
+    /// Somebody moves it: when it is not known here, another gateway.
+    #[serde(skip)]
+    moving: bool,
 }
 
 fn strings(list: &Value) -> Vec<String> {
@@ -509,8 +577,19 @@ fn strings(list: &Value) -> Vec<String> {
 }
 
 fn label(config: &Config, name: &str, host: &str) -> String {
-    let own = config.remotes.iter().any(|r| r.name == name);
-    if own { name } else { host }.to_string()
+    let hosts = config.everywhere();
+    let label = hosts.into_iter().find(|h| h.name == name).map(|h| h.label);
+    let known = label.filter(|label| !label.is_empty());
+    known.unwrap_or_else(|| host.to_string())
+}
+
+impl Wanted {
+    /// Also for whoever calls the unnamed host by its name.
+    fn named(mut self, config: &Config) -> Self {
+        self.from = config.named(&self.from);
+        self.to = config.named(&self.to);
+        self
+    }
 }
 
 async fn look(config: &Config, wanted: &Wanted) -> Result<Plan, Refusal> {
@@ -523,11 +602,7 @@ async fn look(config: &Config, wanted: &Wanted) -> Result<Plan, Refusal> {
     );
     let (from, to) = (from?, to?);
     let old = |name: &str| {
-        let name = if name.is_empty() {
-            "This computer"
-        } else {
-            name
-        };
+        let name = label(config, name, "This computer");
         Refusal::last(format!(
             "{name} runs an older tmux-harness, which cannot do this yet"
         ))
@@ -790,6 +865,7 @@ fn judge(
             text(&source["kind"]),
             text(&source["conversation"])
         ),
+        moving: source["moving"] == true,
     })
 }
 
@@ -802,7 +878,9 @@ fn refused(message: impl Into<String>) -> Response {
 }
 
 pub async fn plan(State(config): State<Arc<Config>>, Json(wanted): Json<Wanted>) -> Response {
+    let wanted = wanted.named(&config);
     match look(&config, &wanted).await {
+        Ok(plan) if plan.moving => refused("It is being moved already."),
         Ok(plan) => Json(plan).into_response(),
         Err(r) => refused(full(&r.message)),
     }
@@ -841,11 +919,19 @@ pub async fn list(Extension(moves): Extension<Moves>) -> Response {
 
 /// Somebody has read how it ended: nobody needs to be told any more.
 pub async fn dismiss(Extension(moves): Extension<Moves>, Path(id): Path<u64>) -> Response {
-    let over = moves.change(id, |m| {
-        m.own.read |= m.phase.over();
-        m.phase.over()
-    });
-    if over == Some(false) {
+    let still = match (moves.their(id), &moves.peer) {
+        (Some(it), Some(peer)) if it.phase.over() => {
+            let mut theirs = moves.theirs();
+            theirs.retain(|m| m.id != id);
+            drop(theirs);
+            moves.tell();
+            peer.dismiss(id);
+            false
+        }
+        (Some(_), _) => true,
+        (None, _) => !moves.read(id),
+    };
+    if still {
         return refused("It is still being moved.");
     }
     StatusCode::NO_CONTENT.into_response()
@@ -865,7 +951,8 @@ pub async fn again(
     Extension(moves): Extension<Moves>,
     Path(id): Path<u64>,
 ) -> Response {
-    match moves.get(id) {
+    // One of the other gateway may as well go on here
+    match moves.get(id).or_else(|| moves.their(id)) {
         Some(it) if it.phase.over() => begin(config, moves, it.wanted()).await,
         Some(_) => refused("It is being moved already."),
         None => refused("This was too long ago. Move it as before."),
@@ -873,6 +960,17 @@ pub async fn again(
 }
 
 impl Move {
+    /// Nobody needs to be told of it any more.
+    fn old(&self) -> bool {
+        let long = if self.phase == Phase::Failed {
+            FAILED
+        } else {
+            TOLD
+        };
+        let since = |at| now().saturating_sub(at);
+        self.phase.over() && (self.own.read || self.own.ended.is_some_and(|at| since(at) > long))
+    }
+
     fn wanted(&self) -> Wanted {
         Wanted {
             from: self.from.clone(),
@@ -887,11 +985,16 @@ impl Move {
 }
 
 async fn begin(config: Arc<Config>, moves: Moves, wanted: Wanted) -> Response {
+    let wanted = wanted.named(&config);
     let same = |m: &Move| m.from == wanted.from && m.session == wanted.session;
-    if moves.all().iter().any(|m| same(m) && !m.phase.over()) {
+    let on = |all: &[Move]| all.iter().any(|m| same(m) && !m.phase.over());
+    // Whether one that is away still moves it, the conversation's daemon knows
+    let around = moves.peer.as_ref().is_some_and(|peer| peer.around());
+    if on(&moves.all()) || around && on(&moves.theirs()) {
         return refused("It is being moved already.");
     }
     let plan = match look(&config, &wanted).await {
+        Ok(plan) if plan.moving => return refused("It is being moved already."),
         Ok(plan) => plan,
         Err(r) => return refused(full(&r.message)),
     };
@@ -912,8 +1015,7 @@ async fn begin(config: Arc<Config>, moves: Moves, wanted: Wanted) -> Response {
                 plan.label
             ));
         }
-        // Never one that there was: a client may remember it
-        let id = all.iter().map(|m| m.id + 1).fold(now(), u64::max);
+        let id = moves.next_id(&all);
         let it = Move {
             id,
             from: wanted.from.clone(),
@@ -956,18 +1058,14 @@ async fn begin(config: Arc<Config>, moves: Moves, wanted: Wanted) -> Response {
 }
 
 pub async fn cancel(Extension(moves): Extension<Moves>, Path(id): Path<u64>) -> Response {
-    let off = moves.change(id, |m| {
-        // From then on there is only the one over there
-        let on = !m.phase.over() && m.phase != Phase::Closing;
-        if on {
-            m.phase = Phase::Cancelled;
-        }
-        on
-    });
-    if off != Some(true) {
-        return refused("It has moved already.");
+    let off = match (moves.their(id), &moves.peer) {
+        (Some(_), Some(peer)) => peer.cancel(id).await,
+        _ => moves.call_off(id),
+    };
+    match off {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(why) => refused(why),
     }
-    StatusCode::NO_CONTENT.into_response()
 }
 
 /// Something the user has not agreed to yet.
@@ -1035,7 +1133,10 @@ fn run(config: Arc<Config>, moves: Moves, id: u64) {
             one: tokio::sync::Mutex::default(),
         });
         let own = teller.clone();
-        let work = tokio::spawn(async move { carry(&own).await });
+        let work = tokio::spawn(async move {
+            own.claim().await?;
+            carry(&own).await
+        });
         let stop = work.abort_handle();
         let own = teller.clone();
         let telling = tokio::spawn(async move { own.keep_telling().await });
@@ -1113,6 +1214,7 @@ impl Teller {
         };
         let body = json!({
             "to": it.own.label, "phase": it.phase, "arrived": it.arrived, "closed": it.own.closed,
+            "by": it.own.token,
         });
         let now = self.send(&it, body).await?;
         if it.own.closed && it.phase == Phase::Copying {
@@ -1120,6 +1222,16 @@ impl Teller {
             self.moves.change(self.id, |m| m.copied = copied);
         }
         Ok(())
+    }
+
+    /// Two gateways may be asked for the same at the same time: the daemon of
+    /// the conversation lets one of them.
+    async fn claim(&self) -> Result<(), Stop> {
+        match self.tell().await {
+            Err(r) if r.code == "moving" => Err(failed(r.message)),
+            // All else is met again on the way
+            _ => Ok(()),
+        }
     }
 
     async fn send(&self, it: &Move, body: Value) -> Result<Value, Refusal> {
@@ -1153,7 +1265,10 @@ impl Teller {
         };
         let until = Instant::now() + BACK;
         while let Err(r) = self
-            .send(&it, json!({ "to": it.own.label, "phase": null }))
+            .send(
+                &it,
+                json!({ "to": it.own.label, "phase": null, "by": it.own.token }),
+            )
             .await
         {
             if !r.passing() || Instant::now() > until {
@@ -1567,20 +1682,20 @@ mod tests {
     fn another_gateway_finds_each_step() {
         let dir = tempfile::tempdir().unwrap();
         let file = Some(dir.path().join("moves.json"));
-        let moves = Moves::load(file.clone());
+        let moves = Moves::load(file.clone(), None);
         moves.all().push(one(4, Phase::Waiting));
         assert!(moves.enter(4, Phase::Copying).is_ok());
         moves.change(4, |m| m.own.length = 7);
         // The copy itself is not worth a write
         moves.change(4, |m| m.bytes = 9);
-        let next = Moves::load(file.clone()).get(4).unwrap();
+        let next = Moves::load(file.clone(), None).get(4).unwrap();
         assert_eq!(
             (next.phase, next.bytes, next.own.length),
             (Phase::Copying, 0, 7)
         );
         moves.change(4, |m| m.phase = Phase::Done);
         assert!(
-            Moves::load(file.clone())
+            Moves::load(file.clone(), None)
                 .get(4)
                 .unwrap()
                 .own
@@ -1590,7 +1705,7 @@ mod tests {
         // The page is not told what only we need
         assert!(shown(&moves.get(4).unwrap()).get("own").is_none());
         std::fs::write(file.as_ref().unwrap(), "{").unwrap();
-        assert!(Moves::load(file).all().is_empty());
+        assert!(Moves::load(file, None).all().is_empty());
     }
 
     #[test]

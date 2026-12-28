@@ -4,7 +4,7 @@
 # Screenshots land in $OUT (default: ./web-e2e-out). Run it on an rworker:
 #   nix develop .#web-e2e -c scripts/web-e2e/run.sh
 # ONLY="move menus" runs just those. The parts: test, board, talk, layouts, finding, hosts,
-# hop, moves, controls, panels, composer, move, menus, tasks, push, start, blank.
+# hop, moves, controls, panels, composer, move, menus, tasks, push, start, blank, mesh.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -318,6 +318,8 @@ hopped=$!
 # Hosts of its own, on a slow line, with every part killed in every step
 ! chosen moves || timeout $((600 * pace)) python3 "$here/moves.py" "$dir/moves" "$target" $((port + 14)) &
 moved=$!
+! chosen mesh || timeout $((240 * pace)) python3 "$here/mesh.py" "$dir/mesh" "$target" $((port + 15)) &
+meshed=$!
 run 120 tasks "http://127.0.0.1:$((port + 8))/" "$tasks" &
 tasked=$!
 run 150 move "http://127.0.0.1:$((port + 7))/" "$mv/tmux.sock" &
@@ -347,6 +349,7 @@ wait "$tasked" || status=1
 wait "$pushed" || status=1
 wait "$hopped" || status=1
 wait "$moved" || status=1
+wait "$meshed" || status=1
 wait "$started" || status=1
 wait "$blanked" || status=1
 exit $status

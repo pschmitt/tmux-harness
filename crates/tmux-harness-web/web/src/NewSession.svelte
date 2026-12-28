@@ -123,7 +123,7 @@
     </label>{/if}
     </div>
     {#if starter.problem}<p class="problem" role="alert">{starter.problem}</p>{/if}
-    {#if kind === 'conversation' && starter.waits && !starter.problem && sessions.on(starter.host)?.link !== 'connecting'}<p class="waits" role="status"><CloudOff />No connection. It starts once there is one.</p>{/if}
+    {#if kind === 'conversation' && starter.waits && !starter.problem && sessions.on(starter.host)?.link !== 'connecting'}<p class="waits" role="status"><CloudOff />{starter.why}</p>{/if}
     <div class="actions">
       <button type="button" onclick={() => box.close()}><X />Cancel</button>
       {#if kind === 'terminal'}<button class="primary" disabled={opening || !live || !starter.found}><SquareTerminal />{opening ? 'Opening' : 'Open'}</button>

@@ -7,6 +7,7 @@ use clap::Parser;
 use tmux_harness_web::apps::Apps;
 use tmux_harness_web::auth::Login;
 use tmux_harness_web::font::Face;
+use tmux_harness_web::peer::{Peer, SOCKET};
 use tmux_harness_web::push::Push;
 use tmux_harness_web::remote::Remote;
 use tmux_harness_web::{Config, listen, router};
@@ -66,6 +67,17 @@ struct Args {
     /// The ssh program for them, with arguments, split at spaces
     #[arg(long, value_name = "COMMAND", default_value = "ssh")]
     ssh: String,
+    /// What to call this host. Needed when a page served by another gateway shows it too
+    #[arg(long, value_name = "NAME")]
+    name: Option<String>,
+    /// The host whose conversations have no host in their ids: this one [default],
+    /// or a --remote. The same on all gateways under one address
+    #[arg(long, value_name = "NAME", requires = "name")]
+    unnamed: Option<String>,
+    /// The --remote with the other gateway under the same address. One of the
+    /// two hosts is the --unnamed one, and its gateway the preferred one
+    #[arg(long, value_name = "NAME", requires_all = ["name", "unnamed"])]
+    peer: Option<String>,
     /// The key that signs the sessions, made if missing [default: $STATE_DIRECTORY/session.key]
     #[arg(long, value_name = "PATH")]
     session_key: Option<PathBuf>,
@@ -90,14 +102,15 @@ async fn run() -> Result<(), Box<dyn Error>> {
         .with_writer(std::io::stderr)
         .init();
     let args = Args::parse();
-    // Beside the key of the sessions; without a place to keep them there are none
-    let kept = match (&args.session_key, std::env::var_os("STATE_DIRECTORY")) {
-        (Some(key), _) => Some(key.with_file_name("push.json")),
-        (None, Some(dir)) => Some(PathBuf::from(dir).join("push.json")),
+    // The key may be a secret that others put there, so the state has its own
+    // place where there is one. Without any there are no notifications
+    let kept = match (std::env::var_os("STATE_DIRECTORY"), &args.session_key) {
+        (Some(dir), _) => Some(PathBuf::from(dir).join("push.json")),
+        (None, Some(key)) => Some(key.with_file_name("push.json")),
         (None, None) => None,
     };
     let moves = kept.as_ref().map(|path| path.with_file_name("moves.json"));
-    let push = match kept {
+    let push = match &kept {
         Some(path) => {
             let made = Push::new(path.clone(), None);
             Some(made.map_err(|e| format!("{}: {e}", path.display()))?)
@@ -114,7 +127,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
                     Some(PathBuf::from(dir).join("session.key"))
                 })
                 .ok_or("STATE_DIRECTORY is not set; pass --session-key")?;
-            let list = key.with_file_name("apps.json");
+            let list = kept.as_ref().unwrap_or(&key).with_file_name("apps.json");
             apps = Some(Apps::new(list.clone()).map_err(|e| format!("{}: {e}", list.display()))?);
             let scope = args.oidc_group_scope;
             let login = Login::new(&issuer, client, group, scope, &key);
@@ -124,6 +137,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     };
     let ssh: Vec<String> = args.ssh.split_whitespace().map(String::from).collect();
     let mut remotes = Vec::new();
+    let mut own = PathBuf::new();
     if !args.remotes.is_empty() {
         let dir = match std::env::var_os("RUNTIME_DIRECTORY") {
             Some(dir) => PathBuf::from(dir),
@@ -133,8 +147,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
         std::fs::set_permissions(&dir, Permissions::from_mode(0o700))?;
         for spec in &args.remotes {
             let mosh = args.mosh.iter().any(|m| spec.split('=').next() == Some(m));
-            remotes.push(Remote::new(spec, &ssh, mosh, dir.clone())?);
+            let peer = args.peer.as_deref() == spec.split('=').next();
+            remotes.push(Remote::with_peer(spec, &ssh, mosh, dir.clone(), peer)?);
         }
+        own = dir;
         if let Some(name) = args
             .mosh
             .iter()
@@ -151,11 +167,40 @@ async fn run() -> Result<(), Box<dyn Error>> {
         }
         None => None,
     };
+    let daemon = match args.daemon {
+        Some(path) => path,
+        None => runtime("tmux-harness/default.sock", "--daemon")?,
+    };
+    let remote = |name: &str| remotes.iter().find(|r| r.name == name).cloned();
+    if let Some(name) = &args.name {
+        // The same letters as a remote's
+        Remote::new(name, &ssh, false, PathBuf::new())?;
+        if remote(name).is_some() {
+            return Err(format!("--name {name}: a --remote is called that").into());
+        }
+    }
+    if let Some(name) = &args.unnamed
+        && args.name.as_ref() != Some(name)
+        && remote(name).is_none()
+    {
+        return Err(format!("--unnamed {name}: neither --name nor a --remote").into());
+    }
+    let peer = match &args.peer {
+        Some(name) => {
+            let remote = remote(name).ok_or(format!("--peer {name}: there is no such --remote"))?;
+            let preferred = args.unnamed == args.name;
+            if !preferred && args.unnamed.as_ref() != Some(name) {
+                return Err("--unnamed has to be this host or the --peer".into());
+            }
+            if kept.is_none() {
+                return Err("--peer needs a STATE_DIRECTORY".into());
+            }
+            Some(Peer::new(preferred, own.join(SOCKET), remote))
+        }
+        None => None,
+    };
     let config = Config {
-        daemon: match args.daemon {
-            Some(path) => path,
-            None => runtime("tmux-harness/default.sock", "--daemon")?,
-        },
+        daemon,
         tmux: args.tmux,
         hosts: args.hosts,
         users: args.users,
@@ -163,6 +208,9 @@ async fn run() -> Result<(), Box<dyn Error>> {
         apps,
         push,
         remotes,
+        name: args.name,
+        unnamed: args.unnamed,
+        peer,
         font: args.font,
         keys,
         moves,

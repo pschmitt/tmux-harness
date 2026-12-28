@@ -126,6 +126,12 @@ impl Login {
         }))
     }
 
+    /// Tells whether another gateway signs with the same key, and nothing of the key.
+    pub fn fingerprint(&self) -> String {
+        let mac = self.mac("same key", "").finalize().into_bytes();
+        URL_SAFE_NO_PAD.encode(mac)
+    }
+
     fn mac(&self, name: &str, payload: &str) -> Hmac<Sha256> {
         let mut mac = Hmac::<Sha256>::new_from_slice(&self.key).expect("HMAC takes any key");
         // With the cookie's name, so that one cannot pass for the other

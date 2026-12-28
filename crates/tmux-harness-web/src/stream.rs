@@ -350,14 +350,15 @@ fn caught_up(seen: &mut [u64], last: u64) {
 
 /// The remote host, if it is one, and the daemon's path of what can be followed.
 fn target(config: &Config, path: &str) -> Option<(Option<usize>, String)> {
-    let (remote, path) = match path.strip_prefix("/h/") {
+    let (name, path) = match path.strip_prefix("/h/") {
         Some(rest) => {
-            let (name, _) = rest.split_once('/')?;
-            let remote = config.remotes.iter().position(|r| r.name == name)?;
-            (Some(remote), &rest[name.len()..])
+            let (name, _) = rest.split_once('/').filter(|(name, _)| !name.is_empty())?;
+            (name, &rest[name.len()..])
         }
-        None => (None, path),
+        None => ("", path),
     };
+    let remote = config.at(name)?.0;
+    let remote = remote.and_then(|r| config.remotes.iter().position(|o| Arc::ptr_eq(o, &r)));
     let uri: Uri = path.parse().ok()?;
     let own = uri.scheme().is_none() && uri.authority().is_none();
     let streams = uri.path().ends_with("/ws") || uri.path().ends_with("/stream");

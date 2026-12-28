@@ -1,6 +1,6 @@
 <script lang="ts">
   import Away from './Away.svelte'
-  import { Bell, BellOff, Gauge, History, PanelLeftClose, Pin, Plus, Search, Server, Settings, SquareTerminal, Unplug, Check, X } from '@lucide/svelte'
+  import { Bell, BellOff, CloudOff, Gauge, History, PanelLeftClose, Pin, Plus, Search, Server, Settings, SquareTerminal, Unplug, Check, X } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
@@ -16,7 +16,7 @@
   import { Asking } from './lib/asking.svelte'
   import { takesFiles } from './lib/filedrop'
   import { awayRows, windowKey, windowPlace } from './lib/hosts'
-  import { offline } from './lib/offline.svelte'
+  import { clock, offline } from './lib/offline.svelte'
   import { longPress } from './lib/longpress'
   import { movable } from './lib/move.svelte'
   import { fold, folded, motion, prefs, setSlim } from './lib/prefs.svelte'
@@ -64,7 +64,7 @@
   const asking = new Asking()
   /** The start page has the commands and answers itself. */
   let beside = $derived(!!(current || terminal))
-  let away = $derived(awayRows(sessions.hosts.filter((h) => h.name && h.link !== 'live')))
+  let away = $derived(awayRows(sessions.away))
   const command = /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘ K' : 'Ctrl K'
 
   let scroll = $state<HTMLElement>()
@@ -103,10 +103,10 @@
         <div class={["slot", state]} animate:flip={{ duration: reorder.settling ? 0 : motion(450) }} in:fade={{ duration: motion(250) }} {@attach context(() => s && conversationMenu(s))} {@attach sortable(s && `${state}${s.pinned ? ' pinned' : ''}`, key, arrange)} {@attach drawer ? undefined : swipeAway(() => s)}>
           {#if s}
             {#if s.id === current}<span class="picked"></span>{/if}
-            <a href="#/s/{encodeURIComponent(s.id)}" class="row" {@attach movable(() => s!, false)} {@attach takesFiles(() => s!.id)} aria-current={s.id === current ? 'page' : undefined} title="{s.label ?? s.agent} in {shortPath(s.cwd)}, {s.tmuxSessionName || s.tmuxSession}:{s.windowIndex}">
+            <a href="#/s/{encodeURIComponent(s.id)}" class={["row", { stale: sessions.stale(s) }]} {@attach movable(() => s!, false)} {@attach takesFiles(() => s!.id)} aria-current={s.id === current ? 'page' : undefined} title="{s.label ?? s.agent} in {shortPath(s.cwd)}, {s.tmuxSessionName || s.tmuxSession}:{s.windowIndex}">
               <AgentMark agent={s.agent} color={s.color} />
               <span class="title">{s.title || s.windowName}</span>
-              <span class="when">{#if s.pinned}<Pin aria-label="Pinned" />{/if}{#if s.host}<b>{sessions.on(s.host)?.label}</b>{/if}<TaskCount session={s} /> {s.since ? ago(s.since, now) : ''}</span>
+              <span class="when">{#if s.pinned}<Pin aria-label="Pinned" />{/if}{#if s.host}<b>{sessions.on(s.host)?.label}</b>{/if}<TaskCount session={s} /> {#if sessions.stale(s)}<span class="then" title="Its computer is away. This is from then"><CloudOff aria-hidden="true" />{clock(sessions.stale(s)!)}</span>{:else}{s.since ? ago(s.since, now) : ''}{/if}</span>
               {#if hops.moving(s)}
                 <span class="snippet"><MoveBar {s} /></span>
               {:else if state === 'waiting' && s.dialog?.detail?.length}
@@ -115,7 +115,7 @@
                 <span class="snippet">{s.dialog?.question || s.lastSnippet || shortPath(s.cwd)}</span>
               {/if}
             </a>
-            {#if beside && state === 'waiting' && (hops.moving(s)?.phase ?? 'waiting') === 'waiting' && verdicts(s.dialog).length}
+            {#if beside && state === 'waiting' && (hops.moving(s)?.phase ?? 'waiting') === 'waiting' && !sessions.stale(s) && verdicts(s.dialog).length}
               <div class="verdicts">
                 {#each verdicts(s.dialog) as v, i (v.action)}
                   <button class={{ primary: i === 0 }} disabled={asking.held(s)} aria-label="{v.label}: {s.title || s.windowName}" onclick={() => asking.answer(s, v)}>{#if v.label === 'Allow'}<Check />{:else if v.label === 'Deny'}<X />{/if}{v.label}</button>
@@ -190,6 +190,8 @@
     padding: 0.35rem 0.6rem; border-radius: 13px; color: inherit; line-height: 1.3; text-decoration: none; transition: background 0.15s;
   }
   .row :global(.mark) { grid-row: 1 / 3; align-self: start; width: 2rem; height: 2rem; margin-top: 0.1rem; border-radius: 11px; }
+  .stale { opacity: 0.6; }
+  .then { display: inline-flex; align-items: center; gap: 0.3rem; }
   .row:hover { background: color-mix(in oklab, var(--quiet) 11%, transparent); }
   .picked { position: absolute; inset: 0; z-index: -1; border: 1px solid color-mix(in oklab, var(--link) 45%, transparent); border-radius: 13px; background: linear-gradient(100deg, color-mix(in oklab, var(--link) 24%, transparent), color-mix(in oklab, var(--link) 7%, transparent)); view-transition-name: picked; }
   .title, .snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

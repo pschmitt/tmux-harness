@@ -44,6 +44,10 @@ could open:
 | `--oidc-client ID`, `--oidc-group NAME` | the client id there, and the group a user must be in |
 | `--oidc-group-scope SCOPE` | the scope that puts the groups into the ID token (default `groups`; short names from Kanidm: `groups_name`) |
 | `--session-key PATH` | the key that signs the sessions, made if missing (default `$STATE_DIRECTORY/session.key`) |
+| `--name NAME`, `--unnamed NAME`, `--peer NAME` | for [two gateways](#two-gateways) under one address |
+
+What it keeps (sign-ins of apps, notifications, moves) is in `$STATE_DIRECTORY`,
+or beside the session key where there is none.
 
 The proxy must pass `Host` unchanged and WebSocket upgrades through, and set
 `X-Forwarded-Proto`.
@@ -100,6 +104,97 @@ between the gateway and the host. It needs `mosh` on both sides and UDP ports
 a WebSocket either way.
 
 **Whoever reaches the page can run commands on all of these hosts.**
+
+## Two gateways
+
+Two hosts can serve the page under one address, so that it stays while one of
+them is down or restarts. Each runs its own daemon and gateway and has all the
+others as `--remote`; a load balancer sends everybody to the first, and to the
+second while the first is away. Say they are `desk` and `build`:
+
+```sh
+# On desk, the preferred one
+tmux-harness-web --name desk --unnamed desk --remote build --remote nas --peer build …
+# On build
+tmux-harness-web --name build --unnamed desk --remote desk --remote nas --peer desk …
+```
+
+- **`--name`** is what this host is called. The two must agree on all names.
+- **`--unnamed`** is the host whose ids bear no name, the same on both. With one
+  gateway it is the gateway's own, so `claude:1` is a conversation of `desk` and
+  `build/claude:1` one of `build`, whoever serves the page. Links, drafts and
+  pins stay good, and one that had a single gateway changes nothing by adding a
+  second one, as long as its host stays the unnamed one.
+- **`--peer`** is the remote with the other gateway. The gateway of the unnamed
+  host is the preferred one. It listens on `web-peer.sock` in its runtime
+  directory, `/run/tmux-harness-web` as a system service and else
+  `$XDG_RUNTIME_DIR/tmux-harness-web`, for its user alone; the other one opens that through its SSH connection
+  and keeps the connection. Without `--peer` they would not know the same apps and
+  subscriptions, and both would send each notification.
+
+Both need the same `--host`, `--user` and OpenID options, the same version, a
+clock that is right, and **the same session key**: a file that both can read, which
+is never written once it is there. With another key everybody would have to sign in again
+at each change, and the two share nothing; the log says so. SSH has to work in both directions.
+
+**What they tell each other**, whenever it changes, over that connection:
+
+- *Apps*: one that is paired on the one is known to the other before the app has its
+  answer, if that one is there. One that is revoked is remembered for 90 days, so
+  that a gateway which was away does not bring it back. An unknown token is refused
+  only when both agree; else the answer is 503, as an app forgets a refused one.
+- *Notifications*: the subscriptions and the key that signs them. When both have a
+  key, the older one counts. The preferred gateway sends, and says that it did. The
+  other one waits 20 seconds for that and else sends it itself, so none is lost,
+  and one that came twice would replace the first.
+- *Moves*: each runs its own and shows those of the other one. *Cancel* goes to the
+  one that runs it; while that one is away it is refused. The daemon of the
+  conversation lets only one of them move it. A move goes on once its gateway is
+  back.
+
+A code to connect an app is known only to the gateway that made it.
+
+**The page** follows by itself (`lib/sessions.svelte.ts`). Its connections break, come
+back at the other gateway, and it asks again which hosts there are; the name at
+the bottom of the sidebar says which one serves it. When the unnamed host is off,
+it is listed as away like any other. Its conversations stay, dimmed and with the
+time they are from, prompts for it wait, and new conversations go to the host that
+serves the page.
+
+**The load balancer** has to try the second one when the first cannot be reached,
+and only then. The gateway itself answers 502 for a host behind it that is off,
+which is no reason to change. So where a proxy of its own is in front of each
+gateway, that one marks *its* failures with another status:
+
+```nginx
+# On each host, in front of the gateway's socket
+location / {
+  proxy_pass http://unix:/run/tmux-harness-web.sock;
+  # Only what nginx could not pass on; answers of the gateway go through
+  error_page 502 504 =504 /gone;
+}
+location = /gone { internal; return 504; }
+
+# The load balancer
+upstream agents {
+  server desk.example.org:443 max_fails=1 fail_timeout=5s;
+  server build.example.org:443 backup;
+}
+location / {
+  proxy_pass https://agents;
+  proxy_connect_timeout 2s;
+  proxy_next_upstream error timeout http_504;
+}
+```
+
+`proxy_intercept_errors` stays off. nginx does not repeat a POST that it has sent,
+which is right: the page asks whether it arrived. WebSockets need their usual headers
+and a long `proxy_read_timeout`. With systemd socket activation a request waits while
+the service restarts, so that is no change of gateways at all.
+
+**The service** needs a state directory of its own, and as a system service
+`RuntimeDirectory=tmux-harness-web` and the same user as SSH signs in as. A key for SSH that is
+limited to `restrict,pty,port-forwarding` is enough.
 
 ## What the gateway checks
 
@@ -565,7 +660,7 @@ has to be on the home screen first.
 
 While a browser is subscribed the gateway follows all hosts, as it does for an
 open page; with none it does nothing. The key that signs the notices and the
-subscriptions are in `push.json` beside the session key (0600). Without a state
+subscriptions are in `push.json` in the state directory (0600). Without a state
 directory there is no push, and the bell works only while the page runs. The
 gateway calls no address but those of the four push services, over HTTPS.
 
