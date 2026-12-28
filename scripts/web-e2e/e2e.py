@@ -678,7 +678,11 @@ def test(url):
         g.locator("article header .window").click()
         manage = g.get_by_role("dialog", name="Manage conversation")
         manage.get_by_role("button", name="Close conversation").click()
-        g.get_by_role("dialog").filter(has_text="Close this conversation?").get_by_role("button", name="Close conversation").click()
+        sure = g.get_by_role("dialog", name="Close this conversation?")
+        expect(sure.get_by_role("button", name="Keep open")).to_be_focused()
+        g.wait_for_timeout(500)
+        shot("close.png")
+        sure.get_by_role("button", name="Close conversation").click()
         g.get_by_role("button", name="Reopen").click()
         expect(g.locator(".answer").last).to_contain_text("You pressed 1")
         step("close, reopen")
@@ -1260,7 +1264,13 @@ def terminal_keys(phone, touch, tmux, soon, pane, docs):
     # Down on Esc puts them away
     drag("Esc", 0, 40)
     expect(phone.get_by_role("toolbar", name="Keys")).to_have_count(0)
-    phone.get_by_role("button", name="Show the keys").tap()
+    show = phone.get_by_role("button", name="Show the keys")
+    show.tap()
+    try:
+        expect(phone.get_by_role("toolbar", name="Keys")).to_be_visible(timeout=8000)
+    except AssertionError:
+        phone.screenshot(path="phone-keys-gone.png")
+        raise AssertionError(("the keys did not come back", show.count(), phone.url, phone.locator(".over, .toast, dialog[open]").all_inner_texts()))
     # Along the row: the next window and back
     here = phone.url
     drag("Home", -120, 4)
@@ -1600,7 +1610,12 @@ def talk(b, url, errs):
             yes.click()
             expect(card.get_by_role("status")).to_have_text("Sending answer")
             expect(no).to_be_disabled()
-            assert len(answered) == count + 1
+            # The card says so before the request is out
+            for _ in range(50):
+                if len(answered) > count:
+                    break
+                g.wait_for_timeout(100)
+            assert len(answered) == count + 1, answered
 
             state("working")
             stop = g.get_by_role("button", name="Stop", exact=True)
@@ -2131,7 +2146,8 @@ def hosts(url):
                 expect(p1.locator(".xterm-screen")).to_be_visible()
                 settle(2)
                 tmux("send-keys", "-t", "main:1", f"cat {far}/tall.img", "Enter")
-                for _ in range(60):
+                # Over ssh, and on a slow machine
+                for _ in range(200):
                     seams = p1.evaluate(SEAMS)
                     if seams["rows"] > 200:
                         break

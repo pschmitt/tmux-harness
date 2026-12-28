@@ -102,7 +102,11 @@ def ask(sock, method, path, body=None):
     link.sock.settimeout(30)
     link.sock.connect(str(sock))
     headers = {"Content-Type": "application/json", "Origin": "http://localhost"}
-    link.request(method, path, None if body is None else json.dumps(body), headers)
+    try:
+        link.request(method, path, None if body is None else json.dumps(body), headers)
+    except BrokenPipeError:
+        # Refused before the body was there; the answer says why
+        pass
     answer = link.getresponse()
     text = answer.read()
     link.close()
