@@ -18,6 +18,11 @@ use tmux_harness_core::model::PanelProgress;
 
 use crate::pick::tmux::Tmux;
 
+/// Tells the command that it runs in a panel. One that would take the whole screen can print
+/// a stream there instead: tmux keeps no history of the former, so the page and the app
+/// could only show the few rows of the pane.
+const IN_PANEL: &str = "TMUX_HARNESS_PANEL=1";
+
 #[derive(Subcommand)]
 pub enum Action {
     /// Run a command in this agent's log panel: a pane split below the agent's,
@@ -200,7 +205,7 @@ fn ensure(tmux: &Tmux, owner: &str, spec: &Spec) -> Result<String, String> {
             // The options first: a command that ends at once must still leave its pane
             tmux.run(&["set-option", "-p", "-t", &p.pane, "remain-on-exit", "on"])?;
             set_options(tmux, &p.pane, owner, spec)?;
-            let mut args = vec!["respawn-pane", "-k", "-t", &p.pane, "--"];
+            let mut args = vec!["respawn-pane", "-k", "-e", IN_PANEL, "-t", &p.pane, "--"];
             args.extend(&cmd);
             tmux.run(&args)?;
             p.pane.clone()
@@ -233,7 +238,7 @@ fn ensure(tmux: &Tmux, owner: &str, spec: &Spec) -> Result<String, String> {
                 .to_string();
             tmux.run(&["set-option", "-p", "-t", &pane, "remain-on-exit", "on"])?;
             set_options(tmux, &pane, owner, spec)?;
-            let mut args = vec!["respawn-pane", "-k", "-t", &pane, "--"];
+            let mut args = vec!["respawn-pane", "-k", "-e", IN_PANEL, "-t", &pane, "--"];
             args.extend(&cmd);
             tmux.run(&args)?;
             pane

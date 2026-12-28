@@ -2748,6 +2748,10 @@ Decisions (2026-12-20):
   tags it, sets `remain-on-exit` and the title `follow: T` (default: the
   command), prints the pane id, and reuses the agent's existing panel
   (`respawn-pane -k`) instead of stacking splits; `panel close` kills it.
+  The command finds `TMUX_HARNESS_PANEL=1` in its environment. A full-screen
+  program (alternate screen) has no history in tmux, so only the rows of the
+  pane could be shown of it: one that can also print a stream does so then
+  (`rworker logs -f`).
   Both act only on the caller's own panel and talk to tmux alone, not to the
   daemon. (`--icon` is not built.) The follow skill calls these instead of its own
   `split-window` lines. An MCP tool would only wrap the same command; every

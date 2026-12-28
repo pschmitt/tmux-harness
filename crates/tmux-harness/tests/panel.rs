@@ -88,3 +88,28 @@ fn ctrl_c_closes_a_progress_panel() {
         wait_for("the pane closes", || panes() == agent);
     }
 }
+
+/// Else a program that takes the whole screen would leave the viewers of the panel with
+/// nothing but its few rows.
+#[test]
+fn the_command_knows_that_it_is_in_a_panel() {
+    let srv = Server(format!("tmuxh-inpanel-{}", std::process::id()));
+    let agent = srv.tmux(&["new-session", "-d", "-P", "-F", "#{pane_id}", "sleep 60"]);
+    let env = srv.tmux(&["display-message", "-p", "#{socket_path},#{pid},0"]);
+    // A new pane, then the same one again
+    for word in ["first", "second"] {
+        let script = format!("echo {word}=$TMUX_HARNESS_PANEL; sleep 60");
+        let out = Command::new(env!("CARGO_BIN_EXE_tmux-harness"))
+            .args(["panel", "open", "--title", "T", "--", "sh", "-c", &script])
+            .env("TMUX", &env)
+            .env("TMUX_PANE", &agent)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let panel = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        wait_for("the command says so", || {
+            srv.tmux(&["capture-pane", "-p", "-t", &panel])
+                .contains(&format!("{word}=1"))
+        });
+    }
+}
