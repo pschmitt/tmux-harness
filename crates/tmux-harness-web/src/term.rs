@@ -2,7 +2,8 @@
 //! WebSocket. See `docs/web.md`, "Terminals".
 //!
 //! It is a plain client of the user's own session, as in any other terminal:
-//! no session is made for it, and none may ever be ended with it. What window
+//! no session is made for it, and none may ever be ended with it. Only the user
+//! closes a window, and with a session's last one that session. What window
 //! it shows can change from elsewhere, so the page is told.
 
 use std::ffi::CStr;
@@ -134,20 +135,23 @@ pub struct Window {
     session: String,
     session_name: String,
     command: String,
+    panes: u32,
     cwd: String,
     name: String,
 }
 
-const FORMAT: &str = "#{window_id}\t#{window_index}\t#{session_id}\t#{session_name}\t#{pane_current_command}\t#{pane_current_path}\t#{window_name}";
+const FORMAT: &str = "#{window_id}\t#{window_index}\t#{session_id}\t#{session_name}\t#{pane_current_command}\t#{window_panes}\t#{pane_current_path}\t#{window_name}";
 
 fn parse_windows(out: &str) -> Vec<Window> {
     let mut windows: Vec<Window> = Vec::new();
     for line in out.lines() {
-        let fields: Vec<&str> = line.splitn(7, '\t').collect();
-        let [id, index, session, session_name, command, cwd, name] = fields[..] else {
+        let fields: Vec<&str> = line.splitn(8, '\t').collect();
+        let [id, index, session, session_name, command, panes, cwd, name] = fields[..] else {
             continue;
         };
-        let Ok(index) = index.parse() else { continue };
+        let (Ok(index), Ok(panes)) = (index.parse(), panes.parse()) else {
+            continue;
+        };
         // A window can be linked into several sessions
         if windows.iter().any(|w| w.id == id) {
             continue;
@@ -158,6 +162,7 @@ fn parse_windows(out: &str) -> Vec<Window> {
             session: session.into(),
             session_name: session_name.into(),
             command: command.into(),
+            panes,
             cwd: cwd.into(),
             name: name.into(),
         });
@@ -235,6 +240,43 @@ pub async fn create(
     ];
     match run(&at, opener(&config, &at, &args)).await {
         Ok(id) => Json(serde_json::json!({ "id": id.trim() })).into_response(),
+        Err(error) => failed(error),
+    }
+}
+
+/// What the user was told that ends with the window.
+#[derive(Deserialize)]
+pub struct Close {
+    command: String,
+    panes: u32,
+}
+
+/// Closes a window with all that runs in it, unless that is no longer what the user agreed to.
+pub async fn close(
+    State(config): State<Arc<Config>>,
+    Extension(at): Extension<At>,
+    Path(window): Path<u32>,
+    Json(agreed): Json<Close>,
+) -> Response {
+    let id = format!("@{window}");
+    let _lease = match at.ready().await {
+        Ok(lease) => lease,
+        Err(answer) => return answer,
+    };
+    let window = match windows(&config, &at).await {
+        Ok(windows) => windows.into_iter().find(|w| w.id == id),
+        Err(error) => return failed(error),
+    };
+    let Some(window) = window else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if window.command != agreed.command || window.panes != agreed.panes {
+        let message = format!("{} runs in it now", window.command);
+        let body = serde_json::json!({ "message": message });
+        return (StatusCode::CONFLICT, Json(body)).into_response();
+    }
+    match run(&at, tmux(&config, &at, false, &["kill-window", "-t", &id])).await {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => failed(error),
     }
 }
@@ -927,10 +969,11 @@ mod tests {
 
     #[test]
     fn windows_once_each() {
-        let out = "@1\t0\t$0\tmain\tzsh\t/tmp\ta\tb\n@1\t3\t$1\tother\tzsh\t/tmp\ta\nbad\n";
+        let out = "@1\t0\t$0\tmain\tzsh\t2\t/tmp\ta\tb\n@1\t3\t$1\tother\tzsh\t2\t/tmp\ta\nbad\n";
         let windows = parse_windows(out);
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].name, "a\tb");
+        assert_eq!(windows[0].panes, 2);
         assert_eq!(windows[0].session, "$0");
     }
 

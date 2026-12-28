@@ -925,6 +925,37 @@ def test(url):
         expect(g.get_by_role("dialog")).to_have_count(0)
         g.keyboard.press("Control+d")
         expect(g.locator("nav a.row")).to_have_count(3)
+        # Closed from the page: what the question named is what ends, else it asks again
+        g.get_by_role("button", name="New", exact=True).click(delay=700)
+        expect(g.locator("nav a.row")).to_have_count(4)
+        expect(g.locator(".over")).to_have_count(0)
+        doomed = "@" + g.url.rsplit("/", 1)[1]
+        g.get_by_role("button", name="Close terminal").click()
+        ask = g.get_by_role("dialog")
+        expect(ask).to_contain_text("Close this terminal?")
+        subprocess.run(["tmux", "-S", f"{sys.argv[3]}/tmux.sock", "send-keys", "-t", doomed, "sleep 99", "Enter"], check=True)
+        running = ["tmux", "-S", f"{sys.argv[3]}/tmux.sock", "display-message", "-p", "-t", doomed, "#{pane_current_command}"]
+        while subprocess.run(running, capture_output=True, text=True, check=True).stdout.strip() != "sleep":
+            time.sleep(0.1)
+        ask.get_by_role("button", name="Close terminal").click()
+        expect(ask).to_contain_text("Something else runs in it by now. sleep ends")
+        shot("close-terminal.png")
+        expect(g.locator("nav a.row")).to_have_count(4)
+        ask.get_by_role("button", name="Close terminal").click()
+        expect(ask).to_have_count(0)
+        expect(g.locator("nav a.row")).to_have_count(3)
+        g.wait_for_timeout(700)
+        assert "#/t/" not in g.url, g.url
+        g.locator("nav a.row", has_text="shell").first.click(button="right")
+        g.get_by_role("menuitem", name="Close terminal").click()
+        ask.get_by_role("button", name="Keep open").click()
+        expect(ask).to_have_count(0)
+        expect(g.locator("nav a.row")).to_have_count(3)
+        # The first try was refused on purpose
+        refused = [e for e in errs if "409" in e and e.endswith(f"/term/{doomed[1:]}/close")]
+        assert len(refused) == 1, errs
+        errs.remove(refused[0])
+        step("a terminal is closed, after a question")
         g.locator("nav .row").first.click()
         g.get_by_role("link", name="Terminal", exact=True).click()
         # The button is the way to the other view

@@ -3,6 +3,7 @@
   import { onMount, tick, untrack } from 'svelte'
   import { fly } from 'svelte/transition'
   import CloseDialog from './CloseDialog.svelte'
+  import CloseTerminal from './CloseTerminal.svelte'
   import ContextMenu from './ContextMenu.svelte'
   import Settings from './Settings.svelte'
   import ConversationView from './ConversationView.svelte'
@@ -101,6 +102,7 @@
   }
   afterClosing.closed = (id) => { if (id === current) open('') }
   afterClosing.opened = open
+  afterClosing.left = () => open('')
   function openTerminal(id: string) {
     sheet = undefined
     location.hash = `#/t/${windowKey(id)}`
@@ -252,6 +254,7 @@
     ...actions(),
     ...settings(),
     ...managed(),
+    ...(terminal && !reading && windows.find(terminal) ? [{ name: 'Close terminal', hint: 'And what runs in it', icon: X, run: () => (closing.terminal = windowId(terminal)) }] : []),
     ...(sessions.find(current)?.windowId ? [{ name: 'Show the terminal', hint: 'Of this conversation', keys: 'Alt T', icon: SquareTerminal, run: flip }] : []),
     { name: 'New conversation', keys: 'Alt N', icon: Plus, run: () => start('new') },
     { name: 'New terminal', hint: 'A shell in a new tmux window', icon: SquareTerminal, run: () => void newTerminal() },
@@ -441,6 +444,7 @@
 {#if managing.away}<SendAway />{/if}
 <Moving />
 <CloseDialog />
+<CloseTerminal />
 <ContextMenu {current} />
 
 {#if !drawer}{@render notices()}{/if}

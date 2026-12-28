@@ -484,7 +484,7 @@ Right click, the Menu key or `Shift` `F10`, or a long press on a touch screen
 | On | It offers |
 | --- | --- |
 | a conversation: its row, card or header | open (also in a new tab, or its terminal), pin, rename, [manage](#managing-a-conversation), model, permission mode, copy title, directory or link, stop while it works, close; *Allow* and *Deny* with the command, where the list offers them |
-| a terminal's row | open, copy directory or link, a new terminal |
+| a terminal's row | open, copy directory or link, a new terminal, close |
 | the room around them, a host's connector | new conversation or terminal, resume one; bell, settings |
 | a message, a code block, a tool step, a link | copy it (an answer as Markdown or plain text), put a prompt into the composer again, expand or collapse |
 | an account's usage limits | new conversation with that agent, resume one, how usage is shown |
@@ -688,6 +688,10 @@ pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
   (`--mosh`).
 - **A new terminal** starts in the home directory, with the `PATH` of the tmux
   server: tmux would take that of the client opening it, a service here.
+- **Closing one** (its menu, its header, `Ctrl` `K`) ends its tmux window with all
+  that runs there. The page asks first and names the program; when that is another
+  one by the time of the answer, nothing is closed and it asks again. Agents'
+  windows are closed with their conversation.
 - **The font** is the page's own monospace, or the files given with
   `--terminal-font`. They are served to who is signed in only, and are not kept
   for the start without a network. Icons of a [Nerd Font](https://www.nerdfonts.com)
@@ -771,6 +775,7 @@ list, or an object:
 | --- | --- |
 | `GET /term/windows` | all windows. tmux tells of no changes without a client, so the page asks when it has a reason to |
 | `POST /term/windows` | `{"session": "$0"}`: a new window with a shell |
+| `POST /term/{window}/close` | `{"command": "zsh", "panes": 1}`: closes it, unless something else runs there by now (409) |
 | `GET /term/{window}/ws?cols=&rows=&width=&height=` | binary messages are keys and output; `{"resize": {"cols", "rows", "width", "height"}}` (the last two in pixels, for images; may be left out), `{"fit": true}`, `{"bottom": true}` (leave the history) and `{"next": true}` (the session's next window, `false`: the one before) are text. From the gateway: `{"window": "@3"}`, what is shown now; `{"view": {"cols", "shown", "mode"}}`, the columns of window and client and whether the pane is in its history; `{"prefix": "C-b"}`, the session's, once. `fit=true`: the size counts from the start; `again=true`: leave the session at the window it shows |
 
 ## Tests

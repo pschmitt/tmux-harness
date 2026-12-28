@@ -79,6 +79,10 @@ class Windows {
     // Both at the end: as tmux has them
     return this.all.filter((w) => !taken.has(w.id)).toSorted((a, b) => (place(a) === place(b) ? 0 : place(a) - place(b)))
   }
+  /** One that was closed goes at once. */
+  remove(w: TmuxWindow) {
+    this.#of = { ...this.#of, [w.host]: (this.#of[w.host] ?? []).filter((o) => o.id !== w.id) }
+  }
   arrange(ids: string[]) {
     this.#order = ids
     localStorage.setItem('terminals', JSON.stringify(ids))

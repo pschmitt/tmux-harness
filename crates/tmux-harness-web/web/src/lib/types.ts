@@ -147,6 +147,7 @@ export interface TmuxWindow {
   session: string
   sessionName: string
   command: string
+  panes: number
   cwd: string
   name: string
 }

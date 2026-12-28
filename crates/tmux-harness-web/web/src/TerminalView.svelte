@@ -8,6 +8,7 @@
   import ProgramIcon from './ProgramIcon.svelte'
   import ViewSwitch from './ViewSwitch.svelte'
   import { at, hostOf, windowId, windowKey, windowPlace } from './lib/hosts'
+  import { closing } from './lib/closing.svelte'
   import { context } from './lib/menu.svelte'
   import { copyText } from './lib/copy'
   import type { Act } from './lib/extrakeys'
@@ -185,6 +186,7 @@
       <button class="plain" aria-pressed={fit} title={fit ? 'The tmux window takes the size of this terminal while you use it' : 'The tmux window keeps the size its other viewers give it'} onclick={() => { more = false; resize() }}><Scaling /><span>Fit window</span></button>
       <button class="plain paste" onclick={() => { more = false; void paste() }}><ClipboardPaste /><span>Paste</span></button>
       <button class="plain paste" onclick={() => { more = false; app.start('settings') }}><Keyboard /><span>Change the keys</span></button>
+      {#if shown && !talk}<button class="plain icon" aria-label="Close terminal" title="Close terminal" onclick={() => { more = false; closing.terminal = shown.id }}><X /><span>Close terminal</span></button>{/if}
     </div>
     <button class="plain icon more" aria-label="Terminal options" aria-expanded={more} onclick={() => (more = !more)}><EllipsisVertical /></button>
     <!-- Last, where the chat has it too -->

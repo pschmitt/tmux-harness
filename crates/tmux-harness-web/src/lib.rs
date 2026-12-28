@@ -69,6 +69,7 @@ pub fn router(config: Config) -> Router {
         .route("/v1/{*rest}", any(proxy::forward))
         .route("/term/windows", get(term::list).post(term::create))
         .route("/term/{window}/ws", any(term::attach))
+        .route("/term/{window}/close", post(term::close))
         .route("/moves", get(transfer::list).post(transfer::start))
         .route("/moves/plan", post(transfer::plan))
         .route("/moves/{id}/cancel", post(transfer::cancel))

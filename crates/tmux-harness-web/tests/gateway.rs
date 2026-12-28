@@ -551,6 +551,35 @@ async fn a_terminal_is_a_client_of_the_users_session() {
     let home = std::env::var("HOME").unwrap();
     assert_eq!(paths.lines().last(), Some(home.as_str()), "{paths}");
 
+    // Closed only while what the user was told of runs there
+    let close = async |origin: &str, command: &str| {
+        let path = format!("/term/{}/close", &newest[1..]);
+        let head = format!("POST {path} HTTP/1.1{ALICE}{origin}\r\nContent-Type: application/json");
+        let body = format!(r#"{{"command":"{command}","panes":1}}"#);
+        g.ask(&head, &body).await
+    };
+    let count = || tmux.run(&["list-windows", "-t", "main"]).lines().count();
+    let command = tmux.run(&[
+        "display-message",
+        "-p",
+        "-t",
+        newest,
+        "#{pane_current_command}",
+    ]);
+    let command = command.trim();
+    let answer = close(OURS, "another").await;
+    assert!(answer.starts_with("HTTP/1.1 409"), "{answer}");
+    assert!(
+        answer.contains(&format!("{command} runs in it now")),
+        "{answer}"
+    );
+    assert!(close("", command).await.starts_with("HTTP/1.1 4"));
+    assert_eq!(count(), 3);
+    let answer = close(OURS, command).await;
+    assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+    assert_eq!(count(), 2);
+    assert!(close(OURS, command).await.starts_with("HTTP/1.1 404"));
+
     let (ws, _) = connect("1/ws?cols=70&rows=25&fit=true").await.unwrap();
     wait(&|| flags().contains("70x25")).await;
     assert!(!flags().contains("ignore-size"), "{}", flags());

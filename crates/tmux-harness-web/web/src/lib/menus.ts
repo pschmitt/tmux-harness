@@ -136,6 +136,7 @@ export function terminalMenu(w: TmuxWindow): MenuItem[] {
     ],
     copies(title, [copying('Copy working directory', () => w.cwd, Folder), copying('Copy link', () => linkTo(hash), Link)]),
     [{ label: 'New terminal', icon: Plus, run: () => app.newTerminal(w.host) }],
+    [{ label: 'Close terminal', icon: X, danger: true, run: () => (closing.terminal = w.id) }],
   )
 }
 
