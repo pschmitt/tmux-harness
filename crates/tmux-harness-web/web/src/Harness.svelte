@@ -1,5 +1,6 @@
 <!-- The start page: what needs the user, then what runs, then the rest. -->
 <script lang="ts">
+  import Away from './Away.svelte'
   import { Gauge, Plus, Server } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
@@ -112,7 +113,7 @@
   <nav class="phone" aria-label="Overview" {@attach context(pageMenu)}>
     <div class="top" bind:clientHeight={top}>
       <MenuButton />
-      {#if sessions.link === 'lost'}<p class="lost" role="status">{offline.says}</p>{/if}
+      {#if sessions.link === 'lost'}<div class="lost"><Away text={offline.says} card /></div>{/if}
     </div>
     <div class="scroll" style:--top="{top}px">
       <Queued onedit={onnew} />
@@ -213,8 +214,8 @@
   /* The list goes on behind it, up to the edge of the screen */
   .top { position: absolute; inset: 0 0 auto; z-index: 1; padding: calc(0.35rem + env(safe-area-inset-top)) 0.9rem 0; pointer-events: none; }
   .top :global(button) { pointer-events: auto; }
-  .top .lost { pointer-events: auto; backdrop-filter: blur(14px); }
-  .lost { margin: 0 0 0.5rem; padding: 0.5rem 0.8rem; border-radius: 12px; background: color-mix(in srgb, color-mix(in oklab, var(--failed) 22%, var(--page)) 88%, transparent); font-size: 0.9rem; }
+  .top .lost { pointer-events: auto; }
+  .lost { margin: 0 0 0.5rem; }
   .phone .scroll { flex: 1; min-height: 0; padding: calc(var(--top) + 0.25rem) 0.9rem 1rem; mask: linear-gradient(transparent, #000 calc(var(--top) + 0.25rem), #000 calc(100% - 1rem), transparent); }
   .phone section { margin-top: 1.1rem; scroll-margin-top: calc(var(--top) + 0.25rem); }
   .phone .dock { padding: 0.25rem 0.6rem calc(0.6rem + env(safe-area-inset-bottom)); }

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { AArrowDown, AArrowUp, ArrowDownToLine, ClipboardPaste, EllipsisVertical, Folder, Keyboard, Scaling, Server, X, Maximize2, RotateCw, Copy, Check } from '@lucide/svelte'
+  import { AArrowDown, AArrowUp, ArrowDownToLine, ClipboardPaste, CloudOff, EllipsisVertical, Folder, Keyboard, Scaling, Server, X, Maximize2, RotateCw, Copy, Check } from '@lucide/svelte'
   import { onMount, untrack } from 'svelte'
   import TerminalKeys from './TerminalKeys.svelte'
   import AgentMark from './AgentMark.svelte'
@@ -211,7 +211,8 @@
     {/if}
     {#if link === 'connecting' && !problem}<div class="over soon" role="status"><p>Connecting.</p></div>{/if}
     {#if problem || link === 'lost' || link === 'ended'}
-      <div class="over" role="status">
+      <div class={['over', { lost: problem || link === 'lost' }]} role="alert">
+        {#if problem || link === 'lost'}<CloudOff />{/if}
         <p>{problem || (link === 'lost' ? 'Connection lost. Trying again. If it stays away, reload to sign in.' : 'This terminal has ended or was detached.')}</p>
         {#if link === 'ended'}<button class="primary" onclick={() => round++}><RotateCw />Open it again</button>{/if}
       </div>
@@ -256,6 +257,8 @@
   .soon { animation: late 0.2s 0.8s backwards; }
   @keyframes late { from { opacity: 0; } }
   .over { position: absolute; z-index: 5; inset: auto 0 1.5rem; display: flex; align-items: center; justify-content: center; gap: 1rem; width: max-content; max-width: calc(100% - 2rem); margin-inline: auto; padding: 0.6rem 0.7rem 0.6rem 1.25rem; border: 1px solid var(--edge); border-radius: 18px; background: var(--solid); box-shadow: var(--shadow); }
+  .over.lost { border-color: color-mix(in oklab, var(--failed) 70%, transparent); background: color-mix(in oklab, var(--failed) 26%, var(--page)); }
+  .over.lost > :global(svg) { width: 1.4rem; height: 1.4rem; color: var(--failed); }
   .wide { position: absolute; z-index: 5; top: 0.4rem; right: 0.4rem; display: flex; align-items: center; gap: 0.4rem; max-width: calc(100% - 0.8rem); padding: 0.15rem 0.2rem 0.15rem 0.8rem; border: 1px solid var(--edge); border-radius: 999px; background: var(--solid); box-shadow: var(--shadow); color: var(--quiet); font-size: 0.85rem; white-space: nowrap; }
   .wide button { position: relative; min-height: 2rem; padding: 0 0.8rem; border-radius: 999px; }
   .wide button.icon { width: 2rem; padding: 0; }

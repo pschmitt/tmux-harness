@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Away from './Away.svelte'
   import { Bell, BellOff, Gauge, History, PanelLeftClose, Pin, Plus, Search, Server, Settings, SquareTerminal, Unplug, Check, X } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
@@ -93,7 +94,7 @@
       <button class="primary icon" aria-label="New" title="New conversation or terminal (Alt N). Hold it for a terminal at once" onclick={onnew} {@attach longPress(() => app.newTerminal())}><Plus /></button>
     </header>
     {#if sessions.link === 'lost'}
-      <p class="lost" role="status">{offline.says}</p>
+      <div class="lost"><Away text={offline.says} card /></div>
     {/if}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="scroll" bind:this={scroll} onkeydown={rows}>
@@ -178,7 +179,7 @@
   footer { display: flex; align-items: center; gap: 0.1rem; padding: 0.35rem 0.5rem 0.35rem 1.1rem; border-top: 1px solid var(--edge); }
   footer span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--quiet); }
   footer span :global(svg) { width: 1rem; height: 1rem; margin-right: 0.45rem; vertical-align: -0.15em; }
-  .lost { margin: 0 0.6rem 0.4rem; padding: 0.5rem 0.8rem; border-radius: 12px; background: color-mix(in oklab, var(--failed) 20%, transparent); font-size: 0.9rem; }
+  .lost { margin: 0 0.6rem 0.4rem; }
   .scroll { flex: 1; min-height: 0; overflow: hidden auto; padding: 0 0.6rem 0.75rem; }
   .none { padding: 0.75rem; color: var(--quiet); }
   .glyph { display: grid; grid-row: 1 / 3; place-items: center; width: 2rem; height: 2rem; border-radius: 11px; background: var(--well); color: var(--link); }

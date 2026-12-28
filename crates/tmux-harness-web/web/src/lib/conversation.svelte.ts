@@ -179,9 +179,9 @@ export class Conversation {
           if (!missing) await this.#recall()
           this.away = away(error)
           const what = error instanceof Down ? error.message : 'No connection.'
-          if (this.away && this.asOf) this.problem = `${what} This is from ${clock(this.asOf)}.`
+          if (this.away && this.asOf) this.problem = `${what} This is from ${clock(this.asOf)}. What you send goes out once it is back.`
           // A restart is over in a moment, and what is shown stays good
-          else if (!this.away || !this.items.length || failures > 2) this.problem = this.away && !(error instanceof Down) ? reason(error) : `${reason(error)}${this.away ? ' Trying again.' : ''}`
+          else if (!this.away || !this.items.length || failures > 2) this.problem = this.away && !(error instanceof Down) ? reason(error) : `${reason(error)}${this.away ? `${/[.!?]$/.test(reason(error)) ? '' : '.'} Trying again.` : ''}`
           this.loading = false
           if (missing) {
             this.#gone = true

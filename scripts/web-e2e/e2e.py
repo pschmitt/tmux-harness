@@ -3385,7 +3385,20 @@ def controls(url):
         expect(g.locator("nav a.row")).not_to_have_count(0)
         assert g.evaluate("fetch('/v1/health').then(() => false, () => true)")
         shot("controls-offline.png")
+        # In a conversation too, where it cannot be missed: a banner above the messages
+        before = g.evaluate("location.hash")
+        g.locator("nav a.row").first.click()
+        banner = g.locator("article > .away-banner")
+        expect(banner).to_contain_text("No connection.")
+        above, below = banner.bounding_box(), g.locator("article .scroll").bounding_box()
+        assert above["width"] >= below["width"] - 1 and above["y"] + above["height"] <= below["y"] + 1, (above, below)
+        shot("chat-offline.png")
+        g.set_viewport_size({"width": 390, "height": 780})
+        shot("chat-offline-phone.png")
+        g.set_viewport_size({"width": 1280, "height": 860})
         c.set_offline(False)
+        expect(banner).to_have_count(0)
+        g.evaluate("(hash) => { location.hash = hash }", before)
         # The browser's own words about the network that was gone
         errs[lost:] = [e for e in errs[lost:] if "ERR_INTERNET_DISCONNECTED" not in e]
         expect(g.locator("nav a.row")).not_to_have_count(0)

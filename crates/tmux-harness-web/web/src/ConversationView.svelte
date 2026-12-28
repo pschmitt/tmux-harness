@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { ArrowDown, ChevronRight, CloudOff, Folder, SendHorizontal, SendToBack, Server, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X } from '@lucide/svelte'
+  import { ArrowDown, ChevronRight, CloudOff, TriangleAlert, Folder, SendHorizontal, SendToBack, Server, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X } from '@lucide/svelte'
   import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import AgentMark from './AgentMark.svelte'
   import MoveBar from './MoveBar.svelte'
+  import Away from './Away.svelte'
   import Composer from './Composer.svelte'
   import Controls from './Controls.svelte'
   import DialogCard from './DialogCard.svelte'
@@ -302,6 +303,7 @@
     {#if session}<BackgroundButton dock={panels} {session} />{/if}
     {#if session}<ViewSwitch {session} view="chat" />{/if}
   </header>
+  {#if talk.away && talk.problem}<Away text={talk.problem} />{/if}
   {#if session}<MoveBar s={session} full />{/if}
 
   {#if find}<FindBar bind:this={bar} {talk} {scroller} text={find.text} onolder={() => older(300)} onshow={() => (follow.atEnd = false)} onclose={endFind} />{/if}
@@ -377,8 +379,8 @@
       {#snippet sendAll()}
         <button class="plain now" title="Send the queued prompts into the running turn (Alt M in an empty prompt){interrupts ? '. May interrupt the answer being written' : ''}" disabled={sending || !!moving} onclick={() => void sendNow()}><SendHorizontal />Send now</button>
       {/snippet}
-      {#if talk.pane?.paneError}<p class="problem">{talk.pane.paneError}</p>{/if}
-      {#if talk.problem}<p class={talk.away ? 'quiet' : 'problem'} role="alert">{talk.problem}</p>{/if}
+      {#if talk.pane?.paneError}<p class="problem boxed" role="alert"><TriangleAlert /><span>{talk.pane.paneError}</span></p>{/if}
+      {#if talk.problem && !talk.away}<p class="problem boxed" role="alert"><TriangleAlert /><span>{talk.problem}</span></p>{/if}
     </div>
   </div>
   {#if prompts.length > 2}
@@ -473,6 +475,9 @@
   .outgoing small.queued { color: var(--link); }
   .outgoing small :global(svg) { width: 0.95rem; height: 0.95rem; }
   .outgoing small.problem { color: var(--failed); }
+  .boxed { display: flex; align-items: center; gap: 0.7rem; padding: 0.65rem 0.9rem; border: 1px solid color-mix(in oklab, var(--failed) 55%, transparent); border-radius: 12px; background: color-mix(in oklab, var(--failed) 18%, var(--page)); color: var(--text); }
+  .boxed :global(svg) { width: 1.3rem; height: 1.3rem; color: var(--failed); }
+  .boxed span { min-width: 0; overflow-wrap: anywhere; }
 
   .busy { display: flex; align-items: center; gap: 0.75rem; color: var(--quiet); font-variant-numeric: tabular-nums; }
   .busy > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

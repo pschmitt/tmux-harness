@@ -620,7 +620,8 @@ the like) counts as no answer, and is never shown.
 - **Conversations and images to read.** The browser keeps the list, and the end
   of the 40 conversations opened or finished last, with their images (up to
   10 MB each, 200 MB together). Those that finish while the page is visible are
-  fetched without being opened. The page says from when the kept state is.
+  fetched without being opened. A banner (`Away.svelte`) says that the connection
+  is gone, and from when the kept state is.
 - *Keep recent conversations and their images in this browser* in the settings
   turns the second part off and deletes what was kept. Signing out, or signing
   in as somebody else, deletes everything, unsent prompts too; the page asks
