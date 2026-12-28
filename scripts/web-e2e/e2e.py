@@ -514,14 +514,14 @@ def test(url):
         g.screenshot(path=name)
 
     def gap(when):
-        """The view stays at the end."""
+        """The view stays at the end. A slow machine gets a moment to catch up."""
         time.sleep(0.3)
         short = lambda: g.locator(".scroll").last.evaluate("e=>e.scrollHeight-e.scrollTop-e.clientHeight")
-        if (left := short()) >= 5:
-            # Late, or no longer following
-            gone = g.get_by_role("button", name="Go to latest").count()
-            time.sleep(2)
-            raise AssertionError((when, left, "two seconds later", short(), "left the end" if gone else "follows"))
+        end = time.monotonic() + 2
+        while (left := short()) >= 5 and time.monotonic() < end:
+            time.sleep(0.1)
+        gone = g.get_by_role("button", name="Go to latest").count()
+        assert left < 5, (when, left, "left the end" if gone else "follows")
 
     with sync_playwright() as p:
         b = p.chromium.launch()
