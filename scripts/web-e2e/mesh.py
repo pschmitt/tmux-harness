@@ -20,6 +20,8 @@ from e2e import unfolded
 
 base, target, port = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]), int(sys.argv[3])
 base.mkdir(parents=True)
+# What ssh makes at first for a shared connection; without it the hosts just do not find each other
+assert len(f"{base}/build/run/tmux-harness-web/build.ctl.0123456789abcdef") < 108, f"{base} is too long for sockets"
 CLEAN = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE", "RUNTIME_DIRECTORY")}
 
 

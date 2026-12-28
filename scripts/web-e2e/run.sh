@@ -21,7 +21,8 @@ port=${PORT:-8099}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
-dir=$(mktemp -d)
+# Not in $TMPDIR: the path of a socket has at most 107 characters, and ssh adds some
+dir=$(mktemp -d /tmp/tmp.XXXXXXXXXX)
 far=$dir/far
 pids=()
 # ONLY="move menus": just these tests
