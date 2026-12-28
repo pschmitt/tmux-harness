@@ -52,6 +52,8 @@ const FAILED: u64 = 24 * 3600;
 /// A folder larger than this is worth a warning.
 const LARGE: u64 = 256 << 20;
 const LENGTH: &str = "x-tmux-harness-length";
+/// How many files are named.
+const NAMED: usize = 20;
 /// What a daemon has to know for a move.
 const PROTOCOL: u64 = 2;
 /// And for one of a conversation without a window.
@@ -150,6 +152,8 @@ struct Own {
     label: String,
     conversation: String,
     clone: bool,
+    /// The project's git state stays.
+    leave: bool,
     /// It has no window here.
     closed: bool,
     /// The agent was at work: it has to be calm for a while.
@@ -456,6 +460,9 @@ pub struct Wanted {
     /// Such a one is to be opened over there.
     #[serde(default)]
     open: bool,
+    /// The project's git state is not to go along.
+    #[serde(default)]
+    leave: bool,
 }
 
 #[derive(Serialize)]
@@ -477,6 +484,13 @@ pub struct Plan {
     /// The project is cloned to this folder.
     #[serde(skip_serializing_if = "Option::is_none")]
     clone: Option<String>,
+    /// The project's git state `goes` along, or `stays` as the user wants it.
+    /// Absent when there is nothing to choose.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tree: Option<&'static str>,
+    /// Commits that the other host has.
+    #[serde(skip)]
+    have: Vec<String>,
     /// The other host's own name.
     #[serde(skip)]
     host: String,
@@ -538,7 +552,7 @@ async fn look(config: &Config, wanted: &Wanted) -> Result<Plan, Refusal> {
     }
     let question = json!({
         "kind": source["kind"], "agent": source["agent"], "conversation": source["conversation"],
-        "cwd": source["cwd"], "repo": source["repo"],
+        "cwd": source["cwd"], "repo": source["repo"], "tree": source["tree"],
     });
     let target = to
         .ask(Method::POST, "/v1/transfers/check", Some(question))
@@ -548,7 +562,8 @@ async fn look(config: &Config, wanted: &Wanted) -> Result<Plan, Refusal> {
         return Err(old(&wanted.to));
     }
     let host = target["host"].as_str().unwrap_or_default().to_string();
-    judge(&source, &target, &label(config, &wanted.to, &host), host).map_err(Refusal::last)
+    let there = label(config, &wanted.to, &host);
+    judge(&source, &target, &there, host, wanted.leave).map_err(Refusal::last)
 }
 
 fn size(bytes: u64) -> String {
@@ -565,7 +580,93 @@ fn sentence(text: &str) -> String {
     first.unwrap_or_default() + chars.as_str()
 }
 
-fn judge(source: &Value, target: &Value, there: &str, host: String) -> Result<Plan, String> {
+/// The first of them, and how many more there are.
+fn some(all: &[String]) -> Vec<String> {
+    let mut items: Vec<String> = all.iter().take(NAMED).cloned().collect();
+    if all.len() > NAMED {
+        items.push(format!("and {} more", all.len() - NAMED));
+    }
+    items
+}
+
+/// What becomes of the project's git state.
+struct Tree {
+    /// There is something, and nothing over there is in the way.
+    goes: bool,
+    notes: Vec<Note>,
+}
+
+fn tree(source: &Value, target: &Value, there: &str, clone: bool) -> Option<Tree> {
+    let (here, other) = (&source["tree"], &target["tree"]);
+    // One of them is older
+    if here.is_null() || other.is_null() {
+        return None;
+    }
+    let unpushed = source["repo"]["unpushed"].as_u64().unwrap_or(0);
+    let clashes = strings(&other["clashes"]);
+    let changes = here["changes"].as_array().into_iter().flatten();
+    let paths = changes.filter_map(|c| c["path"].as_str().map(str::to_owned));
+    let files: Vec<String> = paths.filter(|p| !clashes.contains(p)).collect();
+    let lacks = other["lacks"] == true || (clone && unpushed > 0);
+    let why = here["stuck"].as_str().or(other["why"].as_str());
+    let mut notes = Vec::new();
+    let mut note = |code, text, items| notes.push(Note { code, text, items });
+    if let Some(why) = why {
+        // Of no interest when all of it is there
+        let differs = !files.is_empty() || unpushed > 0 || target["commit"] == "other";
+        if differs {
+            note(
+                "tree_left",
+                format!("The project on {there} stays as it is: {why}."),
+                vec![],
+            );
+        }
+        return Some(Tree { goes: false, notes });
+    }
+    let commits = match unpushed {
+        _ if !lacks => None,
+        0 => Some(format!("the commits that {there} lacks")),
+        1 => Some("1 commit that is not pushed".to_string()),
+        n => Some(format!("{n} commits that are not pushed")),
+    };
+    let changed = match files.len() {
+        0 => None,
+        1 => Some("1 file that is not committed".to_string()),
+        n => Some(format!("{n} files that are not committed")),
+    };
+    let one = usize::from(lacks) * if unpushed == 1 { 1 } else { 2 } + files.len() == 1;
+    let goes = lacks || !files.is_empty();
+    if goes {
+        let what: Vec<String> = commits.into_iter().chain(changed).collect();
+        let bytes = here["bytes"].as_u64().unwrap_or(0);
+        let large = if bytes > LARGE {
+            format!(" The files have {}.", size(bytes))
+        } else {
+            String::new()
+        };
+        let verb = if one { "goes" } else { "go" };
+        let text = format!("{} {verb} along.{large}", sentence(&what.join(" and ")));
+        note("tree", text, some(&files));
+    }
+    if !clashes.is_empty() {
+        let text = format!("{there} has files of its own by these names, which stay as they are.");
+        note("clashes", sentence(&text) + ".", some(&clashes));
+    }
+    let stays = strings(&here["stays"]);
+    if !stays.is_empty() {
+        let text = "Changes in submodules, in repositories within this one and in files that cannot be read stay here.";
+        note("stays", text.into(), some(&stays));
+    }
+    Some(Tree { goes, notes })
+}
+
+fn judge(
+    source: &Value,
+    target: &Value,
+    there: &str,
+    host: String,
+    leave: bool,
+) -> Result<Plan, String> {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
     let cwd = text(&source["cwd"]);
     let repo = &source["repo"];
@@ -603,8 +704,22 @@ fn judge(source: &Value, target: &Value, there: &str, host: String) -> Result<Pl
             vec![],
         );
     }
+    let mut tree = tree(source, target, there, clone.is_some());
+    let can = tree.as_ref().is_some_and(|t| t.goes);
+    if leave && can {
+        tree = None;
+    }
+    // All of it is dealt with, or said to stay
+    let goes = tree.as_ref().is_some_and(|t| t.goes);
+    let told = goes
+        || tree
+            .as_ref()
+            .is_some_and(|t| t.notes.iter().any(|n| n.code == "clashes"));
+    for n in tree.into_iter().flat_map(|t| t.notes) {
+        note(n.code, n.text, n.items);
+    }
     let dirty = repo["dirtyCount"].as_u64().unwrap_or(0);
-    if dirty > 0 {
+    if dirty > 0 && !told {
         let mut items = strings(&repo["dirty"]);
         if dirty > items.len() as u64 {
             items.push(format!("and {} more", dirty - items.len() as u64));
@@ -617,7 +732,7 @@ fn judge(source: &Value, target: &Value, there: &str, host: String) -> Result<Pl
         );
     }
     let unpushed = repo["unpushed"].as_u64().unwrap_or(0);
-    if unpushed > 0 {
+    if unpushed > 0 && !goes {
         let commits = if unpushed == 1 {
             "commit is"
         } else {
@@ -630,7 +745,7 @@ fn judge(source: &Value, target: &Value, there: &str, host: String) -> Result<Pl
         );
     }
     let commit = target["commit"].as_str();
-    if commit == Some("other") && unpushed == 0 {
+    if commit == Some("other") && unpushed == 0 && !goes {
         note(
             "commit",
             format!("The project on {there} does not have the latest commit of this one."),
@@ -666,6 +781,8 @@ fn judge(source: &Value, target: &Value, there: &str, host: String) -> Result<Pl
         folders: folders.into_iter().map(|(path, _)| path).collect(),
         notes,
         clone,
+        tree: can.then_some(if goes { "goes" } else { "stays" }),
+        have: strings(&target["tree"]["have"]),
         host,
         label: there.to_string(),
         conversation: format!(
@@ -764,6 +881,7 @@ impl Move {
             accepted: self.own.accepted.clone(),
             closed: self.own.closed,
             open: !self.kept,
+            leave: self.own.leave,
         }
     }
 }
@@ -821,6 +939,7 @@ async fn begin(config: Arc<Config>, moves: Moves, wanted: Wanted) -> Response {
                 label: plan.label,
                 conversation: plan.conversation,
                 closed: wanted.closed,
+                leave: wanted.leave,
                 litter: wanted.closed,
                 busy: plan.busy.is_some(),
                 ..Own::default()
@@ -1174,7 +1293,11 @@ async fn copy(teller: &Teller, it: &Move) -> Result<(), Stop> {
     let (from, to) = tokio::join!(Daemon::of(config, &it.from), Daemon::of(config, &it.to));
     let (from, to) = (from?, to?);
     let path = transfer(&it.session, "/archive", it.own.closed);
-    let body = Body::from(json!({ "with": plan.folders }).to_string());
+    let mut body = json!({ "with": plan.folders });
+    if plan.tree == Some("goes") {
+        body["tree"] = json!({ "have": plan.have, "clone": plan.clone.is_some() });
+    }
+    let body = Body::from(body.to_string());
     let archive = from
         .send(Method::POST, &path, body)
         .await
@@ -1400,7 +1523,7 @@ mod tests {
     }
 
     fn codes(source: &Value, target: &Value) -> Vec<&'static str> {
-        let plan = judge(source, target, "build", "there".into()).unwrap();
+        let plan = judge(source, target, "build", "there".into(), false).unwrap();
         plan.notes.iter().map(|n| n.code).collect()
     }
 
@@ -1524,7 +1647,7 @@ mod tests {
     fn what_stays_behind_is_told() {
         let s = with(source(), "/repo/dirtyCount", json!(3));
         let s = with(s, "/repo/dirty", json!(["a", "b"]));
-        let plan = judge(&s, &target(), "build", "there".into()).unwrap();
+        let plan = judge(&s, &target(), "build", "there".into(), false).unwrap();
         assert_eq!(plan.notes[0].items, ["a", "b", "and 1 more"]);
         let s = with(source(), "/repo/unpushed", json!(1));
         let t = with(target(), "/commit", json!("other"));
@@ -1537,10 +1660,61 @@ mod tests {
             "/folders",
             json!([{"path": "/c", "bytes": LARGE + 1}, {"path": "/d", "bytes": 1}]),
         );
-        let plan = judge(&s, &target(), "build", "there".into()).unwrap();
+        let plan = judge(&s, &target(), "build", "there".into(), false).unwrap();
         assert_eq!(plan.notes[0].items, ["/c, 256 MB"]);
         assert_eq!(plan.folders, ["/c", "/d"]);
         assert_eq!(size(3 << 30), "3.0 GB");
+    }
+
+    #[test]
+    fn the_git_state_goes_along_unless_something_is_in_the_way() {
+        let s = with(source(), "/repo/dirtyCount", json!(2));
+        let mut s = with(s, "/repo/unpushed", json!(1));
+        s["tree"] = json!({"changes": [{"path": "a"}, {"path": "b", "gone": true}], "bytes": 5});
+        let mut t = with(target(), "/commit", json!("other"));
+        // One that does not know of it
+        assert_eq!(codes(&s, &t), ["dirty", "unpushed"]);
+        t["tree"] = json!({"lacks": true, "have": ["abc"], "clashes": []});
+        let plan = |s: &Value, t: &Value, leave| judge(s, t, "build", "x".into(), leave).unwrap();
+        let all = plan(&s, &t, false);
+        let text = "1 commit that is not pushed and 2 files that are not committed go along.";
+        assert_eq!((all.notes.len(), all.notes[0].text.as_str()), (1, text));
+        assert_eq!(
+            (all.tree, &all.have),
+            (Some("goes"), &vec!["abc".to_string()])
+        );
+        // As the user wants it
+        let none = plan(&s, &t, true);
+        assert_eq!(none.tree, Some("stays"));
+        assert_eq!(
+            none.notes.iter().map(|n| n.code).collect::<Vec<_>>(),
+            ["dirty", "unpushed"]
+        );
+        // Files of its own over there
+        let own = with(t.clone(), "/tree/clashes", json!(["a"]));
+        assert_eq!(codes(&s, &own), ["tree", "clashes"]);
+        assert_eq!(plan(&s, &own, false).notes[0].items, ["b"]);
+        let mut only = with(source(), "/repo/dirtyCount", json!(1));
+        only["tree"] = json!({"changes": [{"path": "a"}]});
+        let same = with(own, "/tree/lacks", json!(false));
+        assert_eq!(
+            codes(&only, &with(same, "/commit", json!("same"))),
+            ["clashes"]
+        );
+        // In the way
+        t["tree"] = json!({"why": "it has changes"});
+        assert_eq!(codes(&s, &t), ["tree_left", "dirty", "unpushed"]);
+        assert_eq!(plan(&s, &t, false).tree, None);
+        let mut clean = source();
+        clean["tree"] = json!({"changes": []});
+        assert!(codes(&clean, &with(t, "/commit", json!("same"))).is_empty());
+        // Pushed, but not fetched over there
+        let mut t = with(target(), "/commit", json!("other"));
+        t["tree"] = json!({"lacks": true});
+        assert_eq!(
+            plan(&clean, &t, false).notes[0].text,
+            "The commits that build lacks go along."
+        );
     }
 
     #[test]
@@ -1548,7 +1722,7 @@ mod tests {
         let t = with(target(), "/directory", json!(false));
         let empty = with(t.clone(), "/vacant", json!(true));
         assert_eq!(codes(&source(), &empty), ["clone"]);
-        let why = |s: &Value, t: &Value| judge(s, t, "build", "x".into()).err().unwrap();
+        let why = |s: &Value, t: &Value| judge(s, t, "build", "x".into(), false).err().unwrap();
         assert!(why(&with(source(), "/repo", Value::Null), &t).contains("not a git repository"));
         assert!(why(&with(source(), "/repo/remote", Value::Null), &empty).contains("no remote"));
         assert!(why(&source(), &t).contains("not this folder"));

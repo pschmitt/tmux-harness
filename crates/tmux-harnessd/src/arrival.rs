@@ -66,6 +66,8 @@ pub struct Receipt {
     /// What was replaced, and where it is.
     pub aside: Vec<(PathBuf, PathBuf)>,
     pub cloned: Option<Cloned>,
+    /// What became of the project's checkout.
+    pub tree: Option<crate::tree::Done>,
     /// OpenCode did not have the session before.
     pub imported: bool,
     /// It was put on the shelf.
@@ -171,9 +173,13 @@ impl Receipt {
                 let _ = fs::rename(kept, from);
             }
         }
+        let tree = self.tree.take();
+        if let Some(tree) = &tree {
+            tree.undo();
+        }
         if with_clone
             && let Some(cloned) = self.cloned.take()
-            && untouched(&cloned)
+            && untouched(&cloned, tree.as_ref().map(|t| t.head.as_str()))
         {
             let _ = fs::remove_dir_all(&cloned.root);
             let mut at = cloned.root.parent();
@@ -189,13 +195,17 @@ impl Receipt {
 
 /// Whether nothing was done in the clone: no change, no commit, no other branch
 /// and no file that git does not know.
-fn untouched(cloned: &Cloned) -> bool {
+/// `brought`: the commit that the move brought into it.
+fn untouched(cloned: &Cloned, brought: Option<&str>) -> bool {
     let root = cloned.root.to_string_lossy();
+    let head = git(&root, &["rev-parse", "HEAD"]);
+    let mut own = vec!["log", "--oneline", "-1", "--branches", "--not", "--remotes"];
+    own.extend(brought);
     let empty = |args: &[&str]| git(&root, args).is_some_and(|out| out.is_empty());
-    git(&root, &["rev-parse", "HEAD"]) == cloned.head
+    (head == cloned.head || head.as_deref() == brought)
         && empty(&["status", "--porcelain", "--ignored"])
         && empty(&["stash", "list"])
-        && empty(&["log", "--oneline", "-1", "--branches", "--not", "--remotes"])
+        && empty(&own)
 }
 
 struct Pane {

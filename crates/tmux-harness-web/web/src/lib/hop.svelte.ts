@@ -17,6 +17,8 @@ export interface Plan {
   bytes: number
   notes: Note[]
   clone?: string
+  /** Whether the project's git state goes along; absent when there is nothing to choose. */
+  tree?: 'goes' | 'stays'
 }
 export interface Hop {
   id: number
@@ -69,15 +71,16 @@ class Hops {
     return hop && (sessions.on(hop.to)?.label ?? hop.to)
   }
 
-  plan(s: Movable, to: string, closed = false) {
+  /** `leave`: the project's git state is not to go along. */
+  plan(s: Movable, to: string, closed = false, leave = false) {
     const [from, session] = split(s.id)
-    return call<Plan>('POST', '/moves/plan', { from, to, session, closed })
+    return call<Plan>('POST', '/moves/plan', { from, to, session, closed, leave })
   }
 
   /** `closed`: it has no window; then `open` opens it over there. */
-  async start(s: Movable, to: string, accepted: string[], closed = false, open = false) {
+  async start(s: Movable, to: string, accepted: string[], closed = false, open = false, leave = false) {
     const [from, session] = split(s.id)
-    this.#begun(await call<Hop>('POST', '/moves', { from, to, session, accepted, closed, open }))
+    this.#begun(await call<Hop>('POST', '/moves', { from, to, session, accepted, closed, open, leave }))
   }
 
   #begun(hop: Hop) {

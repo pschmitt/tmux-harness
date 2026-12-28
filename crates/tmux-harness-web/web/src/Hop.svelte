@@ -8,6 +8,8 @@
   /** `closed`: it has no window. */
   let { session, closed, asking = $bindable(), ondone }: { session: Movable; closed?: 'shelved' | 'recorded'; asking: boolean; ondone: () => void } = $props()
   let open = $state(false)
+  /** The project's git state goes along. */
+  let along = $state(true)
 
   let others = $derived(sessions.hosts.filter((h) => h.name !== session.host))
   let to = $state.raw<string>()
@@ -20,11 +22,17 @@
   async function pick(name: string) {
     to = name
     plan = undefined
+    along = true
+    await look(name)
+  }
+
+  async function look(name: string) {
     problem = ''
+    const wanted = along
     try {
-      const found = await hops.plan(session, name, !!closed)
-      // Left meanwhile
-      if (to !== name) return
+      const found = await hops.plan(session, name, !!closed, !wanted)
+      // Left, or switched meanwhile
+      if (to !== name || along !== wanted) return
       if (found.notes.length) plan = found
       else await go()
     } catch (error) {
@@ -35,7 +43,7 @@
   async function go() {
     busy = true
     try {
-      await hops.start(session, to!, plan?.notes.map((n) => n.code) ?? [], !!closed, open)
+      await hops.start(session, to!, plan?.notes.map((n) => n.code) ?? [], !!closed, open, !along)
       ondone()
     } catch (error) {
       problem = reason(error)
@@ -73,11 +81,12 @@
         </li>
       {/each}
     </ul>
+    {#if plan.tree}<label class="open"><input type="checkbox" bind:checked={along} disabled={busy} onchange={() => look(to!)} />Take the project's changes along</label>{/if}
     {#if plan.busy}<p class="quiet">The agent finishes its turn first.</p>{/if}
   {/if}
   <div class="actions">
     <button onclick={() => (to = undefined)}><ArrowLeft />Back</button>
-    {#if plan}<button class="primary" disabled={busy} onclick={go}><ArrowRight />{plan.clone ? 'Clone and move' : 'Move'}</button>{/if}
+    {#if plan}<button class="primary" disabled={busy || (!!plan.tree && (plan.tree === 'goes') !== along)} onclick={go}><ArrowRight />{plan.clone ? 'Clone and move' : 'Move'}</button>{/if}
   </div>
 {/if}
 

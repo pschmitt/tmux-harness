@@ -600,6 +600,32 @@ async fn a_project_that_is_not_there_is_cloned() {
     assert_eq!(git(&["-C", "work", "rev-parse", "HEAD"]), head);
     assert_eq!(git(&["-C", "work", "branch", "--show-current"]), "topic");
     there.tmux(&["kill-pane", "-t", answer["paneId"].as_str().unwrap()]);
+    assert!(!shared.work().join("new.txt").exists());
+
+    // With what was never pushed and never committed
+    std::fs::remove_dir_all(shared.work()).unwrap();
+    std::fs::rename(shared.dir.join("gone"), shared.work()).unwrap();
+    git(&["-C", "work", "commit", "-q", "--allow-empty", "-m", "two"]);
+    let head = git(&["-C", "work", "rev-parse", "HEAD"]);
+    let path = format!("/v1/sessions/{}/transfer/archive", pane.replace('%', "%25"));
+    let body = json!({"with": [], "tree": {"clone": true}}).to_string();
+    let (status, _, full) = here.ask("POST", &path, body.as_bytes()).await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&full));
+    std::fs::rename(shared.work(), shared.dir.join("gone")).unwrap();
+    let end = Instant::now() + PATIENCE;
+    loop {
+        let (status, answer) = there.unpack(&full, "?clone=1&move=one").await;
+        if status == 200 {
+            break;
+        }
+        assert!(Instant::now() < end, "{answer}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(git(&["-C", "work", "rev-parse", "HEAD"]), head);
+    assert_eq!(git(&["-C", "work", "branch", "--show-current"]), "topic");
+    assert_eq!(std::fs::read(shared.work().join("new.txt")).unwrap(), b"x");
+    there.abandon().await;
+    assert!(!shared.work().exists());
 
     // One that comes to nothing takes its clone along, unless somebody worked in it
     for touched in [false, true] {
@@ -964,4 +990,258 @@ async fn a_recorded_one_goes_too() {
         .json("GET", &format!("/v1/history/claude/{ID}"), Value::Null)
         .await;
     assert_eq!(shown["movedTo"], "there", "{shown}");
+}
+
+/// The project on two hosts, of which one at a time is in its place, as both
+/// daemons have the same disk.
+struct Two<'a> {
+    shared: &'a Shared,
+    host: &'a Host,
+}
+
+impl Two<'_> {
+    fn git(&self, args: &[&str]) -> String {
+        let out = self
+            .host
+            .command("git", &self.shared.dir)
+            .current_dir(self.shared.work())
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.org"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.shared.work().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn read(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.shared.work().join(name)).ok()
+    }
+
+    fn commit(&self, name: &str, text: &str) -> String {
+        self.write(name, text);
+        self.git(&["add", name]);
+        self.git(&["commit", "-qm", name]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    /// The other host's checkout takes the place of this one.
+    fn swap(&self) {
+        let (work, other) = (self.shared.work(), self.shared.dir.join("other"));
+        let between = self.shared.dir.join("between");
+        std::fs::rename(&work, &between).unwrap();
+        std::fs::rename(&other, &work).unwrap();
+        std::fs::rename(&between, &other).unwrap();
+    }
+
+    /// Everything there is to see of a checkout.
+    fn all(&self) -> Vec<String> {
+        let mut all = vec![
+            self.git(&["rev-parse", "HEAD"]),
+            self.git(&["branch", "--show-current"]),
+            self.git(&["status", "--porcelain", "-uall"]),
+        ];
+        let work = self.shared.work();
+        let names = self.git(&["ls-files", "-co"]);
+        for name in names.lines() {
+            all.push(format!("{name}: {:?}", self.read(name)));
+        }
+        all.push(format!("{}", work.join("old").exists()));
+        all
+    }
+}
+
+async fn takes_along(from: &Host, to: &Host, two: &Two<'_>, pane: &str) -> (Value, Vec<u8>, u64) {
+    let looked = from.look(pane).await;
+    let question = json!({"kind": "claude", "agent": "claude", "conversation": ID,
+        "cwd": two.shared.work(), "repo": looked["repo"], "tree": looked["tree"]});
+    two.swap();
+    let (status, answer) = to.json("POST", "/v1/transfers/check", question).await;
+    assert_eq!(status, 200, "{answer}");
+    two.swap();
+    let there = answer["tree"].clone();
+    let path = format!("/v1/sessions/{}/transfer/archive", pane.replace('%', "%25"));
+    let body = json!({"with": [], "tree": {"have": there["have"]}}).to_string();
+    let (status, head, archive) = from.ask("POST", &path, body.as_bytes()).await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&archive));
+    let length = head
+        .lines()
+        .find_map(|l| l.strip_prefix("x-tmux-harness-length: "));
+    (there, archive, length.unwrap().trim().parse().unwrap())
+}
+
+fn two<'a>(shared: &'a Shared, host: &'a Host) -> Two<'a> {
+    let two = Two { shared, host };
+    two.git(&["init", "-q", "-b", "main"]);
+    two.commit("a.txt", "one\n");
+    two.commit("old/b.txt", "b\n");
+    two.commit("run.sh", "#!/bin/sh\n");
+    let other = shared.dir.join("other");
+    let mut copy = Command::new("cp");
+    let copied = copy.arg("-a").arg(shared.work()).arg(&other).status();
+    assert!(copied.unwrap().success());
+    two
+}
+
+#[tokio::test]
+async fn the_projects_git_state_goes_and_comes_back() {
+    let shared = Shared::new();
+    let (here, there) = (Host::new(&shared), Host::new(&shared));
+    let two = two(&shared, &here);
+    let head = two.commit("c.txt", "c\n");
+    two.write("a.txt", "one\ntwo\n");
+    two.write("new dir/ü x.txt", "new\n");
+    two.write(".gitignore", "ignored\n");
+    two.write("ignored", "secret");
+    two.write("mine", "from here");
+    std::fs::remove_file(shared.work().join("old/b.txt")).unwrap();
+    std::os::unix::fs::symlink("a.txt", shared.work().join("link")).unwrap();
+    let script = shared.work().join("run.sh");
+    Command::new("chmod")
+        .arg("+x")
+        .arg(&script)
+        .status()
+        .unwrap();
+    two.git(&["add", "a.txt"]);
+    // What git does not know there is none of our business
+    std::fs::write(shared.dir.join("other/mine"), "from there").unwrap();
+    std::fs::write(shared.dir.join("other/notes"), "theirs").unwrap();
+    let before = two.all();
+
+    let pane = here.run("claude", &shared.work());
+    let (answer, archive, length) = takes_along(&here, &there, &two, &pane).await;
+    assert_eq!(answer["lacks"], true, "{answer}");
+    assert_eq!(answer["clashes"], json!(["mine"]));
+    assert_eq!(two.all(), before, "nothing changes here");
+
+    two.swap();
+    let untouched = two.all();
+    // A move that comes to nothing leaves no trace
+    let (status, answer) = there.unpack(&archive, "?move=one").await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(two.git(&["rev-parse", "HEAD"]), head);
+    there.abandon().await;
+    assert_eq!(two.all(), untouched);
+
+    // It is still closing its window
+    let end = Instant::now() + PATIENCE;
+    let answer = loop {
+        let (status, answer) = there.unpack(&archive, "?move=one").await;
+        if status == 200 {
+            break answer;
+        }
+        assert!(Instant::now() < end, "{answer}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(two.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(two.git(&["branch", "--show-current"]), "main");
+    assert_eq!(two.read("a.txt").unwrap(), "one\ntwo\n");
+    assert_eq!(two.read("new dir/ü x.txt").unwrap(), "new\n");
+    assert_eq!(two.read("mine").unwrap(), "from there");
+    assert_eq!(two.read("notes").unwrap(), "theirs");
+    assert_eq!(two.read("ignored"), None);
+    assert!(!shared.work().join("old").exists());
+    let link = std::fs::read_link(shared.work().join("link")).unwrap();
+    assert_eq!(link, Path::new("a.txt"));
+    let changed = two.git(&["status", "--porcelain"]);
+    assert!(changed.contains(" M run.sh"), "{changed}");
+    let settled = there.json("POST", "/v1/transfers/settled", json!({"move": "one"}));
+    assert_eq!(settled.await.0, 204);
+    assert_eq!(here.done(&pane, length).await.0, 200);
+
+    // Over there it goes on
+    let pane = answer["paneId"].as_str().unwrap().to_string();
+    let next = two.commit("a.txt", "one\ntwo\nthree\n");
+    two.write("run.sh", "#!/bin/sh\necho\n");
+    std::fs::remove_file(shared.work().join("link")).unwrap();
+    let (answer, archive, _) = takes_along(&there, &here, &two, &pane).await;
+    assert!(answer["why"].is_null(), "{answer}");
+
+    // Back here is still what had been taken along
+    two.swap();
+    assert_eq!(two.all(), before);
+    let (status, answer) = here.unpack(&archive, "?move=one").await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(two.git(&["rev-parse", "HEAD"]), next);
+    assert_eq!(two.read("a.txt").unwrap(), "one\ntwo\nthree\n");
+    assert_eq!(two.read("run.sh").unwrap(), "#!/bin/sh\necho\n");
+    assert!(shared.work().join("link").symlink_metadata().is_err());
+    assert_eq!(two.read("ignored").unwrap(), "secret");
+    // This one too can be taken back, with what was staged
+    here.abandon().await;
+    assert_eq!(two.all(), before);
+}
+
+#[tokio::test]
+async fn a_checkout_with_work_in_it_stays_as_it_is() {
+    let shared = Shared::new();
+    let (here, there) = (Host::new(&shared), Host::new(&shared));
+    let two = two(&shared, &here);
+    two.write("a.txt", "mine\n");
+    let pane = here.run("claude", &shared.work());
+    let (answer, archive, _) = takes_along(&here, &there, &two, &pane).await;
+    assert!(answer["why"].is_null(), "{answer}");
+
+    let cases: [(&str, &dyn Fn()); 4] = [
+        ("changes of its own", &|| two.write("run.sh", "theirs\n")),
+        ("same files", &|| {
+            two.commit("a.txt", "newer\n");
+        }),
+        ("not here", &|| {
+            two.git(&["commit", "-q", "--amend", "-m", "other"]);
+        }),
+        ("not a git repository", &|| {
+            std::fs::rename(shared.work().join(".git"), shared.work().join("git")).unwrap();
+        }),
+    ];
+    let other = shared.dir.join("other");
+    let clean = shared.dir.join("clean");
+    let copy = |from: &Path, to: &Path| {
+        let _ = std::fs::remove_dir_all(to);
+        let copied = Command::new("cp").arg("-a").arg(from).arg(to).status();
+        assert!(copied.unwrap().success());
+    };
+    copy(&other, &clean);
+    for (why, change) in cases {
+        copy(&clean, &other);
+        two.swap();
+        change();
+        let files = |dir: &Path| {
+            let of = |f: &str| std::fs::read(dir.join(f)).ok();
+            (
+                of("a.txt"),
+                of("run.sh"),
+                of(".git/HEAD"),
+                of(".git/refs/heads/main"),
+            )
+        };
+        let before = files(&shared.work());
+        two.swap();
+        let (answer, ..) = takes_along(&here, &there, &two, &pane).await;
+        assert!(answer["why"].as_str().unwrap().contains(why), "{answer}");
+        two.swap();
+        // Also when it only became so after the question
+        let (status, answer) = there.unpack(&archive, "?move=one").await;
+        assert_eq!((status, &answer["code"]), (409, &json!("tree")), "{answer}");
+        assert!(
+            answer["message"].as_str().unwrap().contains(why),
+            "{answer}"
+        );
+        assert_eq!(files(&shared.work()), before, "{why}");
+        two.swap();
+    }
+
+    // What somebody goes on with after it arrived is not taken back
+    copy(&clean, &other);
+    two.swap();
+    let (status, answer) = there.unpack(&archive, "?move=one").await;
+    assert_eq!(status, 200, "{answer}");
+    two.write("a.txt", "mine, and more\n");
+    there.abandon().await;
+    assert_eq!(two.read("a.txt").unwrap(), "mine, and more\n");
 }

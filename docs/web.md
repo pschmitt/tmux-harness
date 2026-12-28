@@ -408,13 +408,17 @@ same place. It opens in a new tmux window, in the tmux session of the same name
 if there is one, with the same model. Only once it runs there does the old
 window close; until then nothing is lost when something fails.
 
-The project's files do not go along, as they are in git:
+What the project over there lacks of git goes along too: commits, pushed or not, and
+changed, new and deleted files that are not committed. What git ignores stays.
+The dialog lists it, with a switch to leave it here. Nothing changes in the folder
+here, and nothing is lost over there:
 
 | The project's folder | What happens |
 | --- | --- |
-| is there, and everything here is pushed | it moves at once |
-| is there, but files here are not committed, commits not pushed, or the folder there lacks the commit | says so and asks first |
-| is not there, and is a git repository with a remote | offers to clone it to the same path, on the same branch |
+| is there and has it all | it moves at once |
+| is there, but lacks something | says what goes along and asks first |
+| is there, and has changes of its own, other commits or another branch | stays as it is; the dialog says so, and what stays here |
+| is not there, and is a git repository with a remote | offers to clone it to the same path, on the same branch, with what is not pushed |
 | is not there otherwise | does not move, and says why |
 
 It also asks first when background commands or subagents run, which end, and it
@@ -440,7 +444,11 @@ user's: *Answer there* leads to it, and the old conversation stays until it has 
 answer.
 
 A move that fails says why at the conversation, with the last lines of an agent
-that ended, and has *Try again*. What it had put over there is taken away.
+that ended, and has *Try again*. What it had put over there is taken away, also from the project.
+
+Back from the other computer, a conversation finds the changes that it had taken
+along still lying here. They make way for the newer ones, unless somebody went on
+with them here ([The project's git state](design.md#the-projects-git-state)).
 
 The gateway carries it, not the page: a phone that loses its connection does
 not stop it, and every client sees it. It goes on by itself after a restart of

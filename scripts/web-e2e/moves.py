@@ -226,6 +226,7 @@ class OnlyHere:
     def __init__(self, folder, here, there):
         self.folder, self.away = folder, folder.with_name(folder.name + "-away")
         self.log = []
+        self.packing = 0
         here.relay.sees = lambda path: self.show() if re.search(r"/transfer(/archive)?(\?closed=1)?$", path) else None
         there.relay.sees = lambda path: self.hide() if re.match(r"/v1/transfers(/check|\?)", path) else None
 
@@ -236,6 +237,8 @@ class OnlyHere:
 
     def hide(self):
         if self.folder.exists() and not self.away.exists():
+            # Small ones are packed up by then
+            time.sleep(self.packing)
             self.folder.rename(self.away)
             self.log.append("hidden")
 
@@ -528,6 +531,44 @@ def page(here, there):
         expect(g).to_have_url(re.compile(r"there%2Fclaude"))
         expect(lost).to_have_count(0)
         step("a failed one says why at the conversation, and can be tried again")
+
+        cwd = project("changed", base / "changed.git")
+        (there.home / ".gitconfig").write_text(f'[url "{base}/changed.git"]\n insteadOf = https://example.invalid/changed.git\n')
+        git = lambda *args: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.org", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+        (cwd / "a.txt").write_text("one\n")
+        git("add", "a.txt")
+        git("commit", "-qm", "two")
+        head = git("rev-parse", "HEAD")
+        (cwd / "a.txt").write_text("one\ntwo\n")
+        (cwd / "new.txt").write_text("new\n")
+        id = talk(here, "changed", cwd)
+        seen = OnlyHere(cwd, here, there)
+        g.goto(url + f"#/s/claude%3A{id}")
+        expect(g.locator(".answer").last).to_contain_text("Looking into changed")
+        g.locator("header .window").click()
+        manage.get_by_role("button", name=re.compile("^Window .*Move$")).click()
+        manage.get_by_role("button", name="there").click()
+        goes = "1 commit that is not pushed and 2 files that are not committed go along."
+        expect(manage).to_contain_text(goes)
+        switch = manage.get_by_role("checkbox", name="Take the project's changes along")
+        expect(switch).to_be_checked()
+        manage.get_by_text("Show them").click()
+        expect(manage).to_contain_text("new.txt")
+        time.sleep(0.4)
+        g.screenshot(path="moves-changes.png")
+        switch.uncheck()
+        expect(manage).to_contain_text("not committed and will stay here")
+        expect(manage).not_to_contain_text(goes)
+        switch.check()
+        expect(manage).to_contain_text(goes)
+        seen.packing = 1
+        manage.get_by_role("button", name="Clone and move").click()
+        expect(g).to_have_url(re.compile(r"there%2Fclaude"), timeout=60000)
+        assert "hidden" in seen.log and (cwd / ".git").is_dir(), seen.log
+        assert git("rev-parse", "HEAD") == head
+        assert (cwd / "a.txt").read_text() == "one\ntwo\n" and (cwd / "new.txt").read_text() == "new\n"
+        here.relay.sees = there.relay.sees = lambda path: None
+        step("the project's commits and changes go along, unless they are not to")
         b.close()
     assert not errs, errs
 

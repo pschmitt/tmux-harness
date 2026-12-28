@@ -38,6 +38,7 @@ mod summaries;
 mod supervise;
 mod tasks;
 mod transfer;
+mod tree;
 mod usage_pace;
 mod watchdog;
 #[cfg(test)]

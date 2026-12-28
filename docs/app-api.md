@@ -158,12 +158,14 @@ Hosts are named as in `hosts` of `GET /app/v1`, `""` being the gateway's own, an
 
 | Request | |
 | --- | --- |
-| `POST /app/v1/moves/plan` | what a move would mean, of `{"from","to","session"}`: `title`, `busy` (it waits for that first) or null, `bytes`, `clone` (the project is cloned to that folder first), and `notes`, each with `code`, `text` and maybe `items`. The user has to see the notes |
+| `POST /app/v1/moves/plan` | what a move would mean, of `{"from","to","session"}`: `title`, `busy` (it waits for that first) or null, `bytes`, `clone` (the project is cloned to that folder first), `tree` (`goes`: commits and changed files of the project go along; `stays`: they would, but the request had `"leave": true`; absent: there is nothing to choose), and `notes`, each with `code`, `text` and maybe `items`. The user has to see the notes |
 | `POST /app/v1/moves` | starts it: the same, and `accepted` with the `code`s of the notes the user agreed to. A note that is not among them refuses it. Answers with the move |
 | `GET /app/v1/moves` | the moves; the stream has them too, so there is no need to ask again and again |
 | `POST /app/v1/moves/ID/cancel` | until the old one closes |
 | `POST /app/v1/moves/ID/again` | the same once more, after it failed or was cancelled |
 | `POST /app/v1/moves/ID/dismiss` | the user has read how it ended: nobody is told of it any more |
+
+With `"leave": true` in the first two, the project's git state stays here.
 
 For a conversation without a window, shelved or recorded, add `"closed": true` to
 the first two, and `"open": true` to open a recorded one over there.

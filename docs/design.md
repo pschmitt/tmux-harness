@@ -546,10 +546,10 @@ Nothing here is on its list of what a browser may ask for.
 
 | Request | At | Does |
 |---|---|---|
-| `GET /v1/sessions/{id}/transfer` | source | `host`, `title`, `busy` (`working`, `waiting` or absent), `tasks` that run, `kind`, `agent`, `conversation`, `cwd`, `bytes`, `folders` (`path`, `bytes`, `files`), `repo` (`root`, `remote`, `branch`, `head`, `dirty`, `dirtyCount`, `unpushed`). `?brief=1`: only the first four. `protocol` is 3 for what is described here; the gateway refuses a daemon with less than 2, and one with less than 3 for a conversation without a window |
-| `POST /v1/transfers/check` | target | of `kind`, `agent`, `conversation`, `cwd`, `repo`: whether the `agent` is configured, the conversation `open` here, the `directory` there, the place of the project `vacant`, its `commit` (`same`, `newer`, `other`, `none`), and `protocol` |
+| `GET /v1/sessions/{id}/transfer` | source | `host`, `title`, `busy` (`working`, `waiting` or absent), `tasks` that run, `kind`, `agent`, `conversation`, `cwd`, `bytes`, `folders` (`path`, `bytes`, `files`), `repo` (`root`, `remote`, `branch`, `head`, `dirty`, `dirtyCount`, `unpushed`), `tree` (see [The project's git state](#the-projects-git-state)). `?brief=1`: only the first four. `protocol` is 3 for what is described here; the gateway refuses a daemon with less than 2, and one with less than 3 for a conversation without a window |
+| `POST /v1/transfers/check` | target | of `kind`, `agent`, `conversation`, `cwd`, `repo`, `tree`: whether the `agent` is configured, the conversation `open` here, the `directory` there, the place of the project `vacant`, its `commit` (`same`, `newer`, `other`, `none`), what would become of the `tree`, and `protocol` |
 | `POST /v1/sessions/{id}/transfer/state` `{to, phase, arrived}` | source | says how far it is, see [While it moves](#while-it-moves), and answers with `moving` as it is now. `phase: null`: it is over |
-| `POST /v1/sessions/{id}/transfer/archive` `{with}` | source | the archive, with those of the `folders`; `x-tmux-harness-length` is the transcript's length. 409 `busy` during a turn |
+| `POST /v1/sessions/{id}/transfer/archive` `{with, tree}` | source | the archive, with those of the `folders`, and with `tree` (`{have, clone}`) the project's git state; `x-tmux-harness-length` is the transcript's length. 409 `busy` during a turn |
 | `POST /v1/transfers[?move=TOKEN][&clone=1][&keep=1]` | target | takes the archive, clones the project if asked to and its folder is missing, puts everything in place and opens the conversation; answers with the session. `keep=1`: does not open it, see [Without a window](#without-a-window) |
 | `POST /v1/transfers/arrival` `{move}` | target | `state`: `none`, `arriving`, `starting`, `asking` (with the `question`), `running`, `kept` (all of it is there and stays closed) or `ended` (with `status` and the last lines, `said`); see [Arriving](#arriving) |
 | `POST /v1/transfers/abandon` `{move}` | target | takes away what that move put there |
@@ -557,7 +557,7 @@ Nothing here is on its list of what a browser may ask for.
 | `POST /v1/sessions/{id}/transfer/done` `{to, length}` | source | closes the window as `close` does. 409 `changed` when the conversation went on after `length` |
 
 The archive is a gzipped tar: `manifest.json`, `agent/…` (below the agent's
-directory), `with/N/…` and an empty `end`, without which it was cut off. All of
+directory), `with/N/…`, `commits`, `tree/…` and an empty `end`, without which it was cut off. All of
 it is read and checked before anything is written. Only the places of that one
 conversation are taken, whatever the archive says, and files are written beside
 their place and renamed. A copy that is there already, from before the
@@ -588,6 +588,49 @@ here again, or its return, removes the note.
 Codex's shared app-server keeps a thread loaded and locked for a while after its
 window closed, so the conversation could not come back meanwhile. `done`
 therefore has it unload the thread: `thread/archive`, then `thread/unarchive`.
+
+#### The project's git state
+
+What git does not have over there goes along (`tree.rs`), so that the
+conversation finds the project as it left it:
+
+- **Commits** that the target lacks, as a thin pack. The target says which ones it
+  has (`have`: its `HEAD` and up to 200 branches); for a clone it is what the
+  source knows of the remote.
+- **What is not committed**: changed and new files as they are on the disk, so no
+  filter runs over them, and the names of deleted ones. What git ignores stays,
+  as do changes in submodules, in repositories within this one and in files that
+  cannot be read. What was staged arrives changed, but not staged.
+
+Nothing changes in the checkout here. The one over there is only touched when that
+loses nothing, else all of it stays and the user is told why beforehand:
+
+| The checkout there | |
+|---|---|
+| is at the same commit, or at an earlier one on the same branch | is fast-forwarded (`reset --keep`), then the files are written |
+| is ahead | only the files, and only when no newer commit changes one of them |
+| has changes that are not committed, other commits, another branch, a merge or rebase under way | stays as it is |
+| has a file that git does not know by the name of one that comes | keeps its own; the rest arrives |
+| was cloned by this move | becomes the same as here, branch included |
+
+It is decided twice, by `check` and again when the archive is there (409 `tree`).
+
+A conversation that comes back would find what it had left behind uncommitted, and
+could never bring its changes. So each departure gets a name, and `trees/ROOT.json`
+in the state directory has the names of all that a checkout contains, and the size
+and time of the files as they last left. An archive carries these names. Files
+that are still as they left, in a checkout whose last departure is among them, make
+way for the newer ones; a copy is kept in `replaced/` for 30 days. Changed since,
+they count as changes of the checkout's own.
+
+The receipt has all of it before it is done: the commit before, the files put
+there, what made way and the index. `abandon` puts the checkout back, but leaves
+everything as it is when somebody worked in it since.
+
+The project's hooks do not run for this. More than 5000 changed files do not go, and
+a checkout more than 5000 commits behind counts as one with other commits.
+Daemons that know of it have `tree` in their answers; with an older one the gateway
+leaves the project out and says what stays.
 
 #### While it moves
 

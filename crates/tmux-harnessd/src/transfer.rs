@@ -36,6 +36,7 @@ use crate::hub::Hub;
 use crate::order::{self, Target};
 use crate::server::{self, AppState};
 use crate::shelf::Shelved;
+use crate::tree::{self, Contents, Here, There, Tree};
 
 const FORMAT: u32 = 1;
 /// What both hosts have to know for a move. 2: its state, and what became of it
@@ -157,6 +158,9 @@ struct Manifest {
     /// It was on the shelf.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shelved: Option<Shelved>,
+    /// The project's git state, which goes along.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tree: Option<Tree>,
 }
 
 /// The git checkout a conversation works in.
@@ -605,15 +609,19 @@ fn portable(url: &str) -> Option<String> {
     (host.chars().all(plain) && !path.starts_with(':')).then(|| url.to_owned())
 }
 
+/// The name of the remote that a branch goes to.
+fn remote_of(cwd: &str, branch: Option<&str>) -> String {
+    branch
+        .and_then(|b| git(cwd, &["config", &format!("branch.{b}.remote")]))
+        .filter(|name| !name.is_empty() && name != ".")
+        .unwrap_or_else(|| "origin".into())
+}
+
 fn repo(cwd: &str) -> Option<Repo> {
     let root = git(cwd, &["rev-parse", "--show-toplevel"])?;
     let one = |args: &[&str]| git(cwd, args).filter(|text| !text.is_empty());
     let branch = one(&["symbolic-ref", "-q", "--short", "HEAD"]);
-    let remote = branch
-        .as_ref()
-        .and_then(|b| one(&["config", &format!("branch.{b}.remote")]))
-        .filter(|name| name != ".")
-        .unwrap_or_else(|| "origin".into());
+    let remote = remote_of(cwd, branch.as_deref());
     let status = git(cwd, &["status", "--porcelain"]).unwrap_or_default();
     let dirty: Vec<String> = status
         .lines()
@@ -738,6 +746,9 @@ struct More {
     bytes: u64,
     folders: Vec<Folder>,
     repo: Option<Repo>,
+    /// What of the project could go along.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tree: Option<Here>,
 }
 
 fn title(session: &SessionInfo) -> String {
@@ -851,9 +862,11 @@ async fn look(
         let more = blocking(move || {
             let it = conversation(&session)?;
             let size = |p: &Part| p.from.metadata().map_or(0, |m| m.len());
+            let repo = repo(&it.cwd);
             Ok(More {
                 bytes: it.parts.iter().map(size).sum(),
-                repo: repo(&it.cwd),
+                tree: repo.as_ref().and_then(|r| tree::here(&r.root)),
+                repo,
                 kind: it.kind,
                 agent: it.agent,
                 conversation: it.id,
@@ -917,6 +930,45 @@ struct ArchiveRequest {
     /// Of the folders that `look` named, those to take along.
     #[serde(default)]
     with: Vec<PathBuf>,
+    /// The project's git state too.
+    tree: Option<TreeRequest>,
+}
+
+#[derive(Deserialize)]
+struct TreeRequest {
+    /// Commits that the other host has.
+    #[serde(default)]
+    have: Vec<String>,
+    /// It is cloned there.
+    #[serde(default)]
+    clone: bool,
+}
+
+/// What goes along of the project.
+struct Project {
+    tree: Tree,
+    /// The commits, a file in `made`.
+    pack: Option<PathBuf>,
+    _made: Made,
+}
+
+fn project(repo: &Repo, wanted: &TreeRequest) -> Result<Project, Error> {
+    let made = Made::dir().map_err(broken)?;
+    let remote = remote_of(&repo.root, repo.branch.as_deref());
+    let clone = wanted.clone.then_some(remote.as_str());
+    let left = tree::leave(
+        &repo.root,
+        repo.branch.clone(),
+        &wanted.have,
+        clone,
+        &made.0,
+    );
+    let (tree, pack) = left.map_err(|e| conflict("tree", e.to_string()))?;
+    Ok(Project {
+        tree,
+        pack,
+        _made: made,
+    })
 }
 
 /// Hands what is written to it on to a response.
@@ -937,6 +989,8 @@ impl Write for Outlet {
 
 /// How long the transcript was when it was packed up.
 const LENGTH: &str = "x-tmux-harness-length";
+/// The project's commits in an archive.
+const COMMITS: &str = "commits";
 
 async fn archive(
     State(state): State<AppState>,
@@ -963,8 +1017,13 @@ async fn archive(
         let shown = server::exact_conversation(&session).await;
         server::resume_model(&session, shown.as_deref()).await
     };
-    let (it, manifest, length) = blocking(move || {
+    let (it, manifest, project, length) = blocking(move || {
         let it = conversation(&session)?;
+        let repo = repo(&it.cwd);
+        let project = match (&repo, &request.tree) {
+            (Some(repo), Some(wanted)) => Some(project(repo, wanted)?),
+            _ => None,
+        };
         let with = request.with.into_iter();
         let manifest = Manifest {
             format: FORMAT,
@@ -976,26 +1035,27 @@ async fn archive(
             model,
             window_name: window,
             tmux_session,
-            repo: repo(&it.cwd),
+            repo,
+            tree: project.as_ref().map(|p| p.tree.clone()),
             with: with
                 .filter(|path| it.folders.iter().any(|f| f.path == *path))
                 .collect(),
             shelved,
         };
         let length = it.transcript.as_ref().and_then(|t| t.metadata().ok());
-        Ok((it, manifest, length.map_or(0, |m| m.len())))
+        Ok((it, manifest, project, length.map_or(0, |m| m.len())))
     })
     .await?;
     let (sender, receiver) = tokio::sync::mpsc::channel(16);
     tokio::task::spawn_blocking(move || {
         let outlet = io::BufWriter::with_capacity(64 << 10, Outlet(sender.clone()));
-        let total = volume(&it, &manifest);
+        let total = volume(&it, &manifest, project.as_ref());
         let mut packed = 0;
         let copied = |more| {
             packed += more;
             state.hub.move_copied(&pane, packed, total);
         };
-        if let Err(error) = pack(&it, &manifest, outlet, copied) {
+        if let Err(error) = pack(&it, &manifest, project.as_ref(), outlet, copied) {
             tracing::warn!(%error, "a conversation could not be packed up");
             // Ends the answer early, so that the other side drops it
             let _ = sender.blocking_send(Err(error));
@@ -1008,7 +1068,14 @@ async fn archive(
 }
 
 /// How much there is to pack up.
-fn volume(it: &Conversation, manifest: &Manifest) -> u64 {
+fn volume(it: &Conversation, manifest: &Manifest, project: Option<&Project>) -> u64 {
+    let size = |path: &Path| fs::symlink_metadata(path).map_or(0, |m| m.len());
+    let files = project.map_or(0, |p| {
+        let root = Path::new(&p.tree.root);
+        let files = p.tree.changes.iter().filter(|c| !c.gone);
+        let files: u64 = files.map(|c| size(&root.join(&c.path))).sum();
+        files + p.pack.as_deref().map_or(0, size)
+    });
     let parts = it
         .parts
         .iter()
@@ -1017,7 +1084,7 @@ fn volume(it: &Conversation, manifest: &Manifest) -> u64 {
         .folders
         .iter()
         .filter(|f| manifest.with.contains(&f.path));
-    parts.sum::<u64>() + folders.map(|f| f.bytes).sum::<u64>()
+    parts.sum::<u64>() + folders.map(|f| f.bytes).sum::<u64>() + files
 }
 
 /// Tells how much is read of what goes through it.
@@ -1037,6 +1104,7 @@ impl<R: Read> Read for Counting<'_, R> {
 fn pack(
     it: &Conversation,
     manifest: &Manifest,
+    project: Option<&Project>,
     to: impl Write,
     mut copied: impl FnMut(u64),
 ) -> io::Result<()> {
@@ -1072,17 +1140,37 @@ fn pack(
         }
         for link in links {
             if let Ok(target) = fs::read_link(folder.join(&link)) {
-                let mut header = tar::Header::new_gnu();
-                header.set_entry_type(tar::EntryType::Symlink);
-                header.set_size(0);
-                header.set_mode(0o777);
-                tar.append_link(&mut header, at.join(&link), target)?;
+                append_link(&mut tar, at.join(&link), &target)?;
+            }
+        }
+    }
+    if let Some(project) = project {
+        if let Some(pack) = &project.pack {
+            append_file(&mut tar, pack, PathBuf::from(COMMITS), &mut copied)?;
+        }
+        let root = Path::new(&project.tree.root);
+        for change in project.tree.changes.iter().filter(|c| !c.gone) {
+            let (from, name) = (
+                root.join(&change.path),
+                Path::new("tree").join(&change.path),
+            );
+            match fs::read_link(&from) {
+                Ok(target) => append_link(&mut tar, name, &target)?,
+                Err(_) => append_file(&mut tar, &from, name, &mut copied)?,
             }
         }
     }
     // An archive without it was cut off
     append(&mut tar, "end", io::empty(), 0, 0, 0o600)?;
     tar.into_inner()?.finish()?.flush()
+}
+
+fn append_link(tar: &mut tar::Builder<impl Write>, name: PathBuf, target: &Path) -> io::Result<()> {
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Symlink);
+    header.set_size(0);
+    header.set_mode(0o777);
+    tar.append_link(&mut header, name, target)
 }
 
 fn append_file(
@@ -1244,6 +1332,8 @@ struct CheckRequest {
     conversation: String,
     cwd: String,
     repo: Option<Repo>,
+    /// What of the project could go along.
+    tree: Option<Here>,
 }
 
 #[derive(Serialize)]
@@ -1261,6 +1351,9 @@ struct Checked {
     /// `same`, `newer`, `other`, or `none` without a checkout.
     #[serde(skip_serializing_if = "Option::is_none")]
     commit: Option<&'static str>,
+    /// How that goes with what is here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tree: Option<There>,
 }
 
 fn is_open(state: &AppState, agent: &str, kind: AgentKind, id: &str, agents: &Agents) -> bool {
@@ -1290,7 +1383,16 @@ async fn check(
         let head = head.filter(|h| h.chars().all(|c| c.is_ascii_hexdigit()));
         let directory = Path::new(&request.cwd).is_dir();
         let vacant = |repo: &Repo| fs::symlink_metadata(&repo.root).is_err();
+        let vacant = request.repo.as_ref().is_some_and(vacant);
+        let tree = request.repo.as_ref().zip(request.tree.as_ref());
+        let tree = tree.zip(head).map(|((repo, tree), head)| {
+            if vacant {
+                return There::default();
+            }
+            tree::there(&repo.root, head, repo.branch.as_deref(), tree)
+        });
         Ok(Json(Checked {
+            tree,
             protocol: PROTOCOL,
             host: state.host.clone(),
             agent: agent.is_some_and(|a| a.kind == request.kind),
@@ -1302,7 +1404,7 @@ async fn check(
                 &agents,
             ),
             directory,
-            vacant: request.repo.as_ref().is_some_and(vacant),
+            vacant,
             commit: head
                 .filter(|_| directory)
                 .map(|head| compare(&request.cwd, head)),
@@ -1462,6 +1564,12 @@ fn settle_in(
         });
         note(receipt)?;
     }
+    if let Some(tree) = &manifest.tree {
+        not_abandoned(receipt)?;
+        bring(file, manifest, tree, receipt)?;
+        // It may be empty over there, and git knows no empty folder
+        fs::create_dir_all(cwd).map_err(broken)?;
+    }
     if !cwd.is_dir() {
         return Err(conflict(
             "directory_gone",
@@ -1500,6 +1608,66 @@ fn settle_in(
         note(receipt)?;
     }
     Ok(Some(session))
+}
+
+/// Brings the project's checkout to where it was over there.
+fn bring(
+    file: &Path,
+    manifest: &Manifest,
+    tree: &Tree,
+    receipt: &mut Receipt,
+) -> Result<(), Error> {
+    let noted = !receipt.token.is_empty();
+    let pack = file.with_file_name(COMMITS);
+    let mut contents = Contents {
+        pack: None,
+        files: Vec::new(),
+    };
+    let mut archive = archive_at(file).map_err(invalid)?;
+    for entry in archive.entries().map_err(invalid)? {
+        let mut entry = entry.map_err(invalid)?;
+        let name = entry.path().map_err(invalid)?.into_owned();
+        match place(manifest, &name) {
+            Some(Place::Commits) => {
+                write(&pack, &mut entry).map_err(broken)?;
+                contents.pack = Some(&pack);
+            }
+            Some(Place::Tree(path)) => {
+                let mtime = entry.header().mtime().unwrap_or(0);
+                contents.files.push((path, entry.size(), mtime));
+            }
+            _ => {}
+        }
+    }
+    let kept = replaced_folder(&manifest.id).map_err(broken)?;
+    let fresh = receipt.cloned.is_some();
+    let arrived = tree::arrive(
+        tree,
+        &contents,
+        fresh,
+        &kept,
+        &mut |done| {
+            receipt.tree = Some(done.clone());
+            if noted { receipt.save() } else { Ok(()) }
+        },
+        &mut |put| {
+            for entry in archive_at(file)?.entries()? {
+                let mut entry = entry?;
+                let name = entry.path()?.into_owned();
+                if let Some(Place::Tree(path)) = place(manifest, &name) {
+                    put(&path, &mut entry)?;
+                }
+            }
+            Ok(())
+        },
+    );
+    arrived.map_err(|e| {
+        // Without a receipt nobody else takes it back
+        if !noted && let Some(done) = receipt.tree.take() {
+            done.undo();
+        }
+        conflict("tree", e.to_string())
+    })
 }
 
 fn not_abandoned(receipt: &Receipt) -> Result<(), Error> {
@@ -1547,6 +1715,7 @@ fn plan(
                 path
             }
             Some(Place::With(n, path)) => manifest.with[n].join(path),
+            Some(Place::Commits | Place::Tree(_)) => continue,
         };
         for dir in path.ancestors().skip(1) {
             if folders.contains(dir) || fs::symlink_metadata(dir).is_ok() {
@@ -1611,11 +1780,14 @@ fn inspect(file: &Path) -> Result<Manifest, Error> {
         match &manifest {
             None if name == Path::new("manifest.json") => {
                 let read: Manifest =
-                    serde_json::from_reader(entry.by_ref().take(1 << 20)).map_err(invalid)?;
+                    serde_json::from_reader(entry.by_ref().take(8 << 20)).map_err(invalid)?;
                 if read.format != FORMAT {
                     return Err(invalid("another version of tmux-harness made it"));
                 }
-                if !sound(&read.id) || !read.with.iter().all(|path| is_folder(path)) {
+                if !sound(&read.id)
+                    || !read.with.iter().all(|path| is_folder(path))
+                    || !read.tree.as_ref().is_none_or(Tree::is_sound)
+                {
                     return Err(invalid("it names what is no conversation"));
                 }
                 manifest = Some(read);
@@ -1625,7 +1797,8 @@ fn inspect(file: &Path) -> Result<Manifest, Error> {
             Some(manifest) => {
                 let kind = entry.header().entry_type();
                 let place = place(manifest, &name);
-                let link = matches!(place, Some(Place::With(..))) && kind.is_symlink();
+                let link =
+                    matches!(place, Some(Place::With(..) | Place::Tree(_))) && kind.is_symlink();
                 if place.is_none() || !(kind.is_file() || link) {
                     return Err(invalid(format!("{} has no place", name.display())));
                 }
@@ -1648,6 +1821,10 @@ enum Place {
     Import,
     /// In that folder of the manifest.
     With(usize, PathBuf),
+    /// The project's commits.
+    Commits,
+    /// A changed file of the project.
+    Tree(String),
 }
 
 /// Where an entry belongs; `None` for one that has no business here.
@@ -1660,6 +1837,15 @@ fn place(manifest: &Manifest, name: &Path) -> Option<Place> {
         })
         .collect::<Option<_>>()?;
     let id = &manifest.id;
+    if let Some(tree) = &manifest.tree {
+        if parts == [COMMITS] {
+            return Some(Place::Commits);
+        }
+        if let ["tree", rest @ ..] = &parts[..] {
+            let path = rest.join("/");
+            return tree.brings(&path).then_some(Place::Tree(path));
+        }
+    }
     if let ["with", n, rest @ ..] = &parts[..] {
         let n: usize = n.parse().ok()?;
         return (n < manifest.with.len() && !rest.is_empty())
@@ -1702,7 +1888,7 @@ fn unpack(
         let name = entry.path().map_err(invalid)?.into_owned();
         let at = name.display().to_string();
         let result = match place(manifest, &name) {
-            None => Ok(()),
+            None | Some(Place::Commits | Place::Tree(_)) => Ok(()),
             Some(Place::Agent(path, main)) => {
                 let path = config_dir.join(path);
                 if main {
@@ -1768,7 +1954,7 @@ fn newer(path: &Path, than: u64) -> bool {
 }
 
 /// The whole file or none: it is written beside its place first.
-fn write(path: &Path, entry: &mut tar::Entry<impl Read>) -> io::Result<()> {
+pub(crate) fn write(path: &Path, entry: &mut tar::Entry<impl Read>) -> io::Result<()> {
     let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     private_dirs(dir)?;
     let mut name = std::ffi::OsString::from(".");
@@ -1801,15 +1987,19 @@ fn replaced_dir() -> PathBuf {
     state_dir().join("replaced")
 }
 
+/// One that is not there yet, for what this conversation replaces.
+fn replaced_folder(id: &str) -> io::Result<PathBuf> {
+    // One of the same second must not go for it
+    let mut all = (0..).map(|n| replaced_dir().join(format!("{id}-{}.{n}", now_secs())));
+    let free = all.find(|dir| !dir.exists());
+    free.ok_or_else(|| io::ErrorKind::AlreadyExists.into())
+}
+
 /// Keeps what is about to be replaced: an older copy, from before the
 /// conversation left this host. A database's log must not outlive it.
 pub(crate) fn set_aside(path: &Path, id: &str) -> io::Result<Vec<(PathBuf, PathBuf)>> {
     let mut moved = Vec::new();
-    // One of the same second must not go for it
-    let dir = (0..)
-        .map(|n| replaced_dir().join(format!("{id}-{}.{n}", now_secs())))
-        .find(|dir| !dir.exists())
-        .ok_or(io::ErrorKind::AlreadyExists)?;
+    let dir = replaced_folder(id)?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     for end in ["", "-wal", "-shm"] {
         let old = path.with_file_name(format!("{name}{end}"));
@@ -1874,6 +2064,7 @@ mod tests {
             repo: None,
             with: vec!["/tmp/x".into()],
             shelved: None,
+            tree: None,
         }
     }
 
