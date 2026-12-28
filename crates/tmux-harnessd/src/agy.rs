@@ -122,12 +122,24 @@ impl Agy {
 
     /// The prompts in agy's queue; `waiting`: the screen says that there are some.
     pub fn queued(&self, pane: &str, transcript: &str, waiting: bool) -> Vec<String> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
         let mut queues = self.queues();
         let queue = queues.entry(pane.to_string()).or_default();
-        queue.poll(transcript, waiting, now)
+        queue.poll(transcript, waiting, unix_ms())
+    }
+
+    /// What waits in agy's queue, whole, by its files alone.
+    pub fn whole_queue(&self, pane: &str, transcript: &str) -> Vec<String> {
+        let mut queues = self.queues();
+        let queue = queues.entry(pane.to_string()).or_default();
+        queue.poll(transcript, true, unix_ms());
+        queue.whole()
+    }
+
+    /// The queue was taken back to edit it, which agy's files do not say.
+    pub fn taken_back(&self, pane: &str) {
+        if let Some(queue) = self.queues().get_mut(pane) {
+            queue.taken_back(unix_ms());
+        }
     }
 
     fn choices(&self) -> std::sync::MutexGuard<'_, HashMap<String, AgyChoice>> {
@@ -153,6 +165,12 @@ impl Agy {
         self.queues().retain(|pane, _| live.contains(pane));
         self.choices().retain(|pane, _| live.contains(pane));
     }
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 struct PanePort<'a>(&'a str);

@@ -18,7 +18,7 @@
   import { program } from './lib/programs'
   import { tray as trayOf } from './lib/uploads.svelte'
 
-  let { talk, session, phase, working, blocked, answered, onrespond, onsend }: {
+  let { talk, session, phase, working, blocked, answered, onrespond, onsend, onback }: {
     talk: Conversation
     session: Session
     phase?: string
@@ -26,6 +26,8 @@
     blocked: boolean
     answered: boolean
     onsend: () => void
+    /** Takes back the last prompt that waits; false when none does. */
+    onback: () => boolean
     onrespond: (action: string) => Promise<boolean>
   } = $props()
 
@@ -198,6 +200,8 @@
       else void pastedImages().then((files) => tray.add(files))
       return
     }
+    // As in the agents' own prompts
+    if (event.key === 'ArrowUp' && !filled && !text && !event.repeat && !event.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && onback()) return event.preventDefault()
     // Out of an empty prompt, to the page's keys
     if (event.key === 'Escape' && !text) return field.blur()
     if (event.key !== 'Enter' || event.isComposing || event.shiftKey) return

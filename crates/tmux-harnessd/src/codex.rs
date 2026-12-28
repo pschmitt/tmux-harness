@@ -30,7 +30,7 @@ use tmux_harness_core::codex_appserver::{
     ClientCore, Effect, PaneCand, Plan, codex_home_of_pane, codex_thread_of_pane, hook_for_prompt,
     hook_for_status, socket_path,
 };
-use tmux_harness_core::facts::codex_usage;
+use tmux_harness_core::facts::{codex_input_text, codex_usage};
 use tmux_harness_core::mode::PermissionMode;
 use tmux_harness_core::model::QuestionAnswer;
 use tmux_harness_core::state::summarize;
@@ -158,6 +158,21 @@ pub async fn send_queued(pane_id: &str, only: Option<&str>) -> Option<Result<(),
         return Some(Err(QueueError::Nothing));
     }
     Some(backend.hand_over(pane_id, items, running).await)
+}
+
+/// Takes queued submissions of the pane's thread back to edit them (`only` that one): what they
+/// say. `None` when the pane has no attached thread.
+pub async fn take_queued(
+    pane_id: &str,
+    only: Option<&str>,
+) -> Option<Result<Vec<String>, QueueError>> {
+    let backend = BACKEND.get()?;
+    let items =
+        match backend.with_slot(pane_id, |_, slot| slot.core.queued_for_now(pane_id, only))?? {
+            Ok(items) => items,
+            Err(why) => return Some(Err(QueueError::Dialog(why))),
+        };
+    Some(backend.take_back(pane_id, items).await)
 }
 
 /// Switches the model of the pane's thread. `None` when the pane has no attached thread. A
@@ -515,6 +530,38 @@ impl Backend {
                 "the Codex app-server is not connected".into(),
             ))),
         }
+    }
+
+    async fn take_back(
+        &self,
+        pane: &str,
+        items: Vec<(String, Value)>,
+    ) -> Result<Vec<String>, QueueError> {
+        let mut texts = Vec::new();
+        for (submission, input) in items {
+            // More than text would be lost
+            let Some(text) = codex_input_text(&input) else {
+                continue;
+            };
+            match self
+                .need(pane, |core| core.delete_queued(pane, &submission))
+                .await
+            {
+                // The agent took it in the meantime
+                Ok(deleted) if deleted["deleted"] == false => {}
+                Ok(_) => texts.push(text),
+                Err(e) if texts.is_empty() => return Err(e),
+                // Those before are out of the queue: they have to get back to the user
+                Err(e) => {
+                    tracing::warn!(pane, error = ?e, "only some queued prompts were taken back");
+                    break;
+                }
+            }
+        }
+        if texts.is_empty() {
+            return Err(QueueError::Nothing);
+        }
+        Ok(texts)
     }
 
     async fn hand_over(

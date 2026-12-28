@@ -1,6 +1,6 @@
-import { ApiError, Down, away, backoff, call, listen, pause, reason, session } from './api'
+import { ApiError, Down, away, backoff, call, listen, newId, pause, reason, session } from './api'
 import type { Entry, Kept } from './deliver'
-import { idsFor, inOrder, Taken, type Pending } from './queue'
+import { givenBack, idsFor, inOrder, Taken, type Pending } from './queue'
 import { forget, keep, queuedFor, type Queued } from './queued'
 import { sameUpload } from './attachment'
 import { adoptItem, at, hostOf } from './hosts'
@@ -41,10 +41,14 @@ interface Pane {
   queued: number
   /** Whether what waits can be handed to the running turn, and how. */
   sendNow?: SendNow
+  /** Whether what waits can be taken back to edit it, and how. */
+  takeBack?: TakeBack
 }
 
 /** `all`: one key sends them all; `each`: one by one, by their ids in the order of the queue. */
 export type SendNow = { scope: 'all'; interrupts?: boolean } | { scope: 'each'; ids: (string | null)[] }
+
+export type TakeBack = { scope: 'all' } | { scope: 'each'; ids: (string | null)[] }
 
 /** One open conversation: its items, what its pane shows, and what we sent. */
 export class Conversation {
@@ -63,7 +67,7 @@ export class Conversation {
   outgoing = $state<Outgoing[]>([])
   /** The prompts that wait in the agent's own queue, whoever sent them. */
   #queue = $state.raw<string[]>([])
-  /** The queue as told, which the ids of `sendNow` are in the order of. */
+  /** The queue as told, which the ids of `sendNow` and `takeBack` are in the order of. */
   #told = $state.raw<string[]>([])
   #taken = new Taken(samePrompt)
   /** Those of an earlier visit, until the agent tells whether they still wait. */
@@ -77,13 +81,13 @@ export class Conversation {
     }),
   ])
   #withIds(list: Pending<Outgoing>[]) {
-    const sendNow = this.pane?.sendNow
-    if (sendNow?.scope !== 'each') return list
-    const ids = idsFor(this.#queue, this.#told, sendNow.ids)
-    return list.map((p, n) => ({ ...p, send: ids[n] }))
+    const ids = (how?: SendNow | TakeBack) => (how?.scope === 'each' ? idsFor(this.#queue, this.#told, how.ids) : [])
+    const send = ids(this.pane?.sendNow)
+    const take = ids(this.pane?.takeBack)
+    return list.map((p, n) => ({ ...p, send: send[n], take: take[n] }))
   }
-  /** The row that the one button for all of them goes on: the last of the agent's own queue. */
-  get lastQueued() { return this.pane?.sendNow?.scope === 'all' && this.#queue.length ? this.#queue.length - 1 : undefined }
+  /** The row that a button for all of them goes on: the last of the agent's own queue. */
+  get lastQueued() { return this.#queue.length ? this.#queue.length - 1 : undefined }
   /** What is shown was kept in this browser: there is no connection yet. */
   asOf = $state<number>()
 
@@ -264,6 +268,7 @@ export class Conversation {
           canBackground: frame.canBackground === true,
           queued: frame.queueSize ?? frame.queue?.length ?? 0,
           sendNow: frame.sendNow,
+          takeBack: frame.takeBack,
         }
         this.#told = frame.queue ?? []
         this.#queued(this.#taken.without(frame.queue ?? [], true), frame.state === 'working')
@@ -289,7 +294,7 @@ export class Conversation {
         left.splice(at, 1)
         Object.assign(o, { state: 'queued', note: undefined, held: true })
         if (o.files?.length) void keep(this.id, { id: o.id, text: o.text, files: o.files })
-      } else if (o.state === 'queued' && (o.held || !working)) {
+      } else if (o.state === 'queued' && !this.#taking && (o.held || !working)) {
         // Taken up: the transcript shows it in a moment
         o.state = 'sent'
         void forget(o.id)
@@ -348,6 +353,39 @@ export class Conversation {
       await call('POST', `${session(this.id)}/queue/send`, id ? { id } : {})
     } catch (error) {
       return reason(error)
+    }
+  }
+
+  /** They are leaving the queue for the prompt box: the news of that does not mean that the agent took them up. */
+  #taking = false
+
+  /**
+   * Takes back what waits in the agent's queue, to edit it: that one, or all. They are nowhere else then, so a lost
+   * answer is asked for again.
+   */
+  async takeQueued(id?: string): Promise<{ text: string; files: Kept[]; lost: number } | { problem: string }> {
+    const operationId = newId()
+    this.#taking = true
+    try {
+      for (let failures = 0; ; ) {
+        try {
+          const { prompts } = await call<{ prompts: string[] }>('POST', `${session(this.id)}/queue/take`, { id, operationId })
+          const back = givenBack(prompts, this.outgoing.filter((o) => o.state === 'queued'), isSent)
+          for (const o of back.from) this.drop(o.id)
+          this.#queue = this.#taken.without(prompts.reduce((left, p) => {
+            const at = left.findIndex((q) => samePrompt(q, p))
+            return at < 0 ? left : left.toSpliced(at, 1)
+          }, this.#queue))
+          return { text: back.text, files: back.from.flatMap((o) => o.files ?? []), lost: back.lost }
+        } catch (error) {
+          // Also when another conversation is looked at by now
+          if (!away(error) || failures > 8) return { problem: reason(error) }
+          await pause(backoff(failures++))
+        }
+      }
+    } finally {
+      this.#taking = false
+      this.#queued(this.#queue, this.pane?.state === 'working')
     }
   }
 

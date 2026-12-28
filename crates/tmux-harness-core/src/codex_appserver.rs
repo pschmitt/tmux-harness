@@ -30,8 +30,8 @@ use serde_json::{Map, Value, json};
 
 use crate::activity::{Task, TaskKind, TaskStatus, keep_latest};
 use crate::facts::{
-    AgentFacts, CodexSettings, PROMPTS, TokenInfo, codex_queue_items, codex_queue_len,
-    codex_queue_texts, codex_terminals, codex_tokens, merge_rate_limits,
+    AgentFacts, CodexSettings, PROMPTS, TokenInfo, codex_input_text, codex_queue_items,
+    codex_queue_len, codex_queue_texts, codex_terminals, codex_tokens, merge_rate_limits,
 };
 use crate::mode::PermissionMode;
 use crate::model::{Dialog, DialogOption, DialogQuestion, QuestionAnswer, QuestionOption};
@@ -1992,6 +1992,12 @@ impl ClientCore {
                     .take(PROMPTS)
                     .map(|(id, _)| Some(id.clone()))
                     .collect(),
+                take_ids: t
+                    .queue_items
+                    .iter()
+                    .take(PROMPTS)
+                    .map(|(id, input)| codex_input_text(input).map(|_| id.clone()))
+                    .collect(),
                 permission_mode: t.settings.permission_mode(),
                 model: t.settings.model.clone(),
                 effort: t.settings.effort.clone(),
@@ -3298,6 +3304,7 @@ mod tests {
             "nextCursor": null}})));
         let f = facts_of(&out).unwrap();
         assert_eq!(f.queued_ids, [Some("s1".into()), Some("s2".into())]);
+        assert_eq!(f.take_ids, f.queued_ids);
         let all = c.queued_for_now("%3", None).unwrap().unwrap();
         assert_eq!(all.len(), 2);
         let one = c.queued_for_now("%3", Some("s2")).unwrap().unwrap();

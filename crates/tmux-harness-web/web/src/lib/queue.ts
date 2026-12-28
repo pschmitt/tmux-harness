@@ -5,6 +5,8 @@ export interface Pending<O> {
   out?: O
   /** Its id in the agent's queue, where it can be sent on its own. */
   send?: string
+  /** Its id there, where it can be taken back on its own. */
+  take?: string
 }
 
 /**
@@ -53,6 +55,30 @@ export class Taken {
     const at = this.#seen.findIndex((s) => s.text === text)
     if (at >= 0) this.#seen.splice(at, 1)
   }
+}
+
+/** The chip of an image in the agent's composer, which says nothing outside of it. */
+const CHIP = /\[Image #\d+\]/g
+
+/**
+ * What the agent gave back, for the prompt box: ours as they were written, with their files; of the others the words.
+ * `lost`: images that only the terminal had.
+ */
+export function givenBack<O extends { text: string }>(prompts: string[], ours: O[], same: (o: O, prompt: string) => boolean): { text: string; from: O[]; lost: number } {
+  const left = [...ours]
+  const from: O[] = []
+  let lost = 0
+  const texts = prompts.map((prompt) => {
+    const at = left.findIndex((o) => same(o, prompt))
+    if (at < 0) {
+      lost += prompt.match(CHIP)?.length ?? 0
+      return prompt.replace(CHIP, '').trim()
+    }
+    const [o] = left.splice(at, 1)
+    from.push(o!)
+    return o!.text
+  })
+  return { text: texts.filter(Boolean).join('\n\n'), from, lost }
 }
 
 /**

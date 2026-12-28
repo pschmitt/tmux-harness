@@ -4937,6 +4937,86 @@ def start(url):
             m.screenshot(path=f"start-phone-{width}.png")
             m.context.close()
         step("on a phone")
+
+        # What waits in the agent's queue comes back into the prompt, with its files
+        subprocess.run(["tmux", "-S", str(home / "tmux.sock"), "new-window", "-d", "-t", "main:", "-n", "queues", "-c", str(home / "work/queues"), "claude"], check=True)
+        g.locator("nav a.row", has_text="Work on it for long").first.click()
+        expect(g.locator(".user", has_text="Work on it for long")).to_be_visible()
+        waits = g.locator(".outgoing")
+        edit = waits.get_by_role("button", name=re.compile("^Edit"))
+
+        def queue(text, count):
+            prompt.fill(text)
+            prompt.press("Enter")
+            expect(waits).to_have_count(count)
+            expect(waits.last).to_contain_text("Queued")
+
+        queue("First the login", 1)
+        expect(edit).to_have_text("Edit")
+        g.locator("footer input[type=file]").set_input_files({"name": "dot.png", "mimeType": "image/png", "buffer": base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")})
+        expect(g.locator("li.done")).to_have_count(1)
+        queue("Then this\nin two lines", 2)
+        # One button for all of them, as Claude gives them back together
+        expect(edit).to_have_count(1)
+        expect(edit).to_have_text("Edit all")
+        g.wait_for_timeout(600)
+        g.screenshot(path="queue-edit.png")
+        light = b.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True, color_scheme="light").new_page()
+        light.goto(g.url)
+        expect(light.locator(".outgoing").get_by_role("button", name="Edit all")).to_be_visible()
+        light.wait_for_timeout(600)
+        light.screenshot(path="queue-edit-phone.png")
+        assert light.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        light.context.close()
+        prompt.fill("Already here")
+        edit.click()
+        expect(prompt).to_have_value("Already here\nFirst the login\n\nThen this\nin two lines")
+        expect(waits).to_have_count(0)
+        expect(g.locator("li.done")).to_have_count(1)
+        g.wait_for_timeout(500)
+        g.screenshot(path="queue-edited.png")
+        # Nothing is left behind in the terminal, and the turn goes on
+        screen = subprocess.run(["tmux", "-S", str(home / "tmux.sock"), "capture-pane", "-p", "-t", "main:queues"], check=True, capture_output=True, text=True).stdout
+        assert "First the login" not in screen and "esc to interrupt" in screen, screen
+        assert not (home / "queues.interrupted").exists()
+        g.get_by_role("button", name="Remove dot.png").click()
+        # Up in the empty prompt, as in the agent's own; an answer that gets lost is asked for again
+        prompt.fill("")
+        queue("Only this", 1)
+        asked = []
+
+        def lost(route):
+            asked.append(route.request.post_data_json["operationId"])
+            if len(asked) > 1:
+                return route.continue_()
+            route.fetch()
+            route.abort()
+
+        g.route("**/queue/take", lost)
+        prompt.press("ArrowUp")
+        expect(prompt).to_have_value("Only this")
+        expect(waits).to_have_count(0)
+        assert len(asked) == 2 and asked[0] == asked[1], asked
+        # The agent was faster: that is said, and what is written stays
+        g.unroute("**/queue/take")
+        prompt.fill("")
+        queue("Too late", 1)
+        g.route("**/queue/take", lambda r: r.fulfill(status=409, json={"code": "nothing_queued", "message": "no prompt waits in the queue", "phase": "before_write", "duplicateRisk": False}))
+        prompt.fill("Mine")
+        edit.click()
+        expect(g.locator(".toasts")).to_contain_text("Not taken back")
+        expect(prompt).to_have_value("Mine")
+        g.unroute("**/queue/take")
+        edit.click()
+        expect(prompt).to_have_value("Mine\nToo late")
+        expect(waits).to_have_count(0)
+        g.route("**/queue/take", lost)
+        # Nothing waits: the key does nothing
+        prompt.fill("")
+        prompt.press("ArrowUp")
+        g.wait_for_timeout(500)
+        assert len(asked) == 2 and prompt.input_value() == ""
+        step("what is queued can be edited")
         print("start page errors:", errs)
         b.close()
         sys.exit(bool(errs))

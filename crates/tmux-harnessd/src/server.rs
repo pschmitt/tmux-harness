@@ -34,7 +34,7 @@ use tmux_harness_core::config::{AgentConfig, AgentInfo};
 use tmux_harness_core::pace;
 use tmux_harness_core::run::{Answer, TmuxError, Tool, failed};
 use tmux_harness_core::send::{SendError, draft_chips};
-use tmux_harness_core::send_now::SendNow;
+use tmux_harness_core::send_now::{SendNow, TakeBack};
 use tmux_harness_core::window_move::{self, MoveError};
 
 #[derive(Clone)]
@@ -97,6 +97,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::status::routes())
         .route("/v1/sessions/{id}/respond", post(respond_session))
         .route("/v1/sessions/{id}/queue/send", post(send_queued))
+        .route("/v1/sessions/{id}/queue/take", post(take_queued))
         .route("/v1/sessions/{id}/model", post(set_model))
         .route("/v1/sessions/{id}/effort", post(set_effort))
         .route(
@@ -2056,6 +2057,7 @@ struct PaneSent {
     queue_size: u32,
     queue: Vec<String>,
     send_now: Option<SendNow>,
+    take_back: Option<TakeBack>,
     can_background: bool,
     compacting: bool,
     draft: Option<String>,
@@ -2082,6 +2084,7 @@ impl PaneSent {
             || view.queue_size != self.queue_size
             || view.queue != self.queue
             || view.send_now != self.send_now
+            || view.take_back != self.take_back
             || view.can_background != self.can_background
             || view.compacting != self.compacting
         {
@@ -2093,6 +2096,7 @@ impl PaneSent {
             self.queue_size = view.queue_size;
             self.queue = view.queue.clone();
             self.send_now = view.send_now.clone();
+            self.take_back = view.take_back.clone();
             self.can_background = view.can_background;
             self.compacting = view.compacting;
             let mut frame = serde_json::json!({
@@ -2113,6 +2117,9 @@ impl PaneSent {
             }
             if let Some(send_now) = &view.send_now {
                 frame["sendNow"] = serde_json::json!(send_now);
+            }
+            if let Some(take_back) = &view.take_back {
+                frame["takeBack"] = serde_json::json!(take_back);
             }
             // Omitted when false
             if view.can_background {
@@ -2633,6 +2640,41 @@ async fn send_queued(
     });
     match done.await {
         Some(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Some(Err(e)) => send_error_response(&e),
+        None => send_error_response(&SendError::after_enter("send_failed", "worker join error")),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct QueueTakeRequest {
+    /// The one prompt that is meant, where the agent can choose.
+    id: Option<String>,
+    /// The client's name for this request: asked again with it (the answer got lost), the same
+    /// prompts are the answer.
+    operation_id: Option<String>,
+}
+
+/// Takes queued prompts back to edit them (see "Taking back" in `docs/design.md`).
+async fn take_queued(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    req: Option<Json<QueueTakeRequest>>,
+) -> Response {
+    let session = match lookup_session(&state.hub, &id).await {
+        Ok(session) => session,
+        Err(e) => return session_lookup_error(e).into_response(),
+    };
+    let place = order::queue(&session.pane_id);
+    let target = Target::named(session, &id);
+    let req = req.map(|r| r.0).unwrap_or_default();
+    let done = order::complete(async move {
+        crate::sending::take_queued(&state, place, &target, req.id, req.operation_id)
+            .await
+            .inspect_err(|e| log_failed_send(&target.session, e))
+    });
+    match done.await {
+        Some(Ok(prompts)) => Json(serde_json::json!({ "prompts": prompts })).into_response(),
         Some(Err(e)) => send_error_response(&e),
         None => send_error_response(&SendError::after_enter("send_failed", "worker join error")),
     }
@@ -3679,18 +3721,21 @@ mod draft_frame_tests {
             let view = PaneView {
                 queue: queue.iter().map(|q| q.to_string()).collect(),
                 queue_size: 1,
+                take_back: (!queue.is_empty()).then_some(TakeBack::All),
                 ..Default::default()
             };
             sent.frames(&view, false, |_| Vec::new()).pop()
         };
         let frame = state(&mut sent, &["one"]).expect("a state frame");
         assert_eq!(frame["queue"], serde_json::json!(["one"]));
+        assert_eq!(frame["takeBack"], serde_json::json!({"scope": "all"}));
         assert!(state(&mut sent, &["one"]).is_none());
         // As many as before, yet another one
         let frame = state(&mut sent, &["two"]).expect("a state frame");
         assert_eq!(frame["queue"], serde_json::json!(["two"]));
         let frame = state(&mut sent, &[]).expect("a state frame");
         assert!(frame.get("queue").is_none());
+        assert!(frame.get("takeBack").is_none());
     }
 
     #[test]

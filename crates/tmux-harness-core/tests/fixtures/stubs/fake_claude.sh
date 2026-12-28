@@ -7,6 +7,9 @@
 # Knobs, as environment variables: SWALLOW_ENTER=once|always ignores Enter, NOECHO=1 drops
 # pastes. The file LOG.working makes it "generate": Enter then queues the prompt instead.
 # Ctrl-X Ctrl-S sends the draft and the queue right away; the log gets `[send now]`.
+# Up takes the whole queue back into the input, or without one the last prompt of the history.
+# With TRANSCRIPT=FILE the queue is written there too, as Claude's `queue-operation` records.
+# LOG.interrupted appears when Escape stops the turn. As in Claude, a draft hides that one runs.
 log=$1
 export LC_ALL=C
 nl='
@@ -20,6 +23,8 @@ npaste=0
 pastebuf=""
 inpaste=0
 queued=""
+waiting=""
+said=""
 rule=""
 i=0
 while [ $i -lt 60 ]; do
@@ -27,10 +32,20 @@ while [ $i -lt 60 ]; do
   i=$((i + 1))
 done
 
+items=()
+op() {
+  [ -n "$TRANSCRIPT" ] || return 0
+  local t=${2//\\/\\\\}
+  t=${t//\"/\\\"}
+  printf '{"type":"queue-operation","operation":"%s","timestamp":"2026-01-01T12:00:00.000Z","content":"%s"}\n' "$1" "${t//$nl/\\n}" >> "$TRANSCRIPT"
+}
+
 render() {
   # Also the scrollback, where an old queue banner would linger
   printf '\033[2J\033[3J\033[H'
-  if [ -f "$log.working" ]; then
+  if [ -f "$log.working" ] && [ -n "$shown" ]; then
+    printf '✻ Cogitating… (3s)\r\n'
+  elif [ -f "$log.working" ]; then
     printf '✻ Cogitating… (3s · esc to interrupt)\r\n'
   else
     printf '● Done.\r\n'
@@ -105,8 +120,12 @@ submit() {
   shown=""
   bash=0
   printf '%s\n---\n' "$txt" >> "$log"
+  said=$txt
   if [ -f "$log.working" ]; then
     queued=${txt%%"$nl"*}
+    waiting="$waiting${waiting:+$nl}$txt"
+    items+=("$txt")
+    op enqueue "$txt"
   fi
 }
 
@@ -123,6 +142,7 @@ while :; do
       rd
       n=$byte
       if [ -z "$n" ]; then
+        [ -f "$log.working" ] && : > "$log.interrupted"
         real=""
         shown=""
         bash=0
@@ -136,6 +156,14 @@ while :; do
           case $b in 3[0-9a-f]) ;; *) break ;; esac
         done
         case $s in
+          41)
+            real=${waiting:-$said}
+            shown=$real
+            queued=""
+            waiting=""
+            for item in "${items[@]}"; do op popAll "$item"; done
+            items=()
+            ;;
           3230307e)
             inpaste=1
             pastebuf=""
@@ -156,6 +184,7 @@ while :; do
       fi
       ;;
     7f)
+      [ -z "$real" ] && bash=0
       real=${real%?}
       shown=${shown%?}
       ;;
@@ -169,6 +198,7 @@ while :; do
       if [ "$byte" = 13 ]; then
         submit
         queued=""
+        waiting=""
         printf '[send now]\n---\n' >> "$log"
       fi
       ;;

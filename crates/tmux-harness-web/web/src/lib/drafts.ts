@@ -5,3 +5,9 @@ export function keepDraft(old: string, now: string) {
   if (!localStorage.getItem(`draft:${now}`)) localStorage.setItem(`draft:${now}`, text)
   localStorage.removeItem(`draft:${old}`)
 }
+
+/** For a conversation that is not looked at: after what is written for it already. */
+export function addToDraft(id: string, text: string) {
+  const before = localStorage.getItem(`draft:${id}`)
+  localStorage.setItem(`draft:${id}`, before ? `${before}\n${text}` : text)
+}

@@ -1,0 +1,33 @@
+\e[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+\e[94m>\e[39m \e[90m↑ 10 more lines\e[39m
+  long line 7 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 8 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 9 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 10 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 11 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 12 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 13 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 14 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 15 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 16 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 17 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 18 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 19 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 20 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 21 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 22 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 23 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 24 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 25 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 26 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 27 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 28 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  long line 29 with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say
+  /home/user/pic.png
+  what colour is this
+\e[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+\e[39m  \e[33m●\e[39m [21:54:53] \e[94msleep 60\e[39m \e[33mrunning\e[39m
+  \e[33m●\e[39m [21:54:53] \e[94mwatch inbox --agent antigravity:00000000 --provider antigravity --once\e[39m \e[33mrunning\e[39m
+\e[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+\e[39m                                                                                        \e[33mauto\e[2m\e[39m · Gemini Hydrogen · medium · 2 task(s) · /tasks
+

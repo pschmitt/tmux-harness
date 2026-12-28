@@ -133,6 +133,22 @@ impl ClaudeFacts {
         Some(self.lock().get(pane)?.tail.facts().prompts())
     }
 
+    /// How many prompts were ever taken back out of the queue (a mark for
+    /// [`ClaudeFacts::popped_since`]).
+    pub fn pops(&self, pane: &str, path: &str) -> u64 {
+        self.poll_transcript(pane, path);
+        self.lock().get(pane).map_or(0, |p| p.tail.facts().pops)
+    }
+
+    /// The prompts taken back since `mark`, whole.
+    pub fn popped_since(&self, pane: &str, path: &str, mark: u64) -> Vec<String> {
+        self.poll_transcript(pane, path);
+        let panes = self.lock();
+        panes
+            .get(pane)
+            .map_or_else(Vec::new, |p| p.tail.facts().popped_since(mark))
+    }
+
     /// The count of `permission-mode` transcript records seen (a marker for
     /// [`ClaudeFacts::mode_record_since`]).
     pub fn mode_records(&self, pane: &str) -> u64 {

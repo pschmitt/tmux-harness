@@ -72,6 +72,9 @@ pub struct AgentFacts {
     /// The ids of `queued`, in its order, where the agent can send one of them by itself;
     /// `None` for one that goes into the running turn anyway.
     pub queued_ids: Vec<Option<String>>,
+    /// The same where one can be taken back out of the queue to edit it; `None` for one with more
+    /// than text, which would be lost.
+    pub take_ids: Vec<Option<String>>,
     pub permission_mode: Option<PermissionMode>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -394,6 +397,21 @@ pub fn codex_queue_items(result: &Value) -> Vec<(String, Value)> {
         .flatten()
         .filter_map(|s| Some((s.get("id")?.as_str()?.to_string(), s.get("input")?.clone())))
         .collect()
+}
+
+/// The text of a queued submission; an image in a file as its path, which is how a prompt names
+/// one. `None` for one that holds something else.
+pub fn codex_input_text(input: &Value) -> Option<String> {
+    let parts: Option<Vec<&str>> = input
+        .as_array()?
+        .iter()
+        .map(|part| match part.get("type")?.as_str()? {
+            "text" => part.get("text")?.as_str(),
+            "localImage" => part.get("path")?.as_str(),
+            _ => None,
+        })
+        .collect();
+    parts.filter(|p| !p.is_empty()).map(|p| p.join("\n"))
 }
 
 /// How many queued prompts clients get.
@@ -833,5 +851,21 @@ mod tests {
         assert_eq!(s.live.queue_size, None);
         assert_eq!(s.model.as_deref(), Some("from-server"));
         assert!(serde_json::to_value(&s).unwrap().get("queueSize").is_none());
+    }
+
+    #[test]
+    fn the_text_of_a_queued_submission() {
+        let text = |v| codex_input_text(&v);
+        assert_eq!(
+            text(
+                json!([{"type": "localImage", "path": "/t/a.png"}, {"type": "text", "text": "what is it"}])
+            ),
+            Some("/t/a.png\nwhat is it".into())
+        );
+        assert_eq!(
+            text(json!([{"type": "image", "url": "data:x"}, {"type": "text", "text": "x"}])),
+            None
+        );
+        assert_eq!(text(json!([])), None);
     }
 }

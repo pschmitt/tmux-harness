@@ -484,6 +484,8 @@ pub enum Event {
         /// `queue`), when the event says.
         inbox: Option<String>,
         delivery: Option<String>,
+        /// It has files, agents or skills too.
+        attached: bool,
     },
     /// An inbox item reached the agent (`session.inbox.delivered`) or was
     /// cancelled (`session.inbox.cancelled`).
@@ -605,6 +607,7 @@ pub fn parse_event(data: &str) -> Option<Event> {
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 delivery: text_of("/delivery"),
+                attached: attached(item),
             }
         }
         "session.inbox.delivered" | "session.inbox.cancelled" => Event::InboxSettled {
@@ -707,6 +710,7 @@ pub fn parse_inbox(body: &Value) -> Vec<Waiting> {
                 id: i.get("id")?.as_str()?.to_string(),
                 delivery: text("/delivery").to_string(),
                 text: text("/payload/text").to_string(),
+                attached: attached(i),
             })
         })
         .collect()
@@ -719,6 +723,17 @@ pub struct Waiting {
     /// `steer` or `queue`.
     pub delivery: String,
     pub text: String,
+    /// It has more than its text: files, agents or skills.
+    pub attached: bool,
+}
+
+/// Whether the payload of an inbox item has more than text.
+fn attached(item: &Value) -> bool {
+    ["files", "agents", "skills"].iter().any(|k| {
+        let list = item.pointer(&format!("/payload/{k}"));
+        list.and_then(Value::as_array)
+            .is_some_and(|l| !l.is_empty())
+    })
 }
 
 /// The agent and model (id and variant) in the body of
@@ -785,6 +800,12 @@ impl SessionTrack {
                 .iter()
                 .take(crate::facts::PROMPTS)
                 .map(|w| (w.delivery == "queue").then(|| w.id.clone()))
+                .collect(),
+            take_ids: self
+                .inbox
+                .iter()
+                .take(crate::facts::PROMPTS)
+                .map(|w| (!w.attached).then(|| w.id.clone()))
                 .collect(),
             permission_mode: (self.agent.as_deref() == Some("plan"))
                 .then_some(PermissionMode::Plan),
@@ -951,6 +972,7 @@ impl Tracker {
                 text,
                 inbox,
                 delivery,
+                attached,
             } => {
                 let track = self.entry(session);
                 track.prompt = Some(text.clone());
@@ -961,6 +983,7 @@ impl Tracker {
                         id: id.clone(),
                         delivery: delivery.clone().unwrap_or_default(),
                         text: text.clone(),
+                        attached: *attached,
                     });
                 }
                 Some(session.clone())
@@ -1298,7 +1321,26 @@ mod tests {
             id: id.into(),
             delivery: delivery.into(),
             text: text.into(),
+            attached: false,
         }
+    }
+
+    #[test]
+    fn one_with_files_is_not_taken_back() {
+        let mut t = Tracker::default();
+        enqueue(&mut t, "i1", "steer");
+        t.apply(&event(
+            "session.inbox.enqueued",
+            serde_json::json!({"sessionID": "s", "inboxID": "i2", "item": {
+                "type": "user", "payload": {"text": "look", "files": [{"uri": "file:///a.png"}]},
+                "delivery": "queue"}}),
+        ));
+        let facts = t.sessions["s"].facts();
+        assert_eq!(facts.take_ids, [Some("i1".into()), None]);
+        assert_eq!(facts.queued_ids, [None, Some("i2".into())]);
+        let body = serde_json::json!({"data": [{"id": "i3", "type": "user", "delivery": "queue",
+            "payload": {"text": "x", "skills": [{"name": "s"}]}}]});
+        assert!(parse_inbox(&body)[0].attached);
     }
 
     #[test]

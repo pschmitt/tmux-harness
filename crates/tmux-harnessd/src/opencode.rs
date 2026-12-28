@@ -97,6 +97,15 @@ pub async fn send_queued(pane_id: &str, only: Option<&str>) -> Option<Result<(),
     BACKEND.get()?.send_queued(pane_id, only).await
 }
 
+/// Takes prompts back out of the inbox of the pane's session to edit them (`only` that one): what
+/// they say. `None` when the pane is not attached.
+pub async fn take_queued(
+    pane_id: &str,
+    only: Option<&str>,
+) -> Option<Result<Vec<String>, QueueError>> {
+    BACKEND.get()?.take_queued(pane_id, only).await
+}
+
 /// Answers a permission request (`approve`, `deny`, `option:N`) or interrupts
 /// a running turn (`escape`) through the API. `None` when the API does not
 /// apply (the caller sends keys).
@@ -738,6 +747,55 @@ impl Backend {
         }
         self.show_now(pane_id).await;
         Some(Ok(()))
+    }
+
+    pub async fn take_queued(
+        &self,
+        pane_id: &str,
+        only: Option<&str>,
+    ) -> Option<Result<Vec<String>, QueueError>> {
+        let (service, session, track) = self.target(pane_id)?;
+        if track.dialog().is_some() {
+            return Some(Err(QueueError::Dialog(
+                "a question is open in the terminal".into(),
+            )));
+        }
+        let mut texts = Vec::new();
+        for w in &track.inbox {
+            if w.attached || only.is_some_and(|o| o != w.id) {
+                continue;
+            }
+            let id = percent_encode(&w.id);
+            let path = format!("/api/session/{session}/inbox/{id}");
+            let failed = match http_sent(&service, "DELETE", &path, None).await {
+                Ok((200..=299, _)) => None,
+                Ok((status, _)) => Some(ApiFailure::Refused(format!("opencode answered {status}"))),
+                Err(e) => Some(e),
+            };
+            if let Some(e) = failed {
+                if texts.is_empty() {
+                    return Some(Err(QueueError::Api(e)));
+                }
+                // Those before are out of the inbox: they have to get back to the user
+                tracing::warn!(pane_id, "only some queued prompts were taken back: {e}");
+                break;
+            }
+            self.lock().tracker.apply(&Event::InboxSettled {
+                session: session.clone(),
+                inbox: w.id.clone(),
+            });
+            // The server says the same when it was delivered already: then it is a message now
+            let path = format!("/api/session/{session}/message/{id}");
+            if !matches!(http(&service, "GET", &path, None).await, Ok((200, _))) {
+                texts.push(w.text.clone());
+            }
+        }
+        self.show_now(pane_id).await;
+        Some(if texts.is_empty() {
+            Err(QueueError::Nothing)
+        } else {
+            Ok(texts)
+        })
     }
 
     pub async fn set_model(&self, pane_id: &str, model: &str) -> Option<Result<(), String>> {

@@ -114,14 +114,14 @@ export function listen(path: string, onFrame: (frame: any) => void, signal: Abor
 export const BACK = 'host-back'
 
 /** Waits, but not once the page is looked at, or a connection is there again. */
-export function pause(ms: number, signal: AbortSignal): Promise<void> {
+export function pause(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     const end = () => {
       clearTimeout(timer)
       window.removeEventListener('online', end)
       window.removeEventListener(BACK, end)
       document.removeEventListener('visibilitychange', seen)
-      signal.removeEventListener('abort', end)
+      signal?.removeEventListener('abort', end)
       resolve()
     }
     const seen = () => {
@@ -131,7 +131,7 @@ export function pause(ms: number, signal: AbortSignal): Promise<void> {
     window.addEventListener('online', end)
     window.addEventListener(BACK, end)
     document.addEventListener('visibilitychange', seen)
-    signal.addEventListener('abort', end)
+    signal?.addEventListener('abort', end)
   })
 }
 

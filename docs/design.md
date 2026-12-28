@@ -106,6 +106,7 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | `POST /sessions/{id}/upload` | upload an image or file from the phone: the raw body, `Content-Type` and `X-Filename`; limited to 250 MiB (axum's default of 2 MB refused photos), over it 413 `upload exceeds the 250 MiB limit`. The body is read once into one buffer, hashed and written from the blocking pool |
 | `POST /sessions/{id}/respond` | approvals and quick options as keys |
 | `POST /sessions/{id}/queue/send` `{id?}` | hand queued prompts to the running turn, see [Sending now](#sending-now) |
+| `POST /sessions/{id}/queue/take` `{id?,operationId?}` | take queued prompts back to edit them, see [Taking back](#taking-back) |
 | `POST /sessions/{id}/focus` | switch tmux to the session's window |
 | `GET /sessions/{id}/file` | a file the transcript mentions (`path:line` allowed) |
 | `GET /panes/{pane}/file` | the same for any tmux pane, agent or not (`%` of the pane id URL-encoded as `%25`); relative paths resolve against the pane's current directory, `~/` against the daemon's home |
@@ -154,8 +155,9 @@ camelCase keys.
   for the codes, the phases and what `duplicateRisk` means. The `state`
   frame also carries `queued` (the agent holds prompts sent while it works) and,
   when it holds some, `queue`: what they say, oldest first (at most 20, each cut
-  after 4000 characters), and `sendNow` when they can be handed to the running
-  turn (see [Sending now](#sending-now)).
+  after 4000 characters), `sendNow` when they can be handed to the running
+  turn (see [Sending now](#sending-now)) and `takeBack` when they can be edited
+  (see [Taking back](#taking-back)).
 - `{"type":"sent","delivered":B,"confirmedBy":S,"queued":B,"steered":B,"verified":B}`:
   answer to a `send` that went through (additive: older clients ignore it).
   The answer to a `send` with an `operationId`, this one or the `error`, has it too.
@@ -3047,6 +3049,7 @@ verification status in the Codex and OpenCode sections above.
 | Composer draft, image chips | screen (no channel) | screen (no channel) | screen (no channel) | screen (no channel) |
 | `queueSize`, `queued`, `queue` (the prompts) | transcript `queue-operation` records; screen hint (counts as 1) only without a readable transcript | `thread/queue/*` | `session.inbox.*` | `history.jsonl` has a prompt once it is submitted, the transcript once it is delivered: the difference, by conversation, order and time. That any wait at all is a screen hint (no channel): one taken back to edit it stays in the history. Without a match the hint counts as 1 |
 | `sendNow` | keybindings.json; the queue as above (see [Sending now](#sending-now)) | `thread/queue/list` ids | inbox items with `delivery: queue` | keybindings.json and settings.json; the queue as above |
+| `takeBack` | keybindings.json; the prompts from the transcript's `popAll` records (see [Taking back](#taking-back)) | `thread/queue/list` ids | inbox items | keybindings.json; the prompts from `history.jsonl` and the transcript, that they are back also from the composer on the screen (no channel) |
 | `canBackground` | `PreToolUse`/`PostToolUse` of a foreground `Bash`, `Agent` or `Task`; the screen hint without tool hooks | none (no key moves a running command) | tool events, `POST .../background` | screen hint (no channel) |
 | `tasks` | transcript tool results and `task_status` attachments | `thread/backgroundTerminals/list` | `session.shell.*` | transcript: `run_command` and `schedule` steps, `invoke_subagent` results, `SYSTEM_MESSAGE` ends |
 | `permissionMode` | hook `permission_mode`, transcript `permission-mode` record; footer only as fallback | `thread/settings/updated`, rollout (mapped); set with `thread/settings/update` | `session.agent.selected` (`plan` only) | none |
@@ -3224,9 +3227,11 @@ it fails. Ideas borrowed from the verified-delivery code of
    dropped when the composer is seen empty or the text is submitted). Claude
    shows a pasted image path as an `[Image #N]` chip, and a pasted block as
    `[Pasted text #N]`: both stand for some of the logged text. `clearFirst`
-   clears only text that matches this log: Escape and a new capture, twice at
-   most (while the agent generates, Escape would interrupt the turn, so the
-   line editing keys clear the text instead). Any other text in the composer
+   clears only text that matches this log: with the line editing keys (End,
+   Ctrl U, Backspace) and a new capture, a few times at most. Never with Escape,
+   which interrupts a running turn: Claude 2.1.358 does not show that one runs
+   while its composer has text. Nor with Ctrl E, which may be bound to an
+   external editor. Any other text in the composer
    is a human's draft and is never destroyed: the send fails with
    `foreign_draft` before anything is written, also with `clearFirst`, with
    two exceptions. A `send` whose text the composer already shows exactly is
@@ -3321,6 +3326,45 @@ pressed only when no dialog or menu is open.
 agy 1.6.4 has nothing on Alt U (its input's upper-case-word key at most); its
 Alt J jumps to a subagent that waits, which the web answers with its own Alt J
 ([web.md](web.md)).
+
+### Taking back
+
+A prompt that waits can be taken out of the agent's queue to edit it:
+`POST /v1/sessions/{id}/queue/take` answers 200 with `{"prompts":[S, …]}`, what
+they say, whole and oldest first. They are in no queue then and in no composer:
+the client has them, and sends them again like any other prompt. `takeBack` of
+the `state` frame says what can be taken: absent for nothing, `{"scope":"all"}`
+(one call takes all of them) or `{"scope":"each","ids":[S|null, …]}` in the
+order of `queue`, `null` for one that cannot be taken (`{"id"}` picks one). The
+errors are those of [Sending now](#sending-now), and `outcome_unknown` (502).
+
+| Agent | How | What says that it worked |
+| --- | --- | --- |
+| Claude (2.1.358) | Up on the empty composer takes all of them there, joined by line breaks; long pastes and images are only `[Pasted text #N]` and `[Image #N]` in it | a `queue-operation` record `popAll` for each, with the whole text. Without one and with an empty queue Claude had just taken them up |
+| Codex (app-server) | one by one: `thread/queue/delete`. One with an image that is no file is not offered, it would be lost | the answer's `deleted` |
+| OpenCode | one by one: `DELETE /api/session/{s}/inbox/{id}`, also one that steers. One with files, agents or skills is not offered | the server answers 204 also for one that was delivered: `GET …/message/{id}` finds that one (the ids are the same) |
+| agy (1.6.4) | `navigation.up` (Up) on the empty composer takes all of them there, joined by line breaks | the composer shows them (of a long one the end, as it scrolls) and the transcript has not got them as input 400 ms later |
+
+Up in a composer whose queue has just run empty brings back the last prompt of
+the history, which may be the very one that waited. So the key alone proves
+nothing: only the sources above decide. When they say that the agent took the
+prompts up, the daemon clears what the key brought and answers
+`nothing_queued`. When they say nothing within 3 seconds it leaves the composer
+as it is and answers `outcome_unknown`: the prompts may be there and nowhere
+else. After a success it clears the composer with the line editing keys.
+
+Claude and agy give back everything or nothing. The daemon does not queue the
+others again: the turn may end in between, an image pasted in the terminal
+would be lost, and a failure half-way would leave some of them nowhere. Several
+are therefore edited together, which is also how both agents hand them to the
+model.
+
+The answer is the only place where the prompts are. A client that loses it asks
+again with the same `operationId` and gets the same prompts; the daemon keeps
+the last 32 answers, in memory only.
+
+What Tab queues in Codex's own TUI (0.180.0) stays in that TUI: the app-server
+does not know it, so it is neither in `queue` nor can it be taken.
 
 ### Sending twice
 

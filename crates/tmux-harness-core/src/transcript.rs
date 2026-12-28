@@ -2180,7 +2180,7 @@ fn strip_system_tags(input: &str) -> String {
 
 /// Claude Code wraps a pasted block in `<pasted_content id="…">…</pasted_content id="…">`: the
 /// content is what the user sent, the tags (and the line breaks right inside them) are not.
-fn unwrap_pasted_content(input: &str) -> String {
+pub(crate) fn unwrap_pasted_content(input: &str) -> String {
     let mut text = input.to_string();
     for prefix in ["<pasted_content", "</pasted_content"] {
         while let Some(start) = text.find(prefix) {

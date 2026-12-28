@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { idsFor, inOrder, Taken } from './queue'
+import { givenBack, idsFor, inOrder, Taken } from './queue'
 
 const sent = (id: string, text: string, state = 'queued') => ({ id, text, state })
 const list = (queue: string[], ours: ReturnType<typeof sent>[]) =>
@@ -38,4 +38,13 @@ it('gives each prompt its id, also when one before it was taken up', () => {
   expect(idsFor(['b', 'a'], ['a', 'b', 'a'], ['1', null, '3'])).toEqual([undefined, '1'])
   expect(idsFor(['a', 'a'], ['a', 'b', 'a'], ['1', null, '3'])).toEqual(['1', '3'])
   expect(idsFor(['x'], [], [])).toEqual([undefined])
+})
+
+it('puts together what the agent gave back, ours as they were written', () => {
+  const same = (o: { text: string }, prompt: string) => prompt.endsWith(o.text)
+  const ours = [{ text: 'what is it', files: 1 }, { text: 'not that' }]
+  expect(givenBack(['one', '[Image #2] what is it'], ours, same)).toEqual({ text: 'one\n\nwhat is it', from: [ours[0]], lost: 0 })
+})
+it('tells of images that only the terminal had', () => {
+  expect(givenBack(['[Image #5] what colour is this'], [], () => false)).toEqual({ text: 'what colour is this', from: [], lost: 1 })
 })

@@ -32,6 +32,12 @@ rec() { n=$((n+1)); jq -nc --arg t "$1" --arg x "$2" --arg m "$model" --arg u "r
 if [ -e "$HOME/starts" ]; then
   id=$(</proc/sys/kernel/random/uuid) f=$c/projects/p/$id.jsonl
   printf '{"sessionId":"%s"}' "$id" > "$c/sessions/$$.json"
+  # In a folder named "queues" a turn runs for ever, and what is sent to it waits
+  if [ "${PWD##*/}" = queues ]; then
+    rec user "Work on it for long"
+    TRANSCRIPT=$f; : > "$HOME/queues.working"
+    set -- "$HOME/queues"; . "$HOME/../composer.sh"
+  fi
   rule=$(printf '─%.0s' {1..60})
   stty -echo -icanon
   sleep 3

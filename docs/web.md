@@ -270,7 +270,11 @@ embeds a note instead of the page; the Nix package builds both.
 - *Send now* hands queued prompts to the running turn (`sendNow` of the frame):
   one button on each where the agent can choose (Codex, OpenCode), else one for
   all of them (Claude, agy). Claude may interrupt what it is writing; the button's
-  tooltip says so. In the prompt, Alt M sends the text into the running turn, and
+  tooltip says so. *Edit* takes one back into the prompt (`takeBack` of the
+  frame), below what is written there already and with its files, as far as this
+  browser sent them; *Edit all* takes all of them, as one text (Claude, agy). Up
+  in the empty prompt does the same for the last one, also for one that is not
+  sent yet. In the prompt, Alt M sends the text into the running turn, and
   with an empty prompt what is queued.
 - Alt J goes to the next conversation that needs you, and when there is none to
   the question or approval open in this one (a subagent's asks there too).

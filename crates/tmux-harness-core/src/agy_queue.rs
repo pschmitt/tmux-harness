@@ -224,7 +224,7 @@ impl AgyQueue {
     /// milliseconds. Empty also when the files do not tell.
     pub fn poll(&mut self, transcript: &str, waiting: bool, now: u64) -> Vec<String> {
         if !waiting {
-            self.empty_at = now.saturating_sub(LATE);
+            self.empty_at = self.empty_at.max(now.saturating_sub(LATE));
             return Vec::new();
         }
         let transcript = Path::new(transcript);
@@ -253,6 +253,17 @@ impl AgyQueue {
         }
         self.left.retain(|p| p.at >= self.empty_at);
         queue_texts(self.left.iter().map(|p| p.text.clone()))
+    }
+
+    /// What waits, whole, as of the last [`Self::poll`].
+    pub fn whole(&self) -> Vec<String> {
+        self.left.iter().map(|p| p.text.clone()).collect()
+    }
+
+    /// Everything was taken back to edit it: the history keeps that, so nothing up to `now` counts.
+    pub fn taken_back(&mut self, now: u64) {
+        self.left.clear();
+        self.empty_at = self.empty_at.max(now + 1);
     }
 
     /// Takes out what `d` delivered, one prompt or several in one, and what was before it: the
@@ -325,6 +336,21 @@ mod tests {
             let path = self.0.path().join(Self::LOG);
             queue.poll(path.to_str().unwrap(), waiting, second * 1000)
         }
+    }
+
+    #[test]
+    fn what_was_taken_back_does_not_wait() {
+        let home = Home::new();
+        let mut q = AgyQueue::default();
+        home.submit("c1", "one", 2);
+        home.submit("c1", "two", 3);
+        assert_eq!(home.poll(&mut q, true, 4), ["one", "two"]);
+        assert_eq!(q.whole(), ["one", "two"]);
+        q.taken_back(4000);
+        // The screen's next look says that nothing waits, then another one does
+        assert!(home.poll(&mut q, false, 5).is_empty());
+        home.submit("c1", "two, edited", 6);
+        assert_eq!(home.poll(&mut q, true, 7), ["two, edited"]);
     }
 
     #[test]

@@ -4,12 +4,14 @@
 //! See "Sending a prompt" in `docs/design.md`.
 
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tmux_harness_core::send::{self, SendError, SendOptions};
+use tmux_harness_core::send::{self, SendError, SendOptions, Took};
 use tmux_harness_core::send_now;
 
 use crate::followers::{Replay, Subscription};
@@ -287,18 +289,145 @@ pub async fn send_queued(
     }
 }
 
-/// The agent's own key on an empty composer.
-async fn press_queued(state: &AppState, session: &SessionInfo) -> Result<(), SendError> {
+/// Queued prompts that were taken back, by the client's name for the request: they are nowhere else
+/// once they left the agent, so a client whose connection broke asks again. In memory only.
+static TAKEN: LazyLock<Mutex<Taken>> = LazyLock::new(Mutex::default);
+type Taken = VecDeque<(String, Vec<String>)>;
+/// How many are kept.
+const TAKEN_KEPT: usize = 32;
+
+fn taken() -> std::sync::MutexGuard<'static, Taken> {
+    TAKEN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Takes prompts out of the agent's queue to edit them: `id` that one where the agent can choose
+/// (see the `takeBack` of the `state` frame), else all of them. What they say, oldest first.
+pub async fn take_queued(
+    state: &AppState,
+    place: Place,
+    target: &Target,
+    id: Option<String>,
+    operation: Option<String>,
+) -> Result<Vec<String>, SendError> {
+    if operation.as_deref().is_some_and(|o| !operations::valid(o)) {
+        return Err(SendError::before_write(
+            "invalid_operation",
+            "operationId: 1 to 64 letters, digits, - and _",
+        ));
+    }
+    // After the one that may still be at it
+    let admitted = order::admit(&state.hub, place, target).await;
+    if let Some(o) = &operation
+        && let Some((_, prompts)) = taken().iter().find(|(name, _)| name == o)
+    {
+        return Ok(prompts.clone());
+    }
+    let (_turn, session) = admitted?;
     let pane = session.pane_id.clone();
+    state.hub.nudge();
+    let only = id.as_deref();
+    let through_api = match session.agent {
+        AgentKind::Codex => crate::codex::take_queued(&pane, only).await,
+        AgentKind::Opencode => crate::opencode::take_queued(&pane, only).await,
+        AgentKind::Claude | AgentKind::Agy => Some(Ok(key_queued(state, &session).await?)),
+    };
+    let prompts = through_api.ok_or_else(|| {
+        SendError::before_write(
+            "unsupported",
+            "the queue is only reachable through the agent's server, which this pane is not \
+             connected to",
+        )
+    })??;
+    if let Some(o) = operation {
+        let mut taken = taken();
+        taken.push_back((o, prompts.clone()));
+        if taken.len() > TAKEN_KEPT {
+            taken.pop_front();
+        }
+    }
+    Ok(prompts)
+}
+
+/// How long agy may take to write down that it has just taken a prompt up.
+const AGY_WRITES: Duration = Duration::from_millis(400);
+
+/// The agent's own key takes everything into its composer; a structured source says what that was.
+async fn key_queued(state: &AppState, session: &SessionInfo) -> Result<Vec<String>, SendError> {
+    let pane = session.pane_id.clone();
+    refuse_while_asking(state, session)?;
+    let keys = send_now::take_back_key(session.agent, &session.transcript_path)
+        .map_err(|why| SendError::before_write("unsupported", why))?;
+    let hub = state.hub.clone();
+    let path = session.transcript_path.clone();
+    let agy = session.agent == AgentKind::Agy;
+    let timing = send::Timing::default();
+    let nothing = || SendError::before_write("nothing_queued", "no prompt waits in the queue");
+    let work = move || {
+        if agy {
+            if hub.agy.whole_queue(&pane, &path).is_empty() {
+                return Err(nothing());
+            }
+            let pressed = Instant::now();
+            let taken = send::take_queued(&pane, &keys, false, &timing, |shown| {
+                if pressed.elapsed() < AGY_WRITES {
+                    return None;
+                }
+                let left = hub.agy.whole_queue(&pane, &path);
+                if left.is_empty() {
+                    return Some(Took::Gone);
+                }
+                send::shows_end(shown?, &left.join("\n")).then_some(Took::Back(left))
+            });
+            if taken.is_ok() {
+                hub.agy.taken_back(&pane);
+            }
+            return taken;
+        }
+        if hub.claude.queued(&pane, &path).is_none_or(|q| q.is_empty()) {
+            return Err(nothing());
+        }
+        let mark = hub.claude.pops(&pane, &path);
+        let mut last = 0;
+        send::take_queued(&pane, &keys, true, &timing, |shown| {
+            let popped = hub.claude.popped_since(&pane, &path, mark);
+            // One record for each: all of them once no more come
+            let whole = !popped.is_empty() && popped.len() == last;
+            last = popped.len();
+            if whole && shown.is_some() {
+                return Some(Took::Back(popped));
+            }
+            let gone = popped.is_empty()
+                && hub
+                    .claude
+                    .queued(&pane, &path)
+                    .is_some_and(|q| q.is_empty());
+            gone.then_some(Took::Gone)
+        })
+    };
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| SendError::after_enter("send_failed", "worker join error"))?
+}
+
+/// A key would go to the question, not to the composer.
+fn refuse_while_asking(state: &AppState, session: &SessionInfo) -> Result<(), SendError> {
+    let pane = &session.pane_id;
     let asks = session.dialog.is_some()
-        || state.hub.permissions.pending(&pane)
-        || state.hub.agy.question(&pane).is_some();
+        || state.hub.permissions.pending(pane)
+        || state.hub.agy.question(pane).is_some();
     if asks {
         return Err(SendError::before_write(
             "modal_open",
             "a question is open in the terminal",
         ));
     }
+    Ok(())
+}
+
+/// The agent's own key on an empty composer.
+async fn press_queued(state: &AppState, session: &SessionInfo) -> Result<(), SendError> {
+    let pane = session.pane_id.clone();
+    refuse_while_asking(state, session)?;
     let key = send_now::now_key(session.agent, &session.transcript_path)
         .map_err(|why| SendError::before_write("unsupported", why))?;
     if key.immediate {

@@ -9,18 +9,22 @@
 //!
 //! All of it is pure (files aside) and tested with small made-up fixtures.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 
 use serde_json::Value;
 
 use crate::mode::PermissionMode;
+use crate::transcript::unwrap_pasted_content;
 
 /// The most a first look at a transcript reads (its tail); later polls read all that was appended.
 const MAX_READ: u64 = 256 * 1024;
 
 // ---------------------------------------------------------------------------
 // Transcript
+
+/// How many prompts taken back are remembered.
+const POPPED: usize = 256;
 
 /// What the transcript records say so far.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -30,6 +34,10 @@ pub struct TranscriptFacts {
     /// What waits in the queue, oldest first, as the `queue-operation` records leave it: the
     /// user's prompts and what other senders put there (only the prompts are counted).
     queue: Vec<String>,
+    /// What was taken back out of the queue to edit it (`popAll`), the last [`POPPED`].
+    popped: VecDeque<String>,
+    /// Counts what went through `popped`.
+    pub pops: u64,
     /// The mode of the last `permission-mode` record.
     pub permission_mode: Option<PermissionMode>,
     /// Counts the `permission-mode` records seen (lets a reader notice a record that repeats
@@ -54,7 +62,26 @@ impl TranscriptFacts {
     /// The user's prompts in the queue, oldest first.
     pub fn prompts(&self) -> Vec<String> {
         let prompts = self.queue.iter().filter(|q| !is_injected(q));
-        crate::facts::queue_texts(prompts.cloned())
+        crate::facts::queue_texts(prompts.map(|q| unwrap_pasted_content(q)))
+    }
+
+    /// The prompts taken back since `pops` was `mark`, whole and in the order of the queue.
+    pub fn popped_since(&self, mark: u64) -> Vec<String> {
+        let new = usize::try_from(self.pops.saturating_sub(mark)).unwrap_or(usize::MAX);
+        let skip = self.popped.len().saturating_sub(new);
+        let popped = self.popped.iter().skip(skip);
+        popped
+            .filter(|q| !is_injected(q))
+            .map(|q| unwrap_pasted_content(q))
+            .collect()
+    }
+
+    fn pop(&mut self, content: String) {
+        self.pops += 1;
+        self.popped.push_back(content);
+        if self.popped.len() > POPPED {
+            self.popped.pop_front();
+        }
     }
 
     /// Folds one transcript line (JSON, without the newline).
@@ -73,7 +100,8 @@ impl TranscriptFacts {
         match v.get("type").and_then(Value::as_str) {
             // The queue is kept by content: Claude also queues what is not the
             // user's (`is_injected`), `remove` takes out one entry by its content, `dequeue`
-            // the oldest and `popAll` sends everything at once.
+            // the oldest and `popAll` takes everything back into the composer: one record for
+            // each prompt (2.1.358), or one for all without a content.
             Some("queue-operation") => {
                 let content = v.get("content").and_then(Value::as_str).unwrap_or("");
                 match v.get("operation").and_then(Value::as_str) {
@@ -88,7 +116,14 @@ impl TranscriptFacts {
                             self.queue.remove(i);
                         }
                     }
-                    Some("popAll") => self.queue.clear(),
+                    Some("popAll") => {
+                        let all = std::mem::take(&mut self.queue);
+                        if content.is_empty() {
+                            all.into_iter().for_each(|q| self.pop(q));
+                        } else {
+                            self.pop(content.to_string());
+                        }
+                    }
                     _ => {}
                 }
                 let prompts = self.queue.iter().filter(|q| !is_injected(q)).count();
@@ -462,9 +497,38 @@ mod tests {
         f.fold_line(op_with("remove", "older").trim().as_bytes());
         assert_eq!(f.queued, 1);
         f.fold_line(op_with("enqueue", "third").trim().as_bytes());
-        // popAll sends everything at once
+        // popAll takes everything back
         f.fold_line(op("popAll").trim().as_bytes());
         assert_eq!(f.queued, 0);
+        assert_eq!(f.popped_since(0), ["first", "third"]);
+    }
+
+    #[test]
+    fn what_was_taken_back_to_edit_it() {
+        // Claude 2.1.358: Up with four prompts in the queue
+        let log =
+            include_str!("../tests/fixtures/transcripts/claude_queue_taken_back_2_1_358.jsonl");
+        let mut f = TranscriptFacts::default();
+        let (before, after): (Vec<_>, Vec<_>) = log.lines().partition(|l| !l.contains("popAll"));
+        for line in before {
+            f.fold_line(line.as_bytes());
+        }
+        let queue = [
+            "first queued",
+            "second queued\nwith a second line",
+            "long line 1\nlong line 2\nlong line 3\nlong line 4\nlong line 5\nlong line 6",
+            "[Image #5] what colour is this",
+        ];
+        assert_eq!(f.prompts(), queue);
+        let mark = f.pops;
+        assert!(f.popped_since(mark).is_empty());
+        for line in after {
+            f.fold_line(line.as_bytes());
+        }
+        assert_eq!(f.queued, 0);
+        assert_eq!(f.popped_since(mark), queue);
+        assert_eq!(f.popped_since(mark + 3), queue[3..]);
+        assert!(f.popped_since(f.pops).is_empty());
     }
 
     #[test]

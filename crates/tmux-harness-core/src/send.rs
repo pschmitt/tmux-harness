@@ -271,6 +271,9 @@ fn own_forget(pane: &str) {
 // ---------------------------------------------------------------------------
 // Matching the composer against text
 
+/// How tall a composer may be: agy grows it over most of the pane.
+const COMPOSER_ROWS: usize = 100;
+
 const MARKER_OPEN: &str = "[Pasted text";
 /// Claude shows a pasted image path as `[Image #N]`.
 const IMAGE_MARKER_OPEN: &str = "[Image #";
@@ -451,7 +454,7 @@ fn look(pane: &str) -> Option<Screen> {
     let tail: Vec<&str> = plain.lines().filter(|l| !l.trim().is_empty()).collect();
     let tail = &tail[tail.len().saturating_sub(15)..];
     Some(Screen {
-        composer: read_composer(raw, cursor, 40),
+        composer: read_composer(raw, cursor, COMPOSER_ROWS),
         modal: detect_open_modal_from_capture(&plain)
             .or_else(|| detect_dialog(&plain).map(|_| "Approval dialog".to_string())),
         queued: detect_queued(&plain),
@@ -519,25 +522,21 @@ fn paste(pane: &str, text: &str) -> Result<(), SendError> {
     Ok(())
 }
 
-/// Empties the composer of the text the daemon put there itself: Escape and a look at the
-/// screen, at most twice. While Claude generates, Escape would interrupt the turn, so the
-/// line editing keys do it.
-fn clear_own(pane: &str, agent: AgentKind, own: &str, timing: &Timing) -> Result<(), SendError> {
-    for _ in 0..2 {
-        let working = look(pane).is_some_and(|s| s.working);
-        let ok = match (agent, working) {
-            (AgentKind::Claude, false) => send_keys(pane, &["Escape"]),
-            _ => {
-                // End of the text, then each line: delete to its start, join with the one before.
-                let lines = own.matches('\n').count() + 1;
-                let mut keys = vec!["C-e", "C-u"];
-                for _ in 1..lines {
-                    keys.extend(["BSpace", "C-u"]);
-                }
-                send_keys(pane, &keys)
-            }
-        };
-        if !ok {
+/// Empties the composer of the text the daemon put there itself, with the line editing keys and a
+/// look at the screen. Never Escape: it would interrupt a running turn, and with text in its
+/// composer Claude does not show that one runs. Nor Ctrl E for the end of the line, which some
+/// have bound to their editor.
+fn clear_own(pane: &str, own: &str, timing: &Timing) -> Result<(), SendError> {
+    // End of the text, then each line: delete to its start, join with the one before. The last
+    // one also leaves Claude's bash mode.
+    let mut keys = vec!["End", "C-u"];
+    for _ in 0..own.matches('\n').count() + 1 {
+        keys.extend(["BSpace", "C-u"]);
+    }
+    // A line that wraps may take several
+    for _ in 0..4 {
+        // tmux takes a limited number of arguments
+        if !keys.chunks(400).all(|part| send_keys(pane, part)) {
             return Err(SendError::before_write(
                 "write_failed",
                 "tmux send-keys failed while clearing the composer",
@@ -547,12 +546,7 @@ fn clear_own(pane: &str, agent: AgentKind, own: &str, timing: &Timing) -> Result
         loop {
             std::thread::sleep(timing.poll);
             match look(pane) {
-                Some(s)
-                    if !s
-                        .composer
-                        .as_ref()
-                        .is_some_and(|c| c.has_text() && !c.placeholder) =>
-                {
+                Some(s) if typed(&s).is_none() => {
                     own_forget(pane);
                     return Ok(());
                 }
@@ -566,13 +560,19 @@ fn clear_own(pane: &str, agent: AgentKind, own: &str, timing: &Timing) -> Result
     }
     Err(SendError::before_write(
         "clear_failed",
-        "the composer still holds text after clearing it twice",
+        "the composer still holds text after clearing it",
     ))
+}
+
+/// The text in the composer, which is more than a placeholder.
+fn typed(screen: &Screen) -> Option<String> {
+    let c = screen.composer.as_ref()?;
+    (c.has_text() && !c.placeholder).then(|| c.typed())
 }
 
 /// Empties the composer of the daemon's own leftover. A draft someone else typed is left
 /// alone and the call fails with `foreign_draft`.
-pub fn clear_composer(pane: &str, agent: AgentKind) -> Result<(), SendError> {
+pub fn clear_composer(pane: &str) -> Result<(), SendError> {
     let screen = look(pane).ok_or_else(|| {
         SendError::before_write("pane_unavailable", "the pane cannot be captured")
     })?;
@@ -581,7 +581,7 @@ pub fn clear_composer(pane: &str, agent: AgentKind) -> Result<(), SendError> {
             own_forget(pane);
             Ok(())
         }
-        Draft::Own(text) => clear_own(pane, agent, &text, &Timing::default()),
+        Draft::Own(text) => clear_own(pane, &text, &Timing::default()),
         Draft::Foreign => Err(foreign()),
     }
 }
@@ -738,6 +738,95 @@ fn foreign() -> SendError {
 ///
 /// Blocking.
 pub fn send_queued_now(pane: &str, keys: &[String], waiting: bool) -> Result<(), SendError> {
+    queue_ready(pane, waiting)?;
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    if !send_keys(pane, &keys) {
+        return Err(SendError::after_enter(
+            "enter_failed",
+            "tmux send-keys failed",
+        ));
+    }
+    Ok(())
+}
+
+/// What became of the queue after the key that takes it back.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Took {
+    /// These are in the composer now, whole.
+    Back(Vec<String>),
+    /// The agent had just taken them up: the key brought back an older prompt, if anything.
+    Gone,
+}
+
+/// Takes the queued prompts back into the agent's empty composer with its own `keys`, then out of
+/// there. `outcome` is asked again and again with what the composer shows until it knows from a
+/// structured source what happened: an agent whose queue has just run empty answers the same key
+/// with the last prompt of its history. While that stays unknown the composer is left alone: the
+/// prompts may be there and nowhere else.
+///
+/// Blocking.
+pub fn take_queued(
+    pane: &str,
+    keys: &[String],
+    waiting: bool,
+    timing: &Timing,
+    mut outcome: impl FnMut(Option<&str>) -> Option<Took>,
+) -> Result<Vec<String>, SendError> {
+    queue_ready(pane, waiting)?;
+    own_forget(pane);
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    if !send_keys(pane, &keys) {
+        return Err(SendError::after_enter(
+            "enter_failed",
+            "tmux send-keys failed",
+        ));
+    }
+    let deadline = Instant::now() + timing.submit_timeout;
+    let took = loop {
+        std::thread::sleep(timing.poll);
+        let shown = look(pane).as_ref().and_then(typed);
+        if let Some(took) = outcome(shown.as_deref()) {
+            break took;
+        }
+        if Instant::now() >= deadline {
+            return Err(SendError::after_enter(
+                "outcome_unknown",
+                "the agent did not say whether it gave the prompts back: look into its terminal",
+            ));
+        }
+    };
+    match took {
+        Took::Back(prompts) => {
+            let all = prompts.join("\n");
+            // Ours from here on: should it not clear, the next send does it
+            own_push(pane, &all);
+            let _ = clear_own(pane, &all, timing);
+            Ok(prompts)
+        }
+        Took::Gone => {
+            std::thread::sleep(timing.poll * 3);
+            if let Some(old) = look(pane).as_ref().and_then(typed) {
+                clear_own(pane, &old, timing)?;
+            }
+            Err(SendError::before_write(
+                "nothing_queued",
+                "the agent has just taken it up",
+            ))
+        }
+    }
+}
+
+/// Whether the composer shows `expected`, or of a long text the end: agy scrolls it. Its dim line
+/// above ("↑ 10 more lines") is no part of the text that was read.
+pub fn shows_end(shown: &str, expected: &str) -> bool {
+    const SCROLLS: usize = 8;
+    consistent(shown, expected)
+        || (shown.lines().count() >= SCROLLS && squash(expected).ends_with(&squash(shown)))
+}
+
+/// Whether the agent's key for its queue can be pressed: prompts wait, and it would go to an empty
+/// composer.
+fn queue_ready(pane: &str, waiting: bool) -> Result<(), SendError> {
     let screen = look(pane).ok_or_else(|| {
         SendError::before_write("pane_unavailable", "the pane cannot be captured")
     })?;
@@ -756,20 +845,13 @@ pub fn send_queued_now(pane: &str, keys: &[String], waiting: bool) -> Result<(),
     if composer.has_text() && !composer.placeholder {
         return Err(SendError::before_write(
             "foreign_draft",
-            "the composer holds a draft, which would be sent along: send or clear it first",
+            "the composer holds a draft, which the key would take along: send or clear it first",
         ));
     }
     if !waiting && !screen.queued {
         return Err(SendError::before_write(
             "nothing_queued",
             "no prompt waits in the queue",
-        ));
-    }
-    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
-    if !send_keys(pane, &keys) {
-        return Err(SendError::after_enter(
-            "enter_failed",
-            "tmux send-keys failed",
         ));
     }
     Ok(())
@@ -833,7 +915,7 @@ pub fn send_prompt(pane: &str, text: &str, opts: &SendOptions) -> Result<SendRep
         Draft::Empty => own_forget(pane),
         Draft::Own(own) => {
             if opts.clear_first {
-                clear_own(pane, opts.agent, &own, timing)?;
+                clear_own(pane, &own, timing)?;
                 screen = look(pane).ok_or_else(|| {
                     SendError::before_write("pane_unavailable", "the pane cannot be captured")
                 })?;
@@ -849,7 +931,7 @@ pub fn send_prompt(pane: &str, text: &str, opts: &SendOptions) -> Result<SendRep
                 }) =>
         {
             let shown = opts.replaces.clone().unwrap_or_default();
-            clear_own(pane, opts.agent, &shown, timing)?;
+            clear_own(pane, &shown, timing)?;
             screen = look(pane).ok_or_else(|| {
                 SendError::before_write("pane_unavailable", "the pane cannot be captured")
             })?;

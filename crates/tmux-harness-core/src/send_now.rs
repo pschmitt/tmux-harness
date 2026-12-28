@@ -26,6 +26,17 @@ pub enum SendNow {
     Each { ids: Vec<Option<String>> },
 }
 
+/// What a client can take back out of the agent's queue, to edit it (`takeBack` of the `state`
+/// frame).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "scope", rename_all = "lowercase")]
+pub enum TakeBack {
+    /// One key takes all of them.
+    All,
+    /// Each by itself: the ids in the order of `queue`, `null` where it cannot be done.
+    Each { ids: Vec<Option<String>> },
+}
+
 /// How a prompt typed into the composer is sent right away.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NowKey {
@@ -62,6 +73,61 @@ pub fn now_key(agent: AgentKind, transcript: &str) -> Result<NowKey, String> {
         // Enter steers the running turn in their TUIs
         AgentKind::Codex | AgentKind::Opencode => Ok(NowKey::enter()),
     }
+}
+
+/// The key that takes everything in the queue of `agent` back into its empty composer. An error
+/// says why there is none.
+pub fn take_back_key(agent: AgentKind, transcript: &str) -> Result<Vec<String>, String> {
+    match agent {
+        AgentKind::Claude => {
+            let dir = config_dir(transcript, 3, ".claude");
+            claude_up(read_cached(&dir.join("keybindings.json")).as_deref())
+        }
+        AgentKind::Agy => {
+            let dir = config_dir(transcript, 5, ".gemini/antigravity-cli");
+            agy_up(read_cached(&dir.join("keybindings.json")).as_deref())
+        }
+        AgentKind::Codex | AgentKind::Opencode => {
+            Err("the queue is only reachable through the agent's server".into())
+        }
+    }
+}
+
+/// Claude's Up, unless its user gave it to something else in the chat.
+fn claude_up(bindings: Option<&str>) -> Result<Vec<String>, String> {
+    let file: Value = bindings
+        .and_then(|b| serde_json::from_str(b).ok())
+        .unwrap_or_default();
+    let blocks = file["bindings"].as_array();
+    let other = blocks.into_iter().flatten().any(|b| {
+        b["context"] == "Chat"
+            && b["bindings"]
+                .get("up")
+                .is_some_and(|a| a != "history:previous")
+    });
+    if other {
+        return Err("Up is bound to something else in Claude's keybindings.json".into());
+    }
+    Ok(vec!["Up".into()])
+}
+
+/// agy's `navigation.up`.
+fn agy_up(bindings: Option<&str>) -> Result<Vec<String>, String> {
+    let file: Value = bindings
+        .and_then(|b| serde_json::from_str(b).ok())
+        .unwrap_or_default();
+    let keys = match file.get("navigation.up") {
+        None => tmux_chord("up"),
+        Some(bound) => bound
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .find_map(tmux_chord),
+    };
+    keys.ok_or_else(|| {
+        "no key that a terminal can send is bound to navigation.up in agy's keybindings.json".into()
+    })
 }
 
 /// `up` levels above the transcript, else `fallback` in the home directory.
@@ -276,6 +342,21 @@ mod tests {
     }
 
     #[test]
+    fn up_takes_the_queue_back() {
+        assert_eq!(claude_up(None).unwrap(), ["Up"]);
+        let own =
+            r#"{"bindings":[{"context":"Chat","bindings":{"ctrl+e":"chat:externalEditor"}}]}"#;
+        assert_eq!(claude_up(Some(own)).unwrap(), ["Up"]);
+        let gone = r#"{"bindings":[{"context":"Chat","bindings":{"up":null}}]}"#;
+        assert!(claude_up(Some(gone)).is_err());
+        assert_eq!(agy_up(None).unwrap(), ["Up"]);
+        let bound = r#"{"navigation.up":["ctrl+p","up"]}"#;
+        assert_eq!(agy_up(Some(bound)).unwrap(), ["C-p"]);
+        assert!(agy_up(Some(r#"{"navigation.up":[]}"#)).is_err());
+        assert!(take_back_key(AgentKind::Codex, "").is_err());
+    }
+
+    #[test]
     fn the_configuration_is_the_one_of_the_transcript() {
         let dir = tempfile::tempdir().unwrap();
         let bindings = r#"{"bindings":[{"context":"Chat","bindings":{"alt+s":"chat:sendNow"}}]}"#;
@@ -296,6 +377,17 @@ mod tests {
         assert_eq!(
             serde_json::to_value(each).unwrap(),
             serde_json::json!({"scope": "each", "ids": ["a", null]})
+        );
+        let one = TakeBack::Each {
+            ids: vec![None, Some("b".into())],
+        };
+        assert_eq!(
+            serde_json::to_value(one).unwrap(),
+            serde_json::json!({"scope": "each", "ids": [null, "b"]})
+        );
+        assert_eq!(
+            serde_json::to_value(TakeBack::All).unwrap(),
+            serde_json::json!({"scope": "all"})
         );
         let all = SendNow::All { interrupts: false };
         assert_eq!(

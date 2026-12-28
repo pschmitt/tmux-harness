@@ -13,8 +13,10 @@ use std::time::{Duration, Instant};
 
 use tmux_harness_core::model::AgentKind;
 use tmux_harness_core::send::{
-    Phase, SendError, SendOptions, SendReport, Timing, send_prompt, send_queued_now,
+    Phase, SendError, SendOptions, SendReport, Timing, Took, send_prompt, send_queued_now,
+    shows_end, take_queued,
 };
+use tmux_harness_core::tmux::read_composer;
 
 struct Server {
     dir: PathBuf,
@@ -418,6 +420,8 @@ fn verified_send_scenarios() {
     assert!(r.verified && !r.queued, "{r:?}");
     wait_submitted(&q, "and hurry");
 
+    taking_the_queue_back(&mut srv);
+
     // An open picker refuses the send.
     let fixture = common::fixtures_dir().join("screens/regressions/claude_model_picker_cursor.txt");
     let screen = srv.dir.join("picker.txt");
@@ -466,4 +470,90 @@ fn verified_send_scenarios() {
         .env_remove("TMUX")
         .status();
     let _ = std::fs::remove_dir_all(&srv.dir);
+}
+
+/// The agent's Up on its empty composer, and what it holds then out of there again.
+fn taking_the_queue_back(srv: &mut Server) {
+    let up = ["Up".to_string()];
+    let q = srv.stub(&[], true);
+    let take = |waiting: bool, outcome: &mut dyn FnMut(Option<&str>) -> Option<Took>| {
+        take_queued(&q.pane, &up, waiting, &fast(), outcome)
+    };
+    let code = |r: Result<Vec<String>, SendError>| r.unwrap_err().code;
+    assert_eq!(code(take(false, &mut |_| None)), "nothing_queued");
+
+    let prompts = ["the first one", "and a second\nof two lines"];
+    for p in prompts {
+        assert!(send(&q, p, true, false).unwrap().queued);
+    }
+    srv.type_text(&q, "half a thought");
+    assert_eq!(code(take(true, &mut |_| None)), "foreign_draft");
+    srv.tmux(&["send-keys", "-t", &q.pane, "C-u"]);
+    srv.wait_for(&q, "Press up to edit");
+
+    let all = prompts.join("\n");
+    let got = take(false, &mut |shown| {
+        shows_end(shown?, &all).then(|| Took::Back(prompts.map(String::from).to_vec()))
+    });
+    assert_eq!(got.unwrap(), prompts);
+    // Nothing is left in the composer, nothing was sent, and the turn still runs
+    let screen = srv.capture(&q.pane);
+    assert!(
+        !screen.contains("first one") && screen.contains("esc to interrupt"),
+        "{screen}"
+    );
+    assert_eq!(submitted(&q), prompts);
+    let interrupted = PathBuf::from(format!("{}.interrupted", q.log.display()));
+    assert!(!interrupted.exists());
+
+    // Too late: the key brings back the last prompt of the history, which goes out again
+    let mut asked = 0;
+    let gone = take(true, &mut |shown| {
+        asked += 1;
+        shown.map(|s| {
+            assert!(s.starts_with("and a second"), "{s}");
+            Took::Gone
+        })
+    });
+    assert_eq!(code(gone), "nothing_queued");
+    assert!(asked > 0);
+    let screen = srv.capture(&q.pane);
+    assert!(!screen.contains("and a second"), "{screen}");
+
+    // Nobody knows: what is there stays there
+    let unknown = take(true, &mut |_| None).unwrap_err();
+    assert_eq!(
+        (unknown.code.as_str(), unknown.phase),
+        ("outcome_unknown", Phase::AfterEnterUnknown)
+    );
+    assert!(srv.capture(&q.pane).contains("and a second"));
+    assert!(!interrupted.exists());
+}
+
+#[test]
+fn the_end_of_a_long_text() {
+    // agy 1.6.4 after Up, with a prompt of 30 lines and two short ones before it
+    let screen = common::fixtures_dir().join("screens/agy/composer_scrolled_1_6_4.txt");
+    let raw = std::fs::read_to_string(screen)
+        .unwrap()
+        .replace("\\e", "\x1b");
+    let shown = read_composer(&raw, None, 40).unwrap().text;
+    let line = |i| {
+        format!(
+            "long line {i} with some more words so that it wraps around the pane, which is a hundred and forty columns wide, at least once, I would say\n"
+        )
+    };
+    let long: String = (0..30).map(line).collect();
+    let last = "/home/user/pic.png\nwhat colour is this";
+    assert!(
+        shows_end(&shown, &format!("first queued\n{long}{last}")),
+        "{shown}"
+    );
+    assert!(!shows_end(
+        &shown,
+        &format!("first queued\n{long}{last}, exactly")
+    ));
+    // A short one has to be there as a whole
+    assert!(shows_end("three\nfour", "three\nfour"));
+    assert!(!shows_end("three\nfour", "one\ntwo\nthree\nfour"));
 }

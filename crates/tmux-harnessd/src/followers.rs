@@ -18,7 +18,7 @@ use tokio::task::AbortHandle;
 use tokio::time::MissedTickBehavior;
 
 use tmux_harness_core::gate::CaptureGate;
-use tmux_harness_core::send_now::{self, SendNow};
+use tmux_harness_core::send_now::{self, SendNow, TakeBack};
 
 use crate::activity::Activity;
 use crate::hub::{Hub, HubEvent};
@@ -606,6 +606,8 @@ pub struct PaneView {
     pub queue: Vec<String>,
     /// How queued prompts can be handed to the running turn, when some can.
     pub send_now: Option<SendNow>,
+    /// Which queued prompts can be taken back to edit them, when some can.
+    pub take_back: Option<TakeBack>,
     /// A foreground command can be moved to the background (Claude).
     pub can_background: bool,
     /// The agent compacts the conversation (Claude: the `PreCompact` hook; the spinner line only
@@ -803,6 +805,7 @@ fn publish(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub, tx: &watch::Send
             queue_size: flags.queue_size,
             queue: flags.queue,
             send_now: flags.send_now,
+            take_back: flags.take_back,
             can_background: flags.can_background,
             compacting: hub.compaction.compacting(pane_id, snap.compacting),
         };
@@ -838,7 +841,15 @@ struct Flags {
     queue_size: u32,
     queue: Vec<String>,
     send_now: Option<SendNow>,
+    take_back: Option<TakeBack>,
     can_background: bool,
+}
+
+/// Whether the agent's own key takes its queue back. Only prompts that a structured source names:
+/// what cannot be read back whole stays where it is.
+fn keyed_take_back(agent: AgentKind, transcript: &str, queue: &[String]) -> Option<TakeBack> {
+    (!queue.is_empty() && send_now::take_back_key(agent, transcript).is_ok())
+        .then_some(TakeBack::All)
 }
 
 /// What the agent's own key does with its queue: nothing when none is bound or Enter sends at
@@ -857,6 +868,7 @@ fn structured_flags(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub) -> Flag
         queue_size: u32::from(snap.queued),
         queue: Vec::new(),
         send_now: None,
+        take_back: None,
         can_background: snap.can_background,
     };
     let session = hub.find(pane_id);
@@ -867,6 +879,7 @@ fn structured_flags(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub) -> Flag
         flags.queue_size = flags.queue_size.max(queue.len() as u32);
         flags.queue = queue;
         flags.send_now = keyed_send_now(s.agent, &s.transcript_path, flags.queue_size);
+        flags.take_back = keyed_take_back(s.agent, &s.transcript_path, &flags.queue);
         return flags;
     }
     let Some(session) = session.filter(|s| s.agent == AgentKind::Claude) else {
@@ -883,6 +896,13 @@ fn structured_flags(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub) -> Flag
                     .then_some(SendNow::Each {
                         ids: facts.queued_ids,
                     }),
+                take_back: facts
+                    .take_ids
+                    .iter()
+                    .any(Option::is_some)
+                    .then_some(TakeBack::Each {
+                        ids: facts.take_ids,
+                    }),
                 can_background: facts.can_background,
             };
         }
@@ -896,6 +916,7 @@ fn structured_flags(pane_id: &str, snap: &tmux::PaneSnapshot, hub: &Hub) -> Flag
         flags.queue = queue;
     }
     flags.send_now = keyed_send_now(session.agent, &session.transcript_path, flags.queue_size);
+    flags.take_back = keyed_take_back(session.agent, &session.transcript_path, &flags.queue);
     // The hooks say when a command runs; its hint may be scrolled away, cut off or folded into
     // "Running 4 commands". One that still waits for its approval does not run yet. Without tool
     // hooks (`None`) the screen alone decides

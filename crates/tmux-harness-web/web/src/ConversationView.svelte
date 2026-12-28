@@ -29,6 +29,7 @@
   import { hops } from './lib/hop.svelte'
   import { hostOf, windowPlace } from './lib/hosts'
   import { context } from './lib/menu.svelte'
+  import { addToDraft } from './lib/drafts'
   import { composer, conversationMenu } from './lib/menus'
   import { outbox } from './lib/outbox.svelte'
   import { Conversation, type Outgoing } from './lib/conversation.svelte'
@@ -78,7 +79,11 @@
     },
     end: settle,
   })
-  onDestroy(() => clearTimeout(settling))
+  let here = true
+  onDestroy(() => {
+    here = false
+    clearTimeout(settling)
+  })
   let shift = $derived.by(() => {
     if (!slide || slide.then === 'back') return '0px'
     if (slide.then === 'go') return slide.dx < 0 ? 'calc(-100% - var(--gap))' : 'calc(100% + var(--gap))'
@@ -250,6 +255,33 @@
     if (back.text) composer.put!(back.text)
     tray(id).putBack(back.files)
   }
+  /** Out of the agent's queue and back into the prompt: that one, or all of them. */
+  let taking = $state(false)
+  async function takeQueued(one?: string) {
+    // The box is not there while a question is open
+    if (taking || !composer.put) return
+    taking = true
+    const back = await talk.takeQueued(one)
+    taking = false
+    if ('problem' in back) return toast(`Not taken back: ${back.problem}`)
+    // Another conversation may be open by now: then its draft has it
+    if (composer.put && here) {
+      if (back.text) composer.put(back.text)
+    } else if (back.text) addToDraft(id, back.text)
+    tray(id).putBack(back.files)
+    if (back.lost) toast(`${back.lost > 1 ? `${back.lost} images were` : 'An image was'} pasted in the terminal. Attach ${back.lost > 1 ? 'them' : 'it'} again.`)
+  }
+  /** The last one that waits, in the agent's queue or still here. */
+  function takeLast() {
+    const { pending, pane, lastQueued } = talk
+    // What is still here comes after what the agent has
+    const own = pending.findLast(({ out }) => out?.state === 'waiting' || out?.state === 'failed')?.out
+    const one = pending.findLast((p) => p.take)?.take
+    if (own) void takeBack(own.id)
+    else if (!moving && (one || (pane?.takeBack?.scope === 'all' && lastQueued !== undefined))) void takeQueued(one)
+    else return false
+    return true
+  }
   /** The running command goes on in the background, and the agent with something else. */
   let sending = $state(false)
   const interrupts = $derived(talk.pane?.sendNow?.scope === 'all' && talk.pane.sendNow.interrupts)
@@ -337,7 +369,7 @@
       {:else}
         {#if !talk.problem}{#if !talk.loading}<p class="quiet">Nothing said yet. Write the first prompt below.</p>{:else if arrived && session}<p>{says(session).text}</p>{:else}<p class="quiet">Loading the conversation.</p>{/if}{/if}
       {/each}
-      {#each talk.pending as { key, text, out, send }, n (key)}
+      {#each talk.pending as { key, text, out, send, take }, n (key)}
         {const queued = $derived(!out || out.state === 'queued')}
         <div class="outgoing" in:rise>
           <div class="bubble">
@@ -360,7 +392,9 @@
             {:else}Sent{/if}
           </small>
           {#if send}<button class="plain" title="Send this one into the running turn" disabled={sending || !!moving} onclick={() => void sendNow(send)}><SendHorizontal />Send now</button>
-          {:else if n === talk.lastQueued}{@render sendAll()}{/if}
+          {:else if n === talk.lastQueued && talk.pane?.sendNow?.scope === 'all'}{@render sendAll()}{/if}
+          {#if take}<button class="plain" title="Take this one back into the prompt" disabled={taking || !!moving} onclick={() => void takeQueued(take)}><Pencil />Edit</button>
+          {:else if n === talk.lastQueued && talk.pane?.takeBack?.scope === 'all'}<button class="plain" title={n ? `Take all ${n + 1} back into the prompt, as one` : 'Take it back into the prompt'} disabled={taking || !!moving} onclick={() => void takeQueued()}><Pencil />{n ? 'Edit all' : 'Edit'}</button>{/if}
           {#if out?.state === 'unsure' || out?.state === 'failed'}<button class="plain" onclick={() => void outbox.again(out.id)}><RotateCw />Send again</button>{/if}
           {#if out?.state === 'unsure'}<button class="plain" onclick={() => void outbox.take(out.id)}><X />Dismiss</button>{/if}
           {#if out?.state === 'waiting' || out?.state === 'failed'}<button class="plain" onclick={() => void takeBack(out.id)}><Pencil />Edit</button>{/if}
@@ -412,7 +446,7 @@
         <p class="readonly">{moving.phase === 'waiting' ? 'No new prompts: it' : 'Read-only: it'} is being moved to {moving.to}. Your draft goes along.</p>
       {:else}
         <div class="compose">
-          <Composer {talk} {session} {phase} working={phase === 'working'} blocked={!!dialog || !!talk.pane?.modal} {answered} onrespond={respond} onsend={toEnd} />
+          <Composer {talk} {session} {phase} working={phase === 'working'} blocked={!!dialog || !!talk.pane?.modal} {answered} onrespond={respond} onsend={toEnd} onback={takeLast} />
         </div>
         <div class="under">{#if prefs.promptBox === 'compact'}<Controls {session} {phase} />{:else}<LimitHit {session} />{/if}<NextAsking current={id} /></div>
       {/if}

@@ -1,0 +1,8 @@
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-28T20:36:31.919Z","sessionId":"00000000-0000-4000-8000-000000000001","content":"first queued"}
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-28T20:36:31.919Z","sessionId":"00000000-0000-4000-8000-000000000001","content":"second queued\nwith a second line"}
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-28T20:36:31.919Z","sessionId":"00000000-0000-4000-8000-000000000001","content":"<pasted_content id=\"16ae\">\nlong line 1\nlong line 2\nlong line 3\nlong line 4\nlong line 5\nlong line 6\n</pasted_content id=\"16ae\">"}
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-28T20:36:31.919Z","sessionId":"00000000-0000-4000-8000-000000000001","content":"[Image #5] what colour is this"}
+{"type":"queue-operation","operation":"popAll","timestamp":"2026-12-28T20:36:31.919Z","sessionId":"00000000-0000-4000-8000-000000000001","content":"first queued"}
+{"type":"queue-operation","operation":"popAll","timestamp":"2026-12-28T20:36:31.919Z","sessionId":"00000000-0000-4000-8000-000000000001","content":"second queued\nwith a second line"}
+{"type":"queue-operation","operation":"popAll","timestamp":"2026-12-28T20:36:31.919Z","sessionId":"00000000-0000-4000-8000-000000000001","content":"<pasted_content id=\"16ae\">\nlong line 1\nlong line 2\nlong line 3\nlong line 4\nlong line 5\nlong line 6\n</pasted_content id=\"16ae\">"}
+{"type":"queue-operation","operation":"popAll","timestamp":"2026-12-28T20:36:31.919Z","sessionId":"00000000-0000-4000-8000-000000000001","content":"[Image #5] what colour is this"}
