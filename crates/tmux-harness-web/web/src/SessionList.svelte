@@ -98,6 +98,7 @@
     {/if}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="scroll" bind:this={scroll} onkeydown={rows}>
+      <div>
       <!-- One list, so that a row glides to its new group -->
       {#each entries as { key, state, count, s } (key)}
         <div class={["slot", state]} animate:flip={{ duration: reorder.settling ? 0 : motion(450) }} in:fade={{ duration: motion(250) }} {@attach context(() => s && conversationMenu(s))} {@attach sortable(s && `${state}${s.pinned ? ' pinned' : ''}`, key, arrange)} {@attach drawer ? undefined : swipeAway(() => s)}>
@@ -151,6 +152,8 @@
           <p class="away" title={problems.join('\n')}><Unplug />{text}</p>
         {/if}
       {/each}
+      </div>
+      <!-- At the bottom, where the list leaves room -->
       <section class="limits" aria-label="Usage"><FoldHead open={!prefs.parts.includes('usage')} onclick={() => fold('usage')}><Gauge />Usage</FoldHead><div hidden={prefs.parts.includes('usage')}><Usage compact /></div></section>
     </div>
     <footer>
@@ -180,7 +183,7 @@
   footer span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--quiet); }
   footer span :global(svg) { width: 1rem; height: 1rem; margin-right: 0.45rem; vertical-align: -0.15em; }
   .lost { margin: 0 0.6rem 0.4rem; }
-  .scroll { flex: 1; min-height: 0; overflow: hidden auto; padding: 0 0.6rem 0.75rem; }
+  .scroll { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden auto; padding: 0 0.6rem 0.75rem; }
   .none { padding: 0.75rem; color: var(--quiet); }
   .glyph { display: grid; grid-row: 1 / 3; place-items: center; width: 2rem; height: 2rem; border-radius: 11px; background: var(--well); color: var(--link); }
   .away { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.4rem; padding: 0.25rem 0.7rem; color: var(--quiet); font-size: 0.875rem; overflow-wrap: anywhere; }
@@ -243,7 +246,9 @@
   nav.drawer header { padding-top: calc(0.9rem + env(safe-area-inset-top)); }
   nav.drawer footer { padding-bottom: calc(0.55rem + env(safe-area-inset-bottom)); }
   .drawer .picked { view-transition-name: none; }
-  .limits > div { margin: 0.2rem 0.35rem 0; }
+  .scroll > * { flex: none; }
+  .limits { margin-top: auto; }
+  .limits > div { margin-top: 0.2rem; }
   .limits:not(:has(details, article)) { display: none; }
   summary { min-height: 2.5rem; margin: 0; list-style: none; cursor: pointer; }
   summary::-webkit-details-marker { display: none; }

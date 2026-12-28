@@ -3329,6 +3329,8 @@ def controls(url):
         beside = g.locator("nav .limits")
         expect(beside.locator("summary").first).to_be_visible()
         shot("controls-sidebar-usage.png")
+        low, foot = beside.bounding_box(), g.locator("nav footer").bounding_box()
+        assert 0 <= foot["y"] - low["y"] - low["height"] < 24, (low, foot)
         beside.get_by_role("button", name="Usage").click()
         expect(beside.locator("summary").first).to_be_hidden()
         beside.get_by_role("button", name="Usage").click()

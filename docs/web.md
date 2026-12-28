@@ -246,7 +246,7 @@ embeds a note instead of the page; the Nix package builds both.
 - The list says of a host that is away that it is offline, refused the login or
   is not connected, with one line for those that share the reason; what ssh said is in
   the tooltip, and on a phone below that line at the end.
-- Below the conversations and terminals the list has each account's usage limits as a line; a
+- At the bottom the list has each account's usage limits as a line; a
   press on one opens all of them.
 - A press on a heading of the list folds what is below it (`FoldHead.svelte`): the states,
   the shelf, the terminals and the usage. The shelf and the terminals are folded at first,
