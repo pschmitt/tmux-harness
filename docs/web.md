@@ -138,10 +138,8 @@ embeds a note instead of the page; the Nix package builds both.
   in the header of its chat and terminal and in the rail; an idle one has none.
 - A narrow screen, or a phone on its side, has one column (`lib/layout.ts` has
   the breakpoints). The list is a drawer there (`Drawer.svelte`), which the menu
-  button opens over every view: search, the start page, a new conversation or terminal, all
-  conversations and terminals, hosts that are away, each account's usage limits
-  as a line (a tap on one opens all of them), and below them resume, the bell and
-  the settings. An L from the left edge opens it too: a little down or up, then to
+  button opens over every view: the same list as beside the page, with the same
+  header (its logo leads to the start page). An L from the left edge opens it too: a little down or up, then to
   the right, which Android does not take for its Back. Outside of a conversation
   any swipe to the right does, except on text fields and the keys of a terminal. A tap beside it, a swipe to the left, Back or going somewhere
   closes it. The button counts the other conversations that need the user, but not on
@@ -153,6 +151,8 @@ embeds a note instead of the page; the Nix package builds both.
 - The list says of a host that is away that it is offline, refused the login or
   is not connected; what ssh said is in the tooltip, and on a phone below that
   line at the end.
+- Below the conversations and terminals the list has each account's usage limits as a line; a
+  press on one opens all of them.
 - A press on a heading of the list folds what is below it (`FoldHead.svelte`): the states,
   the shelf, the terminals and the usage. The browser remembers which are folded.
 - A row or a question, swiped away to either side (on a phone only on the start

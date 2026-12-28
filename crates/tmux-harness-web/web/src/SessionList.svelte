@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Bell, BellOff, Gauge, History, House, PanelLeftClose, Pin, Plus, Search, Server, Settings, SquareTerminal, Unplug, Check, X } from '@lucide/svelte'
+  import { Bell, BellOff, Gauge, History, PanelLeftClose, Pin, Plus, Search, Server, Settings, SquareTerminal, Unplug, Check, X } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
@@ -31,7 +31,7 @@
   let { current, terminal, drawer = false, onnew, onhistory, onpalette, onbell }: {
     current: string
     terminal: string
-    /** On a phone, where it opens over the page and has the limits as well. */
+    /** On a phone, where it opens over the page. */
     drawer?: boolean
     onnew: () => void
     onhistory: () => void
@@ -88,23 +88,15 @@
     <Rail {current} {terminal} {shells} {onnew} {onpalette} {onhistory} {onbell} />
   {:else}
     <header>
-      {#if drawer}
-        <button class="find" aria-label="Search" title="Go to or do" onclick={onpalette}><Search /><span>Search</span></button>
-      {:else}
-      <a class="home" href="#/" aria-label="Overview" title="Overview"><img src="/logo.svg" alt="" width="36" height="36" /></a>
-      <button class="find" onclick={onpalette}><Search /><span>Go to or do</span><kbd>{command}</kbd></button>
+      <a class="home" href="#/" aria-label="Overview" title="Overview" aria-current={beside ? undefined : 'page'}><img src="/logo.svg" alt="" width="36" height="36" /></a>
+      <button class="find" onclick={onpalette}><Search /><span>Go to or do</span>{#if !drawer}<kbd>{command}</kbd>{/if}</button>
       <button class="primary icon" aria-label="New" title="New conversation or terminal (Alt N). Hold it for a terminal at once" onclick={onnew} {@attach longPress(() => app.newTerminal())}><Plus /></button>
-      {/if}
     </header>
     {#if sessions.link === 'lost'}
       <p class="lost" role="status">{offline.says}</p>
     {/if}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="scroll" bind:this={scroll} onkeydown={rows}>
-      {#if drawer}
-        <a class="home go" href="#/" aria-current={beside ? undefined : 'page'}><House />Overview</a>
-        <button class="plain go" title="Hold it for a terminal at once" onclick={onnew} {@attach longPress(() => app.newTerminal())}><Plus />New</button>
-      {/if}
       <!-- One list, so that a row glides to its new group -->
       {#each entries as { key, state, count, s } (key)}
         <div class={["slot", state]} animate:flip={{ duration: reorder.settling ? 0 : motion(450) }} in:fade={{ duration: motion(250) }} {@attach context(() => s && conversationMenu(s))} {@attach sortable(s && `${state}${s.pinned ? ' pinned' : ''}`, key, arrange)} {@attach drawer ? undefined : swipeAway(() => s)}>
@@ -158,7 +150,7 @@
           <p class="away" title={h.problem}><Unplug />{awayText(h)}</p>
         {/if}
       {/each}
-      {#if drawer}<section class="limits" aria-label="Usage"><FoldHead open={!prefs.parts.includes('usage')} onclick={() => fold('usage')}><Gauge />Usage</FoldHead><div hidden={prefs.parts.includes('usage')}><Usage compact /></div></section>{/if}
+      <section class="limits" aria-label="Usage"><FoldHead open={!prefs.parts.includes('usage')} onclick={() => fold('usage')}><Gauge />Usage</FoldHead><div hidden={prefs.parts.includes('usage')}><Usage compact /></div></section>
     </div>
     <footer>
       <span title="The computer that serves this page"><Server />{sessions.host || 'tmux-harness'}</span>
@@ -208,7 +200,7 @@
   .slot { position: relative; isolation: isolate; }
   /* Held by a finger or the mouse */
   .slot:global(.lifted), .row:global(.lifted) { z-index: 3; border-radius: 13px; background: var(--raised); box-shadow: var(--shadow); cursor: grabbing; }
-  .slot, .row, .go { -webkit-touch-callout: none; user-select: none; }
+  .slot, .row, .primary { -webkit-touch-callout: none; user-select: none; }
   /* Swiped: what it does comes in from the side it leaves free */
   .slot:has(> .row) { touch-action: pan-y pinch-zoom; }
   .slot:global(.going)::before, .slot:global(.going)::after {
@@ -227,8 +219,8 @@
   .slot.idle .row :global(.mark svg) { width: 0.95rem; height: 0.95rem; }
   .slot.idle .title { color: var(--quiet); font-weight: 400; }
   .slot.idle .row[aria-current] .title { color: var(--text); }
-  /* Beside the page there is room: between the groups most, then between the rows, then in them */
-  nav:not(.drawer) {
+  /* There is room: between the groups most, then between the rows, then in them */
+  nav {
     --fold-inset: 0.75rem; --fold-gap: 0.8rem;
     .slot:first-child { --fold-gap: 0; }
     header { gap: 0.65rem; padding: 0.9rem 0.9rem 0.7rem 1.1rem; }
@@ -245,19 +237,18 @@
   }
   /* Over the page: the dialog has the frame, and the system's bars are its own to mind */
   nav.drawer { height: 100%; border: 0; background: none; }
-  .drawer header { padding: calc(0.75rem + env(safe-area-inset-top)) 0.75rem 0.35rem; }
-  .drawer .find { min-height: 2.75rem; font-weight: 400; }
-  .drawer footer { padding-bottom: calc(0.35rem + env(safe-area-inset-bottom)); }
+  nav.drawer header { padding-top: calc(0.9rem + env(safe-area-inset-top)); }
+  nav.drawer footer { padding-bottom: calc(0.55rem + env(safe-area-inset-bottom)); }
   .drawer .picked { view-transition-name: none; }
-  .go { display: flex; align-items: center; justify-content: flex-start; gap: 0.9rem; width: 100%; min-height: 2.75rem; padding: 0 0.95rem; border-radius: 13px; color: inherit; font-weight: 600; text-decoration: none; }
-  .go[aria-current] { color: var(--link); }
   .limits > div { margin: 0.2rem 0.35rem 0; }
   .limits:not(:has(details, article)) { display: none; }
   summary { min-height: 2.5rem; margin: 0; list-style: none; cursor: pointer; }
   summary::-webkit-details-marker { display: none; }
   details p { padding: 0 0.7rem 0.3rem; color: var(--quiet); font-size: 0.875rem; overflow-wrap: anywhere; }
   @media (pointer: coarse) {
-    .drawer footer .icon { width: 2.75rem; height: 2.75rem; }
+    .drawer .icon { width: 2.75rem; height: 2.75rem; }
+    .drawer .find { min-height: 2.75rem; }
+    .drawer .home { margin: -0.4rem; padding: 0.4rem; }
     .verdicts { gap: 14px; }
     .verdicts button { min-width: 88px; min-height: 44px; }
     .slot.idle .row { min-height: 42px; }

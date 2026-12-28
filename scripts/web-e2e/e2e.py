@@ -323,14 +323,14 @@ def layouts(b, url, errs):
             rows = {round(r["height"]) for r in boxes(g, "dialog.drawer .slot:not(.waiting):not(.idle) a.row")}
             idle = boxes(g, "dialog.drawer .slot.idle a.row")[0]["height"]
             print("list", width, height, "conversations", len(seen), "rows", rows, "idle", idle, flush=True)
-            assert len(seen) >= least and max(rows) <= 54 and idle >= 42, (len(seen), rows, idle)
+            assert len(seen) >= least and max(rows) <= 62 and idle >= 42, (len(seen), rows, idle)
             done(g)
 
     g = page(390, 844, True)
     side = sidebar(g)
     for name in ["New", "Resume", "Bell", "Settings"]:
         expect(side.get_by_role("button", name=name, exact=True)).to_have_count(1)
-    side.get_by_role("button", name="Search").tap()
+    side.get_by_role("button", name="Go to or do").tap()
     options = g.get_by_role("option")
     expect(options.first).to_contain_text("Conversation number")
     expect(g.get_by_role("option", name=re.compile("Next conversation|the sidebar"))).to_have_count(0)
@@ -467,7 +467,7 @@ def layouts(b, url, errs):
     g.wait_for_timeout(700)
     at = new.bounding_box()
     finger = g.context.new_cdp_session(g)
-    finger.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": at["x"] + 60, "y": at["y"] + at["height"] / 2}]})
+    finger.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": at["x"] + at["width"] / 2, "y": at["y"] + at["height"] / 2}]})
     g.wait_for_timeout(900)
     finger.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
     g.wait_for_timeout(600)
@@ -3110,6 +3110,14 @@ def controls(url):
             g.screenshot(path=name)
 
         g.goto(url)
+        # Beside the page they are in the list too, and fold there
+        beside = g.locator("nav .limits")
+        expect(beside.locator("summary").first).to_be_visible()
+        shot("controls-sidebar-usage.png")
+        beside.get_by_role("button", name="Usage").click()
+        expect(beside.locator("summary").first).to_be_hidden()
+        beside.get_by_role("button", name="Usage").click()
+        expect(beside.locator("summary").first).to_be_visible()
         cards = g.locator("main").get_by_role("region", name="Usage limits")
         expect(cards).to_contain_text("81%")
         expect(cards).to_contain_text("93%")
