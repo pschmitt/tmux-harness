@@ -7,6 +7,7 @@
   import Ask from './Ask.svelte'
   import HomeRow from './HomeRow.svelte'
   import MenuButton from './MenuButton.svelte'
+  import MoveBar from './MoveBar.svelte'
   import Queued from './Queued.svelte'
   import Shelf from './Shelf.svelte'
   import StateIcon from './StateIcon.svelte'
@@ -14,6 +15,7 @@
   import Usage from './Usage.svelte'
   import { says } from './lib/board'
   import { Asking } from './lib/asking.svelte'
+  import { hops } from './lib/hop.svelte'
   import { phone } from './lib/layout'
   import { offline } from './lib/offline.svelte'
   import { context } from './lib/menu.svelte'
@@ -142,7 +144,7 @@
                   <AgentMark agent={s.agent} color={s.color} />
                   <b>{s.title || s.windowName}</b>
                   <span>{#if seen.isNew(s)}<i role="img" aria-label="New" title="New since you looked"></i>{/if}{#if s.since}<time>{ago(s.since, now / 1000)}</time>{/if}</span>
-                  <p>{says(s).text || 'Nothing said'}</p>
+                  {#if hops.moving(s)}<div class="way"><MoveBar {s} /></div>{:else}<p>{says(s).text || 'Nothing said'}</p>{/if}
                 </a>
               {/each}
             </div>
@@ -195,6 +197,7 @@
   .answer b { overflow: hidden; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
   .answer span { display: flex; align-items: center; gap: 0.5rem; color: var(--quiet); font-size: 0.875rem; }
   .answer i { width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--state); }
+  .way { grid-column: 1 / -1; min-width: 0; }
   .answer p { display: -webkit-box; grid-column: 1 / -1; overflow: hidden; color: var(--quiet); font-size: 0.93rem; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
   /* Without an account that has limits there is nothing below the heading */
   .usage:not(:has(article)) { display: none; }
