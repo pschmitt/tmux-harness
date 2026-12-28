@@ -495,6 +495,21 @@ fn is_true(b: &bool) -> bool {
 }
 
 impl Dialog {
+    /// The key of the option that trusts the folder, when that is what is
+    /// asked. By its words: some have it first, some have "No" under the cursor.
+    pub fn trusting(&self) -> Option<&str> {
+        if self.kind.as_deref() != Some("trust-folder") {
+            return None;
+        }
+        let trusts = |label: &str| {
+            let label = label.to_lowercase();
+            label.starts_with("yes") || label.starts_with("trust and")
+        };
+        let mut found = self.options.iter().filter(|o| trusts(&o.label));
+        let one = found.next()?;
+        found.next().is_none().then_some(one.key.as_str())
+    }
+
     /// Names a dialog that has no id of its own (one read from the screen) by
     /// its content. The cursor's position is not part of it.
     pub fn with_content_id(mut self) -> Self {

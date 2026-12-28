@@ -13,9 +13,10 @@ use std::time::Duration;
 
 use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
-use tmux_harness_core::model::AgentKind;
-use tmux_harness_core::resume::{is_plain_id, state_dir};
+use tmux_harness_core::model::{AgentKind, Dialog};
+use tmux_harness_core::resume::{is_plain_id, now_secs, state_dir};
 use tmux_harness_core::run::{Tmux, TmuxError, Tool, failed};
+use tmux_harness_core::tmux::send_response;
 
 use crate::hub::Hub;
 use crate::server::AppState;
@@ -24,6 +25,8 @@ use crate::transfer::{Error, blocking, broken, error, git, private_dirs, set_asi
 /// How many lines of an agent that ended are told.
 const SAID: usize = 12;
 const DELETE: Duration = Duration::from_secs(60);
+/// How long the question may stay on the screen after its answer.
+const ANSWERED: u64 = 10;
 
 /// A file as it was put here.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -69,6 +72,8 @@ pub struct Receipt {
     pub shelved: bool,
     /// All of it is here, and it was not to be opened.
     pub kept: bool,
+    /// When the folder was trusted for the user, in seconds. Only once.
+    pub trusted: Option<u64>,
 }
 
 fn receipts() -> PathBuf {
@@ -356,6 +361,36 @@ impl From<Stage> for Arrival {
     }
 }
 
+/// Whether the folder is, or was just now, trusted for the user, who trusted it
+/// for this conversation on the host it comes from. When the question is still
+/// there after that, or no key could be sent, it is the user's.
+async fn trust(
+    mut receipt: Receipt,
+    pane: String,
+    agent: AgentKind,
+    dialog: Dialog,
+) -> Result<bool, Error> {
+    if let Some(at) = receipt.trusted {
+        return Ok(now_secs().saturating_sub(at) < ANSWERED);
+    }
+    blocking(move || {
+        let Some(key) = dialog.trusting() else {
+            return Ok(false);
+        };
+        // Before the key: an answer that is given twice could hit what comes next
+        receipt.trusted = Some(now_secs());
+        receipt.save().map_err(broken)?;
+        let action = format!("option:{key}");
+        let sent = send_response(&pane, agent, &action, None, dialog.id.as_deref());
+        match &sent {
+            Ok(()) => tracing::info!(%pane, "trusted the folder of a conversation that arrived"),
+            Err(error) => tracing::warn!(%pane, %error, "the folder was not trusted"),
+        }
+        Ok(sent.is_ok())
+    })
+    .await
+}
+
 /// How far the agent of a conversation that arrived is. tmux says whether it
 /// is there, whatever the registry knows.
 pub async fn arrival(
@@ -413,6 +448,12 @@ pub async fn arrival(
         (false, true) => Stage::Asking,
         (false, false) => Stage::Starting,
     };
+    if matches!(stage, Stage::Asking)
+        && let Some(dialog) = session.dialog.clone().filter(|d| d.trusting().is_some())
+        && trust(receipt, pane.id, session.agent, dialog).await?
+    {
+        return Ok(Json(Stage::Starting.into()));
+    }
     Ok(Json(Arrival {
         question: session.dialog.map(|d| d.question),
         session: Some(session.id),

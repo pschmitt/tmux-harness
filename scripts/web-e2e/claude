@@ -6,8 +6,11 @@
 id=0b6d4a52-1111-4222-8333-444455556666
 [ "$1" = --resume ] && id=$2
 [ -e "$HOME/ends" ] && { echo "Error: there is no such model"; exit 3; }
-if [ -e "$HOME/asks" ]; then
-  clear; printf '\n Trust this folder?\n\n %s\n\n Files here can run code without asking. Learn more\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel\n' "$PWD"
+# "trusts": the folder is new to it; "asks": something the user has to decide
+if [ -e "$HOME/trusts" ] || [ -e "$HOME/asks" ]; then
+  clear
+  if [ -e "$HOME/asks" ]; then printf '\n This session is 18h old and 560.4k tokens.\n\n ❯ Resume from summary (recommended)\n   Resume full session as-is\n   Don’t ask me again\n\n Enter to confirm · Esc to cancel\n'
+  else printf '\n Trust this folder?\n\n %s\n\n Files here can run code without asking. Learn more\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel\n' "$PWD"; fi
   stty -echo -icanon; at=0
   while IFS= read -rsn1 -d '' k; do case $k in B) at=1 ;; $'\n' | $'\r') break ;; esac; done
   [ $at = 1 ] || exit 1

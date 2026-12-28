@@ -50,11 +50,29 @@ export function windowId(key: string) {
 /** Where a window is in tmux: nearly every one is in `main`, so only another session is named. */
 export const windowPlace = (session: string, index: number) => (session === 'main' ? `${index}` : `${session}:${index}`)
 
-/** Why a host is away, in a few words. What ssh said is for those who ask. */
-export function awayText({ label, link, problem }: { label: string; link: string; problem?: string }): string {
-  if (link === 'connecting') return `Connecting to ${label}`
-  if (!problem) return `Lost ${label}. Trying again.`
-  if (/permission denied|host key/i.test(problem)) return `${label} refused the login`
-  if (/no route|timed out|too long|unreachable|not resolve|host is down/i.test(problem)) return `${label} is offline`
-  return `${label} is not connected`
+interface Away { label: string; link: string; problem?: string }
+
+const listed = new Intl.ListFormat('en')
+
+/** Why hosts are away, in a few words, those with the same reason together. What ssh said is for those who ask. */
+export function awayRows(hosts: Away[]): { text: string; problems: string[] }[] {
+  const why = ({ link, problem }: Away) =>
+    link === 'connecting' ? 'connecting'
+    : !problem ? 'lost'
+    : /permission denied|host key/i.test(problem) ? 'refused'
+    : /no route|timed out|too long|unreachable|not resolve|host is down/i.test(problem) ? 'offline' : 'other'
+  const groups = new Map<ReturnType<typeof why>, Away[]>()
+  for (const host of hosts) groups.set(why(host), [...(groups.get(why(host)) ?? []), host])
+  return [...groups].map(([reason, all]) => {
+    const names = listed.format(all.map((h) => h.label))
+    const are = all.length > 1 ? 'are' : 'is'
+    const text = {
+      connecting: `Connecting to ${names}`,
+      lost: `Lost ${names}. Trying again.`,
+      refused: `${names} refused the login`,
+      offline: `${names} ${are} offline`,
+      other: `${names} ${are} not connected`,
+    }[reason]
+    return { text, problems: all.flatMap((h) => h.problem ?? []) }
+  })
 }

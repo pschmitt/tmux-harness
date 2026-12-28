@@ -642,9 +642,15 @@ does not tell which conversation its window shows; there, 20 seconds without a
 question or an end count.
 
 An agent that does not know the folder yet asks whether to trust it before it
-shows the conversation. That is `asking`: the question is the dialog of an
-ordinary session of that host and is answered there. The daemons never answer it
-themselves. The gateway waits up to 6 hours for it.
+shows the conversation. The daemon there answers that with yes: the user has
+trusted this project for this conversation on the host it comes from. It does so
+once, only in the window that the move opened, and only when exactly one option
+says so in words (`Dialog::trusting`). This holds for all agents. Folders are not
+trusted for any other start.
+
+Any other question, and this one when it is still there 10 seconds later, is
+`asking`: the dialog of an ordinary session of that host, which the user answers
+there. The gateway waits up to 6 hours for it.
 
 The window over there is opened with `remain-on-exit`, so an agent that ends at
 once leaves its last lines, which go into the message and the log. A pane that

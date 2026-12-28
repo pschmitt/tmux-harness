@@ -292,10 +292,12 @@ def restarts(here, there, gateway):
             there.flag("asks")
         elif phase == "closing":
             here.relay.hold = "/transfer/done"
+            # Trusted for the user on the way there
+            there.flag("trusts")
 
     def let_go(phase, name):
         there.relay.rate = here.relay.hold = None
-        for flag in ("slow-git", "slow", "asks"):
+        for flag in ("slow-git", "slow", "asks", "trusts"):
             there.flag(flag, False)
         if phase == "waiting":
             here.tmux("send-keys", "-t", f"main:{name}", "1")
@@ -396,7 +398,7 @@ def leftovers(here, there, gateway):
     status, again = gateway.ask("POST", f"/moves/{failed['id']}/again")
     assert status == 200, again
     asks = until("it asks", lambda: (m := gateway.move(session)) and m["phase"] == "asking" and m)
-    assert asks["message"] == "Trust this folder?", asks
+    assert asks["message"] == "This session is 18h old and 560.4k tokens.", asks
     assert gateway.ask("POST", f"/moves/{again['id']}/cancel")[0] == 204
     until("nothing is left", lambda: there.windows() == windows and not there.transcript(id))
     until("it is free again", lambda: options(here, "vain") == before)
@@ -483,14 +485,14 @@ def page(here, there):
         step("the progress is at the conversation, in rows, chat, terminal and tmux, after a reload and for others")
 
         expect(banner).to_contain_text("Waiting for your answer on there")
-        expect(banner).to_contain_text("Trust this folder?")
+        expect(banner).to_contain_text("This session is 18h old")
         g.screenshot(path="moves-asks.png")
         m.screenshot(path="moves-phone-asks.png")
         there.flag("asks", False)
         banner.get_by_role("button", name="Answer there").click()
         question = g.get_by_role("region", name="The agent asks")
-        expect(question).to_contain_text("Trust this folder?")
-        question.get_by_role("button", name="Yes, I trust this folder").click()
+        expect(question).to_contain_text("This session is 18h old")
+        question.get_by_role("button", name="Resume full session as-is").click()
         expect(g.locator(f'nav a.row[href="#/s/there%2Fclaude%3A{id}"]')).to_be_visible()
         expect(g.locator(f'nav a.row[href="{link}"]')).to_have_count(0)
         expect(g.locator(".toast")).to_contain_text("Moved to there")

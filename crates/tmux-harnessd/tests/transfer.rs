@@ -73,7 +73,7 @@ impl Host {
 id=@ID@
 [ "$1" = --resume ] && id=$2
 [ -e $HOME/ends ] && { echo "Error: no such model"; exit 3; }
-[ -e $HOME/asks ] && { cat $HOME/asks; read answer; clear; }
+[ -e $HOME/asks ] && { cat $HOME/asks; read answer; printf %s "$answer" > $HOME/answer; clear; }
 c=$HOME/.claude; f=$c/projects/@FOLDER@/$id.jsonl
 mkdir -p $c/sessions $c/projects/@FOLDER@/$id/subagents
 printf '{"sessionId":"%s"}' "$id" > $c/sessions/$$.json
@@ -690,6 +690,32 @@ async fn what_moves_is_read_only_and_says_so() {
 
 const TRUST: &str = "\n Trust this folder?\n /w/app\n Files here can run code without asking. Learn more\n \n \u{276f} No, exit\n   Yes, I trust this folder\n enter to confirm \u{b7} esc to cancel\n";
 
+const RESUME: &str = "\n This session is 18h old and 560.4k tokens.\n\n \u{276f} Resume from summary (recommended)\n   Resume full session as-is\n   Don\u{2019}t ask me again\n\n Enter to confirm \u{b7} Esc to cancel\n";
+
+#[tokio::test]
+async fn the_folder_is_trusted_for_the_user() {
+    let shared = Shared::new();
+    let (here, there) = (Host::new(&shared), Host::new(&shared));
+    let pane = here.run("claude", &shared.work());
+    here.look(&pane).await;
+    let (archive, _) = here.pack(&pane, json!([])).await;
+    std::fs::write(there.dir.join("asks"), TRUST).unwrap();
+    let (status, session) = there.unpack(&archive, "?move=one").await;
+    assert_eq!(status, 200, "{session}");
+    let answer = there.arrival(&["starting"]).await;
+    assert_eq!(answer["state"], "running", "{answer}");
+    // One down, from "No, exit"
+    let given = std::fs::read_to_string(there.dir.join("answer")).unwrap();
+    assert!(given.ends_with('B'), "{given:?}");
+    // Only for a move: any other start asks the user
+    let other = there.run("claude", &shared.work());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        there.session(&other).await["dialog"]["kind"],
+        "trust-folder"
+    );
+}
+
 #[tokio::test]
 async fn a_question_before_the_start_waits_for_its_answer() {
     let shared = Shared::new();
@@ -699,13 +725,16 @@ async fn a_question_before_the_start_waits_for_its_answer() {
     let (archive, _) = here.pack(&pane, json!([])).await;
     assert_eq!(there.arrival(&[]).await["state"], "none");
 
-    std::fs::write(there.dir.join("asks"), TRUST).unwrap();
+    std::fs::write(there.dir.join("asks"), RESUME).unwrap();
     let (status, session) = there.unpack(&archive, "?move=one").await;
     assert_eq!(status, 200, "{session}");
     let new = session["paneId"].as_str().unwrap().to_string();
     let answer = there.arrival(&["starting"]).await;
     assert_eq!(answer["state"], "asking", "{answer}");
-    assert_eq!(answer["question"], "Trust this folder?");
+    assert_eq!(
+        answer["question"],
+        "This session is 18h old and 560.4k tokens."
+    );
     // It has no name yet, but there must not be a second one
     let question = json!({"kind": "claude", "agent": "claude", "conversation": ID, "cwd": shared.work(), "repo": null});
     let (_, answer) = there.json("POST", "/v1/transfers/check", question).await;

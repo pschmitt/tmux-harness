@@ -6,7 +6,7 @@
   import { hops } from './lib/hop.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import { takesFiles } from './lib/filedrop'
-  import { windowKey } from './lib/hosts'
+  import { awayRows, windowKey } from './lib/hosts'
   import { context } from './lib/menu.svelte'
   import { app, conversationMenu, terminalMenu } from './lib/menus'
   import { movable } from './lib/move.svelte'
@@ -27,7 +27,7 @@
   } = $props()
 
   let all = $derived(grouped(sessions.all).flatMap((g) => g.sessions))
-  let away = $derived(sessions.hosts.filter((h) => h.name && h.link !== 'live'))
+  let away = $derived(awayRows(sessions.hosts.filter((h) => h.name && h.link !== 'live')))
   const says = (s: Session) => `${s.title || s.windowName}, ${stateLabel[s.state ?? 'idle'].toLowerCase()}${s.host ? `, on ${sessions.on(s.host)?.label}` : ''}`
   function rows(event: KeyboardEvent) {
     const by = { ArrowDown: 1, ArrowUp: -1 }[event.key]
@@ -60,8 +60,8 @@
       <span class="glyph"><ProgramIcon of={w.command} /></span>
     </a>
   {/each}
-  {#each away as h (h.name)}
-    <span class="away" role="img" aria-label="{h.label} is not connected" title={h.problem ?? `${h.label} is not connected`}><Unplug /></span>
+  {#each away as { text, problems } (text)}
+    <span class="away" role="img" aria-label={text} title={[text, ...problems].join('\n')}><Unplug /></span>
   {/each}
 </div>
 {#if sessions.link === 'lost'}<span class="away lost" role="status" title="Connection lost. Trying again. If it stays away, reload to sign in."><Unplug /><span>Connection lost</span></span>{/if}

@@ -14,7 +14,7 @@
   import Usage from './Usage.svelte'
   import { Asking } from './lib/asking.svelte'
   import { takesFiles } from './lib/filedrop'
-  import { awayText, windowKey, windowPlace } from './lib/hosts'
+  import { awayRows, windowKey, windowPlace } from './lib/hosts'
   import { offline } from './lib/offline.svelte'
   import { longPress } from './lib/longpress'
   import { movable } from './lib/move.svelte'
@@ -63,7 +63,7 @@
   const asking = new Asking()
   /** The start page has the commands and answers itself. */
   let beside = $derived(!!(current || terminal))
-  let away = $derived(sessions.hosts.filter((h) => h.name && h.link !== 'live'))
+  let away = $derived(awayRows(sessions.hosts.filter((h) => h.name && h.link !== 'live')))
   const command = /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘ K' : 'Ctrl K'
 
   let scroll = $state<HTMLElement>()
@@ -143,11 +143,11 @@
           {/each}
         </section>
       {/if}
-      {#each away as h (h.name)}
-        {#if drawer && h.problem}
-          <details><summary class="away"><Unplug />{awayText(h)}</summary><p>{h.problem}</p></details>
+      {#each away as { text, problems } (text)}
+        {#if drawer && problems.length}
+          <details><summary class="away"><Unplug />{text}</summary>{#each problems as problem, n (n)}<p>{problem}</p>{/each}</details>
         {:else}
-          <p class="away" title={h.problem}><Unplug />{awayText(h)}</p>
+          <p class="away" title={problems.join('\n')}><Unplug />{text}</p>
         {/if}
       {/each}
       <section class="limits" aria-label="Usage"><FoldHead open={!prefs.parts.includes('usage')} onclick={() => fold('usage')}><Gauge />Usage</FoldHead><div hidden={prefs.parts.includes('usage')}><Usage compact /></div></section>

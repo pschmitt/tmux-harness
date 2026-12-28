@@ -199,6 +199,8 @@ fn signature(line: &str, options: &[DialogOption]) -> Option<&'static str> {
     if lower.contains("trust the files in this folder")
         // Claude 2.1.354
         || lower.trim() == "trust this folder?"
+        // Codex 0.180: a paragraph
+        || (lower.trim().starts_with("trust this folder?") && has("trust and continue"))
         // agy
         || lower.contains("trust the contents of this project")
         || lower.contains("project you created or one you trust")
@@ -241,7 +243,10 @@ fn title_for(kind: &str, lines: &[String], q: usize) -> Option<String> {
         "trust-folder" => {
             let i = lines[..q]
                 .iter()
-                .rposition(|l| l.trim().to_lowercase().starts_with("accessing workspace"))
+                .rposition(|l| {
+                    let l = l.trim().to_lowercase();
+                    l.starts_with("accessing workspace") || l == "folder access"
+                })
                 .filter(|i| q - i <= 4)?;
             let path = lines[i + 1..q]
                 .iter()
@@ -733,6 +738,33 @@ mod tests {
         );
         assert_eq!(labels(&d), ["Yes, I trust this folder", "No, exit"]);
         assert!(!d.numbered && d.options[0].selected);
+    }
+
+    #[test]
+    fn the_option_that_trusts_goes_by_its_words() {
+        let key = |text: &str| detect_dialog(text).unwrap().trusting().map(String::from);
+        let claude =
+            include_str!("../tests/fixtures/screens/claude/dialog_trust_folder_2_1_354.txt");
+        assert_eq!(key(claude).as_deref(), Some("2"));
+        let agy = include_str!("../tests/fixtures/agy/trust-1.6.1.txt");
+        assert_eq!(key(agy).as_deref(), Some("1"));
+        let codex = include_str!("../tests/fixtures/screens/codex/dialog_trust_folder_0_180.txt");
+        let codex = crate::tmux::plain_of_raw(&codex.replace("\\e", "\u{1b}"));
+        assert_eq!(key(&codex).as_deref(), Some("1"));
+        for (name, wanted) in [
+            ("trust_numbered", Some("1")),
+            ("trust_quick", Some("1")),
+            ("trust_hidden", Some("2")),
+            ("resume_numbered", None),
+            ("resume_hidden", None),
+            ("effort_numbered", None),
+            ("limit_numbered", None),
+        ] {
+            assert_eq!(fixture(name).trusting(), wanted, "{name}");
+        }
+        let mut other = fixture("trust_quick");
+        other.options[0].label = "Continue".into();
+        assert_eq!(other.trusting(), None);
     }
 
     #[test]

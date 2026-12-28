@@ -33,6 +33,27 @@ let zone = utc();
 <img src=x onerror="window.pwned=1"><script>window.pwned=1</script> and [bad](javascript:window.pwned=1)"""
 
 
+def unfolded():
+    """The terminals of the list are folded at first; the tests want to see them. `new_page_as_is` leaves them so."""
+    from playwright.sync_api import Browser
+
+    # A page without a store, such as an empty one, has no list either
+    script = "try { if (localStorage.getItem('parts') === null) localStorage.setItem('parts', '') } catch {}"
+    page, context = Browser.new_page, Browser.new_context
+
+    def new_page(self, **how):
+        g = page(self, **how)
+        g.context.add_init_script(script)
+        return g
+
+    def new_context(self, **how):
+        c = context(self, **how)
+        c.add_init_script(script)
+        return c
+
+    Browser.new_page_as_is, Browser.new_page, Browser.new_context = page, new_page, new_context
+
+
 def reopening(message):
     """The browser's note of a conversation that the daemon does not know yet, just after Reopen."""
     return "404" in message.text and "/messages?" in (message.location.get("url") or "")
@@ -1063,6 +1084,16 @@ def test(url):
         expect(crowd.locator("main :is(.ask, .item, .answer)")).to_have_count(8)
         expect(crowd.locator("nav a.row[href^='#/s/']")).to_have_count(11)
         assert crowd.locator("nav .slot h2").all_inner_texts() == ["Needs you\n1", "Failed\n1", "Working\n3", "Done\n3", "Idle\n3"]
+        first = b.new_page_as_is(viewport={"width": 1440, "height": 900})
+        first.goto(url)
+        shells = first.locator("nav").get_by_role("button", name=re.compile("^Terminals"))
+        expect(shells).to_have_attribute("aria-expanded", "false")
+        expect(first.locator("nav a.row[href^='#/t/']")).to_have_count(0)
+        shells.click()
+        expect(first.locator("nav a.row[href^='#/t/']")).not_to_have_count(0)
+        first.reload()
+        expect(shells).to_have_attribute("aria-expanded", "true")
+        first.close()
         # A press on a heading folds what is below it, and the page remembers that
         done = crowd.locator("nav").get_by_role("button", name=re.compile("^Done"))
         there = crowd.locator("nav .slot a.row").count()
@@ -4798,6 +4829,7 @@ def alone(part, says):
 
 
 if __name__ == "__main__":
+    unfolded()
     {"seed": seed, "test": test, "board": board, "hosts": hosts, "controls": controls, "panels": panels, "composer": composer, "move-seed": move_seed, "move": move, "hop": hop, "menus": menus, "tasks": tasks, "push": push, "start": start, "blank": blank,
      "talk": alone(talk, "the open conversation, on three screens"),
      "layouts": alone(layouts, "dense list, bar, sheets, keys, tablet and landscape"),
