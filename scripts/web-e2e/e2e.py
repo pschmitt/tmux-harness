@@ -1261,7 +1261,19 @@ def terminal_keys(phone, touch, tmux, soon, pane, docs):
     soon(lambda: pane("pane_current_command") != "cat", lambda: "cat still runs")
     key("Ctrl").tap()
     expect(key("Ctrl")).to_have_attribute("aria-pressed", "false")
-    # Down on Esc puts them away
+    # Down on Esc puts them away. The tap that brings them back was lost twice in CI and never in 400 tries
+    # elsewhere: what the page saw of it tells whether it arrived
+    phone.evaluate("""() => {
+        const seen = window.touches = []
+        const name = (el) => el.closest?.('button')?.getAttribute('aria-label') || el.closest?.('button')?.textContent || el.tagName
+        for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'touchstart', 'touchend', 'touchcancel', 'contextmenu', 'click'])
+            addEventListener(type, (e) => seen.push([type, Math.round(e.timeStamp), name(e.target)]), true)
+        let had
+        new MutationObserver(() => {
+            const has = !!document.querySelector('[role=toolbar][aria-label=Keys]')
+            if (has !== had) seen.push([(had = has) ? 'keys' : 'no keys', Math.round(performance.now())])
+        }).observe(document.body, { childList: true, subtree: true })
+    }""")
     drag("Esc", 0, 40)
     expect(phone.get_by_role("toolbar", name="Keys")).to_have_count(0)
     show = phone.get_by_role("button", name="Show the keys")
@@ -1270,7 +1282,7 @@ def terminal_keys(phone, touch, tmux, soon, pane, docs):
         expect(phone.get_by_role("toolbar", name="Keys")).to_be_visible(timeout=8000)
     except AssertionError:
         phone.screenshot(path="phone-keys-gone.png")
-        raise AssertionError(("the keys did not come back", show.count(), phone.url, phone.locator(".over, .toast, dialog[open]").all_inner_texts()))
+        raise AssertionError(("the keys did not come back", phone.evaluate("window.touches"), show.count(), show.bounding_box(), phone.url, phone.locator(".over, .toast, dialog[open]").all_inner_texts()))
     # Along the row: the next window and back
     here = phone.url
     drag("Home", -120, 4)
