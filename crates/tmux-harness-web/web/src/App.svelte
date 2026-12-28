@@ -309,7 +309,7 @@
     }
   }
   const shortcuts = [
-    ['Ctrl K', 'Go to or do'], ['Ctrl Shift Space', 'The same from a terminal'], ['Alt ↑ ↓', 'The conversation above or below'], ['↑ ↓', 'From row to row in the list'], ['Alt J', 'The next one that needs you, else the question here'], ['Alt M', 'Send into the running turn: the prompt, or what is queued'], ['Alt T', 'Terminal and chat'], ['Ctrl F', 'Find in the conversation'],
+    ['Ctrl K', 'Search'], ['Ctrl Shift Space', 'The same from a terminal'], ['Alt ↑ ↓', 'The conversation above or below'], ['↑ ↓', 'From row to row in the list'], ['Alt J', 'The next one that needs you, else the question here'], ['Alt M', 'Send into the running turn: the prompt, or what is queued'], ['Alt T', 'Terminal and chat'], ['Ctrl F', 'Find in the conversation'],
     ['Alt N', 'New conversation'], ['Alt H', 'Resume a conversation'], ['Alt B', 'Fold the sidebar'], ['/', 'The prompt'], ['Alt V', 'Paste an image into the prompt'], ['Alt U', 'Attach files to the prompt'], ['Ctrl U', 'Delete to the start of the line'], ['Ctrl J', 'A new line'], ['Alt Q', 'Quote the selected text'], ['Esc', 'Leave the empty prompt'], ['1 to 9', 'Answer an open dialog'], ['M', 'Manage the conversation of a focused row'],
     ['Ctrl Enter', 'Start, in the new conversation sheet'], ['?', 'This sheet'],
   ]

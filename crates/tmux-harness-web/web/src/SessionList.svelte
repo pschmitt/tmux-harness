@@ -90,7 +90,7 @@
   {:else}
     <header>
       <a class="home" href="#/" aria-label="Overview" title="Overview" aria-current={beside ? undefined : 'page'}><img src="/logo.svg" alt="" width="36" height="36" /></a>
-      <button class="find" onclick={onpalette}><Search /><span>Go to or do</span>{#if !drawer}<kbd>{command}</kbd>{/if}</button>
+      <button class="find" onclick={onpalette}><Search /><span>Search</span>{#if !drawer}<kbd>{command}</kbd>{/if}</button>
       <button class="primary icon" aria-label="New" title="New conversation or terminal (Alt N). Hold it for a terminal at once" onclick={onnew} {@attach longPress(() => app.newTerminal())}><Plus /></button>
     </header>
     {#if sessions.link === 'lost'}

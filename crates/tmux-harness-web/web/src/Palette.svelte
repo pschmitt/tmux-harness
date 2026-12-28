@@ -71,10 +71,10 @@
   }
 </script>
 
-<dialog bind:this={box} {onclose} aria-label="Go to or do">
+<dialog bind:this={box} {onclose} aria-label="Search">
   <input
-    bind:value={typed} {onkeydown} oninput={() => { at = 0; search.look(typed) }} placeholder="Go to, do, or find what was said"
-    role="combobox" aria-expanded="true" aria-controls="entries" aria-activedescendant="entry-{at}" aria-label="Go to or do"
+    bind:value={typed} {onkeydown} oninput={() => { at = 0; search.look(typed) }} placeholder="Search"
+    role="combobox" aria-expanded="true" aria-controls="entries" aria-activedescendant="entry-{at}" aria-label="Search"
   />
   <div id="entries" role="listbox" aria-label="Matches">
     {#each found as entry, i (entry.key)}

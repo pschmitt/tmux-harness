@@ -43,7 +43,7 @@
 <div class="top">
   <a href="#/" aria-label="Overview" title="Overview"><img src="/logo.svg" alt="" width="36" height="36" /></a>
   <button class="primary icon" aria-label="New" title="New conversation or terminal. Hold it for a terminal at once" onclick={onnew} {@attach longPress(() => app.newTerminal())}><Plus /></button>
-  <button class="plain icon" aria-label="Go to or do" title="Go to or do" onclick={onpalette}><Search /></button>
+  <button class="plain icon" aria-label="Search" title="Search" onclick={onpalette}><Search /></button>
 </div>
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="scroll" onkeydown={rows}>
