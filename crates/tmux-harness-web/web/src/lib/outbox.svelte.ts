@@ -134,8 +134,8 @@ class Outbox {
   /** False when it is better to wait before the next try. */
   async #send(id: string, signal: AbortSignal): Promise<boolean> {
     const entry = await get<Entry>('outbox', id)
-    if (!entry) {
-      // Somebody else has sent it
+    if (!entry || !this.entries.some((e) => e.id === id)) {
+      // Somebody else has sent it, or it was taken back while it was read
       this.#told(id)
       this.#drop(id)
       return true
