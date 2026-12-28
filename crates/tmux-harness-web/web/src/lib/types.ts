@@ -136,6 +136,26 @@ export interface AgentUsage {
   weeklyPercent?: number
   weeklyResetAt?: string
   pace?: number | null
+  resets?: SavedResets
+}
+
+/** Resets of the usage limits that the account can use when it likes. */
+export interface SavedResets {
+  available: number
+  /** Each kind, the first to end first; may be fewer than there are, or none. */
+  list?: SavedReset[]
+}
+export interface SavedReset {
+  id: string
+  title?: string
+  description?: string
+  left: number
+  expiresAt?: string
+  refills?: string[]
+  keeps?: string[]
+  /** Only where the agent says. */
+  usable?: boolean
+  whyNot?: string
 }
 
 /** A tmux window as the gateway lists it, with an agent or without. */

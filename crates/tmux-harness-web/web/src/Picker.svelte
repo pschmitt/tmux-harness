@@ -76,7 +76,7 @@
         <p><b>{percent}%</b> of the context window is in use.</p>
       {/if}
       <dl>{#each tokenLines(session.tokens) as [name, value] (name)}<dt>{name}</dt><dd>{value}</dd>{/each}</dl>
-      {#if limits}<div class="limits"><Meters usage={limits} /></div>{/if}
+      {#if limits}<div class="limits"><Meters usage={limits} host={session.host} /></div>{/if}
     {:else}
       {#if held}<p class="quiet">{held}</p>{/if}
       {#if change?.state === 'failed'}<p class="problem" role="alert">{change.problem}</p>{:else if problem}<p class="problem" role="alert">{problem}</p>{/if}

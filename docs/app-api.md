@@ -93,7 +93,9 @@ The first message, and one whenever something changes:
   as they were. The gateway goes on trying; the app has nothing to do.
 - An `at` of another gateway, or from before a restart, counts for nothing: every
   host is `full` then.
-- `usage` is the whole list of the accounts' limits.
+- `usage` is the whole list of the accounts' limits. An entry's `resets` are its
+  saved resets; `POST /v1/usage/AGENT/reset` uses one, see
+  [Saved resets](design.md#saved-resets).
 - `shelf` is the whole list of shelved conversations, as `GET /v1/shelf`
   answers. A `full` host without it has a daemon that knows no shelf.
 - A session belongs to its pane. `set` holds the fields that changed, `unset`

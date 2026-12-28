@@ -97,6 +97,7 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | `GET /agents` | the configured agents a client can start (new in the harness) |
 | `GET /dirs` | folder picker for new sessions |
 | `GET`, `POST /usage` | usage meters (built-in agy, codexbar, custom commands) and the weekly pace, see [Usage pace](#usage-pace) |
+| `POST /usage/{agentId}/reset` `{operationId,available,id?}` | use a saved reset of the account's limits, see [Saved resets](#saved-resets) |
 | `GET /sessions/{id}/messages` | paged history with byte offset, pending draft and attachments; supports `ETag`/`If-None-Match` (`304`), and opt-in `?compact=1` / `?maxBody=N` |
 | `GET /sessions/{id}/items/{itemId}` | fetch one full, un-compacted transcript item on demand (for expanding truncated items from `?compact=1` / `?maxBody=N`); supports `ETag`/`If-None-Match` (`304`) |
 | `GET /sessions/{id}/ws` | live items after an offset, drafts and errors; draft and send from the phone; supports opt-in `?compact=1` / `?maxBody=N` |
@@ -2424,6 +2425,58 @@ when something changed: a percent, a reset, the pace in whole percentage points
 or its source. No client, no watcher. A client fetches `GET /v1/usage` once
 when it connects; an event is the first sign only after a change.
 
+### Saved resets
+
+Some accounts have resets of their usage limits saved up, to use when they like.
+An entry of `GET /v1/usage` and `usage.updated` has them as `resets`, only when
+the agent's server tells of them:
+
+```json
+{"available": 3, "list": [{"id": "...", "title": "5-hour reset", "description": "...",
+  "left": 2, "expiresAt": "2027-01-10T12:00:00Z", "refills": ["Gemini Models: 5 hours"],
+  "keeps": ["Gemini Models: week"], "usable": false, "whyNot": "..."}]}
+```
+
+`available` counts all of them. `list` has each kind, the first to end first,
+and may hold fewer, or be absent. In an entry only `id` and `left` are always
+there: what the source does not say is left out, never guessed. Without
+`resets` nothing is known, which is not the same as none.
+
+`POST /v1/usage/{agentId}/reset` uses one. Two may never go for one press:
+
+- `operationId` stands for the use, and is handed on to the agent's server as
+  its idempotency key. A client whose answer got lost asks again with the same
+  id. The daemon remembers the last 32 answers, and asks the server again with
+  the same key when it had none itself.
+- `available` is the count the user saw. The daemon reads the resets anew
+  first, and refuses with 409 `resets_changed` when the count is another one or
+  the kind is gone. So the second of two clients does not use another one, and
+  neither does a request repeated after the daemon restarted.
+- One request at a time; it goes on when its client is gone.
+
+The answer is `{"outcome": "reset" | "nothingToReset" | "noneLeft", "resets"?}`,
+where only `reset` used one. The limits are read again and `usage.updated` goes
+to all clients. Errors: 409 `reset_refused` (with the agent's reason), 409
+`resets_changed`, 409 `unsupported`, and 502 `outcome_unknown` with
+`duplicateRisk`, after which only the same `operationId` may ask again.
+
+| Agent | Shown | Used |
+| --- | --- | --- |
+| Codex (0.180) | `rateLimitResetCredits` of `account/rateLimits/read`: count, and title, description and end of each. It does not say which windows one refills. Read when the app-server connects, after a use, and with an `account/rateLimits/updated` when the last read is 15 minutes old (the notification leaves the resets out, and comes only while the account is in use, so nothing is read at rest) | `account/rateLimitResetCredit/consume`. With app-servers of several `CODEX_HOME`s connected it is refused: they may be other accounts |
+| agy (1.6.4) | `bankedResets` of `RetrieveUserQuotaSummary` on [its server](#agy-shared-server), read along with `agy usage --json` | `ClaimBankedQuotaReset {resetId, requestId}` there. Both need an open window whose server the daemon can reach |
+| Claude (2.1.358) | not shown | in its terminal: `/limit-reset`. At a limit its chooser is a dialog like any other, whose options the daemon passes on |
+| OpenCode (2.6.7) | has none | has none |
+
+Claude does have saved resets, but no channel that can be relied on. The control
+request `get_usage` (`claude --print --input-format stream-json`) answers with
+the account's limits and has fields that seem to belong to them
+(`cedar_ember`, `juniper_tide`). They are `null` on an account without any, their form is not
+documented, and there is no request to use one. Once a filled answer has
+been recorded, the count can be read from there.
+
+The Codex and agy fixtures with resets are written after the schemas in the
+programs: no account at hand had any. Using one is tested against stubs only.
+
 ## Performance
 
 Explicit rescans use a generation counter and completion notification, so
@@ -3061,6 +3114,7 @@ verification status in the Codex and OpenCode sections above.
 | `tokens.cost` | status line `cost.total_cost_usd` | none | `session.usage.updated` | none (agy reports no cost) |
 | `tokens.total`, `tokens.context` | none | `thread/tokenUsage/updated` | `session.usage.updated` (`total`) | `context` only: the latest successful `PLANNER_RESPONSE`'s `input_tokens` plus `cache_read_tokens` (the prompt that call sent; `input_tokens` alone is only the uncached part). `output_tokens` is not summed into a `total` (the cached prefix would be counted on every call) |
 | `/v1/usage`, pace | status line `rate_limits` (preferred), then the fetched numbers | `account/rateLimits/updated` | `/api/experimental/usage/limits` | `agy usage --json` |
+| [Saved resets](#saved-resets) | in its terminal only (`/limit-reset`): no channel tells of them in a known form | app-server `account/rateLimits/read` and `account/rateLimitResetCredit/consume` | none: OpenCode has no such thing | `RetrieveUserQuotaSummary` and `ClaimBankedQuotaReset` of [its server](#agy-shared-server) |
 | Working | hooks, registry file; transcript and screen only without both | app-server status | server events | hooks; OSC 7501 without them; the stream of [its server](#agy-shared-server) where reachable |
 | Blocked on the user | hooks | app-server | server events | `PreToolUse` of `ask_question`, OSC 7501 `blocked`; else screen dialog; the stream of [its server](#agy-shared-server) where reachable |
 | Send verification (composer before and after Enter) | screen (no channel) | app-server `turn/start` (screen when not taken) | prompt API (screen when not taken) | screen (no channel) |

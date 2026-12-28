@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { TimerReset } from '@lucide/svelte'
   import UsageBars from './UsageBars.svelte'
   import Meters from './Meters.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
@@ -8,6 +9,7 @@
   import { agentMenu } from './lib/menus'
   import { prefs } from './lib/prefs.svelte'
   import { program } from './lib/programs'
+  import { savedText } from './lib/resets'
   import { accounts, meters } from './lib/usage'
   import { usage } from './lib/usage.svelte'
 
@@ -35,8 +37,10 @@
   )
   let cards = $derived(accounts(each).map(({ best, all }, _, found) => {
     const on = all.map((c) => c.on).join(', ')
+    // Only a computer that is connected to the agent's server tells of saved resets
+    const keeper = best.usage.resets ? best : (all.find((c) => c.usage.resets) ?? best)
     // Where it is matters only when another computer has another account
-    return { ...best, on: found.filter((f) => f.best.usage.agentId === best.usage.agentId).length > 1 ? on : '', title: sessions.several ? `On ${on}` : undefined }
+    return { ...best, usage: { ...best.usage, resets: keeper.usage.resets }, keeper: keeper.host, on: found.filter((f) => f.best.usage.agentId === best.usage.agentId).length > 1 ? on : '', title: sessions.several ? `On ${on}` : undefined }
   }))
 </script>
 
@@ -44,17 +48,17 @@
   <section aria-label="Usage limits" class={{ compact, strip }}>
     {#each cards as card (card.key)}
       {#snippet name()}
-        <ProgramIcon of={kind(card.usage.agentId)} />{card.label}{#if card.on}<small>{card.on}</small>{/if}
+        <ProgramIcon of={kind(card.usage.agentId)} />{card.label}{#if card.on}<small>{card.on}</small>{/if}{#if compact && card.usage.resets?.available}<span class="saved" title={savedText(card.usage.resets)}><TimerReset />{card.usage.resets.available}</span>{/if}
       {/snippet}
       {#if compact}
         <details {open} title={card.title} style:--agent={card.color} {@attach context(() => agentMenu(card.host, card.usage.agentId, card.label))}>
           <summary onclick={toggle}>{@render name()}<span class="now">{#if prefs.usage === 'text'}{meters(card.usage).map((m) => `${m.short} ${m.percent}%`).join(' · ')}{:else}<UsageBars usage={card.usage} style={prefs.usage} numbers={prefs.usageNumbers} />{/if}</span></summary>
-          <div class="full"><Meters usage={card.usage} /></div>
+          <div class="full"><Meters usage={card.usage} host={card.keeper} /></div>
         </details>
       {:else}
         <article title={card.title} style:--agent={card.color} {@attach context(() => agentMenu(card.host, card.usage.agentId, card.label))}>
           <h3>{@render name()}</h3>
-          <Meters usage={card.usage} />
+          <Meters usage={card.usage} host={card.keeper} />
         </article>
       {/if}
     {/each}
@@ -86,8 +90,9 @@
   summary { min-height: 36px; padding: 0 0.65rem; border-radius: 10px; font-weight: 650; white-space: nowrap; cursor: pointer; list-style: none; }
   @media (hover: hover) { summary:hover { background: var(--well); } }
   summary::-webkit-details-marker { display: none; }
-  /* The computers are in the title too */
-  summary small { min-width: 0; margin-left: 0; overflow: hidden; text-overflow: ellipsis; }
-  .now { flex: none; margin-left: auto; color: var(--quiet); font-weight: 400; font-variant-numeric: tabular-nums; }
+  /* The computers are in the title too: they give way first, then the bars */
+  summary small { flex: 0 100 auto; min-width: 0; margin-left: 0; overflow: hidden; text-overflow: ellipsis; }
+  .saved { display: inline-flex; flex: none; align-items: center; gap: 0.2rem; color: var(--quiet); font-size: 0.875rem; font-weight: 400; }
+  .now { flex: 0 1 auto; min-width: 0; margin-left: auto; color: var(--quiet); font-weight: 400; font-variant-numeric: tabular-nums; }
   .full { padding: 0 0.65rem 0.5rem; }
 </style>

@@ -120,7 +120,7 @@
       {#if limits || percent !== undefined || facts.length}
         <section aria-label="Statistics">
           {#if limits}
-            <div class="limits" role="group" aria-label="Usage limits"><Meters usage={limits} /></div>
+            <div class="limits" role="group" aria-label="Usage limits"><Meters usage={limits} host={s.host} /></div>
           {:else if percent !== undefined}
             <div class={['context', level(percent)]}>
               <span>Context{#if s.tokens?.context !== undefined && s.tokens.window}<small>{count(s.tokens.context)} of {count(s.tokens.window)} tokens</small>{/if}</span><b>{percent}%</b>

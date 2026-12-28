@@ -18,9 +18,9 @@
 </span>
 
 <style>
-  .bars { display: grid; gap: 0.2rem; }
-  .bar { display: flex; align-items: center; gap: 0.5rem; }
-  .track { position: relative; width: 6.5rem; height: 0.45rem; border-radius: 999px; background: color-mix(in oklab, var(--quiet) 25%, transparent); }
+  .bars { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 0.2rem; }
+  .bar { display: flex; min-width: 0; align-items: center; gap: 0.5rem; }
+  .track { position: relative; flex: 0 1 6.5rem; width: 6.5rem; min-width: 2rem; height: 0.45rem; border-radius: 999px; background: color-mix(in oklab, var(--quiet) 25%, transparent); }
   i { position: absolute; inset: 0 auto 0 0; min-width: 0.45rem; border-radius: 999px; background: var(--state); transition: width 0.4s var(--spring); }
   u { position: absolute; top: -0.2rem; bottom: -0.2rem; width: 2px; translate: -1px 0; border-radius: 2px; background: var(--text); }
   b { min-width: 2.6rem; color: var(--quiet); font-weight: 400; font-variant-numeric: tabular-nums; text-align: right; }

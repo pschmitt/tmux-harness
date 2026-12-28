@@ -28,6 +28,7 @@ const ROUTES: &[(Method, &str)] = &[
     (Method::GET, "dirs"),
     // Reading only: agents report usage with a POST
     (Method::GET, "usage"),
+    (Method::POST, "usage/*/reset"),
     (Method::GET, "images/*"),
     (Method::GET, "operations/*"),
     (Method::GET, "history"),
@@ -262,6 +263,8 @@ mod tests {
         assert!(allowed(&Method::DELETE, "/v1/shelf/claude%3A1", false));
         assert!(!allowed(&Method::DELETE, "/v1/sessions/claude%3A1", false));
         assert!(!post("/v1/usage"));
+        assert!(post("/v1/usage/codex/reset"));
+        assert!(!get("/v1/usage/codex/reset"));
         assert!(post("/v1/sessions/claude%3A1/model"));
         assert!(post("/v1/sessions/claude%3A1/effort"));
         assert!(!get("/v1/sessions/claude%3A1/effort"));

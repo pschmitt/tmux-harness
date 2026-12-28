@@ -3264,6 +3264,144 @@ def phone_list(b, url, errs):
     ctx.close()
 
 
+def saved_resets(b, url, errs):
+    """Saved resets of the limits: shown with them, and used once, after a question."""
+    from playwright.sync_api import expect
+
+    usage = [
+        {"agentId": "claude", "primaryPercent": 40, "weeklyPercent": 68.0},
+        {"agentId": "codex", "primaryPercent": 100, "weeklyPercent": 63.0, "reset": "2:10 AM", "resets": {"available": 2, "list": [
+            {"id": "c1", "title": "Usage reset", "description": "Resets your Codex usage limits", "left": 1, "expiresAt": "2027-01-05T00:00:00Z"},
+            {"id": "c2", "title": "Usage reset", "description": "Resets your Codex usage limits", "left": 1, "expiresAt": "2027-02-01T00:00:00Z"}]}},
+        {"agentId": "agy", "primaryPercent": 42, "weeklyPercent": 16.4, "resets": {"available": 3, "list": [
+            {"id": "r5", "title": "5-hour reset", "left": 2, "expiresAt": "2027-01-10T12:00:00Z", "usable": True,
+             "refills": ["Gemini Models: 5 hours"], "keeps": ["Gemini Models: week", "Claude and GPT models: week"]},
+            {"id": "rw", "title": "Weekly reset", "left": 1, "usable": False, "whyNot": "Not enough of the limit is used up yet", "refills": ["Gemini Models: week"]}]}},
+    ]
+    agents = [{"id": "claude", "kind": "claude", "label": "Claude", "color": "#f5a582"}, {"id": "codex", "kind": "codex", "label": "Codex", "color": "#48cdb9"},
+              {"id": "agy", "kind": "agy", "label": "Antigravity", "color": "#8bb5ff"}]
+    asked, answers = [], []
+
+    def use(route):
+        asked.append((route.request.url.split("/v1/")[1], route.request.post_data_json))
+        status, body = answers.pop(0)
+        if status is None:
+            return route.abort()
+        route.fulfill(status=status, json=body)
+
+    def page(width, height, scheme, phone=False):
+        ctx = b.new_context(viewport={"width": width, "height": height}, color_scheme=scheme, has_touch=phone, is_mobile=phone)
+        m = ctx.new_page()
+        m.on("pageerror", lambda e: errs.append(str(e)))
+        m.route("**/v1/usage", lambda r: r.fulfill(json={"usage": usage}))
+        m.route("**/v1/agents", lambda r: r.fulfill(json={"agents": agents}))
+        m.route("**/v1/usage/*/reset", use)
+        m.goto(url)
+        return ctx, m
+
+    for name, size, scheme, phone in (("dark", (1440, 900), "dark", False), ("light", (1440, 900), "light", False), ("phone", (390, 780), "dark", True), ("phone-light", (390, 780), "light", True)):
+        ctx, m = page(*size, scheme, phone)
+        press = (lambda x: x.tap()) if phone else (lambda x: x.click())
+        if phone:
+            sidebar(m)
+            place = m.locator("dialog.drawer .limits")
+            press(place.locator("summary", has_text="Codex"))
+        else:
+            place = m.locator("nav .limits")
+            press(place.locator("summary", has_text="Codex"))
+        expect(place.locator("details", has_text="Claude").get_by_role("button", name="Use one")).to_have_count(0)
+        codex = place.locator("details", has_text="Codex")
+        expect(codex).to_contain_text("2 saved resets, the first until")
+        codex.scroll_into_view_if_needed()
+        time.sleep(0.4)
+        m.screenshot(path=f"resets-list-{name}.png")
+        # The longest name with a count beside it keeps its number inside the line
+        spills = place.locator("summary").evaluate_all("all => all.filter(s => [...s.querySelectorAll('*')].some(e => e.getBoundingClientRect().right > s.getBoundingClientRect().right - 4)).map(s => s.textContent)")
+        assert not spills, spills
+        press(codex.get_by_role("button", name="Use one"))
+        ask = m.get_by_role("dialog", name="Use a saved reset?")
+        expect(ask).to_contain_text("Resets your Codex usage limits")
+        expect(ask.get_by_role("radio")).to_have_count(0)
+        assert not asked, "nothing is used by opening the question"
+        time.sleep(0.4)
+        m.screenshot(path=f"resets-ask-{name}.png")
+        box = ask.bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= size[0] and box["y"] + box["height"] <= size[1], box
+        # Enter does not use it, and neither does a press outside
+        m.keyboard.press("Enter")
+        if not phone:
+            expect(ask).to_be_hidden()
+        else:
+            m.touchscreen.tap(200, 20)
+            expect(ask).to_be_hidden()
+        press(place.locator("details", has_text="Antigravity").get_by_role("button", name="Use one"))
+        expect(ask).to_contain_text("Stays as it is")
+        expect(ask).to_contain_text("No limit is reached yet")
+        expect(ask.get_by_role("radio", name="Weekly reset")).to_be_disabled()
+        expect(ask).to_contain_text("Not enough of the limit is used up yet")
+        time.sleep(0.4)
+        m.screenshot(path=f"resets-kinds-{name}.png")
+        press(ask.get_by_role("button", name="Keep it"))
+        assert not asked
+        ctx.close()
+    print("ok controls: saved resets, shown and asked about on four screens", flush=True)
+
+    ctx, m = page(1440, 900, "dark")
+    m.locator("nav .limits summary", has_text="Codex").click()
+    use_one = m.locator("nav .limits details", has_text="Codex").get_by_role("button", name="Use one")
+    ask = m.get_by_role("dialog", name="Use a saved reset?")
+    go = ask.get_by_role("button", name="Use reset")
+    said = lambda text: expect(m.get_by_text(text)).to_be_visible()
+
+    # The answer gets lost, twice: the same use is asked for again
+    unknown = {"code": "outcome_unknown", "message": "whether the reset was used is not known", "duplicateRisk": True}
+    answers += [(None, None), (502, unknown), (200, {"outcome": "reset", "resets": {"available": 1}})]
+    use_one.click()
+    go.click()
+    said("limits were reset, 1 saved reset left")
+    expect(ask).to_be_hidden()
+    assert [a[0] for a in asked] == ["usage/codex/reset"] * 3, asked
+    assert len({a[1]["operationId"] for a in asked}) == 1, asked
+    assert asked[0][1]["available"] == 2 and asked[0][1]["id"] == "c1", asked
+
+    # Another use has another name
+    first = asked[0][1]["operationId"]
+    asked.clear()
+    for outcome, text in (("nothingToReset", "No reset was used"), ("noneLeft", "no saved reset left")):
+        answers.append((200, {"outcome": outcome}))
+        use_one.click()
+        go.click()
+        said(text)
+    assert len({first, *(a[1]["operationId"] for a in asked)}) == 3, asked
+
+    # Refused: it says so, and stays open
+    asked.clear()
+    answers.append((409, {"code": "resets_changed", "message": "changed", "duplicateRisk": False}))
+    use_one.click()
+    go.click()
+    expect(ask.get_by_role("alert")).to_contain_text("None was used")
+    m.screenshot(path="resets-changed.png")
+    answers.append((409, {"code": "reset_refused", "message": "the Codex app-server is not connected", "duplicateRisk": False}))
+    go.click()
+    expect(ask.get_by_role("alert")).to_contain_text("not connected")
+    assert asked[0][1]["operationId"] != asked[1][1]["operationId"], asked
+
+    # It never becomes known: asking again is the same use
+    asked.clear()
+    answers += [(502, unknown)] * 6
+    go.click()
+    again = ask.get_by_role("button", name="Ask again")
+    expect(again).to_be_visible(timeout=60000)
+    expect(ask).to_contain_text("never uses a second one")
+    m.screenshot(path="resets-unknown.png")
+    answers.append((200, {"outcome": "reset", "resets": {"available": 0}}))
+    again.click()
+    said("That was the last saved reset")
+    assert len(asked) == 7 and len({a[1]["operationId"] for a in asked}) == 1, asked
+    ctx.close()
+    print("ok controls: a saved reset is used once, whatever happens to the answer", flush=True)
+
+
 def controls(url):
     """Model, mode, context, usage limits and installing, against a daemon of its own."""
     from playwright.sync_api import expect, sync_playwright
@@ -3418,6 +3556,10 @@ def controls(url):
         step("model switched, and named once the agent answers with it")
 
         assert g.evaluate("fetch('/v1/usage', {method: 'POST'}).then(r => r.status)") in (404, 405)
+        # The daemon has no way to use one of Claude's, and says so
+        refused = g.evaluate("""fetch('/v1/usage/claude/reset', {method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({operationId: 'e2e-1', available: 1})}).then(async r => [r.status, (await r.json()).code])""")
+        assert refused == [409, "unsupported"], refused
 
         g.set_viewport_size({"width": 390, "height": 780})
         shot("controls-phone.png")
@@ -3449,12 +3591,46 @@ def controls(url):
         shot("controls-phone-list.png")
         g.keyboard.press("Escape")
         phone_list(b, url, errs)
+        saved_resets(b, url, errs)
         step("phone: usage as bars, and a new conversation from an account")
         assert g.evaluate("document.documentElement.scrollWidth<=innerWidth")
         g.set_viewport_size({"width": 1280, "height": 860})
         g.emulate_media(color_scheme="light")
         g.locator("nav a.row").first.click()
         shot("controls-light.png")
+
+        # At a limit: the way to a saved reset is right there, or to the terminal that knows of one
+        def hook(**event):
+            daemon(socket_path, "POST", "/v1/hook", {"pane_id": found[0]["paneId"], "event": {
+                "session_id": found[0]["id"].split(":", 1)[1], "transcript_path": found[0]["transcriptPath"], **event}})
+
+        hook(hook_event_name="StopFailure", error="rate_limit")
+        hit = g.locator("footer").get_by_role("status").filter(has_text="Limit reached")
+        expect(hit).to_be_visible()
+        expect(g.locator("footer").get_by_role("link", name="/limit-reset")).to_have_attribute("href", re.compile("^#/t/"))
+        shot("resets-limit-claude.png")
+        for name, size in (("desk", (1280, 860)), ("phone", (390, 780))):
+            m = b.new_context(viewport={"width": size[0], "height": size[1]}, color_scheme="dark").new_page()
+            m.on("pageerror", lambda e: errs.append(str(e)))
+            m.route("**/v1/usage", lambda r: r.fulfill(json={"usage": [{"agentId": found[0].get("agentId", "claude"), "primaryPercent": 100, "resets": {"available": 1}}]}))
+            m.goto(g.url)
+            expect(m.locator("footer").get_by_role("status").filter(has_text="Limit reached")).to_be_visible()
+            use = m.locator("footer").get_by_role("button", name="Use a saved reset")
+            area, told = use.bounding_box(), m.locator("footer").get_by_role("status").filter(has_text="Limit reached").bounding_box()
+            assert area["x"] + area["width"] <= size[0] - 8 and told["x"] + told["width"] <= area["x"], (told, area)
+            use.click()
+            ask = m.get_by_role("dialog", name="Use a saved reset?")
+            expect(ask).to_contain_text("does not say which")
+            expect(ask).to_contain_text("None")
+            ask.get_by_role("button", name="Keep it").click()
+            assert m.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            time.sleep(0.4)
+            m.screenshot(path=f"resets-limit-{name}.png")
+            m.context.close()
+        hook(hook_event_name="UserPromptSubmit", prompt="go on")
+        expect(hit).to_be_hidden()
+        hook(hook_event_name="Stop")
+        step("a saved reset beside a limit that is reached")
         g.goto(url)
         expect(cards).to_contain_text("81%")
         shot("controls-board-light.png")

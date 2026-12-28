@@ -2,6 +2,7 @@
   import { ArrowDown, ArrowLeftRight, SlidersHorizontal, ArrowUp, Bell, BellOff, BellRing, Brain, Cog, Cpu, Download, History as Clock, Keyboard, LogOut, House, Palette as Paint, PanelLeft, PencilLine, Plus, Search, Shield, Square, SquareTerminal, SunMoon, TextCursorInput, X, LogIn } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import { fly } from 'svelte/transition'
+  import ResetDialog from './ResetDialog.svelte'
   import CloseDialog from './CloseDialog.svelte'
   import CloseTerminal from './CloseTerminal.svelte'
   import ContextMenu from './ContextMenu.svelte'
@@ -447,6 +448,7 @@
 <Moving />
 <CloseDialog />
 <CloseTerminal />
+<ResetDialog />
 <ContextMenu {current} />
 
 {#if !drawer}{@render notices()}{/if}

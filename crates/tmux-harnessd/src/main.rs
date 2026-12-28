@@ -27,6 +27,7 @@ mod panels;
 mod permissions;
 mod reaper;
 mod registry;
+mod resets;
 mod screens;
 mod sending;
 mod server;

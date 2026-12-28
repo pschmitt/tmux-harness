@@ -1,8 +1,10 @@
 <script lang="ts">
+  import SavedResets from './SavedResets.svelte'
   import { level, meters, paceText } from './lib/usage'
   import type { AgentUsage } from './lib/types'
 
-  let { usage }: { usage: AgentUsage } = $props()
+  /** `host`: where its saved resets can be used. */
+  let { usage, host }: { usage: AgentUsage; host?: string } = $props()
   let pace = $derived(paceText(usage.pace))
 </script>
 
@@ -18,6 +20,7 @@
   </div>
 {/each}
 {#if pace}<p>{pace}</p>{/if}
+{#if host !== undefined}<SavedResets {host} {usage} />{/if}
 
 <style>
   .meter { display: grid; grid-template-columns: 1fr auto; column-gap: 0.75rem; }

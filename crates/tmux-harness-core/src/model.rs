@@ -1056,6 +1056,9 @@ pub struct AgentUsage {
     /// The weekly reset as epoch seconds: the input of `pace`, not sent.
     #[serde(skip)]
     pub weekly_reset_epoch: Option<i64>,
+    /// The saved resets of its limits, when the agent's server tells of any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resets: Option<crate::resets::Resets>,
 }
 
 #[derive(Clone, Debug, Serialize)]

@@ -108,3 +108,10 @@ a file containing a mode that can be changed while the daemon runs.
 `TMUX_STUB_LOG` appends one tab-separated PID and argument line per invocation.
 `TMUX_STUB_PID_FILE` writes the latest PID, including for hanging invocations
 that `exec` a sleeping process, so tests can verify that the runner reaps it.
+
+## Saved resets
+
+`agy/quota-summary-1.6.4.json` is a real answer of agy's server, of an account without saved
+resets. `agy/quota-banked-resets-1.6.4.json` is the same with resets made up after the schema in
+the program, and `codex_appserver/reset-credits-0.180.json` is made up after the app-server's
+schema. Replace them with recorded ones when an account has some.

@@ -89,7 +89,7 @@
         </label>
       {/each}
     </fieldset>
-    {#if limits}<div class="limits" role="group" aria-label="Usage limits"><Meters usage={limits} /></div>{/if}
+    {#if limits}<div class="limits" role="group" aria-label="Usage limits"><Meters usage={limits} host={starter.host} /></div>{/if}
     <div class="pair">
       {#if starter.agent?.models?.length}
         <div class="field"><span aria-hidden="true">Model</span>

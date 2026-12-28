@@ -1,0 +1,15 @@
+{
+  "rateLimits": {
+    "limitId": "codex",
+    "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": 1798520400},
+    "secondary": {"usedPercent": 63, "windowDurationMins": 10080, "resetsAt": 1798927200}
+  },
+  "rateLimitResetCredits": {
+    "availableCount": 2,
+    "credits": [
+      {"id": "credit-later", "resetType": "codexRateLimits", "status": "available", "grantedAt": 1796083200, "expiresAt": 1801440000, "title": "Usage reset", "description": "Resets your Codex usage limits"},
+      {"id": "credit-used", "resetType": "codexRateLimits", "status": "redeemed", "grantedAt": 1796083200, "expiresAt": 1801440000, "title": null, "description": null},
+      {"id": "credit-soon", "resetType": "codexRateLimits", "status": "available", "grantedAt": 1796083200, "expiresAt": 1799107200, "title": "Usage reset", "description": "Resets your Codex usage limits"}
+    ]
+  }
+}

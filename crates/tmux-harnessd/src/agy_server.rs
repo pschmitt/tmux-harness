@@ -16,6 +16,8 @@ use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use tmux_harness_core::agy_server::{Envelopes, Server, Track, Tracker, envelope, server_of};
 use tmux_harness_core::model::{AgentKind, QuestionAnswer};
+use tmux_harness_core::resets::{Outcome, Resets};
+use tmux_harness_core::send::SendError;
 use tmux_harness_core::state::{Action, State};
 
 use crate::followers::raw_session_id;
@@ -23,6 +25,8 @@ use crate::hub::{Hub, HubEvent};
 use crate::opencode::{exchange, open_stream};
 use crate::permissions::Respond;
 use crate::registry::{apply_backend_state, asks_for_folder, release_backend};
+use crate::resets::{Used, Wanted};
+use crate::sending::ApiFailure;
 
 /// How long to wait before connecting to a server again while a window should have one.
 const RETRY: Duration = Duration::from_secs(5);
@@ -56,6 +60,89 @@ pub async fn respond(
     match BACKEND.get() {
         Some(b) => b.respond(pane, action, text, answers, seen).await,
         None => Respond::NoRequest,
+    }
+}
+
+/// The account's saved resets, from the server of any open window; `None` without one. The
+/// inner `None`: it does not tell of any.
+pub async fn resets() -> Option<Result<Option<Resets>, ApiFailure>> {
+    let server = BACKEND.get()?.any()?;
+    let answer = ask(&server, "RetrieveUserQuotaSummary", &json!({})).await;
+    Some(answer.map(|a| tmux_harness_core::resets::agy(&a)))
+}
+
+/// Uses a saved reset. `repeated`: the same key was sent before, and its answer never came.
+pub async fn use_reset(wanted: &Wanted, repeated: bool) -> Result<Used, SendError> {
+    match BACKEND.get().and_then(|b| Some((b, b.any()?))) {
+        Some((b, server)) => {
+            let used = use_reset_of(&server, wanted, repeated).await?;
+            b.hub.set_agent_limit(AgentKind::Agy, None);
+            Ok(used)
+        }
+        None => Err(SendError::before_write(
+            "reset_refused",
+            "no Antigravity server is connected; open an Antigravity conversation first",
+        )),
+    }
+}
+
+async fn use_reset_of(server: &Server, wanted: &Wanted, repeated: bool) -> Result<Used, SendError> {
+    let refused = |why: String| SendError::before_write("reset_refused", why);
+    let read = || async {
+        let answer = ask(server, "RetrieveUserQuotaSummary", &json!({})).await?;
+        Ok::<_, ApiFailure>(tmux_harness_core::resets::agy(&answer))
+    };
+    let Some(id) = &wanted.id else {
+        return Err(refused("say which reset to use".into()));
+    };
+    if !repeated {
+        let now = read().await.map_err(|e| refused(e.to_string()))?;
+        wanted.check(now.as_ref())?;
+    }
+    wanted.begin();
+    let body = json!({"resetId": id, "requestId": wanted.key});
+    let left = match ask(server, "ClaimBankedQuotaReset", &body).await {
+        // The last one gone, the list is left out
+        Ok(answer) => tmux_harness_core::resets::agy(&answer).unwrap_or_default(),
+        // Refused the second time because the first did it? The count tells
+        Err(ApiFailure::Refused(why)) if repeated => match read().await {
+            Ok(now) if now.as_ref().map_or(0, |r| r.available) < wanted.available => {
+                now.unwrap_or_default()
+            }
+            Ok(_) => return Err(wanted.failed(ApiFailure::Refused(why))),
+            Err(_) => return Err(wanted.failed(ApiFailure::Unknown(why))),
+        },
+        Err(e) => return Err(wanted.failed(e)),
+    };
+    crate::resets::note(crate::resets::AGY, Some(left.clone()));
+    Ok(wanted.end(Outcome::Reset, Some(left)))
+}
+
+/// One call about the account.
+async fn ask(server: &Server, method: &str, body: &Value) -> Result<Value, ApiFailure> {
+    let body = body.to_string();
+    let mut request = server.request_head(method, "application/json", body.len());
+    request.push_str(&body);
+    let (status, body) = exchange(&server.address(), request.as_bytes()).await?;
+    let answer = serde_json::from_slice::<Value>(&body).ok();
+    if (200..300).contains(&status) {
+        return answer.ok_or_else(|| ApiFailure::Unknown("agy's server gave no JSON".into()));
+    }
+    let said = |key: &str| Some(answer.as_ref()?.get(key)?.as_str()?.to_string());
+    let why = said("message").unwrap_or_else(|| format!("agy's server answered {status}"));
+    // Its own server has no answer from the one behind it
+    let open = [
+        "unavailable",
+        "deadline_exceeded",
+        "unknown",
+        "internal",
+        "canceled",
+        "aborted",
+    ];
+    if said("code").is_none_or(|c| open.contains(&c.as_str())) {
+        Err(ApiFailure::Unknown(why))
+    } else {
+        Err(ApiFailure::Refused(why))
     }
 }
 
@@ -207,6 +294,11 @@ impl Backend {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A connected server; all are signed in to the same account.
+    fn any(&self) -> Option<Server> {
+        self.lock().trackers.keys().next().cloned()
     }
 
     /// The windows with a server to follow: the server, the conversation and the pane.
@@ -503,6 +595,74 @@ mod tests {
             outcome(404, b"x"),
             Respond::Refused("agy's server answered 404".into())
         );
+    }
+
+    /// An account's calls: how often a reset was claimed. The first claim is done, but its
+    /// answer gets lost; the same request again is refused.
+    async fn account(claims: Arc<Mutex<Vec<Value>>>) -> Server {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let full: Value = serde_json::from_str(include_str!(
+                "../../tmux-harness-core/tests/fixtures/agy/quota-banked-resets-1.6.4.json"
+            ))
+            .unwrap();
+            loop {
+                let (mut call, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 8192];
+                let n = call.read(&mut buf).await.unwrap();
+                let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let mut answer = full.clone();
+                let mut status = "200 OK";
+                if text.contains("/ClaimBankedQuotaReset ") {
+                    let body = text.split("\r\n\r\n").nth(1).unwrap();
+                    let mut claims = claims.lock().unwrap();
+                    claims.push(serde_json::from_str(body).unwrap());
+                    if claims.len() == 1 {
+                        continue;
+                    }
+                    status = "400 Bad Request";
+                    answer = json!({"code": "failed_precondition", "message": "already claimed"});
+                } else if !claims.lock().unwrap().is_empty() {
+                    answer["response"]["bankedResets"][1]["remainingCount"] = json!(1);
+                }
+                let body = answer.to_string();
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                call.write_all((head + &body).as_bytes()).await.unwrap();
+            }
+        });
+        let text =
+            format!(r#"{{"protocolVersion":1,"pid":1,"port":{port},"csrfToken":"made-up"}}"#);
+        Server::parse(&text).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_reset_is_claimed_once_and_only_as_it_was_shown() {
+        let claims = Arc::new(Mutex::new(Vec::new()));
+        let server = account(claims.clone()).await;
+        let wanted = |id: &str, available| Wanted::new("agy-key", Some(id), available);
+        let code = |r: Result<Used, SendError>| r.unwrap_err().code;
+        let changed = use_reset_of(&server, &wanted("reset-5h", 2), false).await;
+        assert_eq!(code(changed), "resets_changed");
+        let gone = use_reset_of(&server, &wanted("reset-used", 3), false).await;
+        assert_eq!(code(gone), "resets_changed");
+        // Not allowed yet, with the agent's reason
+        let early = use_reset_of(&server, &wanted("reset-week", 3), false).await;
+        assert_eq!(code(early), "reset_refused");
+        assert!(claims.lock().unwrap().is_empty());
+
+        let lost = use_reset_of(&server, &wanted("reset-5h", 3), false).await;
+        assert_eq!(code(lost), "outcome_unknown");
+        let used = use_reset_of(&server, &wanted("reset-5h", 3), true)
+            .await
+            .unwrap();
+        assert_eq!(used.outcome, Outcome::Reset);
+        assert_eq!(used.resets.unwrap().available, 2);
+        let sent = json!({"resetId": "reset-5h", "requestId": "agy-key"});
+        assert_eq!(*claims.lock().unwrap(), [sent.clone(), sent]);
     }
 
     async fn until(what: &str, pred: impl Fn() -> bool) {

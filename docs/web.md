@@ -464,6 +464,19 @@ Which agents offer what is in [design.md](design.md) ("Activity"). What cannot
 be opened is listed without a button. A host whose daemon has no `stream` yet
 shows a subagent as it was when it was opened, once it has ended.
 
+### Saved resets
+
+Codex and Antigravity accounts can have resets of their usage limits saved up.
+Wherever the limits are shown (sidebar, start page, a conversation's
+dialog, a new conversation, and beside *Limit reached*) it then says how many
+there are and until when, with *Use one*. That always asks first. The question
+says which limits are refilled and which are not, as far as the agent tells, how
+many are left afterwards, and it warns while no limit is reached yet. If the answer gets
+lost, the page asks again for the same use; a second reset is never used for it.
+
+Claude tells of its saved resets only in its terminal: beside *Limit reached*
+there is a link to it, where `/limit-reset` shows them.
+
 ## Managing a conversation
 
 One dialog (a sheet from below on a phone) has all one can do to a

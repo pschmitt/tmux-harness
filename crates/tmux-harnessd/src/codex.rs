@@ -33,11 +33,14 @@ use tmux_harness_core::codex_appserver::{
 use tmux_harness_core::facts::{codex_input_text, codex_usage};
 use tmux_harness_core::mode::PermissionMode;
 use tmux_harness_core::model::QuestionAnswer;
+use tmux_harness_core::resets::{Outcome, Resets};
+use tmux_harness_core::send::SendError;
 use tmux_harness_core::state::summarize;
 
 use crate::hub::{Hub, HubEvent};
 use crate::model::AgentKind;
 use crate::overlay::Binding;
+use crate::resets::{Used, Wanted};
 use crate::sending::{ApiFailure, QueueError};
 use crate::tmux;
 
@@ -173,6 +176,22 @@ pub async fn take_queued(
             Err(why) => return Some(Err(QueueError::Dialog(why))),
         };
     Some(backend.take_back(pane_id, items).await)
+}
+
+/// Uses a saved reset of the account's limits. `repeated`: the same key was sent before, and its
+/// answer never came.
+pub async fn use_reset(wanted: &Wanted, repeated: bool) -> Result<Used, SendError> {
+    match BACKEND.get() {
+        Some(backend) => backend.use_reset(wanted, repeated).await,
+        None => Err(no_server()),
+    }
+}
+
+fn no_server() -> SendError {
+    SendError::before_write(
+        "reset_refused",
+        "no Codex app-server is connected; open a Codex conversation first",
+    )
 }
 
 /// Switches the model of the pane's thread. `None` when the pane has no attached thread. A
@@ -444,6 +463,74 @@ impl Backend {
         Some(f(self, slot))
     }
 
+    /// One pane of each connected app-server.
+    fn account_panes(&self) -> Vec<String> {
+        let inner = lock(&self.inner);
+        let connected = |sock: &PathBuf| inner.clients.get(sock).is_some_and(|s| s.tx.is_some());
+        let mut each: HashMap<&PathBuf, &String> = HashMap::new();
+        for (pane, sock) in inner.pane_sock.iter().filter(|(_, s)| connected(s)) {
+            each.entry(sock).or_insert(pane);
+        }
+        each.into_values().cloned().collect()
+    }
+
+    /// A request about the account, through the app-server of `pane`.
+    async fn account_ask(
+        &self,
+        pane: &str,
+        plan: impl FnOnce(&mut ClientCore) -> Plan,
+    ) -> Result<Value, ApiFailure> {
+        match self.ask(pane, false, plan).await {
+            Some(Ok(answer)) => answer.map_err(ApiFailure::Refused),
+            Some(Err(e)) => Err(e),
+            None => Err(ApiFailure::Refused(
+                "the Codex app-server is not connected".into(),
+            )),
+        }
+    }
+
+    async fn read_resets(&self, pane: &str) -> Result<Option<Resets>, ApiFailure> {
+        let answer = self.account_ask(pane, ClientCore::read_limits).await?;
+        self.with_slot(pane, |b, slot| {
+            let effects = slot.core.limits_read(&answer);
+            b.apply(slot, effects);
+        });
+        let credits = &answer["rateLimitResetCredits"];
+        Ok(tmux_harness_core::resets::codex(credits))
+    }
+
+    async fn use_reset(&self, wanted: &Wanted, repeated: bool) -> Result<Used, SendError> {
+        let panes = self.account_panes();
+        let pane = match panes.as_slice() {
+            [] => return Err(no_server()),
+            [pane] => pane,
+            // Each may be signed in to another account
+            _ => {
+                return Err(SendError::before_write(
+                    "reset_refused",
+                    "Codex runs with several homes here; use the reset in its terminal",
+                ));
+            }
+        };
+        if !repeated {
+            let now = self.read_resets(pane).await;
+            let now = now.map_err(|e| SendError::before_write("reset_refused", e.to_string()))?;
+            wanted.check(now.as_ref())?;
+        }
+        wanted.begin();
+        let plan = |core: &mut ClientCore| core.use_reset(wanted.id.as_deref(), &wanted.key);
+        let answer = self.account_ask(pane, plan).await;
+        let answer = answer.map_err(|e| wanted.failed(e))?;
+        let Some(outcome) = tmux_harness_core::resets::codex_outcome(&answer) else {
+            let why = "Codex gave an answer that is not known";
+            return Err(wanted.failed(ApiFailure::Unknown(why.into())));
+        };
+        if outcome == Outcome::Reset {
+            self.hub.set_agent_limit(AgentKind::Codex, None);
+        }
+        Ok(wanted.end(outcome, self.read_resets(pane).await.ok().flatten()))
+    }
+
     /// Plans a request for the pane, and sends it: `None` to fall back to
     /// the keys, also when the server refuses it.
     async fn rpc(
@@ -694,6 +781,10 @@ impl Backend {
                     if let Some(usage) = codex_usage(&snapshot, utc_offset()) {
                         crate::server::push_usage(usage);
                     }
+                }
+                Effect::ResetCredits { credits } => {
+                    let resets = tmux_harness_core::resets::codex(&credits);
+                    crate::resets::note(crate::resets::CODEX, resets);
                 }
             }
         }
@@ -1191,6 +1282,104 @@ mod tests {
         ];
         assert_eq!(first, all);
         assert_eq!((&seen[2].1, &seen[3].1), (&json!("t1"), &json!("t1")));
+    }
+
+    /// An account with two saved resets. The connection breaks at the first use, which it does
+    /// all the same, and it uses one for a key only once.
+    async fn account_server(listener: UnixListener, asked: Arc<Mutex<Vec<Value>>>) {
+        let (mut left, mut keys) = (2, Vec::new());
+        'connection: loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(Ok(message)) = ws.next().await {
+                let Message::Text(text) = message else {
+                    continue;
+                };
+                let request: Value = serde_json::from_str(&text).unwrap();
+                let result = match request["method"].as_str() {
+                    Some("account/rateLimits/read") => json!({
+                        "rateLimits": {"limitId": "codex", "primary":
+                            {"usedPercent": if left == 2 { 100 } else { 0 }, "windowDurationMins": 300}},
+                        "rateLimitResetCredits": {"availableCount": left, "credits": null}}),
+                    Some("account/rateLimitResetCredit/consume") => {
+                        asked.lock().unwrap().push(request["params"].clone());
+                        let key = request["params"]["idempotencyKey"].clone();
+                        if keys.contains(&key) {
+                            json!({"outcome": "alreadyRedeemed"})
+                        } else if left == 1 {
+                            json!({"outcome": "nothingToReset"})
+                        } else {
+                            left -= 1;
+                            keys.push(key);
+                            continue 'connection;
+                        }
+                    }
+                    Some("thread/loaded/list") => json!({"data": [], "nextCursor": null}),
+                    _ => json!({}),
+                };
+                if request.get("id").is_some() {
+                    let answer = json!({"id": request["id"], "result": result});
+                    ws.send(Message::text(answer.to_string())).await.unwrap();
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lost_answer_never_uses_a_second_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("s.sock");
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let listener = UnixListener::bind(&sock).unwrap();
+        tokio::spawn(account_server(listener, asked.clone()));
+        let backend = Arc::new(Backend {
+            hub: Arc::new(Hub::new()),
+            inner: Mutex::new(Inner::default()),
+            homes: Mutex::new(HashMap::new()),
+        });
+        let wanted = |key: &str, available| Wanted::new(key, None, available);
+        let none = backend.use_reset(&wanted("none", 2), false).await;
+        assert_eq!(none.unwrap_err().code, "reset_refused");
+        let connect = || async {
+            {
+                let mut inner = lock(&backend.inner);
+                let mut slot = Slot::new();
+                slot.running = true;
+                inner.clients.insert(sock.clone(), slot);
+                inner.pane_sock.insert("%1".into(), sock.clone());
+            }
+            tokio::spawn(run_client(backend.clone(), sock.clone()));
+            until("a connection", || backend.account_panes().first().cloned()).await;
+        };
+        connect().await;
+        // Another count than the user saw: nothing is asked for
+        let changed = backend.use_reset(&wanted("a", 3), false).await;
+        assert_eq!(changed.unwrap_err().code, "resets_changed");
+        assert!(asked.lock().unwrap().is_empty());
+
+        let lost = backend.use_reset(&wanted("a", 2), false).await.unwrap_err();
+        assert_eq!(
+            (lost.code.as_str(), lost.duplicate_risk),
+            ("outcome_unknown", true)
+        );
+        until("its end", || {
+            (!lock(&backend.inner).clients[&sock].running).then_some(())
+        })
+        .await;
+        connect().await;
+        let used = backend.use_reset(&wanted("a", 2), true).await.unwrap();
+        assert_eq!(used.outcome, Outcome::Reset);
+        assert_eq!(used.resets.unwrap().available, 1);
+        let keys: Vec<Value> = asked
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|p| p["idempotencyKey"].clone())
+            .collect();
+        assert_eq!(keys, ["a", "a"]);
+        let nothing = backend.use_reset(&wanted("b", 1), false).await.unwrap();
+        assert_eq!(nothing.outcome, Outcome::NothingToReset);
+        assert_eq!(nothing.resets.unwrap().available, 1);
     }
 
     #[tokio::test]

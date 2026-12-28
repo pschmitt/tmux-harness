@@ -94,6 +94,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/send", post(send_message))
         .route("/v1/sessions/{id}/upload", upload_route())
         .merge(crate::operations::routes())
+        .merge(crate::resets::routes())
         .merge(crate::status::routes())
         .route("/v1/sessions/{id}/respond", post(respond_session))
         .route("/v1/sessions/{id}/queue/send", post(send_queued))
@@ -1273,22 +1274,29 @@ fn trigger_usage_refresh(cache: Arc<Mutex<UsageCache>>) {
         }
         guard.refreshing = true;
     }
-    tokio::spawn(async move {
-        let fetched = tokio::task::spawn_blocking(fetch_builtin_usage)
-            .await
-            .unwrap_or_default();
-        // OpenCode's own server knows its allowance (asked only when a client
-        // wanted usage, like the others)
-        if let Some(item) = crate::opencode::usage_limits().await {
-            push_usage(item);
-        }
-        let mut guard = cache.lock().unwrap();
-        if !fetched.is_empty() {
-            guard.items = fetched;
-        }
-        guard.fetched_at = Some(Instant::now());
-        guard.refreshing = false;
-    });
+    tokio::spawn(refresh_usage(cache));
+}
+
+/// Reads the built-in numbers now.
+pub async fn refresh_usage(cache: Arc<Mutex<UsageCache>>) {
+    let builtin = tokio::task::spawn_blocking(fetch_builtin_usage);
+    // The agents' own servers know more (asked only when a client wanted usage, like the
+    // others): OpenCode's its allowance, agy's the saved resets
+    let (fetched, opencode, ()) = tokio::join!(
+        builtin,
+        crate::opencode::usage_limits(),
+        crate::resets::refresh_agy()
+    );
+    if let Some(item) = opencode {
+        push_usage(item);
+    }
+    let fetched = fetched.unwrap_or_default();
+    let mut guard = cache.lock().unwrap();
+    if !fetched.is_empty() {
+        guard.items = fetched;
+    }
+    guard.fetched_at = Some(Instant::now());
+    guard.refreshing = false;
 }
 
 fn fetch_builtin_usage() -> Vec<AgentUsage> {

@@ -187,6 +187,7 @@ pub async fn enrich(cache: &Arc<Mutex<UsageCache>>, mut items: Vec<AgentUsage>) 
     for item in &mut items {
         apply_builtin(item, now);
     }
+    crate::resets::fill(&mut items);
     items.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
     items
 }
@@ -235,6 +236,7 @@ fn change_key(items: &[AgentUsage]) -> String {
                 &i.weekly_reset_at,
                 i.pace.map(|p| p.round() as i64),
                 i.pace_source,
+                &i.resets,
             )
         })
         .collect();
@@ -265,6 +267,16 @@ impl Drop for ClientGuard {
         let mut c = lock(&self.0);
         c.event_clients = c.event_clients.saturating_sub(1);
     }
+}
+
+/// Tells every client the usage as it is now, after something here changed it.
+pub async fn publish(state: &AppState) {
+    let raw = with_statusline(
+        &state.hub,
+        raw_usage(&state.usage_cache, WATCH_BUILTIN_MAX_AGE),
+    );
+    let usage = enrich(&state.usage_cache, raw).await;
+    state.hub.publish(HubEvent::UsageUpdated { usage });
 }
 
 async fn watch(state: AppState) {

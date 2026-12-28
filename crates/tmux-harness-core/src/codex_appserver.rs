@@ -1231,6 +1231,11 @@ pub enum Effect {
     RateLimits {
         snapshot: Value,
     },
+    /// The account's saved resets (`rateLimitResetCredits`, null when the server does not
+    /// tell), as just read.
+    ResetCredits {
+        credits: Value,
+    },
 }
 
 /// What to do with a prompt or an interrupt.
@@ -1464,6 +1469,9 @@ const KNOWN_REQUESTS: &[&str] = &[
     "mcpServer/elicitation/request",
 ];
 
+/// How old, in seconds, what is known of the saved resets may be while the account is in use.
+const RESETS_REFRESH: u64 = 900;
+
 /// Seconds between attempts to resume a thread that has no rollout yet.
 const RESUME_RETRY: u64 = 30;
 
@@ -1485,6 +1493,8 @@ pub struct ClientCore {
     rate_limits_shown: Value,
     initialized: bool,
     rate_limits_asked: bool,
+    /// When they were last read as a whole, Unix seconds.
+    rate_limits_read: u64,
     /// Methods of the server this client does not know: a newer protocol. Taken by the caller.
     pub unknown_methods: std::collections::BTreeSet<String>,
     /// Unix seconds; the caller sets it before every call.
@@ -1526,7 +1536,36 @@ impl ClientCore {
             json!({}),
             Some(Pending::RateLimits),
         );
+        self.rate_limits_read = self.now;
         out.push(Effect::Send(frame));
+    }
+
+    /// Plans to read the limits and the saved resets now, for a caller that waits. Its answer
+    /// goes to [`Self::limits_read`].
+    pub fn read_limits(&mut self) -> Plan {
+        let (id, frame) = self.rpc("account/rateLimits/read", json!({}), None);
+        Plan::Rpc(id, frame)
+    }
+
+    /// Takes the answer to [`Self::read_limits`].
+    pub fn limits_read(&mut self, answer: &Value) -> Vec<Effect> {
+        self.rate_limits_read = self.now;
+        if let Some(snapshot) = answer.get("rateLimits") {
+            self.take_rate_limits(snapshot);
+        }
+        let mut out = vec![Effect::ResetCredits {
+            credits: answer["rateLimitResetCredits"].clone(),
+        }];
+        out.extend(self.finish());
+        out
+    }
+
+    /// Plans to use a saved reset: `credit`, or the one the server picks. The server uses one
+    /// for each `key`, however often it is asked.
+    pub fn use_reset(&mut self, credit: Option<&str>, key: &str) -> Plan {
+        let params = json!({"creditId": credit, "idempotencyKey": key});
+        let (id, frame) = self.rpc("account/rateLimitResetCredit/consume", params, None);
+        Plan::Rpc(id, frame)
     }
 
     /// The panes that run Codex against this server, changed.
@@ -1680,6 +1719,9 @@ impl ClientCore {
                 if let Some(snapshot) = v.get("rateLimits") {
                     self.take_rate_limits(snapshot);
                 }
+                out.push(Effect::ResetCredits {
+                    credits: v["rateLimitResetCredits"].clone(),
+                });
             }
             (Pending::RateLimits, Err(_)) => {}
             (Pending::Read(id), Err(_)) => {
@@ -1792,6 +1834,11 @@ impl ClientCore {
             ("account/rateLimits/updated", _) => {
                 if let Some(snapshot) = p.get("rateLimits") {
                     self.take_rate_limits(snapshot);
+                }
+                // The notification leaves the saved resets out; it comes only while the
+                // account is in use, so nothing is read at rest
+                if self.now.saturating_sub(self.rate_limits_read) >= RESETS_REFRESH {
+                    self.rate_limits_asked = false;
                 }
             }
             ("item/completed", Some(id))
@@ -2981,6 +3028,46 @@ mod tests {
     }
 
     #[test]
+    fn saved_resets_are_read_with_the_limits_and_again_after_a_while() {
+        let (mut c, _) = subscribed();
+        let answer: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/codex_appserver/reset-credits-0.180.json"
+        ))
+        .unwrap();
+        let count = |out: &[Effect]| {
+            out.iter().find_map(|e| match e {
+                Effect::ResetCredits { credits } => credits["availableCount"].as_u64(),
+                _ => None,
+            })
+        };
+        let out = c.on_frame(&frame(json!({"id": 4, "result": answer})));
+        assert_eq!(count(&out), Some(2));
+        let update = frame(json!({"method": "account/rateLimits/updated", "params": {
+            "rateLimits": {"limitId": "codex", "primary": {"usedPercent": 11}}}}));
+        let reads = |out: &[Effect]| {
+            let frames = sent(out);
+            frames
+                .iter()
+                .filter(|f| f["method"] == "account/rateLimits/read")
+                .count()
+        };
+        assert_eq!(reads(&c.on_frame(&update)), 0);
+        c.now += RESETS_REFRESH;
+        assert_eq!(reads(&c.on_frame(&update)), 1);
+        assert_eq!(reads(&c.on_frame(&update)), 0);
+        // One use, with the key that makes a repeat harmless
+        let Plan::Rpc(_, used) = c.use_reset(Some("credit-soon"), "key") else {
+            panic!("not planned");
+        };
+        assert_eq!(used["method"], "account/rateLimitResetCredit/consume");
+        assert_eq!(
+            used["params"],
+            json!({"creditId": "credit-soon", "idempotencyKey": "key"})
+        );
+        assert_eq!(count(&c.limits_read(&answer)), Some(2));
+    }
+
+    #[test]
     fn rate_limits_are_read_once_and_merged_from_the_updates() {
         let (mut c, _) = subscribed();
         // Asked once, right after the thread list was read (ids: initialize 1,
@@ -3054,7 +3141,8 @@ mod tests {
                     Effect::Send(_)
                     | Effect::Bind { .. }
                     | Effect::Facts { .. }
-                    | Effect::RateLimits { .. } => {}
+                    | Effect::RateLimits { .. }
+                    | Effect::ResetCredits { .. } => {}
                     other => panic!("unexpected {other:?}"),
                 }
             }
