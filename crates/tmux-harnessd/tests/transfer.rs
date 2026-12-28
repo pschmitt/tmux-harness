@@ -709,6 +709,11 @@ async fn the_folder_is_trusted_for_the_user() {
     assert!(given.ends_with('B'), "{given:?}");
     // Only for a move: any other start asks the user
     let other = there.run("claude", &shared.work());
+    let end = Instant::now() + PATIENCE;
+    while there.session(&other).await["dialog"]["kind"] != "trust-folder" {
+        assert!(Instant::now() < end, "it does not ask");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(
         there.session(&other).await["dialog"]["kind"],
