@@ -49,6 +49,9 @@
   --done: light-dark(oklch(0.52 0.12 145), oklch(0.82 0.13 145));
   --failed: light-dark(oklch(0.53 0.17 20), oklch(0.76 0.13 18));
   --shadow: 0 1rem 3rem -1rem light-dark(oklch(0.4 0.05 var(--hue) / 0.35), oklch(0.08 0.02 var(--hue) / 0.8));
+  /* The box a prompt is written in: its face, its frame (and that while one writes), its attach button */
+  --prompt: var(--solid); --prompt-edge: var(--edge); --prompt-focus: color-mix(in oklab, var(--link) 60%, transparent);
+  --prompt-shadow: var(--shadow); --prompt-round: 20px; --prompt-knob: transparent;
   /* What the user wrote */
   --bubble: linear-gradient(135deg, color-mix(in oklab, var(--link) 26%, transparent), color-mix(in oklab, var(--blue) 14%, transparent));
   --bubble-edge: color-mix(in oklab, var(--link) 35%, transparent);
@@ -81,6 +84,10 @@
   --done: light-dark(#247343, #77d496);
   --failed: light-dark(#ad302f, #ff9a96);
   --bubble: #6e48aa; --bubble-edge: #6e48aa; --bubble-text: #fff;
+  /* Flat, a tone above the page, as ChatComposerBar has it */
+  --prompt: light-dark(color-mix(in srgb, var(--text) 5%, var(--page)), color-mix(in srgb, var(--text) 7%, var(--page)));
+  --prompt-knob: light-dark(color-mix(in srgb, var(--text) 12%, var(--page)), color-mix(in srgb, var(--text) 16%, var(--page)));
+  --prompt-edge: transparent; --prompt-focus: transparent; --prompt-shadow: none; --prompt-round: 24px;
   /* Tokyo Night */
   --paper: #1a1b26; --ink: #c0caf5; --cursor: #c0caf5; --marked: #33467c99;
   --c0: #15161e; --c1: #f7768e; --c2: #9ece6a; --c3: #e0af68; --c4: #7aa2f7; --c5: #bb9af7; --c6: #7dcfff; --c7: #a9b1d6;

@@ -294,15 +294,15 @@
   @media (forced-colors: active) { .pill:not(.tall) form { border: 1px solid; } }
 
   /* The text on top and a row of buttons below it, as in the box of the start page */
-  .tall { display: flex; flex-wrap: wrap; align-items: center; padding: 0.45rem; border: 1px solid var(--edge); border-radius: 20px; background: var(--solid); box-shadow: var(--shadow); transition: border-color 0.15s; }
-  .tall:focus-within { border-color: color-mix(in oklab, var(--link) 60%, transparent); }
+  .tall { display: flex; flex-wrap: wrap; align-items: center; padding: 0.45rem; border: 1px solid var(--prompt-edge); border-radius: var(--prompt-round); background: var(--prompt); box-shadow: var(--prompt-shadow); transition: border-color 0.15s; }
+  .tall:focus-within { border-color: var(--prompt-focus); }
   .tall form { display: contents; }
   .tall form > :global(.prompt-field) { order: 1; flex: 1 0 100%; padding-inline: 0.5rem; }
   .tall form > :global(.prompt-field)::before { right: 0.5rem; left: 0.5rem; }
   .tall form > :global(button.icon) { order: 4; flex: none; margin-block: 0; }
-  .tall form > :global(button.attach) { order: 2; width: 2.5rem; min-height: 2.5rem; margin: 0; background: none; }
-  .tall form > :global(button.attach:hover) { background: color-mix(in oklab, var(--quiet) 14%, transparent); }
-  .tall > :global(.controls) { order: 3; }
+  .tall form > :global(button.attach) { order: 2; width: 2.5rem; min-height: 2.5rem; margin: 0; background: var(--prompt-knob); }
+  .tall form > :global(button.attach:hover) { background: color-mix(in oklab, var(--text) 12%, var(--prompt-knob)); }
+  .tall > :global(.controls) { order: 3; margin-left: 0.25rem; }
   .quick { display: flex; flex-wrap: wrap; gap: 0.45rem; }
   .quick button { border-radius: 999px; }
   @media (max-width: 50rem) {

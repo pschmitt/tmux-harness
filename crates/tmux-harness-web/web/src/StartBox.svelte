@@ -63,8 +63,8 @@
 <style>
   .waits { display: flex; align-items: center; gap: 0.5rem; color: var(--quiet); font-size: 0.93rem; }
   .waits :global(svg) { width: 1.1rem; height: 1.1rem; }
-  .start { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.6rem; padding: 0.7rem; border: 1px solid var(--edge); border-radius: 20px; background: var(--solid); box-shadow: var(--shadow); transition: border-color 0.15s; }
-  .start:focus-within { border-color: color-mix(in oklab, var(--link) 60%, transparent); }
+  .start { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.6rem; padding: 0.7rem; border: 1px solid var(--prompt-edge); border-radius: var(--prompt-round); background: var(--prompt); box-shadow: var(--prompt-shadow); transition: border-color 0.15s; }
+  .start:focus-within { border-color: var(--prompt-focus); }
   .start textarea { max-height: 40vh; padding: 0.4rem 0.5rem; border: 0; outline: 0; background: none; font-size: 1.1rem; line-height: 1.45; resize: none; field-sizing: content; }
   .with { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
   .agent { --agent-ink: color-mix(in oklab, var(--agent, var(--link)) 70%, var(--text)); display: flex; min-width: 0; }

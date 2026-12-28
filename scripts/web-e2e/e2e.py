@@ -1705,6 +1705,19 @@ def composer(url):
         assert tall.locator(".prompt-field").bounding_box()["y"] < middles[0] - 30
         phone.wait_for_timeout(700)
         phone.screenshot(path="composer-phone-traditional.png")
+        # As TermuxPP has it in its theme: flat, with a round attach button; framed in the others
+        looks = """() => { const paint = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true })
+            const color = (e) => { paint.clearRect(0, 0, 1, 1); paint.fillStyle = getComputedStyle(e).backgroundColor; paint.fillRect(0, 0, 1, 1); return [...paint.getImageData(0, 0, 1, 1).data] }
+            const box = document.querySelector('.pill.tall'), style = getComputedStyle(box)
+            return { box: color(box), knob: color(box.querySelector('.attach')), shadow: style.boxShadow } }"""
+        assert phone.evaluate(looks)["shadow"] != "none"
+        phone.evaluate("document.documentElement.dataset.theme = 'termuxpp'")
+        phone.wait_for_timeout(400)
+        flat = phone.evaluate(looks)
+        phone.screenshot(path="composer-phone-termuxpp.png")
+        phone.evaluate("delete document.documentElement.dataset.theme")
+        assert flat["shadow"] == "none", flat
+        assert all(abs(a - b) <= 1 for a, b in zip(flat["box"] + flat["knob"], [35, 31, 39, 255, 54, 50, 58, 255])), flat
         # The compact one, for the rest
         phone.evaluate("localStorage.setItem('prompt-box', 'compact')")
         phone.reload()

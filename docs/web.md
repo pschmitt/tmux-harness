@@ -293,8 +293,9 @@ Agents and the programs in terminals have the icons TermuxPP gives them
 limits are shown, the prompt box, the keys below a terminal, the bell and the
 account. This browser keeps them. A theme is a block of variables in `app.css`:
 Slate, Violet, Moss and Ember only turn the hue; *TermuxPP* has the app's own
-palette (its `colors_ui.xml`), its accent for what the user wrote, and Tokyo
-Night in terminals and logs, in light and dark. To add one, write its block, and
+palette (its `colors_ui.xml`), its accent for what the user wrote, its flat
+prompt box with a round attach button, and Tokyo Night in terminals and logs, in
+light and dark. To add one, write its block, and
 its name in `lib/prefs.svelte.ts`.
 
 It also says how the list on a phone shows each account's usage limits: as
