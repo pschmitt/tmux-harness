@@ -10,6 +10,7 @@ import re
 import struct
 import subprocess
 import sys
+import threading
 import time
 import zlib
 
@@ -559,8 +560,11 @@ def test(url):
         time.sleep(0.4)
         assert shown.evaluate("e=>e.getBoundingClientRect().left") > left + 20
         g.keyboard.press("0")
-        time.sleep(0.4)
-        assert abs(width() - whole) < 2
+        for _ in range(50):
+            if abs(width() - whole) < 2:
+                break
+            time.sleep(0.1)
+        assert abs(width() - whole) < 2, (whole, width())
         g.mouse.dblclick(640, 400)
         time.sleep(0.4)
         assert abs(width() - 2400) < 5, width()
@@ -692,6 +696,8 @@ def test(url):
         again = g.get_by_role("dialog", name="Resume a conversation")
         again.locator(".list .row").first.click()
         again.get_by_role("button", name="Resume", exact=True).click()
+        # The row may be there first, and the keys further down do nothing under a dialog
+        expect(again).to_have_count(0)
         expect(g.locator(".answer").last).to_contain_text("You pressed 1")
         expect(g.locator("nav a.row")).to_have_count(rows)
         step("shelve, go on with it, undo, take it off the shelf")
@@ -4225,6 +4231,16 @@ def tasks(url):
 
             server.on_message(adds)
 
+        # Without hooks an agent works as long as its transcript changes, and a slow machine takes longer than that
+        still = threading.Event()
+
+        def stir():
+            while not still.wait(1):
+                transcript.touch()
+                subprocess.run(["tmux", "-S", home / "tmux.sock", "send-keys", "-t", "main:0", "x"])
+
+        mover = threading.Thread(target=stir, daemon=True)
+        mover.start()
         for width in [390, 1280]:
             narrow = b.new_page(viewport={"width": width, "height": 780}, color_scheme="dark")
             watch(narrow)
@@ -4246,6 +4262,8 @@ def tasks(url):
             expect(narrow.locator("section.drawer li:has(.label)")).to_have_count(3)
             assert narrow.locator("section.drawer li.sort").all_inner_texts()[0] == "Panels"
             narrow.close()
+        still.set()
+        mover.join()
         step("one button for the tasks and the panels")
         button.click()
         drawer = g.locator("section.drawer")
