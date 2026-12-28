@@ -7,8 +7,8 @@
   /* Off at once, and long in coming to rest */
   --glide: cubic-bezier(0.2, 0.7, 0.2, 1);
   --spring: linear(0, 0.35 12%, 0.78 26%, 1.03 42%, 1.05 52%, 1.01 72%, 1);
-  --sans: 'Atkinson Hyperlegible Next Variable', system-ui, sans-serif;
-  --mono: 'Atkinson Hyperlegible Mono Variable', ui-monospace, monospace;
+  --sans: 'Atkinson Hyperlegible Next Variable', 'Nerd Symbols', system-ui, sans-serif;
+  --mono: 'Atkinson Hyperlegible Mono Variable', 'Nerd Symbols', ui-monospace, monospace;
   font: 16px/1.55 var(--sans);
   background: var(--ground);
   color: var(--text);

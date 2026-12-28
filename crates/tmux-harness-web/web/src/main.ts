@@ -1,5 +1,6 @@
 import '@fontsource-variable/atkinson-hyperlegible-next/wght.css'
 import '@fontsource-variable/atkinson-hyperlegible-mono/wght.css'
+import './fonts/symbols.css'
 import './app.css'
 import { mount } from 'svelte'
 import { restorePlace } from './lib/account.svelte'

@@ -690,7 +690,9 @@ pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
   server: tmux would take that of the client opening it, a service here.
 - **The font** is the page's own monospace, or the files given with
   `--terminal-font`. They are served to who is signed in only, and are not kept
-  for the start without a network.
+  for the start without a network. Icons of a [Nerd Font](https://www.nerdfonts.com)
+  that it lacks come from the page, in the chat as well
+  (`web/src/fonts`); a browser loads them once there is one to show.
 - **Chat and terminal** of an agent's window are two views of the same thing:
   the button at the end of the header, or `Alt` `T`, goes from one to the other. It
   has the icon of the one it goes to.

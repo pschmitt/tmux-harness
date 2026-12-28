@@ -17,7 +17,7 @@ export interface View { cols: number; shown: number; mode: boolean }
 
 export const sizeOf = (size: number) => Math.min(28, Math.max(8, size))
 
-const FONT = "'Atkinson Hyperlegible Mono Variable', 'Symbols Nerd Font Mono', 'Symbols Nerd Font', 'JetBrainsMono Nerd Font', ui-monospace, monospace"
+const FONT = "'Atkinson Hyperlegible Mono Variable', 'Nerd Symbols', ui-monospace, monospace"
 
 const family = (own: string) => (own ? `'${own}', ${FONT}` : FONT)
 
@@ -127,6 +127,12 @@ export class WindowTerminal {
     } catch {
       // Then it draws with elements
     }
+    // The first icon has the browser fetch its font (fonts/symbols.css). What was drawn meanwhile is kept, without it
+    document.fonts.addEventListener('loadingdone', (event) => {
+      if (!event.fontfaces.some((face) => face.family.includes('Nerd Symbols'))) return
+      this.#term.clearTextureAtlas()
+      this.#term.refresh(0, this.#term.rows - 1)
+    }, { signal: this.#stop.signal })
     // Sixel, which tmux itself draws with, and iTerm2's. It answers how large a cell is, too
     const images = new ImageAddon({ showPlaceholder: false, storageLimit: 64 })
     this.#term.loadAddon(images)

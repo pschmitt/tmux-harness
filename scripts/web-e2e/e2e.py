@@ -834,6 +834,22 @@ def test(url):
         assert listing.exists(), "the shell did not get the keys"
         shot("terminal.png")
         assert g.evaluate("[...document.fonts].some((f) => f.family.includes('Own Terminal Font') && f.status === 'loaded')")
+        # Icons of a Nerd Font: fetched once there is one, in a terminal and in text
+        icons = "[...document.fonts].filter((f) => f.family.includes('Nerd Symbols') && f.status === 'loaded').length"
+        assert g.evaluate(icons) == 0
+        # The Ctrl K from above is in the line
+        g.keyboard.press("Control+u")
+        g.keyboard.type("printf '\\357\\204\\240 \\356\\202\\240 icons\\n'\n")
+        g.wait_for_function(f"() => {icons} === 1", timeout=10000)
+        time.sleep(0.5)
+        shot("terminal-icons.png")
+        g.evaluate('''() => { const text = document.createElement('p'); text.className = 'icons-test'
+            text.innerHTML = 'Glyph \\uf120 and <code>\\ue0a0 \\u{f0e1e}</code> in a line'
+            Object.assign(text.style, { position: 'fixed', inset: '40% auto auto 40%', padding: '1rem', background: 'var(--page)', zIndex: 99 })
+            document.body.append(text) }''')
+        g.wait_for_function(f"() => {icons} === 2", timeout=10000)
+        g.locator(".icons-test").screenshot(path="text-icons.png")
+        g.evaluate("document.querySelector('.icons-test').remove()")
 
         def client():
             fields = "#{client_width} #{client_height} #{window_width} #{window_height} #{client_flags}"

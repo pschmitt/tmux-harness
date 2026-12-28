@@ -1,0 +1,15 @@
+/* Icons that agents and programs write as characters of a Nerd Font. A browser
+   gets a file only once the page shows a character of its range. */
+@font-face {
+  font-family: 'Nerd Symbols';
+  src: url('./nerd-symbols.woff2') format('woff2');
+  font-display: block;
+  unicode-range: U+23FB-23FE, U+2B58, U+E000-F8FE;
+}
+/* Material Design Icons, the larger half */
+@font-face {
+  font-family: 'Nerd Symbols';
+  src: url('./nerd-symbols-material.woff2') format('woff2');
+  font-display: block;
+  unicode-range: U+F0001-F1AF0;
+}
