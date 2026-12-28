@@ -268,7 +268,8 @@ pub fn allowed(config: &Config, user: &str) -> bool {
 
 /// What is served to those who are not signed in.
 pub fn public(path: &str) -> bool {
-    const ICONS: [&str; 5] = [
+    const ICONS: [&str; 6] = [
+        "/favicon.svg",
         "/logo.svg",
         "/icon-192.png",
         "/icon-512.png",
@@ -423,7 +424,7 @@ fn page(status: StatusCode, title: &str, text: &str) -> Response {
     let html = format!(
         "<!doctype html><html lang=en><meta charset=utf-8>\
          <meta name=viewport content=\"width=device-width,initial-scale=1\">\
-         <title>{title}</title><link rel=icon href=/logo.svg><link rel=stylesheet href=/auth/style.css>\
+         <title>{title}</title><link rel=icon href=/favicon.svg><link rel=stylesheet href=/auth/style.css>\
          <main><img src=/logo.svg alt=\"\" width=72 height=72><h1>{title}</h1><p>{text}</p>\
          <a href=/auth/login>Sign in</a></main>"
     );
