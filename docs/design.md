@@ -684,6 +684,16 @@ here meanwhile, or runs in a terminal outside of tmux, the answer is 409
 - A daemon without this (`protocol` 2, or one that knows no shelf at all) is
   refused before anything is copied, as the conversation would be opened there.
 
+#### From an app
+
+A paired app moves conversations under `/app/v1/moves`, with the page's own
+handlers ([app-api.md](app-api.md#moves)); the page's paths stay closed to it. The
+token could tell every agent what to do before, so this gives it no new power
+over a host. The app's stream carries the list of moves, with the reason of a
+failure, so that it need not ask. A failure is told of for a day, or until
+somebody dismisses it on the page or in an app. An `id` is never used twice, as
+clients remember those they dismissed.
+
 ### Closing and resuming
 
 `POST /v1/sessions/{id}/close` closes an agent for a client's "swipe away,

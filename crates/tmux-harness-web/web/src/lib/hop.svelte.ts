@@ -107,6 +107,8 @@ class Hops {
   dismiss(hop: Hop) {
     this.#read.add(hop.id)
     this.all = this.all.filter((h) => h !== hop)
+    // For the other clients; here it is gone either way
+    void call('POST', `/moves/${hop.id}/dismiss`).catch(() => {})
   }
 
   /** Asks until none is under way. */

@@ -24,6 +24,7 @@ use crate::Config;
 use crate::apps::App;
 use crate::feed::{Feed, connect};
 use crate::proxy;
+use crate::transfer::Moves;
 use crate::world::World;
 
 /// A bad line may stall; one that is gone does not come back.
@@ -161,19 +162,21 @@ fn squeeze(deflate: &mut Compress, mut from: &[u8]) -> Vec<u8> {
 pub async fn open(
     State(config): State<Arc<Config>>,
     Extension(feed): Extension<Arc<Feed>>,
+    Extension(moves): Extension<Moves>,
     Extension(app): Extension<App>,
     Query(ask): Query<Ask>,
     ws: WebSocketUpgrade,
 ) -> Response {
     ws.max_message_size(MAX_MESSAGE)
         .on_upgrade(move |socket| async move {
-            let _ = serve(config, feed, app, ask, socket).await;
+            let _ = serve(config, feed, moves, app, ask, socket).await;
         })
 }
 
 async fn serve(
     config: Arc<Config>,
     feed: Arc<Feed>,
+    moves: Moves,
     app: App,
     ask: Ask,
     socket: WebSocket,
@@ -186,6 +189,7 @@ async fn serve(
     }
     let _listening = feed.listen();
     let mut changes = feed.changes();
+    let mut steps = moves.news();
     let mut rhythm = ask.rhythm;
     let mut line = Line {
         socket,
@@ -209,18 +213,28 @@ async fn serve(
         (seen, first)
     };
     // Also when nothing is new: then the app knows that it is up to date
-    let first = first.unwrap_or_else(|| json!({ "type": "news", "at": ask.since, "hosts": [] }));
+    let mut first =
+        first.unwrap_or_else(|| json!({ "type": "news", "at": ask.since, "hosts": [] }));
+    // Always, also when there are none: so an app knows that it can ask for one
+    let mut moving = moves.for_apps();
+    first["moves"] = json!(moving);
     line.say(first.to_string()).await?;
 
     loop {
-        let waiting = feed.world().waiting(&seen);
+        let now_moving = moves.for_apps();
+        let waiting = feed.world().waiting(&seen).max(step(&moving, &now_moving));
         let due = waiting.map(|urgent| told + if urgent { TOGETHER } else { rhythm.pace() });
         let quiet = line.used + rhythm.ping();
         tokio::select! {
             _ = sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
                 let news = {
                     let world = feed.world();
-                    let news = world.news(&seen);
+                    let mut news = world.news(&seen);
+                    if moving != now_moving {
+                        let none = || json!({ "type": "news", "at": world.at(), "hosts": [] });
+                        news.get_or_insert_with(none)["moves"] = json!(now_moving);
+                        moving = now_moving;
+                    }
                     caught_up(&mut seen, world.last());
                     news
                 };
@@ -230,6 +244,7 @@ async fn serve(
                 }
             }
             changed = changes.changed() => changed.map_err(|_| ())?,
+            changed = steps.changed() => changed.map_err(|_| ())?,
             Some((ch, frame, why)) = frames.recv() => match frame {
                 // It is JSON already
                 Some(frame) => line.say(format!(r#"{{"ch":{ch},"data":{frame}}}"#)).await?,
@@ -301,6 +316,16 @@ async fn serve(
             }
         }
     }
+}
+
+/// Whether the moves are others than an app was told, and whether somebody waits
+/// for that: how much is copied by now can come a bit later.
+fn step(old: &[Value], new: &[Value]) -> Option<bool> {
+    let steps = |all: &[Value]| -> Vec<Value> {
+        let one = |m: &Value| json!([m["id"], m["phase"], m["arrived"]]);
+        all.iter().map(one).collect()
+    };
+    (old != new).then(|| steps(old) != steps(new))
 }
 
 /// A host that is not told of has seen everything there will ever be.

@@ -114,7 +114,7 @@ impl World {
     }
 
     /// The place a client names to go on from.
-    fn at(&self) -> String {
+    pub fn at(&self) -> String {
         format!("{}.{}", self.epoch, self.last)
     }
 

@@ -47,6 +47,8 @@ const KNOWS: Duration = Duration::from_secs(20);
 const RENEW: Duration = Duration::from_secs(15);
 /// How long one that has ended is still told of.
 const TOLD: u64 = 600;
+/// And one that failed, unless somebody has read it: the phone may be in a pocket.
+const FAILED: u64 = 24 * 3600;
 /// A folder larger than this is worth a warning.
 const LARGE: u64 = 256 << 20;
 const LENGTH: &str = "x-tmux-harness-length";
@@ -65,6 +67,8 @@ pub struct Moves {
     file: Option<PathBuf>,
     /// Changes with every step of any move.
     steps: Arc<watch::Sender<u64>>,
+    /// Changes with whatever apps are told of them.
+    news: Arc<watch::Sender<u64>>,
 }
 
 /// The first ones also name what to do after a restart of the gateway.
@@ -156,6 +160,8 @@ struct Own {
     litter: bool,
     /// In seconds since 1970.
     ended: Option<u64>,
+    /// Somebody has read how it ended.
+    read: bool,
 }
 
 fn now() -> u64 {
@@ -184,6 +190,7 @@ impl Moves {
             all: Arc::new(Mutex::new(all)),
             file,
             steps: Arc::new(watch::channel(0).0),
+            news: Arc::new(watch::channel(0).0),
         }
     }
 
@@ -214,6 +221,7 @@ impl Moves {
             it.own.ended.get_or_insert_with(now);
         }
         let step = it.phase != before.phase || it.arrived != before.arrived;
+        let news = for_app(it) != for_app(&before) || it.own.read != before.own.read;
         // Not for every part of the copy
         let bytes = Move {
             bytes: it.bytes,
@@ -227,7 +235,40 @@ impl Moves {
         if step {
             self.steps.send_modify(|n| *n += 1);
         }
+        if news {
+            self.tell();
+        }
         Some(answer)
+    }
+
+    fn tell(&self) {
+        self.news.send_modify(|n| *n += 1);
+    }
+
+    /// Tells when [`Self::for_apps`] is another.
+    pub fn news(&self) -> watch::Receiver<u64> {
+        self.news.subscribe()
+    }
+
+    /// Those there is something to say of; the others are forgotten.
+    fn told(&self) -> Vec<Move> {
+        let mut all = self.all();
+        let old = |m: &Move| {
+            let long = if m.phase == Phase::Failed {
+                FAILED
+            } else {
+                TOLD
+            };
+            let since = |at| now().saturating_sub(at);
+            m.phase.over() && (m.own.read || m.own.ended.is_some_and(|at| since(at) > long))
+        };
+        all.retain(|m| m.own.litter || !old(m));
+        all.iter().filter(|m| !old(m)).cloned().collect()
+    }
+
+    /// As in the stream of an app.
+    pub fn for_apps(&self) -> Vec<Value> {
+        self.told().iter().map(for_app).collect()
     }
 
     fn get(&self, id: u64) -> Option<Move> {
@@ -666,16 +707,31 @@ fn shown(it: &Move) -> Value {
     value
 }
 
+/// Without what changes with every part of the copy: its session says how much
+/// that is, and `copied` does where there is no session.
+fn for_app(it: &Move) -> Value {
+    let mut value = shown(it);
+    if let Some(fields) = value.as_object_mut() {
+        fields.remove("bytes");
+    }
+    value
+}
+
 pub async fn list(Extension(moves): Extension<Moves>) -> Response {
-    let mut all = moves.all();
-    let old = |m: &Move| {
-        m.own
-            .ended
-            .is_some_and(|at| now().saturating_sub(at) > TOLD)
-    };
-    all.retain(|m| m.own.litter || !old(m));
-    let told: Vec<Value> = all.iter().filter(|m| !old(m)).map(shown).collect();
+    let told: Vec<Value> = moves.told().iter().map(shown).collect();
     Json(told).into_response()
+}
+
+/// Somebody has read how it ended: nobody needs to be told any more.
+pub async fn dismiss(Extension(moves): Extension<Moves>, Path(id): Path<u64>) -> Response {
+    let over = moves.change(id, |m| {
+        m.own.read |= m.phase.over();
+        m.phase.over()
+    });
+    if over == Some(false) {
+        return refused("It is still being moved.");
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
 pub async fn start(
@@ -738,7 +794,8 @@ async fn begin(config: Arc<Config>, moves: Moves, wanted: Wanted) -> Response {
                 plan.label
             ));
         }
-        let id = all.iter().map(|m| m.id).max().unwrap_or(0) + 1;
+        // Never one that there was: a client may remember it
+        let id = all.iter().map(|m| m.id + 1).fold(now(), u64::max);
         let it = Move {
             id,
             from: wanted.from.clone(),
@@ -774,6 +831,7 @@ async fn begin(config: Arc<Config>, moves: Moves, wanted: Wanted) -> Response {
         moves.save(&all);
         it
     };
+    moves.tell();
     run(config, moves, it.id);
     Json(shown(&it)).into_response()
 }
@@ -1410,6 +1468,34 @@ mod tests {
         assert!(shown(&moves.get(4).unwrap()).get("own").is_none());
         std::fs::write(file.as_ref().unwrap(), "{").unwrap();
         assert!(Moves::load(file).all().is_empty());
+    }
+
+    #[test]
+    fn apps_hear_of_what_they_are_told_only() {
+        let moves = Moves::default();
+        moves.all().push(one(1, Phase::Copying));
+        let mut news = moves.news();
+        moves.change(1, |m| (m.bytes, m.own.length) = (9, 9));
+        assert!(!news.has_changed().unwrap(), "every part of the copy");
+        assert!(moves.for_apps()[0].get("bytes").is_none());
+        moves.change(1, |m| {
+            m.phase = Phase::Failed;
+            m.message = Some("Why.".into());
+            m.said = vec!["bye".into()];
+        });
+        assert!(news.has_changed().unwrap());
+        news.mark_unchanged();
+        let told = moves.for_apps();
+        assert_eq!(
+            (&told[0]["message"], &told[0]["said"][0]),
+            (&"Why.".into(), &"bye".into())
+        );
+        moves.change(1, |m| m.own.ended = Some(now() - TOLD - 1));
+        assert_eq!(moves.for_apps().len(), 1, "a failure is told for longer");
+        moves.change(1, |m| m.own.read = true);
+        assert!(news.has_changed().unwrap());
+        assert!(moves.for_apps().is_empty());
+        assert!(moves.all().is_empty(), "and forgotten");
     }
 
     #[test]

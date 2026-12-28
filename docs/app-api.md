@@ -34,7 +34,9 @@ A token also ends after 90 days without use, and with its user's place in
 group at the provider: revoke the apps then.
 
 There are apps only where the gateway signs users in itself (`--oidc-issuer`).
-A token opens neither the page, nor the terminals, nor `/auth/`.
+A token opens neither the page, nor the terminals, nor `/auth/`. It does move
+conversations between the hosts, with the folders that belong to them, see
+[Moves](#moves).
 
 ## Requests
 
@@ -45,6 +47,8 @@ A token opens neither the page, nor the terminals, nor `/auth/`.
   there are is in `proxy.rs`: those of the page, and for apps `GET sessions`,
   `GET sessions/{id}/file`, `GET panes/{pane}/file` and `POST windows/new`.
 - WebSockets are not reached this way; the stream below carries them.
+
+- `/app/v1/moves` moves conversations to another host, see [Moves](#moves).
 
 Send `Accept-Encoding: gzip`, and `If-None-Match` with the `ETag` of what the
 app still has. Ask for conversations with `compact=1`.
@@ -99,6 +103,10 @@ The first message, and one whenever something changes:
   it answer 409 then ([Without a window](design.md#without-a-window)).
 - `gone`: panes without a session now.
 
+Beside `hosts`, a news message has `moves` when they are others than before, and
+the first one always has it: the whole list, as under [Moves](#moves). In a
+gateway that does not let apps move anything it is missing there.
+
 A field that changed five times while nobody could listen is sent once.
 
 An app that reaches a host another way, over SSH for instance, needs nothing of
@@ -140,6 +148,36 @@ says that it has ended; the app opens it again with the last `byteOffset`, as
 it would with a connection of its own.
 
 `{"type":"error","message"}` answers what could not be read.
+
+## Moves
+
+The same as on the page ([To another host](design.md#moving-to-another-host)).
+Hosts are named as in `hosts` of `GET /app/v1`, `""` being the gateway's own, and
+`session` is the id at its own host. A refusal is 409 with
+`{"code":"not_movable","message"}`; the message is for the user.
+
+| Request | |
+| --- | --- |
+| `POST /app/v1/moves/plan` | what a move would mean, of `{"from","to","session"}`: `title`, `busy` (it waits for that first) or null, `bytes`, `clone` (the project is cloned to that folder first), and `notes`, each with `code`, `text` and maybe `items`. The user has to see the notes |
+| `POST /app/v1/moves` | starts it: the same, and `accepted` with the `code`s of the notes the user agreed to. A note that is not among them refuses it. Answers with the move |
+| `GET /app/v1/moves` | the moves; the stream has them too, so there is no need to ask again and again |
+| `POST /app/v1/moves/ID/cancel` | until the old one closes |
+| `POST /app/v1/moves/ID/again` | the same once more, after it failed or was cancelled |
+| `POST /app/v1/moves/ID/dismiss` | the user has read how it ended: nobody is told of it any more |
+
+For a conversation without a window, shelved or recorded, add `"closed": true` to
+the first two, and `"open": true` to open a recorded one over there.
+
+A move has `id`, `from`, `to`, `session`, `title` and `phase`: those of `moving`
+above, and then `done`, `failed` or `cancelled`. `arrived` is what the session is
+called over there. `message` says why it failed, or what the agent over there
+asks, and `said` has the last lines of an agent that ended there. How much is
+copied is in `moving` of the session; one without a window has `copied` here
+(`bytes`, `total`, `rate`), and `kept` when it stays closed. An `id` is never used
+again. One that is over is told of for ten minutes, a failure for a day.
+
+A move takes the conversation, not what is typed in the agent's terminal and not
+sent.
 
 ## What it costs
 

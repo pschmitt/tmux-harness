@@ -1215,6 +1215,151 @@ async fn one_stream_carries_all_hosts_and_goes_on_where_it_was() {
     while app.next().await.is_some() {}
 }
 
+/// A daemon whose agent is at work, so that a move waits. The one named `ends`
+/// is gone by the time it is asked again.
+fn movable() -> Router {
+    let ends = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let source = move |AxumPath(id): AxumPath<String>| {
+        let ends = ends.clone();
+        async move {
+            let times = ends.fetch_add(
+                usize::from(id == "claude:ends"),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            if times > 0 {
+                let body = r#"{"code":"broken","message":"it is not readable"}"#;
+                return (axum::http::StatusCode::CONFLICT, body);
+            }
+            (
+                axum::http::StatusCode::OK,
+                r#"{"protocol":3,"host":"box","title":"Fix it","busy":"working","tasks":["cargo test"],"kind":"claude","agent":"claude","conversation":"a","cwd":"/w","bytes":5,"folders":[],"repo":null}"#,
+            )
+        }
+    };
+    daemon()
+        .route("/v1/sessions/{id}/transfer", get(source))
+        .route(
+            "/v1/sessions/{id}/transfer/state",
+            post(|| async { "null" }),
+        )
+        .route(
+            "/v1/transfers/check",
+            post(|| async {
+                r#"{"protocol":3,"host":"far","agent":true,"open":false,"directory":true,"vacant":false,"commit":"same"}"#
+            }),
+        )
+}
+
+#[tokio::test]
+async fn an_app_moves_a_conversation_and_hears_how_it_goes() {
+    use serde_json::json;
+    let (login, provider, _keys) = login().await;
+    let g = Gateway::build(Some(movable()), Some(login), None);
+    let cookie = session(&g, &provider).await;
+    let (token, _) = paired(&g, &cookie).await;
+    let ask = async |method: &str, path: &str, what: serde_json::Value| {
+        let head = format!(
+            "{method} {path} HTTP/1.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json"
+        );
+        g.ask(&head, &what.to_string()).await
+    };
+
+    // Without its token, or with another, there is nothing; also not for a page
+    let signed = format!("\r\nX-Forwarded-Proto: https\r\nCookie: {cookie}{OURS}");
+    for path in [
+        "/app/v1/moves",
+        "/app/v1/moves/plan",
+        "/app/v1/moves/1/cancel",
+        "/app/v1/moves/1/again",
+        "/app/v1/moves/1/dismiss",
+    ] {
+        for who in [
+            OURS,
+            "\r\nAuthorization: Bearer thw_wrong",
+            &signed,
+            &format!("{signed}\r\nAuthorization: Bearer thw_wrong"),
+        ] {
+            let head = format!("POST {path} HTTP/1.1{who}\r\nContent-Type: application/json");
+            let answer = g.ask(&head, "{}").await;
+            assert!(answer.starts_with("HTTP/1.1 401"), "{path}{who}: {answer}");
+        }
+    }
+    // And the page's own are not for an app
+    for path in [
+        "/moves",
+        "/moves/plan",
+        "/moves/1/cancel",
+        "/moves/1/again",
+        "/moves/1/dismiss",
+        "/h/other/app/v1/moves",
+    ] {
+        let answer = ask("POST", path, json!({})).await;
+        assert!(answer.starts_with("HTTP/1.1 404"), "{path}: {answer}");
+    }
+
+    let mut app = Listening::start(&g, &token, "pace=0").await;
+    assert_eq!(app.next().await.unwrap()["moves"], json!([]));
+
+    let mut wanted = json!({ "from": "", "to": "other", "session": "claude:a" });
+    let plan = body(&ask("POST", "/app/v1/moves/plan", wanted.clone()).await);
+    assert_eq!(
+        (&plan["busy"], &plan["notes"][0]["code"]),
+        (&json!("working"), &json!("tasks")),
+        "{plan}"
+    );
+    let answer = ask("POST", "/app/v1/moves", wanted.clone()).await;
+    assert!(answer.starts_with("HTTP/1.1 409"), "not agreed: {answer}");
+    wanted["accepted"] = json!(["tasks"]);
+    let it = body(&ask("POST", "/app/v1/moves", wanted.clone()).await);
+    let id = it["id"].as_u64().unwrap();
+    let news = app.until(|v| v["moves"][0].is_object()).await;
+    let told = &news["moves"][0];
+    assert_eq!(
+        (&told["phase"], &told["to"], &told["title"]),
+        (&json!("waiting"), &json!("other"), &json!("Fix it")),
+        "{news}"
+    );
+    assert!(told.get("own").is_none(), "{news}");
+    let answer = ask("POST", &format!("/app/v1/moves/{id}/dismiss"), json!({})).await;
+    assert!(answer.starts_with("HTTP/1.1 409"), "it goes on: {answer}");
+    let answer = ask("POST", &format!("/app/v1/moves/{id}/cancel"), json!({})).await;
+    assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+    app.until(|v| v["moves"][0]["phase"] == "cancelled").await;
+
+    // One that fails says why, until somebody has read it
+    wanted["session"] = json!("claude:ends");
+    let answer = ask("POST", "/app/v1/moves", wanted).await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    let failed = |v: &serde_json::Value| {
+        let all = v["moves"].as_array().into_iter().flatten();
+        all.clone().find(|m| m["phase"] == "failed").cloned()
+    };
+    let news = app.until(|v| failed(v).is_some()).await;
+    let it = failed(&news).unwrap();
+    assert_eq!(it["message"], "It is not readable.");
+    let mut later = Listening::start(&g, &token, "").await;
+    assert!(failed(&later.next().await.unwrap()).is_some());
+    let answer = ask(
+        "POST",
+        &format!("/app/v1/moves/{}/again", it["id"]),
+        json!({}),
+    )
+    .await;
+    assert!(
+        answer.starts_with("HTTP/1.1 409") && answer.contains("not readable"),
+        "{answer}"
+    );
+    let answer = ask(
+        "POST",
+        &format!("/app/v1/moves/{}/dismiss", it["id"]),
+        json!({}),
+    )
+    .await;
+    assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+    app.until(|v| v["moves"].is_array() && failed(v).is_none())
+        .await;
+}
+
 /// A push service and the browser behind it.
 mod browser {
     use super::*;
