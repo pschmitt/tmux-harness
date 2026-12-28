@@ -35,8 +35,8 @@
   let terminal: WindowTerminal | undefined
   let link = $state.raw<Link>('connecting')
   let problem = $state('')
-  // A phone would make the window small for everyone, so there it has to be asked for
-  let fit = $state((localStorage.getItem('terminal-fit') ?? String(matchMedia('(pointer: fine)').matches)) === 'true')
+  // With tmux's `window-size latest` the window is this small only until another client is used again
+  let fit = $state(localStorage.getItem('terminal-fit') !== 'false')
   let held = $state.raw(FREE)
   let locked = $state.raw(FREE)
   let keysHidden = $state(false)

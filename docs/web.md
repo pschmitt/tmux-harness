@@ -781,10 +781,10 @@ pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
   the other clients of that session too, and the page follows when one of them
   goes elsewhere. Closing the page only detaches.
 - **Its size counts** like that of any client, so with tmux's `window-size
-  latest` the window has the size of the terminal used last. Switched off with
-  *Fit window*, and from the start on a touch screen, the client is
-  `ignore-size`: the window keeps the size its other clients give it. The page
-  remembers the choice.
+  latest` the window has the size of the terminal used last: that of a phone
+  as soon as it opens there, and the old one again when the computer is used.
+  Switched off with *Fit window*, the client is `ignore-size`: the window keeps
+  the size its other clients give it. The page remembers the choice.
 - **Images** are shown: Sixel, which tmux handles itself, and with tmux's
   `allow-passthrough on` kitty's graphics protocol (`kitten icat`, `timg`;
   `lib/graphics.ts`) and iTerm2's, from programs that send it through tmux
