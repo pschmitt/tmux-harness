@@ -34,7 +34,8 @@
   import { at, hostOf, split, term, windowId, windowKey } from './lib/hosts'
   import { manage, managing } from './lib/manage.svelte'
   import { phone, touch } from './lib/layout'
-  import { folded, motion, prefs, schemes, setScheme, setSlim, setTheme, themeNames, themes } from './lib/prefs.svelte'
+  import { folded, motion, prefs, schemes, setScheme, setSlim, setTextSize, setTheme, themeNames, themes } from './lib/prefs.svelte'
+  import { pinching } from './lib/pinch'
   import { grouped, needsYou, sessions } from './lib/sessions.svelte'
   import { seen } from './lib/seen.svelte'
   import { remember, shared } from './lib/shared.svelte'
@@ -316,6 +317,7 @@
   onMount(() => {
     const stop = new AbortController()
     closeOutside(stop.signal)
+    stop.signal.addEventListener('abort', pinching(() => prefs.textSize, setTextSize))
     sessions.onReplaced = replaced
     sessions.follow(stop.signal)
     hops.onArrived = (old, now) => {

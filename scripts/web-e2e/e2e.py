@@ -305,7 +305,8 @@ def layouts(b, url, errs):
     from playwright.sync_api import expect
 
     def page(width, height, touch=False, scheme="dark", snapshot=asking, at=""):
-        c = b.new_context(viewport={"width": width, "height": height}, has_touch=touch, is_mobile=touch, color_scheme=scheme)
+        # What goes through a service worker would pass by the mocks
+        c = b.new_context(viewport={"width": width, "height": height}, has_touch=touch, is_mobile=touch, color_scheme=scheme, service_workers="block")
         g = c.new_page()
         g.on("pageerror", lambda e: errs.append(str(e)))
         g.route_web_socket(re.compile("/v1/events"), lambda ws: ws.send(json.dumps(snapshot())))
@@ -497,6 +498,7 @@ def layouts(b, url, errs):
     assert len(opened) == 1, (opened, g.url, g.locator("dialog[open], .toast").all_inner_texts())
     expect(g.locator("dialog[open]")).to_have_count(0)
     done(g)
+    text_size(b, url, errs)
 
 
 def test(url):
@@ -787,7 +789,7 @@ def test(url):
         look.get_by_text("TermuxPP", exact=True).click()
         time.sleep(0.3)
         shot("theme-picker.png")
-        assert look.get_by_role("heading").all_inner_texts() == ["Settings", "Appearance", "Prompt box", "Usage limits", "Terminal keys on a touch screen", "Notifications", "Without a network"]
+        assert look.get_by_role("heading").all_inner_texts() == ["Settings", "Appearance", "Text size", "Prompt box", "Usage limits", "Terminal keys on a touch screen", "Notifications", "Without a network"]
         look.get_by_text("Light", exact=True).click()
         shot("theme-picker-light.png")
         look.get_by_text("Dark", exact=True).click()
@@ -1295,6 +1297,74 @@ def terminal_keys(phone, touch, tmux, soon, pane, docs):
     sheet.get_by_role("button", name="Done").tap()
     expect(key("Run")).to_have_count(0)
     expect(key("End")).to_be_visible()
+
+
+def text_size(b, url, errs):
+    """Two fingers change the size of the text and leave the page as wide as it is."""
+    from playwright.sync_api import expect
+
+    c = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
+    g = c.new_page()
+    g.on("pageerror", lambda e: errs.append(str(e)))
+    g.route_web_socket(re.compile("/v1/events"), lambda ws: ws.send(json.dumps(asking())))
+    g.goto(url)
+    expect(g.locator("h2").first).to_be_visible()
+    cdp = c.new_cdp_session(g)
+
+    def fingers(kind, *points):
+        cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [{"x": x, "y": y, "id": i} for i, (x, y) in enumerate(points)]})
+
+    def pinch(near, far, x=195, y=400):
+        fingers("touchStart", (x, y - near), (x, y + near))
+        for i in range(1, 11):
+            at = near + (far - near) * i / 10
+            fingers("touchMove", (x, y - at), (x, y + at))
+            time.sleep(0.02)
+        fingers("touchEnd")
+        time.sleep(0.2)
+
+    font = lambda: float(g.evaluate("parseFloat(getComputedStyle(document.documentElement).fontSize)"))
+    fits = lambda: g.evaluate("[visualViewport.scale, document.documentElement.scrollWidth - innerWidth]")
+    assert font() == 16
+    pinch(100, 125)
+    assert font() == 20 and fits() == [1, 0], (font(), fits())
+    # Something between the fingers stays there
+    where = """([x, y]) => { const e = window.held ??= document.elementFromPoint(x, y); const r = e.getBoundingClientRect(); return (y - r.top) / r.height }"""
+    g.evaluate("""() => { const e = [...document.querySelectorAll('nav.phone, nav.phone *')].find((e) => e.scrollHeight > e.clientHeight + 200 && /auto|scroll/.test(getComputedStyle(e).overflowY)); e.scrollTop = 150 }""")
+    time.sleep(0.3)
+    was = g.evaluate(where, [195, 400])
+    pinch(60, 180)
+    assert font() == 24 and fits() == [1, 0], (font(), fits())
+    off = lambda: (g.evaluate(where, [195, 400]) - was) * g.evaluate("window.held.getBoundingClientRect().height")
+    assert abs(off()) < 3, off()
+    g.screenshot(path="text-large.png")
+    g.reload()
+    expect(g.locator("h2").first).to_be_visible()
+    assert font() == 24, "forgotten"
+    pinch(200, 60)
+    assert font() == 12 and fits() == [1, 0], (font(), fits())
+    g.screenshot(path="text-small.png")
+    c.close()
+
+    c = b.new_context(viewport={"width": 1280, "height": 720}, color_scheme="dark")
+    g = c.new_page()
+    g.on("pageerror", lambda e: errs.append(str(e)))
+    g.route_web_socket(re.compile("/v1/events"), lambda ws: ws.send(json.dumps(asking())))
+    g.goto(url)
+    expect(g.locator("h2").first).to_be_visible()
+    # A touchpad's pinch
+    g.evaluate("for (let i = 0; i < 10; i++) document.querySelector('main').dispatchEvent(new WheelEvent('wheel', { deltaY: -1, ctrlKey: true, bubbles: true, cancelable: true, clientX: 700, clientY: 300 }))")
+    time.sleep(0.2)
+    assert g.evaluate("localStorage.getItem('text-size')") == "110"
+    g.get_by_role("button", name="Settings").first.click()
+    size = g.get_by_role("group", name="Text size")
+    size.get_by_role("button", name="Larger text").click()
+    expect(size).to_contain_text("115%")
+    g.screenshot(path="text-settings.png")
+    size.get_by_role("button", name="115%").click()
+    expect(size).to_contain_text("100%")
+    assert font() == 15
+    c.close()
 
 
 def zoom_by_finger(b, url, errs):
@@ -3305,6 +3375,17 @@ def controls(url):
         model.click()
         shot("controls-phone-model.png")
         g.keyboard.press("Escape")
+        g.locator("article header .window").click()
+        manage = g.get_by_role("dialog", name="Manage conversation")
+        used = manage.get_by_role("region", name="Statistics").get_by_role("group", name="Usage limits")
+        expect(used).to_contain_text("81%")
+        expect(manage.locator("dl div", has_text="Context")).to_contain_text("42%")
+        # Each on one line, side by side, once the sheet is up
+        time.sleep(0.6)
+        picks = [p.bounding_box() for p in manage.locator(".picks button").all()]
+        assert len({round(p["y"]) for p in picks}) == 1 and max(p["height"] for p in picks) < 66, picks
+        shot("controls-phone-manage.png")
+        manage.get_by_role("button", name="Done").click()
         limits = sidebar(g).get_by_role("region", name="Usage limits")
         limits.scroll_into_view_if_needed()
         expect(limits).to_be_visible()

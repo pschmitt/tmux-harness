@@ -1,5 +1,6 @@
 import { tick } from 'svelte'
 import { phone, tablet } from './layout'
+import { textSizeOf } from './pinch'
 import { usageStyles, type UsageStyle } from './usage'
 
 /** How this browser shows the page. */
@@ -17,6 +18,8 @@ const stored = <T extends string>(key: string, all: readonly T[], usual = all[0]
 class Prefs {
   theme = $state<Theme>(stored('theme', themes))
   scheme = $state<Scheme>(stored('scheme', schemes))
+  /** Of the text of the page, in percent; terminals have their own. */
+  textSize = $state(textSizeOf(Number(localStorage.getItem('text-size') ?? 100)))
   /** What the user chose for the sidebar, if they did. */
   sidebar = $state(localStorage.getItem('sidebar'))
   /** The sidebar folded to its icons; a narrow screen shows it whole. */
@@ -42,6 +45,7 @@ const ownBars: Partial<Record<Theme, typeof barColors>> = { termuxpp: { dark: '#
 export function applyLook() {
   document.documentElement.dataset.theme = prefs.theme
   document.documentElement.dataset.scheme = prefs.scheme
+  document.documentElement.style.setProperty('--text-size', String(prefs.textSize / 100))
   document.documentElement.toggleAttribute('data-slim', prefs.slim)
   // The system bars of an installed page follow the choice too
   for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name=theme-color]')) {
@@ -52,6 +56,11 @@ export function applyLook() {
 export function setTheme(theme: Theme) {
   prefs.theme = theme
   localStorage.setItem('theme', theme)
+  applyLook()
+}
+export function setTextSize(percent: number) {
+  prefs.textSize = textSizeOf(percent)
+  localStorage.setItem('text-size', String(prefs.textSize))
   applyLook()
 }
 export function setUsage(style: UsageStyle, numbers: boolean) {

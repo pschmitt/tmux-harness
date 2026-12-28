@@ -194,7 +194,7 @@
   </header>
   {#if talk}<MoveBar s={talk} full />{/if}
 
-  <div class="stage">
+  <div class="stage" data-pinch>
     <div class="box" bind:this={box} {@attach context(() => terminal && selectionMenu(terminal.selection, (text) => { terminal?.paste(text); terminal?.focus() }))}></div>
     {#if !fit && !dismissed && view && view.cols > view.shown}
       <div class="wide" role="status" onpointerdown={stay}>

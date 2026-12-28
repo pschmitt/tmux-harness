@@ -43,7 +43,7 @@
 </article>
 
 <style>
-  .ask { position: relative; display: grid; align-content: start; gap: 0.65rem; min-width: 0; padding: 0.8rem; border: 1px solid color-mix(in oklab, var(--waiting) 45%, transparent); border-radius: 18px; background: color-mix(in oklab, var(--waiting) 8%, var(--solid)); touch-action: pan-y pinch-zoom; }
+  .ask { position: relative; display: grid; align-content: start; gap: 0.65rem; min-width: 0; padding: 0.8rem; border: 1px solid color-mix(in oklab, var(--waiting) 45%, transparent); border-radius: 18px; background: color-mix(in oklab, var(--waiting) 8%, var(--solid)); touch-action: pan-y; }
   a { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 0.7rem; align-items: center; border-radius: 12px; color: inherit; line-height: 1.35; text-decoration: none; }
   a :global(.mark) { grid-row: 1 / 3; align-self: start; width: 2.25rem; height: 2.25rem; margin-top: 0.1rem; border-radius: 12px; }
   .stale { opacity: 0.6; }

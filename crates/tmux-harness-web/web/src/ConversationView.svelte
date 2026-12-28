@@ -453,7 +453,7 @@
   .notes details div { display: grid; gap: 0.3rem; margin-top: 0.3rem; }
   .older { justify-self: center; color: var(--link); }
   /* Up and down is the browser's, to the side ours */
-  .scroll { touch-action: pan-y pinch-zoom; }
+  .scroll { touch-action: pan-y; }
   /* The pages lie side by side, with a gap */
   article { --gap: 0.75rem; }
   article.sliding { will-change: translate; }

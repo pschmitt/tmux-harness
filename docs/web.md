@@ -393,6 +393,12 @@ prompt box with a round attach button, and Tokyo Night in terminals and logs, in
 light and dark. To add one, write its block, and
 its name in `lib/prefs.svelte.ts`.
 
+Two fingers do not zoom the page: they change the size of its text, from 75% to
+150% in steps of 5, and the lines wrap anew (`lib/pinch.ts`). What was between the
+fingers stays there. A touchpad's pinch and the wheel with `Ctrl` do the same;
+the browser's own zoom (`Ctrl` `+`) still works. *Settings* has the size as well,
+and this browser keeps it. Terminals have a size of their own, and images zoom.
+
 It also says how the list on a phone shows each account's usage limits: as
 text, or bars for the 5 hours, the week, both, or the pace (as it is until you
 choose): the week with a
@@ -459,9 +465,10 @@ shows a subagent as it was when it was opened, once it has ended.
 One dialog (a sheet from below on a phone) has all one can do to a
 conversation: rename it, or give it the agent's own title back; pin it; open its
 terminal; stop the agent while it works; [move](#moving-conversations) it;
-switch model and permission mode; close it. It also says what is known about
-it: its state and since when, when it started, how many messages and steps it
-has, how full the context is, its tokens and cost as far as the agent reports
+switch model, effort and permission mode; close it. It also says what is known about
+it: its state and since when, the usage limits of its account with the pace of
+the week, how full the context is, when it started, how many messages and steps
+it has, its tokens and cost as far as the agent reports
 them, what runs in the background, and its folder.
 
 The pencil beside the name renames it. The dialog opens from the name or the tmux window at the top of a conversation, with

@@ -175,7 +175,7 @@
     <button class="plain icon" aria-label="Close images" title="Close" onclick={() => box.close()}><X /></button>
   </header>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class={["stage", { moving, zoomed: view.scale > 1 }]} bind:this={stage} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onlostpointercapture={up} onwheel={wheel} {@attach context(() => image && imageMenu(image.url))}>
+  <div data-pinch class={["stage", { moving, zoomed: view.scale > 1 }]} bind:this={stage} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onlostpointercapture={up} onwheel={wheel} {@attach context(() => image && imageMenu(image.url))}>
     {#if failed}<p class="problem">This image did not load.</p>
     {:else if image}
       {#key image.url}

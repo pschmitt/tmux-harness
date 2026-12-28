@@ -126,7 +126,7 @@
 
 <svelte:window {onkeydown} />
 
-<section aria-label="Edit image">
+<section aria-label="Edit image" data-pinch>
   <header>
     <button class="plain" onclick={onclose}><X />Cancel</button>
     <button class="plain icon" aria-label="Undo" title="Undo (Ctrl Z)" disabled={!before.length} onclick={undo}><Undo2 /></button>

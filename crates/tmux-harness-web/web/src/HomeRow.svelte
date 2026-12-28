@@ -43,7 +43,7 @@
 </div>
 
 <style>
-  .slot { position: relative; isolation: isolate; touch-action: pan-y pinch-zoom; }
+  .slot { position: relative; isolation: isolate; touch-action: pan-y; }
   a { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 0.75rem; align-items: center; margin-inline: -0.6rem; padding: 0.6rem; border-radius: 13px; color: inherit; line-height: 1.35; text-decoration: none; transition: background 0.15s; }
   .stale { opacity: 0.6; }
   .when span { display: inline-flex; align-items: center; gap: 0.3rem; }

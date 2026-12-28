@@ -3,12 +3,13 @@
   import KeysEditor from './KeysEditor.svelte'
   import UsageBars from './UsageBars.svelte'
   import { usageNames, usageStyles } from './lib/usage'
-  import { LogOut, Monitor, Moon, Sun, BellRing, Check } from '@lucide/svelte'
+  import { LogOut, Minus, Monitor, Moon, Plus, Sun, BellRing, Check } from '@lucide/svelte'
   import { account } from './lib/account.svelte'
   import { offline } from './lib/offline.svelte'
   import { app } from './lib/menus'
+  import { LARGEST, SMALLEST, STEP } from './lib/pinch'
   import { push } from './lib/push.svelte'
-  import { prefs, promptBoxes, promptBoxNames, schemes, setPromptBox, setScheme, setTheme, setUsage, themeNames, themes } from './lib/prefs.svelte'
+  import { prefs, promptBoxes, promptBoxNames, schemes, setPromptBox, setScheme, setTextSize, setTheme, setUsage, themeNames, themes } from './lib/prefs.svelte'
 
   let { onclose }: { onclose: () => void } = $props()
 
@@ -45,6 +46,15 @@
         </label>
       {/each}
     </fieldset>
+    <h3 id="text-size">Text size</h3>
+    <div class="account" role="group" aria-labelledby="text-size">
+      <span>Two fingers change it too</span>
+      <span class="size">
+        <button class="plain icon" aria-label="Smaller text" title="Smaller" disabled={prefs.textSize <= SMALLEST} onclick={() => setTextSize(prefs.textSize - STEP)}><Minus /></button>
+        <button class="plain" title="Back to the usual size" onclick={() => setTextSize(100)}>{prefs.textSize}%</button>
+        <button class="plain icon" aria-label="Larger text" title="Larger" disabled={prefs.textSize >= LARGEST} onclick={() => setTextSize(prefs.textSize + STEP)}><Plus /></button>
+      </span>
+    </div>
     <h3>Prompt box</h3>
     <fieldset class="styles">
       <legend class="sr">Layout of the prompt box</legend>
@@ -108,6 +118,8 @@
   .note { margin: 0; color: var(--quiet); font-size: 0.93rem; }
   .account { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 2.75rem; }
   .account button { flex: none; }
+  .size { display: flex; flex: none; align-items: center; }
+  .size button:nth-child(2) { min-width: 4.5rem; justify-content: center; font-variant-numeric: tabular-nums; }
   .styles { display: grid; grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr)); gap: 0.5rem; }
   .styles label { display: grid; gap: 0.2rem; padding: 0.5rem 0.75rem; border: 2px solid var(--edge); border-radius: 14px; }
   .styles label:has(:checked) { border-color: var(--link); font-weight: 650; }

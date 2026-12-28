@@ -205,7 +205,7 @@
   .slot:global(.lifted), .row:global(.lifted) { z-index: 3; border-radius: 13px; background: var(--raised); box-shadow: var(--shadow); cursor: grabbing; }
   .slot, .row, .primary { -webkit-touch-callout: none; user-select: none; }
   /* Swiped: what it does comes in from the side it leaves free */
-  .slot:has(> .row) { touch-action: pan-y pinch-zoom; }
+  .slot:has(> .row) { touch-action: pan-y; }
   .slot:global(.going)::before, .slot:global(.going)::after {
     content: 'Close'; position: absolute; inset-block: 1px; width: 100vw; padding-inline: 1.25rem; border-radius: 13px; display: flex; align-items: center;
     background: color-mix(in oklab, var(--failed) 22%, transparent); color: var(--failed); font-weight: 650; transition: background 0.15s, color 0.15s;
