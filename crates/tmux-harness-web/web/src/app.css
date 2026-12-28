@@ -176,6 +176,22 @@ dialog[open] { opacity: 1; transform: none; transition: opacity 0.18s, transform
 dialog::backdrop { background: oklch(0.12 0.02 var(--hue) / 0.5); backdrop-filter: blur(6px); }
 @starting-style { dialog[open] { opacity: 0; transform: translateY(1rem) scale(0.97); } }
 dialog h2 { margin-bottom: 1rem; font-size: 1.4rem; }
+/* A question before something ends: what it is about, then the ways to go on. From below on a phone */
+dialog.sure { width: min(27rem, calc(100vw - 2rem)); padding: 1.25rem; outline: none; }
+.sure header { display: flex; align-items: center; gap: 0.8rem; --behind: var(--solid); }
+.sure header div { min-width: 0; }
+.sure h2 { margin: 0; font-size: 1.2rem; line-height: 1.3; }
+.sure header p { overflow: hidden; margin: 0; color: var(--quiet); font-size: 0.93rem; text-overflow: ellipsis; white-space: nowrap; }
+.sure .note { margin: 0.9rem 0 0; }
+.sure .ways { display: grid; gap: 0.5rem; margin-top: 1.1rem; }
+.sure .ways.two { grid-template-columns: 1fr 1fr; }
+.sure .ways button { min-height: 2.9rem; }
+.sure .way { justify-content: flex-start; gap: 0.85rem; padding: 0.6rem 0.9rem; border-radius: 14px; line-height: 1.35; text-align: left; }
+.sure .way b { display: block; font-weight: 650; }
+.sure .way small { color: var(--quiet); font-size: 0.875rem; }
+.sure .danger { border-color: color-mix(in oklab, var(--failed) 35%, transparent); background: color-mix(in oklab, var(--failed) 14%, var(--raised)); }
+.sure .ways:not(.two) .plain { color: var(--quiet); }
+:root[data-phone] dialog.sure { width: 100%; max-width: 100%; max-height: 88dvh; margin: auto 0 0; padding-bottom: max(1.25rem, env(safe-area-inset-bottom)); border-width: 1px 0 0; border-radius: 22px 22px 0 0; }
 .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; margin-top: 1.25rem; }
 .problem { color: var(--failed); }
 .quiet { color: var(--quiet); }
