@@ -30,6 +30,7 @@
   import { hostOf, windowPlace } from './lib/hosts'
   import { context } from './lib/menu.svelte'
   import { addToDraft } from './lib/drafts'
+  import { below } from './lib/below'
   import { composer, conversationMenu } from './lib/menus'
   import { outbox } from './lib/outbox.svelte'
   import { Conversation, type Outgoing } from './lib/conversation.svelte'
@@ -430,7 +431,8 @@
   <QuoteButton within={scroller} {foot} />
 
   {#if session}
-    <footer bind:this={foot} class={{ asking: dialog, menu: !dialog && talk.pane?.modal }}>
+    <!-- Higher while the button to the end is there -->
+    <footer bind:this={foot} {@attach below(follow.atEnd ? 8 : 56)} class={{ asking: dialog, menu: !dialog && talk.pane?.modal }}>
       {#if !follow.atEnd}<button class="latest icon" aria-label="Go to latest" title="Go to latest" onclick={toEnd}><ArrowDown /></button>{/if}
       {#if dialog && (moving?.phase ?? 'waiting') === 'waiting'}
         {#key dialog.id ?? dialog.question}

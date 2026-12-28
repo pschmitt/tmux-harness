@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
   import Keycap from './Keycap.svelte'
+  import { below } from './lib/below'
   import { REPEATING, way, type Act, type Button, type Layout } from './lib/extrakeys'
   import { MODIFIERS, type Held } from './lib/keys'
 
@@ -20,13 +21,6 @@
   const presses = new Map<number, Press>()
   let down = $state.raw<Button[]>([])
   let bar: HTMLElement
-  /** A note over the keys would take the taps, and one right above them hide their menus. */
-  let high = $state(0)
-  $effect(() => {
-    const root = document.documentElement
-    root.style.setProperty('--below', `${high + 68}px`)
-    return () => root.style.removeProperty('--below')
-  })
   /** Above the key that was pressed last: what lifting the finger does, or its menu. */
   let bubble = $state.raw<{ act?: Act; menu?: Act[]; picked: number; x: number; y: number }>()
 
@@ -168,7 +162,8 @@
 </script>
 
 <!-- A press must not take the focus from the terminal, or a phone's keyboard would go -->
-<div class="keys" bind:this={bar} bind:offsetHeight={high} role="toolbar" tabindex="-1" aria-label="Keys" onpointerdown={(e) => e.preventDefault()} oncontextmenu={(e) => e.preventDefault()}>
+<!-- A note over the keys would take the taps, and one right above them hide their menus -->
+<div class="keys" bind:this={bar} {@attach below(68)} role="toolbar" tabindex="-1" aria-label="Keys" onpointerdown={(e) => e.preventDefault()} oncontextmenu={(e) => e.preventDefault()}>
   {#each layout.rows as row, y (y)}
     <div class="row">
       {#each row as button, x (x)}

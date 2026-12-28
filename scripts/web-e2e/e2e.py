@@ -5035,6 +5035,11 @@ def start(url):
         prompt.fill("Mine")
         edit.click()
         expect(g.locator(".toasts")).to_contain_text("Not taken back")
+        clear_of_prompt(g, "toast.png")
+        size = g.viewport_size
+        g.set_viewport_size({"width": 390, "height": 780})
+        clear_of_prompt(g, "toast-phone.png")
+        g.set_viewport_size(size)
         expect(prompt).to_have_value("Mine")
         g.unroute("**/queue/take")
         edit.click()
@@ -5050,6 +5055,16 @@ def start(url):
         print("start page errors:", errs)
         b.close()
         sys.exit(bool(errs))
+
+
+def clear_of_prompt(g, shot):
+    """A notice stands above the prompt box, in the middle of its column."""
+    g.wait_for_timeout(500)
+    g.screenshot(path=shot)
+    note, foot, main = (g.locator(what).bounding_box() for what in (".toast >> nth=-1", "main footer", "main"))
+    middle = lambda box: box["x"] + box["width"] / 2
+    assert foot["y"] - 70 < note["y"] + note["height"] <= foot["y"], (note, foot)
+    assert abs(middle(note) - middle(main)) < 2, (note, main)
 
 
 def blank(url):

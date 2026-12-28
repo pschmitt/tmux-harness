@@ -14,6 +14,7 @@
   import StateIcon from './StateIcon.svelte'
   import StartBox from './StartBox.svelte'
   import Usage from './Usage.svelte'
+  import { below } from './lib/below'
   import { says } from './lib/board'
   import { Asking } from './lib/asking.svelte'
   import { hops } from './lib/hop.svelte'
@@ -69,23 +70,6 @@
     const n = sessions.all.filter((s) => s.host === h.name).length
     return n ? `${n} open` : 'Nothing runs'
   }
-
-  /** Notices stand above the box, not on it. */
-  function below(dock: HTMLElement) {
-    const root = document.documentElement
-    let mine = ''
-    /** The keys of a terminal say it as well, while the start page is hidden on a phone. */
-    const drop = () => { if (root.style.getPropertyValue('--below') === mine) root.style.removeProperty('--below') }
-    const watch = new ResizeObserver(() => {
-      if (!dock.offsetHeight) return drop()
-      root.style.setProperty('--below', (mine = `${dock.offsetHeight + 8}px`))
-    })
-    watch.observe(dock)
-    return () => {
-      watch.disconnect()
-      drop()
-    }
-  }
 </script>
 
 {#snippet rows(list: Session[])}
@@ -126,7 +110,7 @@
       {@render group('idle', idle)}
       <div class="shelf"><Shelf now={now / 1000} /></div>
     </div>
-    {#if live}<div class="dock" {@attach below}><StartBox {onopen} slim onmore={onnew} /></div>{/if}
+    {#if live}<div class="dock" {@attach below()}><StartBox {onopen} slim onmore={onnew} /></div>{/if}
   </nav>
 {:else}
   <div class="page" {@attach context(pageMenu)}>
@@ -170,7 +154,7 @@
         {/if}
       </div>
     </div>
-    {#if live}<div class="dock" {@attach below}><StartBox {onopen} /></div>{/if}
+    {#if live}<div class="dock" {@attach below()}><StartBox {onopen} /></div>{/if}
   </div>
 {/if}
 
