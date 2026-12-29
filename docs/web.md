@@ -930,7 +930,9 @@ agent asks something it hides by itself.
 What runs or has failed comes first in the list.
 
 - **Log:** the live stream in its colours, dark in both schemes as the terminal.
-  It follows its end until one scrolls up. The stream is open only while the
+  It follows its end until one scrolls up. Its text gets a little smaller where the
+  width of the pane fits then; longer lines wrap, except in tables and trees drawn
+  with lines, which scroll sideways. The stream is open only while the
   panel is shown, and reconnects.
 - **Progress:** the steps with their times and the time left (by the browser's
   clock, so a skewed one shows).

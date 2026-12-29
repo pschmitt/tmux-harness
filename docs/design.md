@@ -2906,18 +2906,21 @@ Decisions (2026-12-20):
   the newest 5000 history lines (`capture-pane -e -p -S -5000 -E -1`) and the
   screen in one `tmux` process together with `#{history_size}`. Afterwards the
   `history_size` of the registry's listing says what to read: unchanged, the
-  screen only; grown by d, the d newest history lines (`-S -d -E -1`) are
-  appended to the kept history and the screen is read again, so an update
-  never rereads the history. A read whose `history_size` or line count does
-  not match the listing (the pane moved meanwhile) is repeated in full. A new
+  screen; grown by d, the d newest history lines too, which are appended to
+  the kept history. Both read the last 200 kept lines again and compare them:
+  a program that clears the pane and prints as many lines anew leaves the
+  same `history_size`. A read whose `history_size`, line count or those lines
+  do not fit (the pane moved meanwhile, or was printed anew) is repeated in full.
+  A pane that was just cleared (its history shrank, or less than half of the
+  lines are left) while its command runs is read again every 750 ms, at most
+  4 times, until its output is back, so that a redraw loop does not flicker. A new
   `snapshot` replaces the list (the app accepts one at any time,
   `ChatPanelContent`) when the history shrank or was cleared or the kept
   history would pass 6000 lines (the front is then cut back to 5000; the slack
   keeps a busy log from sending a snapshot at every line). Otherwise the
   list is sent as the usual `update` diff by index, which for output that
   scrolls is only the new lines. A full read also runs every 60 s and is
-  diffed, so a history change the sizes hid (cleared and regrown between two
-  listings) lasts at most a minute. tmux's own `history-limit` bounds the
+  diffed, so a change further up than those 200 lines lasts at most a minute. tmux's own `history-limit` bounds the
   history anyway (2000 lines by default). A status change forces one last capture before the `status` frame.
   `window_activity` is per window, so output in the agent's own pane also
   makes the panel due once; the diff then sends nothing. While a stream is

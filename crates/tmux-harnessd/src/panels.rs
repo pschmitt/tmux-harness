@@ -266,6 +266,15 @@ async fn capture(
 
 /// The history lines a snapshot carries, the newest ones.
 const HISTORY_KEEP: usize = 5000;
+
+/// The newest kept history lines that every read reads again. A program that clears the pane and
+/// prints as many lines anew (`while :; do clear; ...; done`) leaves the same `history_size`;
+/// only the lines tell.
+const HISTORY_TAIL: usize = 200;
+
+/// After a clear, how often and how many times to look again until the output is back.
+const REDRAW_GAP: Duration = Duration::from_millis(750);
+const REDRAW_LOOKS: usize = 4;
 /// The kept history may grow to this before the front is cut (with a new
 /// snapshot): cutting at every update past [`HISTORY_KEEP`] would send the
 /// whole list each time.
@@ -322,22 +331,59 @@ impl Feed {
         }
     }
 
+    /// How many of the kept history lines a read that adds to them reads again.
+    fn tail(&self) -> usize {
+        self.history.len().min(HISTORY_TAIL)
+    }
+
+    /// The history a read has to ask for.
+    fn wanted(&self, fetch: Fetch) -> usize {
+        match fetch {
+            Fetch::Screen => self.tail(),
+            Fetch::Delta(d) => self.tail() + d as usize,
+            Fetch::Full => HISTORY_KEEP,
+        }
+    }
+
+    /// The new history lines of a read that asked for the kept tail and `new` more, if the tail
+    /// is what was kept.
+    fn after_tail(&self, mut history: Vec<String>, new: usize) -> Option<Vec<String>> {
+        let tail = self.tail();
+        if history.len() != tail + new
+            || history[..tail] != self.history[self.history.len() - tail..]
+        {
+            return None;
+        }
+        Some(history.split_off(tail))
+    }
+
+    /// Whether the pane was cleared since the last read, so that its program may be about to
+    /// print all of it again.
+    fn cleared(&self, cap: &PanelScreen) -> bool {
+        let before = self.size as usize + (self.shown.len() - self.history.len());
+        let now = cap.history_size as usize + cap.screen.len();
+        self.started && (cap.history_size < self.size || now * 2 < before)
+    }
+
     /// Applies a read made for `fetch`. A new snapshot is the answer when the
     /// history was cleared or shrank, or the front has to be cut; else the
     /// diff of the list by index.
     fn take(&mut self, fetch: Fetch, cap: PanelScreen) -> Out {
         let snapshot = match fetch {
             Fetch::Screen => {
-                if cap.history_size != self.size {
+                if cap.history_size != self.size || self.after_tail(cap.history, 0).is_none() {
                     return Out::Inconsistent;
                 }
                 false
             }
             Fetch::Delta(d) => {
-                if cap.history_size != self.size + d || cap.history.len() != d as usize {
+                if cap.history_size != self.size + d {
                     return Out::Inconsistent;
                 }
-                self.history.extend(cap.history);
+                let Some(new) = self.after_tail(cap.history, d as usize) else {
+                    return Out::Inconsistent;
+                };
+                self.history.extend(new);
                 self.size = cap.history_size;
                 false
             }
@@ -375,21 +421,30 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Reads the pane as `feed` needs (all of it when `full`) and applies it.
+/// Reads the pane as `feed` needs (all of it when `full`) and applies it. While its program
+/// `running`, a cleared pane is looked at again until its output is back: else each round of a
+/// redraw loop shows it empty for a moment.
 async fn read(
     feed: &mut Feed,
     pane: &str,
     hub: &Hub,
     full: bool,
+    running: bool,
 ) -> Result<Out, tmux_harness_core::run::TmuxError> {
     let listed = hub.stamp(pane).map(|s| s.history);
     let fetch = if full { Fetch::Full } else { feed.plan(listed) };
-    let want = match fetch {
-        Fetch::Screen => 0,
-        Fetch::Delta(d) => d as usize,
-        Fetch::Full => HISTORY_KEEP,
-    };
-    let out = feed.take(fetch, capture(pane, want).await?);
+    let mut cap = capture(pane, feed.wanted(fetch)).await?;
+    if running && feed.cleared(&cap) {
+        for _ in 0..REDRAW_LOOKS {
+            tokio::time::sleep(REDRAW_GAP).await;
+            cap = capture(pane, HISTORY_KEEP).await?;
+            if !feed.cleared(&cap) {
+                break;
+            }
+        }
+        return Ok(feed.take(Fetch::Full, cap));
+    }
+    let out = feed.take(fetch, cap);
     if out != Out::Inconsistent || fetch == Fetch::Full {
         return Ok(out);
     }
@@ -408,7 +463,7 @@ async fn serve(mut socket: WebSocket, hub: Arc<Hub>, first: Panel) {
     let mut gate = CaptureGate::new(SAFETY_REFRESH).with_min_gap(MIN_GAP);
 
     let mut feed = Feed::default();
-    let Ok(Out::Snapshot(lines)) = read(&mut feed, &pane, &hub, true).await else {
+    let Ok(Out::Snapshot(lines)) = read(&mut feed, &pane, &hub, true, first.running).await else {
         let _ = socket.send(WsMessage::Close(None)).await;
         return;
     };
@@ -445,7 +500,7 @@ async fn serve(mut socket: WebSocket, hub: Arc<Hub>, first: Panel) {
                 if gate.due(&pane, hub.stamp(&pane).as_ref(), Instant::now()) {
                     // A full read now and then keeps a missed history change from lasting
                     let full = last_full.elapsed() >= SAFETY_REFRESH;
-                    let out = match read(&mut feed, &pane, &hub, full).await {
+                    let out = match read(&mut feed, &pane, &hub, full, now.running).await {
                         Ok(out) => out,
                         Err(tmux_harness_core::run::TmuxError::NoServer) => break,
                         Err(tmux_harness_core::run::TmuxError::Failed(message)) if message.starts_with("can't find pane: ") => break,
@@ -561,12 +616,15 @@ mod tests {
         // Nothing moved in the history: the screen alone is read
         assert_eq!(feed.plan(Some(2)), Fetch::Screen);
         assert_eq!(
-            feed.take(Fetch::Screen, cap(2, &[], &["s1", "s2", "s3"])),
+            feed.take(Fetch::Screen, cap(2, &["h1", "h2"], &["s1", "s2", "s3"])),
             Out::Update(json!({"type":"update","count":5,"changes":[[4,"s3"]]}))
         );
         // One line scrolled off: history +1, the screen is the same list shifted
         assert_eq!(feed.plan(Some(3)), Fetch::Delta(1));
-        let out = feed.take(Fetch::Delta(1), cap(3, &["s1"], &["s2", "s3", "s4"]));
+        let out = feed.take(
+            Fetch::Delta(1),
+            cap(3, &["h1", "h2", "s1"], &["s2", "s3", "s4"]),
+        );
         assert_eq!(
             out,
             Out::Update(json!({"type":"update","count":6,"changes":[[5,"s4"]]}))
@@ -574,7 +632,10 @@ mod tests {
         assert_eq!(feed.history, lines(&["h1", "h2", "s1"]));
         // The same read again changes nothing
         assert_eq!(
-            feed.take(Fetch::Screen, cap(3, &[], &["s2", "s3", "s4"])),
+            feed.take(
+                Fetch::Screen,
+                cap(3, &["h1", "h2", "s1"], &["s2", "s3", "s4"])
+            ),
             Out::Unchanged
         );
     }
@@ -586,6 +647,53 @@ mod tests {
         let out = feed.take(Fetch::Full, cap(0, &[], &["new"]));
         assert_eq!(out, Out::Snapshot(lines(&["new"])));
         assert!(feed.history.is_empty());
+    }
+
+    #[test]
+    fn output_that_is_cleared_and_printed_again_at_the_same_length_is_seen() {
+        let mut feed = started(&["== a", "1m"], &["== b", "1m"]);
+        assert_eq!(feed.plan(Some(2)), Fetch::Screen);
+        let again = cap(2, &["== a", "2m"], &["== b", "2m"]);
+        assert!(!feed.cleared(&again));
+        assert_eq!(feed.take(Fetch::Screen, again.clone()), Out::Inconsistent);
+        assert_eq!(
+            feed.take(Fetch::Full, again),
+            Out::Update(json!({"type":"update","count":4,"changes":[[1,"2m"],[3,"2m"]]}))
+        );
+        // Longer than before
+        assert_eq!(
+            feed.take(Fetch::Delta(1), cap(3, &["== a", "3m", "3m"], &["== b"])),
+            Out::Inconsistent
+        );
+    }
+
+    #[test]
+    fn a_pane_in_the_middle_of_a_redraw_is_known() {
+        let feed = started(&["h1", "h2"], &["s1", "s2"]);
+        assert!(feed.cleared(&cap(0, &[], &["h1"])));
+        assert!(!feed.cleared(&cap(2, &["h1", "h2"], &["s1"])));
+        // Nothing was in the history: the screen got empty
+        let feed = started(&[], &["s1", "s2", "s3"]);
+        assert!(feed.cleared(&cap(0, &[], &["s1"])));
+        assert!(!feed.cleared(&cap(0, &[], &["s1", "s2"])));
+        assert!(!Feed::default().cleared(&cap(0, &[], &[])));
+    }
+
+    #[test]
+    fn only_the_end_of_a_long_history_is_read_again() {
+        let all: Vec<String> = (0..1000).map(|i| format!("h{i}")).collect();
+        let mut feed = Feed::default();
+        let read = |history: &[String]| PanelScreen {
+            history_size: 1000,
+            history: history.to_vec(),
+            screen: lines(&["s"]),
+        };
+        feed.take(Fetch::Full, read(&all));
+        assert_eq!(feed.wanted(Fetch::Screen), HISTORY_TAIL);
+        assert_eq!(feed.wanted(Fetch::Delta(3)), HISTORY_TAIL + 3);
+        let end = read(&all[1000 - HISTORY_TAIL..]);
+        assert_eq!(feed.take(Fetch::Screen, end), Out::Unchanged);
+        assert_eq!(feed.history.len(), 1000);
     }
 
     #[test]

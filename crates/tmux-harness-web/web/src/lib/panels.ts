@@ -151,6 +151,17 @@ export class LogBuffer {
   }
 }
 
+/**
+ * How the lines of a pane are set. They are as wide as the pane, so wrapping them again tears tables
+ * and trees apart: rather a smaller size, down to `floor`. Wider ones wrap at the full size, but what
+ * is drawn with lines keeps its rows and scrolls sideways.
+ */
+export function setting(columns: number, drawn: boolean, room: number, size: number, floor: number, cell: number): { size: number; wrap: boolean } {
+  const fits = columns ? Math.min(size, Math.floor((room / (columns * cell)) * 20) / 20) : size
+  if (fits >= floor) return { size: fits, wrap: false }
+  return drawn ? { size: floor, wrap: false } : { size, wrap: true }
+}
+
 export type Status = 'running' | 'done' | 'failed' | 'none'
 
 /** A pager keeps a diff, image or file pane running; that says nothing. */

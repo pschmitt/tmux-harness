@@ -1,8 +1,8 @@
 <script lang="ts">
   import { ArrowDown } from '@lucide/svelte'
-  import { onMount, untrack } from 'svelte'
+  import { flushSync, onMount, untrack } from 'svelte'
   import { backoff, listen, pause } from './lib/api'
-  import { BOLD, DIM, INVERSE, ITALIC, LogBuffer, STRIKE, UNDERLINE, parseAnsi, type Patch, type Span } from './lib/panels'
+  import { BOLD, DIM, INVERSE, ITALIC, LogBuffer, STRIKE, UNDERLINE, parseAnsi, setting, type Patch, type Span } from './lib/panels'
 
   let { path: from, onstatus, onlink }: {
     /** The stream of a panel or of a command in the background. */
@@ -27,6 +27,37 @@
     const up = scroller.scrollTop < top
     top = scroller.scrollTop
     if (up || !atEnd) atEnd = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 24
+  }
+
+  let probe: HTMLElement
+  let columns = 0
+  let drawn = false
+  let look = $state({ size: 0, wrap: true })
+  /** How much wider than the probe says: signs of another font are not always as wide. */
+  let stretch = 1
+  /** The widest line so far counts, so that the size does not change with every line. */
+  function measure(rows: Iterable<Element>) {
+    for (const row of rows) {
+      const text = row.textContent.trimEnd()
+      columns = Math.max(columns, [...text].length)
+      drawn ||= /[\u2500-\u257f]/.test(text)
+    }
+  }
+  function fit() {
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
+    const { paddingLeft, paddingRight } = getComputedStyle(scroller)
+    const room = scroller.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight) - 1
+    for (let i = 0; i < 3; i++) {
+      // The probe is 100 characters at 10px
+      const next = setting(columns, drawn, room, 0.82 * rem, 0.6 * rem, (probe.offsetWidth / 1000) * stretch)
+      if (next.size !== look.size || next.wrap !== look.wrap) {
+        look = next
+        flushSync()
+      }
+      const wide = lines.scrollWidth
+      if (next.wrap || wide <= room + 1 || next.size <= 0.6 * rem) return
+      stretch *= (wide + 1) / room
+    }
   }
 
   const ink = (colour: number | string | undefined, set: (value: string) => void, name: string, classes: string[]) => {
@@ -65,14 +96,26 @@
     }
     const old = lines.childElementCount
     for (const i of changed) if (i < old) write(lines.children[i]!, log.lines[i]!)
+    const fresh = [...added.children, ...changed.filter((i) => i < old).map((i) => lines.children[i]!)]
     lines.append(added)
+    measure(fresh)
+    fit()
     empty = length ? '' : 'No output yet'
   }
 
   onMount(() => {
     const stop = new AbortController()
-    const resized = new ResizeObserver(() => { if (atEnd) toEnd() })
+    const resized = new ResizeObserver(() => {
+      fit()
+      if (atEnd) toEnd()
+    })
     resized.observe(scroller)
+    void document.fonts.ready.then(() => {
+      if (stop.signal.aborted) return
+      stretch = 1
+      fit()
+      if (atEnd) toEnd()
+    })
     const path = untrack(() => from)
     void (async () => {
       for (let failures = 0; !stop.signal.aborted; failures++) {
@@ -106,9 +149,10 @@
 </script>
 
 <div class="wrap">
+  <span class="probe" bind:this={probe} aria-hidden="true">{'0'.repeat(100)}</span>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div class="log" bind:this={scroller} onscroll={scrolled} tabindex="0" role="log" aria-label="Output" aria-live="off">
-    <div class="lines" bind:this={lines}></div>
+    <div class={['lines', { folds: look.wrap }]} style:font-size={look.size ? `${look.size}px` : undefined} bind:this={lines}></div>
     {#if empty}<p>{empty}</p>{/if}
   </div>
   {#if !atEnd}<button class="follow" onclick={toEnd}><ArrowDown />Follow</button>{/if}
@@ -121,7 +165,9 @@
     flex: 1; min-width: 0; overflow: auto; overflow-anchor: auto; padding: 0.65rem 0.9rem; background: var(--paper); color: var(--ink); color-scheme: dark; font: 0.82rem/1.45 var(--mono);
   }
   .log:focus-visible { outline-offset: -2px; }
-  .lines { white-space: pre-wrap; overflow-wrap: anywhere; font-variant-ligatures: none; }
+  .lines { width: max-content; min-width: 100%; white-space: pre; font-variant-ligatures: none; }
+  .lines.folds { width: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .probe { position: absolute; visibility: hidden; font: 10px var(--mono); white-space: pre; pointer-events: none; }
   .lines > :global(div) { min-height: 1.45em; }
   p { color: var(--c8); }
   .lines :global(.inverse) { color: var(--paper); background: var(--ink); }

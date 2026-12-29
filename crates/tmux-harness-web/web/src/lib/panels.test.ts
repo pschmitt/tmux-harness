@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BOLD, INVERSE, LogBuffer, UNDERLINE, diffFiles, eta, fileLine, parseAnsi, status } from './panels'
+import { BOLD, INVERSE, LogBuffer, UNDERLINE, diffFiles, eta, fileLine, parseAnsi, setting, status } from './panels'
 import type { Panel } from './types'
 
 describe('parseAnsi', () => {
@@ -73,5 +73,18 @@ describe('panels', () => {
     expect(fileLine('/a/x.rs:12', '/a/x.rs')).toBe(12)
     expect(fileLine('/a/x.rs:12:3', '/a/x.rs')).toBe(12)
     expect(fileLine('/a/x:12', '/a/x:12')).toBeUndefined()
+  })
+})
+
+describe('setting', () => {
+  const at = (columns: number, drawn = false) => setting(columns, drawn, 360, 13, 9.6, 0.6)
+  it('keeps the size when the pane is narrow, and makes it smaller until it fits', () => {
+    expect(at(0)).toEqual({ size: 13, wrap: false })
+    expect(at(40)).toEqual({ size: 13, wrap: false })
+    expect(at(53)).toEqual({ size: 11.3, wrap: false })
+  })
+  it('wraps what is too wide, but never what is drawn with lines', () => {
+    expect(at(160)).toEqual({ size: 13, wrap: true })
+    expect(at(160, true)).toEqual({ size: 9.6, wrap: false })
   })
 })
