@@ -1308,8 +1308,8 @@ def terminal_keys(phone, touch, tmux, soon, pane, docs):
     soon(lambda: pane("pane_current_command") != "cat", lambda: "cat still runs")
     key("Ctrl").tap()
     expect(key("Ctrl")).to_have_attribute("aria-pressed", "false")
-    # Down on Esc puts them away. The tap that brings them back was lost twice in CI and never in 400 tries
-    # elsewhere: what the page saw of it tells whether it arrived
+    # Down on Esc puts them away. The tap that brings them back was lost three times in CI: touchstart and touchend
+    # arrived, 45 ms after the keys had gone, and Chromium made no click of them. No finger is that fast
     phone.evaluate("""() => {
         const seen = window.touches = []
         const name = (el) => el.closest?.('button')?.getAttribute('aria-label') || el.closest?.('button')?.textContent || el.tagName
@@ -1324,6 +1324,7 @@ def terminal_keys(phone, touch, tmux, soon, pane, docs):
     drag("Esc", 0, 40)
     expect(phone.get_by_role("toolbar", name="Keys")).to_have_count(0)
     show = phone.get_by_role("button", name="Show the keys")
+    phone.wait_for_timeout(400)
     show.tap()
     try:
         expect(phone.get_by_role("toolbar", name="Keys")).to_be_visible(timeout=8000)
