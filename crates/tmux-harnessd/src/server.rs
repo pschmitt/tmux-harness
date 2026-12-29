@@ -399,17 +399,19 @@ async fn agents_response() -> AgentsResponse {
     // from the cache, a stale one is refreshed in the background. Only lists
     // never loaded are waited for, all at once.
     let agents = tokio::task::spawn_blocking(|| {
-        use tmux_harness_core::{config, model_lists};
+        use tmux_harness_core::{config, default_model, model_lists};
         let config = config::current();
-        model_lists::discovered_all(&config.without_models());
-        config.launchable_with(&|kind, command| {
-            let models = model_lists::discovered(kind, command);
+        model_lists::discovered_all(&config.asked());
+        let mut agents = config.launchable_with(&|key| {
+            let models = model_lists::discovered(key);
             if models.is_empty() {
-                config::builtin_models(kind)
+                config::builtin_models(key.kind)
             } else {
                 models
             }
-        })
+        });
+        default_model::fill(&config, &mut agents);
+        agents
     })
     .await
     .unwrap_or_default();

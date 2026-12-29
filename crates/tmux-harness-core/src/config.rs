@@ -12,6 +12,8 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{AgentKind, AgentLook};
+use crate::model_lists::Key;
+use crate::tmux::valid_model;
 
 /// A model a client can offer for an agent: `models = [{ id = "opus" }]`.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -168,6 +170,9 @@ pub struct AgentEntry {
     /// The models a client offers for this agent (`GET /v1/agents`); when
     /// empty, the agent's own list (see [`crate::model_lists`]).
     pub models: Vec<ModelOption>,
+    /// The model it starts with when it is told none, for a command whose
+    /// default cannot be found out (see [`crate::default_model`]).
+    pub default_model: Option<String>,
     /// Overrides for the agent's usage numbers (`[agents.usage]`).
     pub usage: UsageConfig,
 }
@@ -523,6 +528,7 @@ impl AgentConfig {
                     o.pane_agent = e.pane_agent.or(o.pane_agent.take());
                     o.command = e.command.or(o.command.take());
                     o.config_dir = e.config_dir.or(o.config_dir.take());
+                    o.default_model = e.default_model.or(o.default_model.take());
                     o.icon = e.icon.or(o.icon.take());
                     o.color = e.color.or(o.color.take());
                     if !e.processes.is_empty() {
@@ -782,38 +788,90 @@ pub struct AgentInfo {
     /// listed by its CLI).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<ModelOption>,
+    /// The model it starts with when it is told none: the id of one of
+    /// `models`, or the full one of another; `None` when that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+}
+
+impl AgentEntry {
+    /// Where the agent keeps its conversations and settings: `config-dir`,
+    /// else the usual place for the plain entry of a kind. OpenCode's settings
+    /// are elsewhere.
+    pub fn dir(&self) -> Option<PathBuf> {
+        let kind = self.agent_kind()?;
+        match &self.config_dir {
+            Some(dir) => Some(expand_home(dir)),
+            None if self.id == kind.as_str() => default_dir(kind),
+            None => None,
+        }
+    }
+
+    /// Whom to ask for the models of this entry.
+    pub fn key(&self) -> Option<Key> {
+        Some(Key {
+            kind: self.agent_kind()?,
+            command: self.launch_command()?,
+            config_dir: self.config_dir.as_deref().map(expand_home),
+        })
+    }
+}
+
+/// `~/` in front stands for the home directory.
+fn expand_home(dir: &Path) -> PathBuf {
+    match (dir.strip_prefix("~"), std::env::var_os("HOME")) {
+        (Ok(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => dir.to_owned(),
+    }
+}
+
+pub(crate) fn default_dir(kind: AgentKind) -> Option<PathBuf> {
+    let var = |name: &str| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let home = var("HOME")?;
+    Some(match kind {
+        AgentKind::Claude => var("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude")),
+        AgentKind::Codex => var("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
+        AgentKind::Agy => home.join(".gemini/antigravity-cli"),
+        AgentKind::Opencode => var("XDG_DATA_HOME")
+            .unwrap_or_else(|| home.join(".local/share"))
+            .join("opencode"),
+    })
 }
 
 impl AgentConfig {
     /// The agents a client can start: entries with a known `kind` and a
     /// command, in file order (built-ins first).
     pub fn launchable(&self) -> Vec<AgentInfo> {
-        self.launchable_with(&|kind, _| builtin_models(kind))
+        self.launchable_with(&|key| builtin_models(key.kind))
     }
 
-    /// The agents a client can start whose entry lists no models: their CLIs
-    /// are asked.
-    pub fn without_models(&self) -> Vec<(AgentKind, String)> {
+    /// The agents a client can start whose CLIs are asked: those whose entry
+    /// lists no models, and Claude Code for its default model.
+    pub fn asked(&self) -> Vec<Key> {
         self.entries
             .iter()
-            .filter(|e| e.models.is_empty())
-            .filter_map(|e| Some((e.agent_kind()?, e.launch_command()?)))
+            .filter(|e| {
+                let claude = e.agent_kind() == Some(AgentKind::Claude);
+                e.models.is_empty() || (claude && e.default_model.is_none())
+            })
+            .filter_map(AgentEntry::key)
             .collect()
     }
 
     /// [`launchable`](Self::launchable) with `fallback` naming the models of
-    /// an entry that lists none, by its kind and command.
-    pub fn launchable_with(
-        &self,
-        fallback: &dyn Fn(AgentKind, &str) -> Vec<ModelOption>,
-    ) -> Vec<AgentInfo> {
+    /// an entry that lists none.
+    pub fn launchable_with(&self, fallback: &dyn Fn(&Key) -> Vec<ModelOption>) -> Vec<AgentInfo> {
         self.entries
             .iter()
             .filter_map(|e| {
                 let kind = e.agent_kind()?;
                 let command = e.launch_command()?;
                 let models = if e.models.is_empty() {
-                    fallback(kind, &command)
+                    fallback(&e.key()?)
                 } else {
                     e.models
                         .iter()
@@ -836,6 +894,7 @@ impl AgentConfig {
                     color: e.color.clone().filter(|c| is_color(c)),
                     command,
                     models,
+                    default_model: e.default_model.clone().filter(|m| valid_model(m)),
                 })
             })
             .collect()
@@ -1034,13 +1093,34 @@ processes = ["mimo", "aider"]
     }
 
     #[test]
+    fn an_entry_can_name_its_default_model() {
+        let c = AgentConfig::from_toml(
+            "[[agents]]\nid = \"claude\"\nconfig-dir = \"/c\"\nmodels = [{ id = \"mine\" }]\n\
+             [[agents]]\nid = \"gate\"\nkind = \"claude\"\ncommand = \"gate\"\n\
+             default-model = \"auto\"\nmodels = [{ id = \"auto\" }]\n",
+        )
+        .unwrap();
+        let list = c.launchable();
+        let named = |id: &str| list.iter().find(|a| a.id == id).unwrap();
+        assert_eq!(named("gate").default_model.as_deref(), Some("auto"));
+        let json = serde_json::to_value(named("gate")).unwrap();
+        assert_eq!(json["defaultModel"], "auto");
+        assert_eq!(named("claude").default_model, None);
+        // Claude Code is asked for it where the entry does not say
+        let asked = c.asked();
+        let claude = asked.iter().find(|k| k.command == "claude").unwrap();
+        assert_eq!(claude.config_dir.as_deref(), Some(Path::new("/c")));
+        assert!(asked.iter().all(|k| k.command != "gate"));
+    }
+
+    #[test]
     fn discovered_models_fill_in_where_the_entry_lists_none() {
         let c = AgentConfig::from_toml(FILE).unwrap();
-        let fallback = |kind: AgentKind, _: &str| {
-            if kind == AgentKind::Codex {
+        let fallback = |key: &Key| {
+            if key.kind == AgentKind::Codex {
                 vec![ModelOption::new("gpt-x", "GPT X")]
             } else {
-                builtin_models(kind)
+                builtin_models(key.kind)
             }
         };
         let list = c.launchable_with(&fallback);

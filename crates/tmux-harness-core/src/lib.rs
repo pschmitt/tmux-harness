@@ -14,6 +14,7 @@ pub mod claude_facts;
 pub mod claude_registry;
 pub mod codex_appserver;
 pub mod config;
+pub mod default_model;
 pub mod dialog;
 pub mod facts;
 pub mod gate;

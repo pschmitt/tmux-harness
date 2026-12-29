@@ -113,7 +113,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Claim ownership before starting any agent discovery or other background work.
     let (listener, _socket_lock) = socket::bind(&socket_path, private_dir).await?;
     // The agents' model lists, so the first client asking need not wait for their CLIs
-    tmux_harness_core::model_lists::prefetch(tmux_harness_core::config::current().without_models());
+    tmux_harness_core::model_lists::prefetch(tmux_harness_core::config::current().asked());
     let upload_dir = args.upload_dir.unwrap_or_else(|| {
         let base = std::env::var("XDG_CACHE_HOME")
             .map(PathBuf::from)

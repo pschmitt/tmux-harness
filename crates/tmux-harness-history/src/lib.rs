@@ -70,11 +70,7 @@ pub fn agents_of(config: &AgentConfig) -> Agents {
         .iter()
         .filter_map(|entry| {
             let kind = entry.agent_kind()?;
-            let config_dir = match &entry.config_dir {
-                Some(dir) => expand_home(dir),
-                None if entry.id == kind.as_str() => default_dir(kind)?,
-                None => return None,
-            };
+            let config_dir = entry.dir()?;
             let command = entry.launch_command()?;
             Some((
                 entry.id.clone(),
@@ -86,31 +82,6 @@ pub fn agents_of(config: &AgentConfig) -> Agents {
             ))
         })
         .collect()
-}
-
-/// `~/` in front stands for the home directory.
-fn expand_home(dir: &Path) -> PathBuf {
-    match (dir.strip_prefix("~"), env::var_os("HOME")) {
-        (Ok(rest), Some(home)) => PathBuf::from(home).join(rest),
-        _ => dir.to_owned(),
-    }
-}
-
-fn default_dir(kind: Kind) -> Option<PathBuf> {
-    let var = |name: &str| {
-        env::var_os(name)
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-    };
-    let home = var("HOME")?;
-    Some(match kind {
-        Kind::Claude => var("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude")),
-        Kind::Codex => var("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
-        Kind::Agy => home.join(".gemini/antigravity-cli"),
-        Kind::Opencode => var("XDG_DATA_HOME")
-            .unwrap_or_else(|| home.join(".local/share"))
-            .join("opencode"),
-    })
 }
 
 #[derive(Clone, Debug)]

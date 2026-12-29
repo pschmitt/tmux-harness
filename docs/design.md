@@ -2199,6 +2199,7 @@ models = [                      # what a client offers for `--model` and `/model
   { id = "opus", label = "Opus" },
   { id = "claude-sonnet-5-5" },   # the label defaults to the id
 ]
+default-model = "opus"          # what it starts with; only where that cannot be found out
 ```
 
 An entry with an `id` of a built-in one overrides the fields it sets. `*` is
@@ -2252,8 +2253,8 @@ the account:
 | OpenCode | `opencode models` | `provider/model` | the variants of the server's `GET /api/model` (only `providerID`, `id` and `variants[].id` are read), with `default` first; none without a server |
 | Antigravity | `agy models` | the id before the tab (the label after it) | from the ids: it lists a model once for each effort |
 
-Claude Code is asked through each entry's own command, because a wrapper may
-use another account, with hooks and MCP servers off: about 0.2 s, no prompt
+Claude Code is asked through each entry's own command and `config-dir`, because
+they choose the account, with hooks and MCP servers off: about 0.2 s, no prompt
 and no saved session. When it does not answer within 20 s the entry offers the
 aliases `opus`, `sonnet` and `haiku`. A wrapper for a gateway should list its
 `models` itself: the gateway's raw list is long and repeats itself.
@@ -2268,6 +2269,28 @@ without a session, so it costs no tokens. An entry's own
 `models` always win. Except for Claude Code, entries of one kind share the list
 (the CLI of the kind is run, not the entry's `command`). `pick` ignores
 `models`.
+
+**Default model.** Each agent of `GET /v1/agents` has a `defaultModel`, the
+model it starts with when it is told none: the id of one of its `models`, else
+the full id that its sessions report. It is left out when it is not known,
+which is better than a wrong one. An entry's `default-model` wins; else:
+
+| Kind | Source |
+|---|---|
+| Claude Code | its answer to the control request `get_settings` (`applied.model`), asked together with the list, for entries with `models` of their own too. It covers the user's settings, `ANTHROPIC_MODEL` and what a wrapper sets, a `--settings` file included. That is why the CLI is asked with `--safe-mode` and not with settings that turn the hooks off, which would replace the wrapper's. A version without that option says nothing about its default |
+| Codex | the `model` of `config.toml` in the entry's `config-dir`, a `profile` named there first; then that of `/etc/codex/config.toml`; then the first model of `codex debug models`, which the app-server's `model/list` marks `isDefault` |
+| OpenCode | what its TUI (v2) takes: the `model` of the agent it starts with, else the `model` of the global `opencode.json`, else the last one used (`model.json` in its state directory). Nothing when `opencode models` does not list it: the TUI goes on to the next, but that list lacks a provider now and then. Only for the plain entry; the server's configuration is never asked for, it holds keys |
+| Antigravity | `model` of its `settings.json`, a label, which can have a version that the label of `agy models` lacks: "Gemini 4 Hydrogen (Medium)" is `gemini-4-hydrogen-medium`. Without that setting it is not known |
+
+The settings files are looked at with each request, but read only when their
+time or size changed, and only the keys above are kept. When the user's
+settings of Claude Code name another model than before, it is asked again in
+the background, and the default is left out until it has answered. Not covered:
+settings of a project (`.claude/settings.json`, `opencode.json` and the like in
+the folder), managed ones of Codex, an `opencode.jsonc` with comments and a
+`command` that chooses the model or a profile by an option. In the last two
+cases nothing is said.
+
 `POST /v1/sessions/new` takes an optional `model`, a plain id (letters,
 digits and `._:/@+#-[]`, no leading `-`), which is appended to the launch
 command as `--model <id>`: Claude Code, Codex (also `-m`) and Antigravity take

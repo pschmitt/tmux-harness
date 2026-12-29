@@ -15,19 +15,23 @@
 //! a list older than ten minutes (a minute when it failed or was empty) is
 //! still served, and refreshed in the background. Nothing runs while nobody
 //! asks.
+//!
+//! Claude Code also tells which model it starts with ([`applied`]).
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use claude_codes::{ClaudeOutput, ControlRequestMessage, ControlResponsePayload};
+use claude_codes::{ClaudeOutput, ControlResponsePayload};
 use serde_json::Value;
 
 use crate::activity::agy_effort;
-use crate::config::ModelOption;
+use crate::config::{ModelOption, default_dir};
+use crate::default_model::{self, Said};
 use crate::model::AgentKind;
 use crate::tmux::{valid_effort, valid_model};
 
@@ -168,37 +172,91 @@ fn run(argv: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Whose list: the kind, and for Claude Code the command that starts it, since
-/// a wrapper may log in with another account. The other CLIs list the same
-/// whatever the entry's command is.
-pub type Key = (AgentKind, String);
+/// Whom to ask: the kind, and for Claude Code the command that starts it and
+/// its configuration directory, since both choose the account.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Key {
+    pub kind: AgentKind,
+    pub command: String,
+    /// As the entry gives it; `None` leaves it to the CLI.
+    pub config_dir: Option<PathBuf>,
+}
 
-fn key(kind: AgentKind, command: &str) -> Key {
-    let command = if kind == AgentKind::Claude {
-        command
-    } else {
-        ""
-    };
-    (kind, command.trim().to_string())
+impl Key {
+    /// The other CLIs list the same whatever the entry's command is.
+    fn shared(&self) -> Self {
+        let own = self.kind == AgentKind::Claude;
+        Self {
+            kind: self.kind,
+            command: self.command.trim().repeat(own.into()),
+            config_dir: self.config_dir.clone().filter(|_| own),
+        }
+    }
+}
+
+/// The answers of Claude Code.
+#[derive(Debug, Default, PartialEq)]
+struct Answers {
+    /// To `initialize`.
+    models: Value,
+    /// To `get_settings`: the model it starts with, and the name the settings
+    /// have for it. The rest of that answer can hold credentials.
+    applied: Option<(String, Option<String>)>,
 }
 
 /// Asks Claude Code for the rows of its `/model` picker, over the handshake
-/// the Agent SDK opens a session with (`supportedModels()` there): no prompt is
-/// sent and no session kept. Hooks and MCP servers stay off; they would make
-/// it take seconds, and a hook would report a session that is none.
-fn ask_claude(command: &str) -> Option<Value> {
+/// the Agent SDK opens a session with (`supportedModels()` there), and for the
+/// model it would use: no prompt is sent and no session kept. Hooks and MCP
+/// servers stay off; they would make it take seconds, and a hook would report
+/// a session that is none.
+///
+/// `--settings` replaces the one a wrapper may give, and with it the model
+/// that names. Only a CLI without `--safe-mode` is asked that way, and not
+/// believed about its model.
+fn ask_claude(key: &Key) -> Option<Answers> {
+    match ask_claude_with(key, &["--safe-mode"]) {
+        Err(Refused) => {
+            let hooks_off = ["--settings", r#"{"disableAllHooks":true}"#];
+            let answers = ask_claude_with(key, &hooks_off).ok()??;
+            Some(Answers {
+                applied: None,
+                ..answers
+            })
+        }
+        Ok(answers) => answers,
+    }
+}
+
+/// It ended without an answer, as with an option it does not know.
+struct Refused;
+
+fn ask_claude_with(key: &Key, quiet: &[&str]) -> Result<Option<Answers>, Refused> {
     const LIMIT: Duration = Duration::from_secs(20);
-    let mut request = serde_json::to_string(&ControlRequestMessage::initialize("models")).ok()?;
-    request.push('\n');
+    /// For the second answer once the first is there.
+    const MORE: Duration = Duration::from_secs(3);
+    const REQUESTS: [(&str, &str); 2] = [("models", "initialize"), ("settings", "get_settings")];
+    let requests: String = REQUESTS
+        .iter()
+        .map(|(id, subtype)| {
+            let request = serde_json::json!({
+                "type": "control_request", "request_id": id, "request": { "subtype": subtype },
+            });
+            format!("{request}\n")
+        })
+        .collect();
     // `command` is a shell command line, as for a new window.
-    let script = format!("{command} \"$@\"");
-    let mut child = Command::new("sh")
+    let script = format!("{} \"$@\"", key.command);
+    let mut command = Command::new("sh");
+    if let Some(dir) = &key.config_dir {
+        command.env("CLAUDE_CONFIG_DIR", dir);
+    }
+    let child = command
         .args(["-c", &script, "sh"])
         .args(["--print", "--verbose", "--no-session-persistence"])
         .args(["--input-format", "stream-json"])
         .args(["--output-format", "stream-json"])
-        .args(["--strict-mcp-config", "--settings"])
-        .arg(r#"{"disableAllHooks":true}"#)
+        .arg("--strict-mcp-config")
+        .args(quiet)
         .current_dir(std::env::temp_dir())
         .env_remove("TMUX")
         .env_remove("TMUX_PANE")
@@ -206,26 +264,61 @@ fn ask_claude(command: &str) -> Option<Value> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .process_group(0)
-        .spawn()
-        .ok()?;
-    let mut stdin = child.stdin.take()?;
-    let stdout = child.stdout.take()?;
+        .spawn();
+    let Ok(mut child) = child else {
+        return Ok(None);
+    };
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        return Ok(None);
+    };
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let answer = BufReader::new(stdout)
-            .lines()
-            .map_while(Result::ok)
-            .find_map(|line| initialized(&line));
-        let _ = send.send(answer);
+        let lines = BufReader::new(stdout).lines().map_while(Result::ok);
+        for answer in lines.filter_map(|line| answered(&line)) {
+            if send.send(answer).is_err() {
+                break;
+            }
+        }
     });
-    let answer = stdin
-        .write_all(request.as_bytes())
-        .ok()
-        .and_then(|()| receive.recv_timeout(LIMIT).ok().flatten());
+    // One that refuses its options may be gone before it reads
+    let _ = stdin.write_all(requests.as_bytes());
+    let mut answers = None;
+    let mut settings = None;
+    let start = Instant::now();
+    let mut limit = LIMIT;
+    let result = loop {
+        if answers.is_some() && settings.is_some() {
+            break Ok(());
+        }
+        match receive.recv_timeout(limit.saturating_sub(start.elapsed())) {
+            Ok((id, answer)) if id == "settings" => settings = Some(answer),
+            Ok((_, answer)) => {
+                answers = answer;
+                limit = start.elapsed() + MORE;
+                if answers.is_none() {
+                    break Ok(());
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break Ok(()),
+            Err(_) if answers.is_none() => break Err(Refused),
+            Err(_) => break Ok(()),
+        }
+    };
     // It ends by itself when its input closes; the group also covers wrappers.
     drop(stdin);
     end_group(&mut child, Duration::from_secs(2));
-    answer
+    result?;
+    Ok(answers.map(|models| Answers {
+        models,
+        applied: settings.flatten().as_ref().and_then(applied_model),
+    }))
+}
+
+/// The model in the answer to `get_settings`, and what the settings call it.
+fn applied_model(settings: &Value) -> Option<(String, Option<String>)> {
+    let model = settings["applied"]["model"].as_str()?;
+    let alias = settings["effective"]["model"].as_str();
+    (!model.is_empty()).then(|| (model.to_string(), alias.map(str::to_string)))
 }
 
 /// Ends a child that leads a process group, and the group: asked first, killed
@@ -254,13 +347,17 @@ fn ended(child: &Child) -> Option<bool> {
     }
 }
 
-/// What a line of the CLI answers to `initialize`; `None` for any other line.
-fn initialized(line: &str) -> Option<Value> {
+/// The request a line of the CLI answers, and its answer; `None` for any other
+/// line, an answer of `None` for a request it refuses.
+fn answered(line: &str) -> Option<(String, Option<Value>)> {
     match serde_json::from_str(line).ok()? {
-        ClaudeOutput::ControlResponse(answer) => match answer.response {
-            ControlResponsePayload::Success { response, .. } => response,
-            ControlResponsePayload::Error { .. } => None,
-        },
+        ClaudeOutput::ControlResponse(answer) => Some(match answer.response {
+            ControlResponsePayload::Success {
+                request_id,
+                response,
+            } => (request_id, response),
+            ControlResponsePayload::Error { request_id, .. } => (request_id, None),
+        }),
         _ => None,
     }
 }
@@ -371,20 +468,69 @@ fn cache() -> &'static Cache {
     CACHE.get_or_init(Cache::default)
 }
 
+/// The model Claude Code starts with when it is told none.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Applied {
+    pub model: String,
+    /// What the settings call it, such as `opus`.
+    pub alias: Option<String>,
+    /// What the user's settings said before it was asked.
+    said: Said,
+}
+
+fn all_applied() -> &'static Mutex<HashMap<Key, Applied>> {
+    static APPLIED: OnceLock<Mutex<HashMap<Key, Applied>>> = OnceLock::new();
+    APPLIED.get_or_init(Mutex::default)
+}
+
+/// What Claude Code said about its own model when it was asked for its list.
+/// `None` until it answered, and once the user's settings name another model:
+/// then it is asked again in the background.
+pub fn applied(key: &Key) -> Option<Applied> {
+    let key = key.shared();
+    let applied = all_applied()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .cloned();
+    let current = applied.as_ref().is_none_or(|a| a.said == said(&key));
+    if !current || matches!(cache().peek(&key, Instant::now()), Cached::Stale(_)) {
+        std::thread::spawn(move || load(&key));
+    }
+    applied.filter(|_| current)
+}
+
+fn said(key: &Key) -> Said {
+    let usual = || (key.command == "claude").then(|| default_dir(key.kind))?;
+    default_model::claude_settings(key.config_dir.clone().or_else(usual).as_deref())
+}
+
 /// Asks the CLI now and caches the answer (blocking while it runs).
 fn load(key: &Key) {
-    cache().load(key, || match source(key.0) {
-        Some((argv, parse)) => run(argv).map(|out| parse(&out)).unwrap_or_default(),
-        None => ask_claude(&key.1)
-            .map(|out| parse_claude(&out))
-            .unwrap_or_default(),
+    cache().load(key, || {
+        if let Some((argv, parse)) = source(key.kind) {
+            return run(argv).map(|out| parse(&out)).unwrap_or_default();
+        }
+        let said = said(key);
+        let answers = ask_claude(key).unwrap_or_default();
+        let mut all = all_applied().lock().unwrap_or_else(|e| e.into_inner());
+        match answers.applied {
+            Some((model, alias)) => {
+                let applied = Applied { model, alias, said };
+                all.insert(key.clone(), applied);
+            }
+            None => {
+                all.remove(key);
+            }
+        }
+        parse_claude(&answers.models)
     });
 }
 
-/// Loads the lists of these agents (kind and command) in the background, in
+/// Loads the lists of these agents in the background, in
 /// parallel: the daemon calls it at startup so the first `GET /v1/agents`
 /// needs no CLI.
-pub fn prefetch(agents: Vec<(AgentKind, String)>) {
+pub fn prefetch(agents: Vec<Key>) {
     std::thread::spawn(move || discovered_all(&agents));
 }
 
@@ -392,8 +538,8 @@ pub fn prefetch(agents: Vec<(AgentKind, String)>) {
 /// is missing or fails. A stale list is returned as it is and refreshed in the
 /// background; only a list never loaded is waited for (all of one request load
 /// in parallel, see [`discovered_all`]).
-pub fn discovered(kind: AgentKind, command: &str) -> Vec<ModelOption> {
-    let key = key(kind, command);
+pub fn discovered(key: &Key) -> Vec<ModelOption> {
+    let key = key.shared();
     match cache().peek(&key, Instant::now()) {
         Cached::Fresh(models) => models,
         Cached::Stale(models) => {
@@ -413,10 +559,10 @@ pub fn discovered(kind: AgentKind, command: &str) -> Vec<ModelOption> {
 
 /// Loads the lists of `agents` that were never loaded, in parallel, so that a
 /// following [`discovered`] for each answers at once.
-pub fn discovered_all(agents: &[(AgentKind, String)]) {
+pub fn discovered_all(agents: &[Key]) {
     let missing: HashSet<Key> = agents
         .iter()
-        .map(|(kind, command)| key(*kind, command))
+        .map(Key::shared)
         .filter(|k| cache().peek(k, Instant::now()) == Cached::Missing)
         .collect();
     std::thread::scope(|s| {
@@ -432,6 +578,15 @@ pub fn discovered_all(agents: &[(AgentKind, String)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key(kind: AgentKind, command: &str) -> Key {
+        let key = Key {
+            kind,
+            command: command.into(),
+            config_dir: None,
+        };
+        key.shared()
+    }
 
     fn ids(models: &[ModelOption]) -> Vec<&str> {
         models.iter().map(|m| m.id.as_str()).collect()
@@ -593,7 +748,7 @@ mod tests {
             {"value":"opus","displayName":"Opus 5.6"},
             {"value":"claude-opus-5-5","displayName":"Opus 5.5"},
             {"value":"-x","displayName":"No flag"}]}}}"#;
-        let models = parse_claude(&initialized(&answer.replace('\n', "")).unwrap());
+        let models = parse_claude(&answered(&answer.replace('\n', "")).unwrap().1.unwrap());
         assert_eq!(ids(&models), ["opus", "claude-opus-5-5"]);
         assert_eq!(models[0].label, "Opus 5.6");
         assert!(parse_claude(&Value::Null).is_empty());
@@ -602,7 +757,7 @@ mod tests {
             r#"{"type":"control_response"}"#,
             r#"{"type":"control_response","response":{"subtype":"error","request_id":"models","error":"no"}}"#,
         ] {
-            assert_eq!(initialized(line), None, "{line}");
+            assert_eq!(answered(line).and_then(|a| a.1), None, "{line}");
         }
     }
 
@@ -611,24 +766,43 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ask-claude-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let script = dir.join("wrapper");
-        // Answers only a request on stdin, after some other line, and stays
+        // Answers only requests on stdin, after some other line, and stays
         // around like a CLI that waits for a prompt.
         std::fs::write(
             &script,
-            r#"read -r request
+            r#"for a in "$@"; do case "$OLD $a" in "yes --safe-mode") exit 1 ;; esac; done
+read -r request
 case "$request" in *initialize*) ;; *) exit 1 ;; esac
 echo '{"type":"system"}'
 echo "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"models\",\"response\":{\"models\":[{\"value\":\"$ACCOUNT\"}]}}}"
+read -r request
+case "$request" in *get_settings*) ;; *) exit 1 ;; esac
+echo "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"settings\",\"response\":{\"effective\":{\"model\":\"opus\",\"env\":{\"TOKEN\":\"t\"}},\"sources\":[],\"applied\":{\"model\":\"$CLAUDE_CONFIG_DIR\",\"effort\":\"high\"}}}}"
 sleep 60
 "#,
         )
         .unwrap();
         let start = Instant::now();
-        let command = format!("ACCOUNT=work sh {}", script.display());
-        let models = parse_claude(&ask_claude(&command).unwrap());
-        assert_eq!(ids(&models), ["work"]);
+        let ask = |env: &str| {
+            ask_claude(&Key {
+                kind: AgentKind::Claude,
+                command: format!("ACCOUNT=work {env} sh {}", script.display()),
+                config_dir: Some("/its/dir".into()),
+            })
+        };
+        let answers = ask("").unwrap();
+        assert_eq!(ids(&parse_claude(&answers.models)), ["work"]);
+        assert_eq!(
+            answers.applied,
+            Some(("/its/dir".into(), Some("opus".into())))
+        );
+        // One that has no safe mode lists its models too; the model it names
+        // may not be the one a wrapper sets
+        let answers = ask("OLD=yes").unwrap();
+        assert_eq!(ids(&parse_claude(&answers.models)), ["work"]);
+        assert_eq!(answers.applied, None);
         assert!(start.elapsed() < Duration::from_secs(10));
-        assert_eq!(ask_claude("false"), None);
+        assert_eq!(ask_claude(&key(AgentKind::Claude, "false")), None);
         // One list per command for Claude, one per kind for the others
         assert_ne!(
             key(AgentKind::Claude, "claude"),
