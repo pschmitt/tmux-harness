@@ -101,6 +101,7 @@
         # Of the modules. `nixos` boots machines: a few minutes, many without KVM
         checks = pkgs.lib.optionalAttrs (system == "x86_64-linux") {
           modules = import ./nix/eval-test.nix { inherit self pkgs nixpkgs; };
+          integrations = import ./nix/integrations-test.nix { inherit self pkgs; };
           nixos = import ./nix/test.nix { inherit self pkgs; };
         };
 
@@ -139,6 +140,8 @@
     // {
       nixosModules.default = import ./nix/nixos.nix self;
       homeManagerModules.default = import ./nix/home-manager.nix self;
+      # Hooks and wrappers of the agents, for setups without the Home Manager module
+      lib = import ./nix/agents.nix { inherit (nixpkgs) lib; };
 
       circus.consumerBuilds.nixos-config = {
         repository = "pschmitt/nixos-config";

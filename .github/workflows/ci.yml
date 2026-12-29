@@ -95,4 +95,4 @@ jobs:
       - run: nix build --accept-flake-config -L --no-link .
       # The NixOS and Home Manager modules; the virtual machines use the package from above
       - run: sudo chmod 666 /dev/kvm
-      - run: nix build --accept-flake-config -L --no-link .#checks.x86_64-linux.modules .#checks.x86_64-linux.nixos
+      - run: nix build --accept-flake-config -L --no-link .#checks.x86_64-linux.modules .#checks.x86_64-linux.integrations .#checks.x86_64-linux.nixos

@@ -10,10 +10,14 @@ daemon; the web UI needs NixOS.
 | --- | --- | --- |
 | Daemon and command-line tools | for the user you name | for you |
 | Settings (`config.toml`) | `/etc/tmux-harness/config.toml` | `~/.config/tmux-harness/config.toml` |
+| Hooks and the like of the agents | add them [yourself](#without-home-manager) | [set up](#integrations) |
 | Web UI, behind nginx or another proxy | yes | no |
 | Other distributions | no | yes |
 
-Use one of them for a user, not both: there is one daemon per tmux server.
+There is one daemon per tmux server. With both modules (NixOS for the web UI, Home
+Manager for the [integrations](#integrations)), the user service of Home Manager
+takes the place of the system's, which has the same name. Put `settings` only in
+Home Manager then.
 
 ## The daemon
 
@@ -48,8 +52,8 @@ With Home Manager, import `tmux-harness.homeManagerModules.default`:
 }
 ```
 
-The agents' [hooks](claude-hooks.md) are yours to add; `tmux-harness doctor` says
-which are missing.
+That also connects the agents you have enabled there, see
+[Integrations](#integrations). `tmux-harness doctor` says what is missing.
 
 **The tmux server.** The daemon has to look for it in the right directory. With
 `programs.tmux.enable` in the same configuration that is worked out. If your
@@ -154,6 +158,60 @@ both hosts, `web.peer`, the same `web.unnamed` and the same
 `web.sessionKeyFile` (`head -c 32 /dev/urandom`). The nginx virtual host then
 answers 504 when its gateway is gone.
 
+## Integrations
+
+The Home Manager module connects the agents and tmux to the daemon. It touches
+only programs that are enabled there (`programs.claude-code`, `programs.codex`,
+`programs.antigravity-cli`, `programs.tmux`), adds to your own hooks and
+settings, and leaves no trace of what is switched off. Everything is below
+`services.tmux-harness.integrations`; `enable = false` switches all of it off.
+
+| Switch | Default | What it does | Without it |
+| --- | --- | --- | --- |
+| `claude.hooks` | on | [Hooks](claude-hooks.md) in `programs.claude-code.settings` | states and dialogs are read from the screen and the transcript, less exactly |
+| `claude.statusline` | on | passes the status line's data to the daemon; your own command still draws the line | no context, limits and cost from Claude's status line |
+| `claude.allowBashInBypass` | off | the hook **answers for you** when Claude asks about Bash in bypass mode ([details](claude-hooks.md#bash-questions-in-bypass-mode)) | you are asked |
+| `codex.hooks` | on | hooks in `programs.codex.hooks`; trust them once with `/hooks` in Codex | states come from Codex's app-server alone, or from its files |
+| `codex.appServer` | off | the app-server starts from `programs.codex.package`, not from a store path that Codex remembers | after a garbage collection Codex may say "daemon executable not found" |
+| `agy.hooks` | on | hooks in `~/.gemini/config/hooks.json` | states come from its server or its reports (next line) |
+| `agy.wrapper` | on | `agy` starts with `AGY_CLI_OSC7501=on` and a new `ANTIGRAVITY_SERVER_CSRF_TOKEN`; no other flag or variable changes | questions and permissions are read from the screen and answered with keys |
+| `tmux.passthrough` | off | `allow-passthrough on`: images in terminals. Output of programs can then reach your terminal past tmux | no images from programs in tmux |
+| `tmux.pickKey` | `null` | the key after the prefix that opens the [session picker](pick.md), such as `"b"` | bind it yourself |
+
+- **Files you keep yourself** are not overwritten. With an empty
+  `programs.claude-code.settings` the module leaves `settings.json` alone and
+  warns. If `~/.codex/hooks.json`, `~/.gemini/config/hooks.json` or, with
+  `codex.appServer`, `~/.codex/packages/standalone/current/codex` exists, Home
+  Manager stops and names it: move it away (`home-manager switch -b backup`) or
+  switch the integration off.
+- **OpenCode** needs nothing: the daemon finds its server.
+- **`resume`** and the variants of agents read `settings.agents`, as the daemon does.
+- **[Topics](design.md#topics)** need a line in your agents' instructions, for
+  instance: "Set the topic of the conversation with `tmux-harness topic TEXT`".
+
+### Without Home Manager
+
+The flake's `lib` has the same pieces:
+
+```nix
+{
+  # The hooks as attribute sets, for settings.json, hooks.json or requirements.toml
+  claude = tmux-harness.lib.claudeHooks { };
+  codex = tmux-harness.lib.codexHooks { };
+  agy = tmux-harness.lib.agyHooks { };
+  # Around a status line of your own
+  statusLine = tmux-harness.lib.claudeStatusLine { own.command = "my-status-line"; };
+  # The wrapped agy, for environment.systemPackages
+  package = tmux-harness.lib.wrapAgy {
+    inherit pkgs;
+    package = pkgs.antigravity-cli;
+  };
+}
+```
+
+For all but `wrapAgy`, `command` names another `tmux-harness` than the one in
+`PATH`.
+
 ## Options
 
 All below `services.tmux-harness`. The modules' source has their full
@@ -167,6 +225,7 @@ descriptions.
 | `tmuxTmpdir` | from `programs.tmux` | `$TMUX_TMPDIR` of the tmux server; `null` is the runtime directory |
 | `settings` | `{ }` | `config.toml`: variants of agents, usage sources ([Design](design.md#configuration)) |
 | `extraPackages`, `environment`, `extraArgs` | | more for the daemon's `PATH`, environment and command line |
+| `integrations` | see [above](#integrations) | hooks, wrappers and tmux settings (Home Manager only) |
 | `gatewayKeys` | `[ ]` | SSH keys of web UIs elsewhere that show this host (NixOS only, as all below) |
 | `web.enable` | `false` | the web UI |
 | `web.hostNames` | `[ ]` | names the page is opened under |
@@ -186,5 +245,6 @@ descriptions.
 
 ## Checks
 
-`nix flake check` evaluates what the modules accept and refuse, and boots two
-virtual machines that use them (`nix/test.nix`), which needs KVM to be quick.
+`nix flake check` evaluates what the modules accept and refuse, tries every
+integration with Home Manager and `tmux-harness doctor`, and boots two virtual
+machines that use the NixOS module (`nix/test.nix`), which needs KVM to be quick.

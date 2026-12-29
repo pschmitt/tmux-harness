@@ -26,7 +26,7 @@ let
       ];
     }).config;
 
-  # Home Manager itself is no input of this flake: what the module sets of it is taken as it comes
+  # What the module sets of Home Manager is taken as it comes; ./integrations-test.nix has the real one
   home =
     settings:
     (lib.evalModules {
@@ -35,14 +35,19 @@ let
         self.homeManagerModules.default
         {
           options =
-            lib.genAttrs [ "assertions" "home" "xdg" "systemd" ] (
+            lib.genAttrs [ "assertions" "warnings" "home" "xdg" "systemd" ] (
               _: lib.mkOption { type = lib.types.anything; }
             )
             // {
-              programs.tmux = lib.mkOption { type = lib.types.anything; };
+              programs.tmux = lib.genAttrs [ "enable" "secureSocket" "extraConfig" ] (
+                _: lib.mkOption { type = lib.types.anything; }
+              );
             };
           config = {
-            home.profileDirectory = "/home/alice/.nix-profile";
+            home = {
+              profileDirectory = "/home/alice/.nix-profile";
+              sessionVariables = { };
+            };
             programs.tmux = {
               enable = true;
               secureSocket = true;

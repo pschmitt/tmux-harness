@@ -1,7 +1,8 @@
 # Claude Code hooks
 
 tmux-harness learns what a Claude Code session does from its hooks, and
-answers its permission dialogs through one of them.
+answers its permission dialogs through one of them. With Home Manager,
+[the module](nix.md#integrations) adds them, also those of Codex and agy.
 
 ## Settings
 
