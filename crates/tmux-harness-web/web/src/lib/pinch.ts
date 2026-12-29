@@ -27,8 +27,20 @@ function hold({ scroller, node, part, y }: Anchor) {
   scroller.scrollTop += top + part * height - y
 }
 
-/** `size` is the one there is, `resize` sets another. What has `data-pinch` zooms by itself. */
-export function pinching(size: () => number, resize: (percent: number) => void): () => void {
+/** For a change that is not made by fingers: what is in the middle stays there. */
+export function keeping(change: () => void) {
+  const at = anchorAt(innerWidth / 2, innerHeight / 2)
+  change()
+  const settle = (frames: number) => {
+    if (!at) return
+    hold(at)
+    if (frames) requestAnimationFrame(() => settle(frames - 1))
+  }
+  settle(3)
+}
+
+/** `size` is the one there is, `resize` sets another, `asked` is told of each try, also past the ends. What has `data-pinch` zooms by itself. */
+export function pinching(size: () => number, resize: (percent: number) => void, asked = () => {}): () => void {
   const over = new AbortController()
   const { signal } = over
   let pinch: { apart: number; size: number; anchor: Anchor | undefined } | undefined
@@ -45,9 +57,11 @@ export function pinching(size: () => number, resize: (percent: number) => void):
     anchor = at
     frame ||= requestAnimationFrame(() => {
       frame = 0
-      if (wanted === size()) return
-      resize(wanted)
-      settle(anchor, 3)
+      if (wanted !== size()) {
+        resize(wanted)
+        settle(anchor, 3)
+      }
+      asked()
     })
   }
   /** At once, and in the next frames: fields and bars around it take their new height only then. */

@@ -3,7 +3,7 @@
   import { untrack } from 'svelte'
   import LimitHit from './LimitHit.svelte'
   import Picker from './Picker.svelte'
-  import { account, choices, contextPercent, effortName, effortNow, efforts, isCurrent, modeLabel, modelName } from './lib/controls'
+  import { account, choices, contextPercent, effortName, effortNow, efforts, isCurrent, modeLabel, modelName, modelNow } from './lib/controls'
   import { controls, models, type What } from './lib/controls.svelte'
   import type { Model, Session } from './lib/types'
   import { level, meters } from './lib/usage'
@@ -15,10 +15,10 @@
   let can = $derived(choices(session.agent))
   let model = $derived(controls.get(session.id, 'model'))
   let mode = $derived(controls.get(session.id, 'mode'))
-  // The daemon reports the new model only with the next answer
-  let next = $derived(model?.state === 'requested' && session.model === model.from && !isCurrent(session.model, model.target) ? model.target : undefined)
-  // Which efforts there are depends on the model
   let list = $state.raw<Model[]>([])
+  // The daemon reports the new model only with the next answer
+  let next = $derived(model?.state === 'requested' && session.model === model.from && !(list.length ? modelNow(list, session.model)?.id === model.target : isCurrent(session.model, model.target)) ? model.target : undefined)
+  // Which efforts there are depends on the model
   let asked = $derived(`${session.host} ${session.agentId ?? session.agent} ${session.model}`)
   $effect(() => {
     void asked

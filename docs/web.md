@@ -425,6 +425,8 @@ Two fingers do not zoom the page: they change the size of its text, from 75% to
 fingers stays there. A touchpad's pinch and the wheel with `Ctrl` do the same;
 the browser's own zoom (`Ctrl` `+`) still works. *Settings* has the size as well,
 and this browser keeps it. Terminals have a size of their own, and images zoom.
+While it changes, the size stands at the top for 3 s, with *Reset* unless it is the
+usual one (`SizeHint.svelte`); in a terminal in pixels, 14 being the usual ones.
 
 It also says how the list on a phone shows each account's usage limits: as
 text, or bars for the 5 hours, the week, both, or the pace (as it is until you

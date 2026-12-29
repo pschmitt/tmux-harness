@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { busy, choices, contextPercent, effortName, effortNow, efforts, isCurrent, defaultOption, modelName, modelOption } from './controls'
+import { busy, choices, contextPercent, effortName, effortNow, efforts, isCurrent, defaultOption, modelName, modelNow, modelOption } from './controls'
 import { accounts, bars, level, meters, paceText, resetText } from './usage'
 
 describe('controls', () => {
@@ -68,6 +68,19 @@ describe('controls', () => {
     expect(isCurrent('claude-opus-5-5', 'opus')).toBe(true)
     expect(isCurrent('claude-opus-5-5', 'sonnet')).toBe(false)
     expect(isCurrent(undefined, 'opus')).toBe(false)
+  })
+  it('has one model in use, and an alias only where it stands for that', () => {
+    const list = [
+      { id: 'opus', label: 'Opus 5.6', resolved: 'claude-opus-5-6' },
+      { id: 'opus[1m]', label: 'Opus 5.6 (1M)', resolved: 'claude-opus-5-6[1m]' },
+      { id: 'claude-opus-5-5', label: 'Opus 5.5', resolved: 'claude-opus-5-5' },
+    ]
+    expect(modelNow(list, 'claude-opus-5-5')?.id).toBe('claude-opus-5-5')
+    expect(modelNow(list, 'claude-opus-5-6')?.id).toBe('opus')
+    expect(modelNow(list, 'claude-opus-5-6[1m]')?.id).toBe('opus[1m]')
+    expect(modelNow(list, 'claude-opus-4-1')).toBeUndefined()
+    expect(modelNow([{ id: 'opus', label: 'Opus' }], 'claude-opus-4-1')?.id).toBe('opus')
+    expect(modelNow(list, undefined)).toBeUndefined()
   })
   it('works out the context fill', () => {
     expect(contextPercent({ context: 50, window: 200 })).toBe(25)

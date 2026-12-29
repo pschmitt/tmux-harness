@@ -1148,6 +1148,13 @@ def test(url):
         finger("touchMove", (175, 300), (225, 300))
         finger("touchEnd")
         soon(lambda: int(phone.evaluate("localStorage.getItem('terminal-size')")) < was, lambda: "no pinch")
+        hint = phone.locator(".sizing")
+        expect(hint).to_contain_text(" px")
+        phone.screenshot(path="terminal-size.png")
+        hint.get_by_role("button", name="Reset").tap()
+        expect(hint).to_contain_text("14 px")
+        assert phone.evaluate("localStorage.getItem('terminal-size')") == "14"
+        assert not focused(), "Reset brought up the keyboard"
         step("history, select text, pinch")
         terminal_keys(phone, touch, tmux, soon, pane, docs)
         assert not errs, errs
@@ -1406,6 +1413,16 @@ def text_size(b, url, errs):
     pinch(200, 60)
     assert font() == 12 and fits() == [1, 0], (font(), fits())
     g.screenshot(path="text-small.png")
+    # It says so, and goes back; at the end of the way it still says where it is
+    hint = g.locator(".sizing")
+    expect(hint).to_contain_text("75%")
+    expect(hint).to_have_count(0, timeout=6000)
+    pinch(200, 60)
+    expect(hint).to_contain_text("75%")
+    hint.get_by_role("button", name="Reset").tap()
+    assert font() == 16, font()
+    expect(hint).to_contain_text("100%")
+    expect(hint.get_by_role("button")).to_have_count(0)
     c.close()
 
     c = b.new_context(viewport={"width": 1280, "height": 720}, color_scheme="dark")
@@ -1418,6 +1435,8 @@ def text_size(b, url, errs):
     g.evaluate("for (let i = 0; i < 10; i++) document.querySelector('main').dispatchEvent(new WheelEvent('wheel', { deltaY: -1, ctrlKey: true, bubbles: true, cancelable: true, clientX: 700, clientY: 300 }))")
     time.sleep(0.2)
     assert g.evaluate("localStorage.getItem('text-size')") == "110"
+    expect(g.locator(".sizing")).to_contain_text("110%")
+    g.screenshot(path="text-hint.png")
     g.get_by_role("button", name="Settings").first.click()
     size = g.get_by_role("group", name="Text size")
     size.get_by_role("button", name="Larger text").click()

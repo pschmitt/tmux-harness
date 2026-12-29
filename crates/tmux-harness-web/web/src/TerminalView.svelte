@@ -23,6 +23,7 @@
   import { ownFont } from './lib/font'
   import type { Link, View, WindowTerminal } from './lib/terminal'
   import { sessions } from './lib/sessions.svelte'
+  import { sizing } from './lib/sizing.svelte'
   import { shortPath } from './lib/timeline'
   import { prefs } from './lib/prefs.svelte'
   import { windows } from './lib/windows.svelte'
@@ -50,7 +51,8 @@
   let picking = $state<string>()
   /** The buttons of the header, which a phone has in a menu. */
   let more = $state(false)
-  let size = $state(Number(localStorage.getItem('terminal-size')) || 14)
+  const USUAL = 14
+  let size = $state(Number(localStorage.getItem('terminal-size')) || USUAL)
   let round = $state(0)
   /** Drawn without the GPU, whose picture stayed empty. */
   let plain = false
@@ -121,6 +123,7 @@
     size = Math.min(28, Math.max(8, to))
     localStorage.setItem('terminal-size', String(size))
     if (terminal) terminal.fontSize = size
+    sizing.show({ text: `${size} px`, reset: size === USUAL ? undefined : () => sized(USUAL) })
   }
   $effect(() => {
     void prefs.theme

@@ -45,6 +45,8 @@
   import { installing, watchClicks } from './lib/pwa.svelte'
   import { app, composer, stopAgent } from './lib/menus'
   import { after as afterClosing, closing } from './lib/closing.svelte'
+  import SizeHint from './SizeHint.svelte'
+  import { showTextSize } from './lib/sizing.svelte'
   import { swipeToast } from './lib/swipetoast'
   import { dismiss, toast, toasts } from './lib/toasts.svelte'
   import { hops } from './lib/hop.svelte'
@@ -320,7 +322,7 @@
   onMount(() => {
     const stop = new AbortController()
     closeOutside(stop.signal)
-    stop.signal.addEventListener('abort', pinching(() => prefs.textSize, setTextSize))
+    stop.signal.addEventListener('abort', pinching(() => prefs.textSize, setTextSize, showTextSize))
     sessions.onReplaced = replaced
     sessions.follow(stop.signal)
     hops.onArrived = (old, now) => {
@@ -385,6 +387,7 @@
   <Harness onopen={open} onnew={(host, agent) => start('new', host, agent)} />
 {/snippet}
 {#snippet notices()}
+<SizeHint />
 <div class="toasts" role="status">
   {#if account.out}
     <div class="toast"><span>You are signed out. Copy what you have not sent yet.</span><button class="plain" onclick={() => account.signIn()}><LogIn />Sign in</button></div>

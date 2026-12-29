@@ -4,7 +4,7 @@
   import { onMount } from 'svelte'
   import Meters from './Meters.svelte'
   import { reason } from './lib/api'
-  import { busy, choices, contextPercent, effortName, effortNow, efforts, isCurrent, modelOption, tokenLines } from './lib/controls'
+  import { busy, choices, contextPercent, effortName, effortNow, efforts, modelNow, modelOption, tokenLines } from './lib/controls'
   import { controls, models, type What } from './lib/controls.svelte'
   import type { Model, Session } from './lib/types'
   import { usage } from './lib/usage.svelte'
@@ -27,12 +27,13 @@
   let held = $derived(busy(session.agent, phase, what))
   let limits = $derived(usage.of(session.host, session.agentId ?? session.agent))
   let percent = $derived(contextPercent(session.tokens))
+  let inUse = $derived(modelNow(list ?? [], session.model))
   let rows = $derived(
     what === 'mode'
       ? can.modes.map((m) => ({ ...m, current: session.permissionMode === m.id, risky: 'risky' in m }))
       : what === 'effort'
       ? efforts(list ?? [], session.model).map((id) => ({ id, label: effortName(id), hint: id === 'default' ? 'As the model decides' : '', current: effortNow(session) === id, risky: false }))
-      : (list ?? []).map((m) => ({ id: m.id, label: modelOption(m), hint: m.label.toLowerCase() === m.id.toLowerCase() ? '' : m.id, current: isCurrent(session.model, m.id), risky: false })),
+      : (list ?? []).map((m) => ({ id: m.id, label: modelOption(m), hint: m.label.toLowerCase() === m.id.toLowerCase() ? '' : m.id, current: m === inUse, risky: false })),
   )
 
   // The levels have an order, so they are a slider

@@ -45,19 +45,22 @@ export const effortName = (effort: string) => (effort === 'xhigh' ? 'Extra high'
 const unsized = (id: string) => id.split('#')[0]!.replace(/\[\w+\]$/, '')
 
 /**
- * The efforts the current model takes, from the agent's list: by its id, the id an alias stands
- * for, the alias, or (OpenCode, whose sessions may leave it out) without the provider.
+ * The one of the agent's list that is in use: by its id, the id an alias stands for, an alias that
+ * does not tell, or (OpenCode, whose sessions may leave it out) without the provider.
  */
-export function efforts(list: Model[], current: string | undefined): string[] {
-  if (!current) return []
+export function modelNow(list: Model[], current: string | undefined): Model | undefined {
+  if (!current) return
   const now = unsized(current)
-  const found =
+  return list.find((m) => m.id === current || m.resolved === current) ??
     list.find((m) => unsized(m.id) === now) ??
     list.find((m) => m.resolved && unsized(m.resolved) === now) ??
-    list.find((m) => isCurrent(now, unsized(m.id))) ??
+    list.find((m) => !m.resolved && isCurrent(now, unsized(m.id))) ??
     list.find((m) => m.id.slice(m.id.indexOf('/') + 1) === now)
-  return found?.efforts ?? []
 }
+
+/** The efforts the current model takes; for one that is not listed, those of its family. */
+export const efforts = (list: Model[], current: string | undefined): string[] =>
+  (modelNow(list, current) ?? list.find((m) => isCurrent(current && unsized(current), unsized(m.id))))?.efforts ?? []
 
 /** The effort a session is at. OpenCode reports none for its `default` variant. */
 export const effortNow = (s: Pick<Session, 'agent' | 'effort'>) => s.effort ?? (s.agent === 'opencode' ? 'default' : undefined)
@@ -92,7 +95,7 @@ export function defaultOption({ models = [], defaultModel }: { models?: { id: st
   return `Default (${name.replace(/ \(([^)]+)\)$/, ', $1')})`
 }
 
-/** Whether `option` is the model in use; aliases such as `opus` stand for a full id. */
+/** Whether `option` may be the model in use; which one an alias such as `opus` stands for only the list tells (`modelNow`). */
 export function isCurrent(current: string | undefined, option: string) {
   if (!current) return false
   if (current === option) return true
