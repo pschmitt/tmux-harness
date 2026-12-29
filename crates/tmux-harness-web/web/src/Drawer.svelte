@@ -24,7 +24,9 @@
   })
   function closed() {
     open = false
-    void Promise.allSettled(box!.getAnimations().map((a) => a.finished)).then(() => { if (!box?.open) there = false })
+    // Told of late: the page may be gone from the narrow layout by then, and it with it
+    if (!box) return void (there = false)
+    void Promise.allSettled(box.getAnimations().map((a) => a.finished)).then(() => { if (!box?.open) there = false })
   }
   /** A finger on the page pulls it in from the left. */
   export function pull(dx: number) {
