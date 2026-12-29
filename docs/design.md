@@ -3359,7 +3359,10 @@ it fails. Ideas borrowed from the verified-delivery code of
    the timeout, and a prompt that stays gives `submit_unconfirmed`. A pane
    whose composer cannot be found on the screen (an unknown layout) cannot be
    verified: the prompt is pasted and sent as before and reported with
-   `verified: false`.
+   `verified: false`. Claude writes the session's name into the upper rule of
+   its composer (`──── my topic ─`); that is a composer like any other.
+   Text that must not be there means no Enter: what we typed is taken out
+   again when it stands whole at the end, and the rest stays.
 4. **The agent took it.** The daemon subscribes to the transcript
    and the hook events before it sends and waits up to 10 s for the user item
    (or the `UserPromptSubmit` hook with the prompt, agy's `PreInvocation` with
@@ -3408,6 +3411,21 @@ it fails. Ideas borrowed from the verified-delivery code of
    that chip shows (the chips of the composer, in order, against the image
    paths the daemon pasted); a chip of an image pasted in the terminal has no
    path, and the send fails with `image_unknown`.
+
+   **Late answers of a terminal** are nobody's draft (`replies.rs`). tmux asks
+   the terminal of a client for its device attributes, version and window size
+   and takes the answers only while it waits for them (tmux 3.8: 5 s, once).
+   Later ones, and a second set, which a terminal that connects again after a
+   drop still has in its input, go to the pane as keys. With `extended-keys`
+   the `ESC [` is a key of its own and the rest is text:
+   `?64;1;2;22c>41;320;0c8;50;53t4;0;0t`. At the start and the end of a
+   composer they are not reported as a draft, and they are cleared before
+   anything is typed, for every agent. When they come with the paste, all of it is taken
+   out and typed once more; the second time the send fails with
+   `foreign_draft`. A single `8;50;53t` alone could be meant and counts as
+   typed. In a composer that cannot be read Enter is not pressed when they
+   stand right before the text. Prompts and commands that go through the
+   agent's API (Codex, OpenCode) never meet them.
 
 7. **An agent that starts.** What is typed before the TUI reads its input is
    lost or misread, and a composer that is not there cannot be verified. With

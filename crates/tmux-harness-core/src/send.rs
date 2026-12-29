@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::dialog::detect_dialog;
 use crate::images::ImageStore;
 use crate::model::{AgentKind, ImageChip, ImageRef};
+use crate::replies;
 use crate::run::{Tmux, TmuxError, failed};
 use crate::tmux::{
     Composer, capture_with_cursor_rows, detect_open_modal_from_capture, detect_queued,
@@ -416,6 +417,12 @@ enum Draft {
     Empty,
     /// What the daemon pasted itself.
     Own(String),
+    /// Late answers of a terminal (see [`replies`]), alone or around what the daemon pasted
+    /// (`own`): nobody's draft.
+    Replies {
+        shown: String,
+        own: String,
+    },
     Foreign,
 }
 
@@ -429,12 +436,41 @@ fn classify(pane: &str, composer: Option<&Composer>) -> Draft {
     let log = own_draft_log(pane);
     // The last text pasted, or all of it (appended drafts).
     let all = log.concat();
-    for candidate in [log.last().cloned().unwrap_or_default(), all] {
-        if !candidate.is_empty() && judge(Some(c), &candidate) == Verdict::Exact {
-            return Draft::Own(candidate);
+    let ours = [log.last().cloned().unwrap_or_default(), all];
+    for candidate in &ours {
+        if !candidate.is_empty() && judge(Some(c), candidate) == Verdict::Exact {
+            return Draft::Own(candidate.clone());
         }
     }
-    Draft::Foreign
+    let own = match replies::without(&c.text) {
+        Some("") => Some(String::new()),
+        Some(_) => ours
+            .into_iter()
+            .find(|own| !own.is_empty() && soiled(Some(c), own)),
+        None => None,
+    };
+    match own {
+        Some(own) => Draft::Replies {
+            shown: c.text.clone(),
+            own,
+        },
+        None => Draft::Foreign,
+    }
+}
+
+/// Whether the composer holds `expected` with late answers of a terminal around it.
+fn soiled(composer: Option<&Composer>, expected: &str) -> bool {
+    composer
+        .filter(|c| c.has_text() && !c.placeholder)
+        .is_some_and(|c| {
+            replies::without(&c.text).is_some_and(|rest| {
+                let clean = Composer {
+                    text: rest.to_string(),
+                    ..c.clone()
+                };
+                judge(Some(&clean), expected) == Verdict::Exact
+            })
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -446,6 +482,7 @@ struct Screen {
     modal: Option<String>,
     queued: bool,
     working: bool,
+    plain: String,
 }
 
 fn look(pane: &str) -> Option<Screen> {
@@ -460,6 +497,7 @@ fn look(pane: &str) -> Option<Screen> {
             .or_else(|| detect_dialog(&plain).map(|_| "Approval dialog".to_string())),
         queued: detect_queued(&plain),
         working: tail.iter().any(|l| l.contains("esc to interrupt")),
+        plain,
     })
 }
 
@@ -582,7 +620,9 @@ pub fn clear_composer(pane: &str) -> Result<(), SendError> {
             own_forget(pane);
             Ok(())
         }
-        Draft::Own(text) => clear_own(pane, &text, &Timing::default()),
+        Draft::Own(text) | Draft::Replies { shown: text, .. } => {
+            clear_own(pane, &text, &Timing::default())
+        }
         Draft::Foreign => Err(foreign()),
     }
 }
@@ -843,7 +883,11 @@ fn queue_ready(pane: &str, waiting: bool) -> Result<(), SendError> {
             "the composer is not on the screen: the key would not go to it",
         ));
     };
-    if composer.has_text() && !composer.placeholder {
+    if let Draft::Replies { shown, own } = classify(pane, Some(composer))
+        && own.is_empty()
+    {
+        clear_own(pane, &shown, &Timing::default())?;
+    } else if composer.has_text() && !composer.placeholder {
         return Err(SendError::before_write(
             "foreign_draft",
             "the composer holds a draft, which the key would take along: send or clear it first",
@@ -856,6 +900,90 @@ fn queue_ready(pane: &str, waiting: bool) -> Result<(), SendError> {
         ));
     }
     Ok(())
+}
+
+fn look_again(pane: &str) -> Result<Screen, SendError> {
+    look(pane)
+        .ok_or_else(|| SendError::before_write("pane_unavailable", "the pane cannot be captured"))
+}
+
+/// How often a composer that shows other text is looked at again: a repaint, or answers of a
+/// terminal of which only a part is there yet.
+const SECOND_LOOKS: usize = 5;
+
+/// Waits until the composer shows exactly `expected`. Late answers of a terminal that came with it
+/// are taken out, and it is typed once more; a second time it is refused, like any other text.
+/// `Ok(false)`: the composer did not show it in time.
+fn verify_paste(
+    pane: &str,
+    text: &str,
+    expected: &str,
+    timing: &Timing,
+    last: &mut Verdict,
+) -> Result<bool, SendError> {
+    let refused = |message: &str| {
+        SendError::new(
+            "foreign_draft",
+            Phase::AfterWriteBeforeEnter,
+            false,
+            message,
+        )
+    };
+    let mut typed_again = false;
+    let mut other = 0;
+    let mut deadline = Instant::now() + timing.paste_timeout;
+    std::thread::sleep(timing.settle);
+    loop {
+        if let Some(s) = look(pane) {
+            *last = judge(s.composer.as_ref(), expected);
+            if *last == Verdict::Exact {
+                return Ok(true);
+            }
+            let shown = s.composer.as_ref().filter(|c| c.has_text());
+            if let (Verdict::Foreign, Some(c)) = (*last, shown) {
+                other += 1;
+                if soiled(Some(c), expected) {
+                    let cleared = clear_own(pane, &c.text, timing);
+                    cleared.map_err(|e| refused(&e.message))?;
+                    if typed_again {
+                        return Err(refused(
+                            "answers of a terminal keep getting into the composer; nothing was sent",
+                        ));
+                    }
+                    typed_again = true;
+                    other = 0;
+                    paste(pane, expected)?;
+                    own_push(pane, expected);
+                    deadline = Instant::now() + timing.paste_timeout;
+                    std::thread::sleep(timing.settle);
+                    continue;
+                }
+                if other > SECOND_LOOKS {
+                    take_back(pane, &c.text, text);
+                    return Err(refused(
+                        "the composer shows other text than the prompt that was pasted; nothing was sent",
+                    ));
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(timing.poll);
+    }
+}
+
+/// Takes `text`, pasted behind something else that the composer now `shown`s, out again; the rest
+/// stays as it is. Only where the text is whole at the end: the keys count characters.
+fn take_back(pane: &str, shown: &str, text: &str) {
+    const MOST: usize = 2000;
+    let count = text.chars().count();
+    if count <= MOST && squash(shown).ends_with(&squash(text)) {
+        let keys = vec!["BSpace"; count];
+        if keys.chunks(400).all(|part| send_keys(pane, part)) {
+            own_forget(pane);
+        }
+    }
 }
 
 /// Types `text` into the composer of `pane` and, with `submit`, sends it.
@@ -914,6 +1042,15 @@ pub fn send_prompt(pane: &str, text: &str, opts: &SendOptions) -> Result<SendRep
     } {
         Draft::Empty if already_there => {}
         Draft::Empty => own_forget(pane),
+        Draft::Replies { shown, own } => {
+            clear_own(pane, &shown, timing)?;
+            screen = look_again(pane)?;
+            if !opts.clear_first && !own.is_empty() {
+                paste(pane, &own)?;
+                own_push(pane, &own);
+                baseline = own;
+            }
+        }
         Draft::Own(own) => {
             if opts.clear_first {
                 clear_own(pane, &own, timing)?;
@@ -937,6 +1074,18 @@ pub fn send_prompt(pane: &str, text: &str, opts: &SendOptions) -> Result<SendRep
                 SendError::before_write("pane_unavailable", "the pane cannot be captured")
             })?;
         }
+        // The same with late answers of a terminal around it, or around the prompt itself.
+        Draft::Foreign
+            if soiled(screen.composer.as_ref(), &text)
+                || (opts.clear_first
+                    && opts.replaces.as_deref().is_some_and(|r| {
+                        !r.trim().is_empty() && soiled(screen.composer.as_ref(), r)
+                    })) =>
+        {
+            let shown = screen.composer.as_ref().map(|c| c.text.clone());
+            clear_own(pane, &shown.unwrap_or_default(), timing)?;
+            screen = look_again(pane)?;
+        }
         Draft::Foreign => return Err(foreign()),
     }
     let steered = screen.working;
@@ -959,40 +1108,34 @@ pub fn send_prompt(pane: &str, text: &str, opts: &SendOptions) -> Result<SendRep
     // The paste has to show in the composer, as exactly the text.
     let mut verified = already_there;
     if !already_there && (opts.submit || had_composer) {
-        std::thread::sleep(timing.settle);
-        let deadline = Instant::now() + timing.paste_timeout;
         let mut last = Verdict::Missing;
-        loop {
-            if let Some(s) = look(pane) {
-                last = judge(s.composer.as_ref(), &expected);
-                if last == Verdict::Exact {
-                    verified = true;
+        if had_composer {
+            verified = verify_paste(pane, &text, &expected, timing, &mut last)?;
+        } else {
+            // The composer cannot be read: it may show by now, and else at least no answers of a
+            // terminal may stand before the text.
+            let deadline = Instant::now() + timing.paste_timeout;
+            std::thread::sleep(timing.settle);
+            let first = squash(expected.lines().next().unwrap_or_default());
+            loop {
+                let screen = look(pane);
+                if screen.as_ref().is_some_and(|s| s.composer.is_some()) {
+                    verified = verify_paste(pane, &text, &expected, timing, &mut last)?;
                     break;
                 }
-                if last == Verdict::Foreign && s.composer.as_ref().is_some_and(|c| c.has_text()) {
-                    // Might be a repaint in progress: look once more before giving up.
-                    std::thread::sleep(timing.poll);
-                    if let Some(s2) = look(pane) {
-                        last = judge(s2.composer.as_ref(), &expected);
-                        if last == Verdict::Exact {
-                            verified = true;
-                            break;
-                        }
-                    }
-                    if last == Verdict::Foreign {
-                        return Err(SendError::new(
-                            "foreign_draft",
-                            Phase::AfterWriteBeforeEnter,
-                            false,
-                            "the composer shows other text than the prompt that was pasted; nothing was sent",
-                        ));
-                    }
+                if screen.is_some_and(|s| replies::before(&squash(&s.plain), &first)) {
+                    return Err(SendError::new(
+                        "foreign_draft",
+                        Phase::AfterWriteBeforeEnter,
+                        false,
+                        "answers of a terminal stand before the prompt; nothing was sent, clear the line in the terminal",
+                    ));
                 }
+                if Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(timing.poll);
             }
-            if Instant::now() >= deadline {
-                break;
-            }
-            std::thread::sleep(timing.poll);
         }
         if !verified && had_composer {
             return Err(SendError::new(

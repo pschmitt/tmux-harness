@@ -812,7 +812,16 @@ const DRAFT_MAX_ROWS: usize = 12;
 // Screen fallback: no channel (no agent exposes the unsent text of its composer).
 fn extract_pending_prompt(raw: &str, cursor: Option<PaneCursor>) -> Option<String> {
     let c = read_composer(raw, cursor, DRAFT_MAX_ROWS)?;
-    (c.has_text() && !c.placeholder).then(|| c.typed())
+    if !c.has_text() || c.placeholder {
+        return None;
+    }
+    let typed = c.typed();
+    // Late answers of a terminal are nobody's draft
+    match crate::replies::without(&typed) {
+        Some("") => None,
+        Some(rest) => Some(rest.to_string()),
+        None => Some(typed),
+    }
 }
 
 /// The line `raw` (with SGR codes) without its dim text, and whether it had any.
@@ -913,30 +922,54 @@ impl SgrState {
     }
 }
 
+/// Whether `line` is a rule with a title, `───── my topic ─`: how many characters of the title may
+/// take two columns.
+fn titled_rule(line: &str) -> Option<usize> {
+    let title = line.trim_matches('─');
+    let edge = line.chars().take_while(|c| *c == '─').count();
+    (edge >= 3
+        && line.ends_with('─')
+        && title.starts_with(' ')
+        && title.ends_with(' ')
+        && !title.trim().is_empty())
+    .then(|| title.chars().filter(|c| !c.is_ascii()).count())
+}
+
 // Screen fallback: no channel (send verification: whether the composer holds the prompt before
 // Enter and empties after it).
 /// The composer in an ANSI pane capture: the block between the last two equally long rules (agy
-/// puts a shorter one above a message in the chat) whose first line starts with a prompt character, at most `max_rows` rows high. Dim text (a placeholder, a
+/// puts a shorter one above a message in the chat; Claude writes the session's name into the upper
+/// one) whose first line starts with a prompt character, at most `max_rows` rows high. Dim text (a placeholder, a
 /// suggestion) is told from typed text by its SGR style and never part of `text`.
 pub fn read_composer(raw: &str, cursor: Option<PaneCursor>, max_rows: usize) -> Option<Composer> {
     let lines: Vec<&str> = raw.lines().collect();
     let plain: Vec<String> = lines.iter().map(|l| strip_ansi(l)).collect();
     let styled: Vec<(String, bool)> = lines.iter().map(|l| split_dim(l)).collect();
 
-    // Find horizontal rule lines (16+ box-drawing dashes) near the bottom of the pane.
+    // Find horizontal rule lines (16+ box-drawing dashes) near the bottom of the pane, and those
+    // with a title in them: Claude writes the name of the session into the upper one.
     let mut rules: Vec<(usize, usize)> = Vec::new();
+    let mut titled = std::collections::HashMap::new();
     for (i, line) in plain.iter().enumerate() {
         let trimmed = line.trim();
         let len = trimmed.chars().count();
         if len >= 16 && trimmed.chars().all(|c| matches!(c, '─' | '━' | '-')) {
             rules.push((i, len));
+        } else if let Some(wide) = titled_rule(trimmed) {
+            rules.push((i, len));
+            titled.insert(i, wide);
         }
     }
 
     // Walk rule pairs from bottom to top looking for the prompt box starting with ❯, >, ›, or !.
     for pair in rules.windows(2).rev() {
         let ((top, top_len), (bot, bot_len)) = (pair[0], pair[1]);
-        if top_len != bot_len || bot <= top + 1 || bot - top > max_rows {
+        // A character of the title may be two columns wide
+        let same = match titled.get(&top) {
+            Some(wide) => (top_len..=top_len + wide).contains(&bot_len),
+            None => top_len == bot_len,
+        };
+        if !same || titled.contains_key(&bot) || bot <= top + 1 || bot - top > max_rows {
             continue;
         }
         let block_plain = &plain[top + 1..bot];

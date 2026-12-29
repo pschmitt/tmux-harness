@@ -1,0 +1,7 @@
+\e[38;5;248m✻ Worked for 16s\e[39m
+
+\e[38;5;244m─────────────────────────────────────────────────── my-topic ─
+\e[39m❯ \e[2mcheck the status\e[0m
+\e[38;5;244m──────────────────────────────────────────────────────────────
+  \e[1mOpus 5.5\e[0m  my-repo  45% ctx
+\e[38;5;211m  ⏵⏵ bypass permissions on \e[38;5;248m(shift+tab to cycle)\e[39m

@@ -34,7 +34,7 @@ use crate::wire::Wire;
 use tmux_harness_core::config::{AgentConfig, AgentInfo};
 use tmux_harness_core::pace;
 use tmux_harness_core::run::{TmuxError, Tool, failed};
-use tmux_harness_core::send::{SendError, draft_chips};
+use tmux_harness_core::send::{SendError, SendOptions, draft_chips, send_prompt};
 use tmux_harness_core::send_now::{SendNow, TakeBack};
 use tmux_harness_core::window_move::{self, MoveError};
 
@@ -2821,7 +2821,8 @@ async fn type_command(
     };
     let before = waiting(&line);
     let typed = line.clone();
-    tokio::task::spawn_blocking(move || tmux::send_text_opts(&pane_id, agent, &typed, true, false))
+    let opts = SendOptions::new(agent, true, false);
+    tokio::task::spawn_blocking(move || send_prompt(&pane_id, &typed, &opts))
         .await
         .map_err(|_| {
             (
@@ -2829,7 +2830,13 @@ async fn type_command(
                 "worker join error".into(),
             )
         })?
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| {
+            let status = StatusCode::from_u16(e.http_status());
+            (
+                status.unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                e.message,
+            )
+        })?;
     Ok(if waiting(&line) > before {
         StatusCode::ACCEPTED
     } else {

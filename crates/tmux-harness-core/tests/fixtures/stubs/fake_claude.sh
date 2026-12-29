@@ -6,6 +6,8 @@
 #
 # Knobs, as environment variables: SWALLOW_ENTER=once|always ignores Enter, NOECHO=1 drops
 # pastes. The file LOG.working makes it "generate": Enter then queues the prompt instead.
+# TITLE=NAME writes a name into the upper rule. REPLIES=once|always: late answers of a terminal get
+# in right before a paste.
 # Ctrl-X Ctrl-S sends the draft and the queue right away; the log gets `[send now]`.
 # Up takes the whole queue back into the input, or without one the last prompt of the history.
 # With TRANSCRIPT=FILE the queue is written there too, as Claude's `queue-operation` records.
@@ -32,6 +34,12 @@ while [ $i -lt 60 ]; do
   i=$((i + 1))
 done
 
+top=$rule
+if [ -n "$TITLE" ]; then
+  # Bytes, not characters: the locale is C
+  top="${rule:0:3*(60-${#TITLE}-3)} $TITLE ─"
+fi
+
 items=()
 op() {
   [ -n "$TRANSCRIPT" ] || return 0
@@ -51,7 +59,7 @@ render() {
     printf '● Done.\r\n'
   fi
   [ -n "$queued" ] && printf '  ❯ %s\r\n' "$queued"
-  printf '\r\n%s\r\n' "$rule"
+  printf '\r\n%s\r\n' "$top"
   prefix='❯'
   [ "$bash" = 1 ] && prefix='!'
   if [ -z "$shown" ]; then
@@ -88,6 +96,10 @@ rd() {
 finish_paste() {
   [ -n "$NOECHO" ] && return
   p=$pastebuf
+  if [ "$REPLIES" = always ] || { [ "$REPLIES" = once ] && [ ! -f "$log.replied" ]; }; then
+    : > "$log.replied"
+    p="?64;1;2;4;6;9;15;18;21;22c>41;320;0c8;50;53t4;0;0t$p"
+  fi
   if [ -z "$real" ] && [ "${p#!}" != "$p" ]; then
     bash=1
     p=${p#!}

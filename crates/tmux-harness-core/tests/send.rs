@@ -301,6 +301,73 @@ fn verified_send_scenarios() {
     assert!(!srv.capture(&h.pane).contains("from the app"));
     assert!(submitted(&h).is_empty());
 
+    // Late answers of a terminal are nobody's draft: they go, with a name in the rule or without,
+    // whether they stand there before, or around what the harness typed, or come with the paste.
+    let replies = "?64;1;2;4;6;9;15;18;21;22c>41;320;0c8;50;53t4;0;0t";
+    for env in [&[][..], &["TITLE=my-topic"][..]] {
+        let g = srv.stub(env, false);
+        srv.type_text(&g, replies);
+        let r = send(&g, "/model haiku", true, false).unwrap();
+        assert!(r.verified, "{r:?}");
+        assert_eq!(submitted(&g), ["/model haiku"]);
+        send(&g, "a draft", false, false).unwrap();
+        srv.type_text(&g, replies);
+        send(&g, " goes on", true, false).unwrap();
+        assert_eq!(submitted(&g)[1], "a draft goes on");
+        // A person's draft stays, with a name in the rule as well
+        srv.type_text(&g, "my own words");
+        expect_err(
+            send(&g, "/model haiku", true, false),
+            "foreign_draft",
+            Phase::BeforeWrite,
+            false,
+        );
+        srv.type_text(&g, replies);
+        expect_err(
+            send(&g, "/model haiku", true, false),
+            "foreign_draft",
+            Phase::BeforeWrite,
+            false,
+        );
+        assert!(srv.capture(&g.pane).contains("my own words"));
+        // ... unless it is what the app shows as the draft and sends
+        let r = send(&g, "my own words", true, false).unwrap();
+        assert!(r.verified, "{r:?}");
+        assert_eq!(submitted(&g)[2], "my own words");
+    }
+    let once = srv.stub(&["REPLIES=once"], false);
+    let r = send(&once, "/effort high", true, false).unwrap();
+    assert!(r.verified, "{r:?}");
+    assert_eq!(submitted(&once), ["/effort high"]);
+    let always = srv.stub(&["REPLIES=always"], false);
+    expect_err(
+        send(&always, "/effort high", true, false),
+        "foreign_draft",
+        Phase::AfterWriteBeforeEnter,
+        false,
+    );
+    assert!(submitted(&always).is_empty());
+    assert!(!srv.capture(&always.pane).contains("/effort"));
+    // Where the composer cannot be read, Enter is not pressed behind them either
+    let blind = srv
+        .tmux(&[
+            "new-window",
+            "-d",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            &format!("printf '%s' '{replies}'; exec cat"),
+        ])
+        .trim()
+        .to_string();
+    std::thread::sleep(Duration::from_millis(300));
+    expect_err(
+        send_prompt(&blind, "/model haiku", &opts(true, false)),
+        "foreign_draft",
+        Phase::AfterWriteBeforeEnter,
+        false,
+    );
+
     // Sending exactly what that draft says (the app shows the pane's draft) submits it as
     // it is: nothing is typed, Enter goes once.
     let r = send(&h, "my own draft", true, false).unwrap();
