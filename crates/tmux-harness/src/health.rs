@@ -128,7 +128,13 @@ mod tests {
         assert!(asked("other", Some("hello\n")).is_err());
         assert!(asked("empty", Some("")).is_err());
         assert!(ask(Path::new("/nonexistent/x"), "/", Duration::from_secs(1)).is_err());
-        for (status, good) in [(200, true), (303, true), (401, true), (500, false), (502, false)] {
+        for (status, good) in [
+            (200, true),
+            (303, true),
+            (401, true),
+            (500, false),
+            (502, false),
+        ] {
             assert_eq!(verdict(status).is_ok(), good, "{status}");
         }
     }
