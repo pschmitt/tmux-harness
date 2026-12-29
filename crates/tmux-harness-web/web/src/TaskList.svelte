@@ -87,7 +87,7 @@
     {#if named}<li class="sort">{group.name}</li>{/if}
     {#each group.tasks as task (task.id)}{@render row(task)}{/each}
   {/each}
-  {#if !runs.length && !panels.length}<li class="empty">Nothing runs in the background.</li>{/if}
+  {#if !runs.length && !panels.length}<li class="empty">Nothing running in the background.</li>{/if}
   {#if over.length}
     <li class="fold"><button class="plain" aria-expanded={finished} onclick={() => (finished = !finished)}>{#if finished}<ChevronUp />{:else}<ChevronDown />{/if}{finished ? 'Hide' : 'Show'} {over.length} finished</button></li>
     {#if finished}{#each over as task (task.id)}{@render row(task)}{/each}{/if}

@@ -70,7 +70,7 @@
   function runs(h: Host) {
     if (away(h)) return h.link === 'connecting' ? 'Connecting' : 'No answer'
     const n = sessions.all.filter((s) => s.host === h.name).length
-    return n ? `${n} open` : 'Nothing runs'
+    return n ? `${n} open` : 'None open'
   }
 </script>
 
