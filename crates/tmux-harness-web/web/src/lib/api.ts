@@ -1,5 +1,6 @@
 import { account } from './account.svelte'
 import { daemon, split } from './hosts'
+import { inflater, inflates } from './inflate'
 
 /** An answer of the daemon that is no success. */
 export class ApiError extends Error {
@@ -85,7 +86,12 @@ export const newId = () =>
  */
 export function listen(path: string, onFrame: (frame: any) => void, signal: AbortSignal): Promise<{ opened: boolean }> {
   return new Promise((resolve) => {
-    const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}${path}`)
+    // A daemon that does not know `deflate` sends text, which is read as well
+    const ask = inflates ? `${path.includes('?') ? '&' : '?'}deflate=1` : ''
+    const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}${path}${ask}`)
+    socket.binaryType = 'arraybuffer'
+    let inflate: ReturnType<typeof inflater> | undefined
+    let ended = false
     let opened = false
     let hiddenAt = 0
     // A phone or laptop that slept keeps a dead socket that looks open
@@ -94,6 +100,7 @@ export function listen(path: string, onFrame: (frame: any) => void, signal: Abor
       else if (hiddenAt && Date.now() - hiddenAt > 30_000) end()
     }
     const end = () => {
+      ended = true
       document.removeEventListener('visibilitychange', wake)
       signal.removeEventListener('abort', end)
       socket.onopen = socket.onmessage = socket.onclose = null
@@ -103,7 +110,12 @@ export function listen(path: string, onFrame: (frame: any) => void, signal: Abor
     }
     if (signal.aborted) return end()
     socket.onopen = () => (opened = true)
-    socket.onmessage = (event) => onFrame(JSON.parse(event.data))
+    const read = (text: string) => { if (!ended) onFrame(JSON.parse(text)) }
+    socket.onmessage = ({ data }) => {
+      if (typeof data === 'string') return read(data)
+      inflate ??= inflater(read, () => { if (!ended) end() })
+      inflate(data)
+    }
     socket.onclose = end
     document.addEventListener('visibilitychange', wake)
     signal.addEventListener('abort', end)

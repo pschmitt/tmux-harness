@@ -224,7 +224,12 @@ of the pending draft, see the `draft` frame; omitted when empty).
   a separate `/messages` fetch may have loaded; `from` is the UTF-8 byte length
   of the base text the delta appends to, so clients can skip or resync when
   their local copy differs.
-- Older daemons ignore both.
+- `deflate=1` on `GET /v1/sessions/{id}/ws` and `GET /v1/events` (opt-in,
+  capability `"ws-deflate"`): every JSON frame is a binary message, and all of
+  a connection together are one raw deflate stream, flushed after each frame;
+  the text of a frame ends with a newline. The web UI asks for it. It costs the
+  daemon about 300 KB per such connection.
+- Older daemons ignore these.
 
 **Image chips.** Claude Code shows an image in its composer as `[Image #N]`.
 Besides `images`, a `user` item whose `text` holds such chips and that carries

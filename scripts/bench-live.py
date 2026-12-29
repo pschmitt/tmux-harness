@@ -9,14 +9,15 @@ services as they run now, with the real agents, and answers two questions:
         their command name only, never by their arguments.
   Data  what a client receives: this script connects like one (`/v1/events`,
         and the conversation of a pane with --pane) and counts the bytes on
-        the socket per type of frame, then the size of the main responses,
-        plain and with gzip. The body of a frame is never printed.
+        the socket per type of frame, compressed as for the web UI (--plain:
+        not), then the size of the main responses, plain and with gzip. The
+        body of a frame is never printed.
 
 A connected client is what the daemon works for, so watching data changes the
 CPU a little, and may start the refresh of the usage limits. --no-client
 measures the CPU alone.
 
-Usage: scripts/bench-live.py [--duration 60] [--pane %5] [--json]
+Usage: scripts/bench-live.py [--duration 60] [--pane %5] [--plain] [--json]
 """
 
 import argparse
@@ -32,6 +33,7 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 from pathlib import Path
 from urllib.parse import quote
 
@@ -159,6 +161,7 @@ class Client(threading.Thread):
     def __init__(self, sock_path, path):
         super().__init__(daemon=True)
         self.path, self.error = path, None
+        self.inflate = zlib.decompressobj(-15)  # all binary messages are one stream
         self.types = collections.defaultdict(lambda: [0, 0])
         self.first = {}  # the frames of the first second: what connecting costs
         self.lock = threading.Lock()
@@ -199,14 +202,16 @@ class Client(threading.Thread):
                     pong = bytes(b ^ mask[i % 4] for i, b in enumerate(body))
                     self.connection.sendall(bytes([0x8A, 0x80 | length]) + mask + pong)
                 kind = {8: "(close)", 9: "(ping)"}.get(opcode, "(other)")
-                if opcode == 1:
+                if opcode == 2:
+                    body = self.inflate.decompress(body)
+                if opcode in (1, 2):
                     kind = str(json.loads(body).get("type", "(untyped)"))
                 with self.lock:
                     self.types[kind][0] += 1
                     self.types[kind][1] += head + length
                 if opcode == 8:
                     raise EOFError("closed by the server")
-        except (OSError, EOFError, ValueError) as e:
+        except (OSError, EOFError, ValueError, zlib.error) as e:
             self.error = str(e) or type(e).__name__
 
     def settle(self):
@@ -310,6 +315,7 @@ def main():
     p.add_argument("--duration", type=float, default=60, help="seconds (default 60)")
     p.add_argument("--pane", help="also follow the conversation of this tmux pane (%%5)")
     p.add_argument("--no-client", action="store_true", help="only the CPU: do not connect")
+    p.add_argument("--plain", action="store_true", help="do not ask for compressed streams")
     p.add_argument("--pid", type=int, action="append", default=[],
                    help="measure this process instead of the user services (repeatable)")
     p.add_argument("--socket", default=os.environ.get("TMUX_HARNESS_SOCKET")
@@ -333,9 +339,11 @@ def main():
 
     clients = []
     if not args.no_client:
-        paths = ["/v1/events?deltas=1"]
+        packed = "" if args.plain else "&deflate=1"
+        # What the web UI asks for
+        paths = [f"/v1/events?steps=1&windows=1{packed}"]
         if args.pane:
-            paths.append(f"/v1/sessions/{quote(args.pane, safe='')}/ws")
+            paths.append(f"/v1/sessions/{quote(args.pane, safe='')}/ws?compact=1&maxBody=600{packed}")
         try:
             clients = [Client(args.socket, path) for path in paths]
         except (OSError, RuntimeError) as e:

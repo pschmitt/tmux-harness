@@ -826,6 +826,7 @@ pub const CAPABILITIES: &[&str] = &[
     "compact-items",
     "item-deltas",
     "session-deltas",
+    "ws-deflate",
     "branch",
     "label",
     "topic",

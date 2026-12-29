@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::response::Response;
 use axum::routing::get;
@@ -18,6 +18,7 @@ use tokio::time::MissedTickBehavior;
 use crate::hub::HubEvent;
 use crate::model::SessionInfo;
 use crate::server::AppState;
+use crate::wire::Wire;
 
 const PING_EVERY: Duration = Duration::from_secs(20);
 
@@ -43,6 +44,9 @@ struct EventsQuery {
     /// Opt-in: `windows.changed`, for a client that lists tmux windows.
     #[serde(default)]
     windows: Option<String>,
+    /// Opt-in: binary messages, together one raw deflate stream (see [`Wire`]).
+    #[serde(default)]
+    deflate: Option<String>,
 }
 
 fn truthy(raw: Option<&str>) -> bool {
@@ -60,7 +64,11 @@ async fn events(
         steps: truthy(query.steps.as_deref()),
         ..SessionTracker::new(truthy(query.deltas.as_deref()))
     };
-    ws.on_upgrade(move |socket| stream(socket, state, want_hooks, want_windows, tracker))
+    let deflate = truthy(query.deflate.as_deref());
+    ws.on_upgrade(move |socket| {
+        let wire = Wire::new(socket, deflate);
+        stream(wire, state, want_hooks, want_windows, tracker)
+    })
 }
 
 fn session_map(session: &SessionInfo) -> Option<Map<String, Value>> {
@@ -195,7 +203,7 @@ fn snapshot(state: &AppState, tracker: &mut SessionTracker) -> Message {
 /// is already in the snapshot may arrive again, and clients treat
 /// `session.added` and `session.updated` as upserts.
 async fn stream(
-    mut socket: WebSocket,
+    mut socket: Wire,
     state: AppState,
     want_hooks: bool,
     want_windows: bool,

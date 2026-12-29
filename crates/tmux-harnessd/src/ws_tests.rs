@@ -24,6 +24,8 @@ use crate::server::{AppState, UsageCache, serve_ws};
 #[derive(Deserialize)]
 struct Offset {
     offset: Option<u64>,
+    #[serde(default)]
+    deflate: bool,
 }
 
 async fn ws_route(
@@ -31,7 +33,7 @@ async fn ws_route(
     State((state, session)): State<(AppState, SessionInfo)>,
     Query(q): Query<Offset>,
 ) -> Response {
-    serve_ws(ws, state, session, q.offset.unwrap_or(0))
+    serve_ws(ws, state, session, q.offset.unwrap_or(0), q.deflate)
 }
 
 fn user_line(text: &str) -> String {
@@ -180,4 +182,31 @@ async fn two_clients_get_each_appended_item_once() {
     let replay = until_ready(&mut d).await;
     assert_eq!(replay.len(), 1);
     assert_eq!(replay[0]["item"]["text"], "two");
+
+    // Compressed: the same frames, each message readable once it is there
+    let mut e = connect(&sock, "?deflate=true").await;
+    let mut inflate = flate2::Decompress::new(false);
+    let (mut texts, mut ready) = (Vec::new(), false);
+    while !ready || texts.len() < 3 {
+        let message = tokio::time::timeout(Duration::from_secs(5), e.next()).await;
+        let data = match message.expect("a frame").unwrap().unwrap() {
+            Message::Binary(data) => data,
+            Message::Text(text) => panic!("not compressed: {text}"),
+            _ => continue,
+        };
+        let mut out = Vec::with_capacity(64 << 10);
+        inflate
+            .decompress_vec(&data, &mut out, flate2::FlushDecompress::Sync)
+            .unwrap();
+        assert_eq!(out.pop(), Some(b'\n'));
+        let f: Value = serde_json::from_slice(&out).unwrap();
+        if f["type"] == "item" {
+            texts.push(f["item"]["text"].as_str().unwrap().to_string());
+        }
+        if f["type"] == "ready" {
+            ready = true;
+            append(&transcript, &user_line("three"));
+        }
+    }
+    assert_eq!(texts, ["one", "two", "three"]);
 }

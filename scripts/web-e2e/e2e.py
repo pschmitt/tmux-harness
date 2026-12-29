@@ -2580,8 +2580,10 @@ def resume(b, url, watch, step):
     def working(ws):
         server = ws.connect_to_server()
 
-        def passed(text):
-            frame = json.loads(text)
+        read = reader()
+
+        def passed(message):
+            frame = read(message)
             if frame.get("type") == "state":
                 frame["state"] = "working"
             ws.send(json.dumps(frame))
@@ -2602,8 +2604,10 @@ def resume(b, url, watch, step):
     def slow(ws):
         server = ws.connect_to_server()
 
-        def passed(text):
-            frame = json.loads(text)
+        read = reader()
+
+        def passed(message):
+            frame = read(message)
             if frame.get("type") == "state":
                 if frame.get("queue") and not old:
                     old.append(frame["queue"])
@@ -3166,6 +3170,12 @@ def move(url):
         print("console errors:", errs)
         b.close()
         sys.exit(bool(errs))
+
+
+def reader():
+    """Reads the frames of one of the daemon's WebSockets, which are compressed for the page."""
+    inflate = zlib.decompressobj(-15)
+    return lambda message: json.loads(inflate.decompress(message) if isinstance(message, bytes) else message)
 
 
 def daemon(socket_path, method, path, body=None):
@@ -4693,8 +4703,10 @@ def tasks(url):
         def with_panel(ws):
             server = ws.connect_to_server()
 
+            read = reader()
+
             def adds(message):
-                frame = json.loads(message)
+                frame = read(message)
                 for s in frame.get("sessions", []) + [frame[k] for k in ["session"] if k in frame]:
                     s["panels"] = [{"paneId": "%99", "kind": "progress", "title": "Deploy", "running": True, "exitStatus": None, "progress": {"steps": [{"title": t} for t in "abcd"], "current": 0}}]
                 ws.send(json.dumps(frame))

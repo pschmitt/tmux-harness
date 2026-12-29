@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
-use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{Message as WsMessage, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -30,6 +30,7 @@ use crate::model::{
 use crate::operations::{self, Started};
 use crate::order::{self, Place, Target};
 use crate::tmux;
+use crate::wire::Wire;
 use tmux_harness_core::config::{AgentConfig, AgentInfo};
 use tmux_harness_core::pace;
 use tmux_harness_core::run::{TmuxError, Tool, failed};
@@ -1646,6 +1647,9 @@ struct EventsQuery {
     /// whole `ChatItem` on every in-place update.
     #[serde(default)]
     deltas: Option<String>,
+    /// Opt-in: binary messages, together one raw deflate stream (see [`Wire`]).
+    #[serde(default)]
+    deflate: Option<String>,
 }
 
 /// A connection's view of one transcript: a shared follower, re-pointed when
@@ -1746,6 +1750,7 @@ async fn ws_session(
         query.offset.unwrap_or(0),
         max_body,
         deltas,
+        parse_bool_flag(query.deflate.as_deref()),
     ))
 }
 
@@ -1755,8 +1760,9 @@ pub(crate) fn serve_ws(
     state: AppState,
     session: SessionInfo,
     initial_offset: u64,
+    deflate: bool,
 ) -> Response {
-    serve_ws_opts(ws, state, session, initial_offset, None, false)
+    serve_ws_opts(ws, state, session, initial_offset, None, false, deflate)
 }
 
 pub(crate) fn serve_ws_opts(
@@ -1766,8 +1772,12 @@ pub(crate) fn serve_ws_opts(
     initial_offset: u64,
     max_body: Option<usize>,
     deltas: bool,
+    deflate: bool,
 ) -> Response {
-    ws.on_upgrade(move |socket| handle_ws(socket, state, session, initial_offset, max_body, deltas))
+    ws.on_upgrade(move |socket| {
+        let wire = Wire::new(socket, deflate);
+        handle_ws(wire, state, session, initial_offset, max_body, deltas)
+    })
 }
 
 /// Tracks the last sent (already compacted) version of each `ChatItem` on a
@@ -1903,7 +1913,7 @@ fn compute_item_delta(prev: &ChatItem, next: &ChatItem, offset: u64) -> Option<s
     }
 }
 
-async fn send_frame(socket: &mut WebSocket, frame: serde_json::Value) -> bool {
+async fn send_frame(socket: &mut Wire, frame: serde_json::Value) -> bool {
     socket
         .send(WsMessage::Text(frame.to_string().into()))
         .await
@@ -1911,7 +1921,7 @@ async fn send_frame(socket: &mut WebSocket, frame: serde_json::Value) -> bool {
 }
 
 async fn send_items(
-    socket: &mut WebSocket,
+    socket: &mut Wire,
     items: &[ChatItem],
     offset: u64,
     max_body: Option<usize>,
@@ -2076,7 +2086,7 @@ impl StructuredError {
 }
 
 async fn push_pane_view(
-    socket: &mut WebSocket,
+    socket: &mut Wire,
     sent: &mut PaneSent,
     view: &PaneView,
     structured: &StructuredError,
@@ -2094,7 +2104,7 @@ async fn push_pane_view(
 }
 
 async fn handle_ws(
-    mut socket: WebSocket,
+    mut socket: Wire,
     state: AppState,
     mut session: SessionInfo,
     initial_offset: u64,

@@ -42,6 +42,7 @@ mod transfer;
 mod tree;
 mod usage_pace;
 mod watchdog;
+mod wire;
 #[cfg(test)]
 mod ws_tests;
 
