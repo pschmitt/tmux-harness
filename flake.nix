@@ -98,6 +98,12 @@
           tmux-harness = self.packages.${system}.default;
         };
 
+        # Of the modules. `nixos` boots machines: a few minutes, many without KVM
+        checks = pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          modules = import ./nix/eval-test.nix { inherit self pkgs nixpkgs; };
+          nixos = import ./nix/test.nix { inherit self pkgs; };
+        };
+
         # For scripts/web-e2e/run.sh
         devShells.web-e2e = pkgs.mkShell {
           inputsFrom = [ self.devShells.${system}.default ];
@@ -131,6 +137,9 @@
       }
     )
     // {
+      nixosModules.default = import ./nix/nixos.nix self;
+      homeManagerModules.default = import ./nix/home-manager.nix self;
+
       circus.consumerBuilds.nixos-config = {
         repository = "pschmitt/nixos-config";
         ref = "main";
@@ -145,7 +154,8 @@
       # Linux package builds and checks run on the self-hosted nixbot.
       hydraJobs = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (system: {
         packages = self.packages.${system} or { };
-        checks = self.checks.${system} or { };
+        # The virtual machines need KVM, which GitHub's runners have
+        checks = removeAttrs (self.checks.${system} or { }) [ "nixos" ];
       });
     };
 }

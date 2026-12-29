@@ -63,12 +63,19 @@ the [design](docs/design.md).
 
 ## Install
 
-With Nix, add the flake and run the daemon as a user service:
+With Nix, add the flake and import its module, for NixOS or Home Manager
+(`homeManagerModules.default`, without `user`):
 
 ```nix
-inputs.tmux-harness.url = "github:pschmitt/tmux-harness";
-# ExecStart = "${tmux-harness}/bin/tmux-harnessd";
+# inputs.tmux-harness.url = "github:pschmitt/tmux-harness";
+imports = [ tmux-harness.nixosModules.default ];
+services.tmux-harness = {
+  enable = true;
+  user = "alice";
+};
 ```
+
+See [Nix](docs/nix.md) for the web UI, more hosts and all options.
 
 ## Quick start
 
@@ -94,6 +101,7 @@ To reach it from another machine, forward the socket over SSH
 | --- | --- |
 | [Design](docs/design.md) | Goals, architecture, event sources, adapters, schema, API and plan |
 | [Production readiness](docs/reliability.md) | Reliability, performance budgets and hardening roadmap |
+| [Nix](docs/nix.md) | The NixOS and Home Manager modules, with examples and their options |
 | [Claude hooks](docs/claude-hooks.md) | The settings entries, how permission requests are answered and cancelled |
 | [Resume](docs/resume.md) | The `resume` command: picker, filters, options and where conversations are found |
 | [Web UI](docs/web.md) | `tmux-harness-web`: running it behind a proxy, what it checks, how the page works |

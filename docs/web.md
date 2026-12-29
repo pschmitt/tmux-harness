@@ -20,6 +20,8 @@ it on a private network and behind a login.
 
 ## Running it
 
+On NixOS, `services.tmux-harness.web` sets all of this up, see [Nix](nix.md#the-web-ui).
+
 It listens on a Unix socket only, never on a TCP port, which every local user
 could open:
 
