@@ -2751,8 +2751,33 @@ def resume(b, url, watch, step):
     expect(card).to_have_count(0)
     m.get_by_role("button", name="Reopen").tap()
     expect(card).to_be_visible()
-    tablet.close()
     step("tablet: a row is swiped away, and reopened")
+
+    # And what tells of it: a short swipe leaves it, a longer one does not
+    expect(m.locator(".toast")).to_have_count(0)
+    for side in (1, -1):
+        time.sleep(1.5)
+        area = card.bounding_box()
+        swipe(area["x"] + area["width"] / 2, area["x"] + area["width"] / 2 - 170, y=area["y"] + area["height"] / 2)
+        expect(card).to_have_count(0)
+        note = m.locator(".toast", has_text="Closed")
+        expect(note).to_be_visible()
+        time.sleep(0.5)
+        area = note.bounding_box()
+        x, y = area["x"] + area["width"] / 2, area["y"] + area["height"] / 2
+        swipe(x, x + side * 40, y=y, shot=f"swipe-toast{side}.png")
+        time.sleep(0.5)
+        assert abs(note.bounding_box()["x"] - area["x"]) < 1, (note.bounding_box(), area)
+        if side == 1:
+            m.get_by_role("button", name="Reopen").tap()
+            expect(card).to_be_visible()
+            continue
+        swipe(x, x + side * 130, y=y)
+        # Long before it would go by itself
+        expect(note).to_have_count(0, timeout=3000)
+        expect(card).to_have_count(0)
+    tablet.close()
+    step("tablet: a notification is swiped away")
 
 
 def hop(url):

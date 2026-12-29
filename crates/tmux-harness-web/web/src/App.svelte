@@ -44,6 +44,7 @@
   import { installing, watchClicks } from './lib/pwa.svelte'
   import { app, composer, stopAgent } from './lib/menus'
   import { after as afterClosing, closing } from './lib/closing.svelte'
+  import { swipeToast } from './lib/swipetoast'
   import { dismiss, toast, toasts } from './lib/toasts.svelte'
   import { hops } from './lib/hop.svelte'
   import { closeOutside } from './lib/outside'
@@ -388,7 +389,7 @@
     <div class="toast"><span>You are signed out. Copy what you have not sent yet.</span><button class="plain" onclick={() => account.signIn()}><LogIn />Sign in</button></div>
   {/if}
   {#each toasts as t (t.id)}
-    <div class="toast" transition:fly={{ y: 24, duration: motion(220) }}>
+    <div class="toast" transition:fly={{ y: 24, duration: motion(220) }} {@attach swipeToast(() => dismiss(t.id))}>
       <span>{t.text}</span>
       {#if t.action}
         <button class="plain" onclick={() => { t.action?.run(); dismiss(t.id) }}>{#if t.action.icon}<t.action.icon />{/if}{t.action.label}</button>

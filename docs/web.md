@@ -255,6 +255,8 @@ embeds a note instead of the page; the Nix package builds both.
   page and to the left) closes that conversation (`lib/swipeaway.ts`). *Reopen* brings it back for 15 s. In
   a turn it is asked first, as reopening does not bring the turn back. It takes
   a longer swipe than the one between conversations.
+- A notification at the bottom, such as *Closed … Reopen*, is swiped away to either side
+  (`lib/swipetoast.ts`).
 - On a touch screen, a swipe to the side in a conversation goes to the one before or after it in
   the list, in place (`lib/swipe.ts`). The page follows the finger with the next
   one beside it (`Beside.svelte`: its name, state and last words, as its messages
