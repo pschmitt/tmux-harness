@@ -2615,6 +2615,14 @@ processes a minute.
 scripts/bench-idle.sh` (`DURATION`, `IDLE_AGENTS`, `BUSY_AGENTS` and `WARMUP`
 tune it). A regression shows as captures in the idle phase.
 
+`scripts/bench-live.py` looks at the services as they run, with the real
+agents: the CPU of each **with the processes it starts** (by name), and the
+bytes a client receives, per type of frame and for the main responses (plain
+and gzip). `--pane %5` follows a conversation as well, `--no-client` measures
+the CPU alone, `--json` is for comparing runs. The refresh of the usage limits
+runs every ten minutes while a client is connected: `--duration 660` is sure to
+contain one, the default of 60 s mostly does not.
+
 ### Background clients
 
 A phone in the background should not receive tmux redraws (a spinner alone
