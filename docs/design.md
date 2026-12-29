@@ -96,7 +96,7 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | `POST /sessions/resume` | reopen a closed session from that token |
 | `GET /agents` | the configured agents a client can start (new in the harness) |
 | `GET /dirs` | folder picker for new sessions |
-| `GET`, `POST /usage` | usage meters (built-in agy, codexbar, custom commands) and the weekly pace, see [Usage pace](#usage-pace) |
+| `GET`, `POST /usage` | usage meters (the agents' own numbers, custom commands) and the weekly pace, see [Usage pace](#usage-pace) |
 | `POST /usage/{agentId}/reset` `{operationId,available,id?}` | use a saved reset of the account's limits, see [Saved resets](#saved-resets) |
 | `GET /sessions/{id}/messages` | paged history with byte offset, pending draft and attachments; supports `ETag`/`If-None-Match` (`304`), and opt-in `?compact=1` / `?maxBody=N` |
 | `GET /sessions/{id}/items/{itemId}` | fetch one full, un-compacted transcript item on demand (for expanding truncated items from `?compact=1` / `?maxBody=N`); supports `ETag`/`If-None-Match` (`304`) |
@@ -2346,7 +2346,7 @@ their own sources (see "Usage" below).
 | --- | --- | --- |
 | queue size | `thread/queue/changed` carries only the thread id, so the daemon calls `thread/queue/list` after each notification (one call at a time, another one if a change came meanwhile) and after `thread/resume`; the size is the number of `data` entries | schema verified, not run against a live server |
 | settings | `thread/resume` response (`model`, `reasoningEffort`, `approvalPolicy`, `sandbox`, `collaborationMode`) and `thread/settings/updated` (`threadSettings`: `model`, `effort`, `approvalPolicy`, `sandboxPolicy`, `collaborationMode`); without the app-server the rollout's `turn_context` and `thread_settings_applied` give the same (snake_case, kebab-case sandbox types; a `permission_profile` of `disabled` is no sandbox) | schema verified; the rollout records seen in a real 0.179.0 rollout |
-| usage limits | `account/rateLimits/read` once per connection, then `account/rateLimits/updated` (sparse: windows that are null keep their old value; only limit id `codex`); the 300 minute window is the first meter, the 10080 minute window the week (`weeklyPercent`, `weeklyResetAt`, pace); newer than the codexbar numbers wins | schema verified; the rollout `token_count.rate_limits` has the same fields |
+| usage limits | `account/rateLimits/read` once per connection, then `account/rateLimits/updated` (sparse: windows that are null keep their old value; only limit id `codex`); the 300 minute window is the first meter, the 10080 minute window the week (`weeklyPercent`, `weeklyResetAt`, pace) | schema verified; the rollout `token_count.rate_limits` has the same fields |
 | tokens | `thread/tokenUsage/updated` (`total`, `last`, `modelContextWindow`); rollout `token_count.info` | schema verified; `last.totalTokens` as the context size is an approximation |
 | background terminals | `thread/backgroundTerminals/list` once subscribed, again 2 s after a command execution item or a turn completed, and every 30 s while some are held (there is no notification when one ends); each is a `shell` task, its start is the time the daemon first saw it (the protocol gives none) | schema verified; the trigger set is inferred |
 | move to background | none: `thread/backgroundTerminals/*` lists, cleans and terminates; no call moves a running command. `respond background` answers that | verified in the schema |
@@ -2398,17 +2398,20 @@ of the inbox are never stored or logged.
             "pace": 10.0, "paceSource": "builtin"}]}
 ```
 
-Codex and OpenCode report their own numbers (see
-[Facts from structured channels](#facts-from-structured-channels)): they are
-served instead of codexbar's for `codex` and added as `opencode`, whichever is
-newer.
+Every number comes from the agent itself (see
+[Facts from structured channels](#facts-from-structured-channels)): Claude's
+from its status line, Codex's from its app-server, OpenCode's from its server
+and Antigravity's from `agy usage --json`. An account of which no agent has
+reported anything since the daemon started has no entry. No other tool is
+asked: codexbar was, and cost 35 s of CPU each time, nearly all of it for
+Antigravity numbers that `agy` gives as well.
 
 `primaryPercent` and `reset` are the 5 h window (ISO 8601 UTC; a text of the source that is not understood stays as it is),
 `secondaryPercent` the second window. The new fields are the week:
 
 | Field | |
 | --- | --- |
-| `weeklyPercent` | weekly usage in percent; only when the source says that the window is the weekly one (codexbar's `secondary` with `windowMinutes` 10080, or no `windowMinutes` for Claude and Codex; the Antigravity bucket named weekly) |
+| `weeklyPercent` | weekly usage in percent; only when the source says that the window is the weekly one (Claude's `seven_day`; Codex's window of 10080 minutes, or its second one when no length is given; the Antigravity bucket named weekly) |
 | `weeklyResetAt` | ISO 8601 UTC, when the reset is known and still ahead |
 | `pace` | number or `null` |
 | `paceSource` | `"builtin"`, `"homeassistant"` or `null` |
@@ -2462,8 +2465,8 @@ minute (the answer, also `unavailable`, is cached for 60 s, and one request
 per entity is in flight at a time), with a 5 s timeout, no redirects and no
 proxy. After an error the entity waits 2, 4, 8 and then 16 minutes before the
 next try, and its last good value is served for up to ten minutes. With no
-client, no request is made. The built-in numbers (`codexbar`, `agy`) are
-fetched at most every 3 minutes on a request, and every 10 minutes by the
+client, no request is made. The numbers that are asked for (`agy`,
+OpenCode) are fetched at most every 3 minutes on a request, and every 10 minutes by the
 event watcher.
 
 **Event.** While at least one client is connected to `/v1/events`, a watcher

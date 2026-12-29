@@ -32,7 +32,7 @@ use crate::order::{self, Place, Target};
 use crate::tmux;
 use tmux_harness_core::config::{AgentConfig, AgentInfo};
 use tmux_harness_core::pace;
-use tmux_harness_core::run::{Answer, TmuxError, Tool, failed};
+use tmux_harness_core::run::{TmuxError, Tool, failed};
 use tmux_harness_core::send::{SendError, draft_chips};
 use tmux_harness_core::send_now::{SendNow, TakeBack};
 use tmux_harness_core::window_move::{self, MoveError};
@@ -1284,7 +1284,7 @@ fn trigger_usage_refresh(cache: Arc<Mutex<UsageCache>>) {
 
 /// Reads the built-in numbers now.
 pub async fn refresh_usage(cache: Arc<Mutex<UsageCache>>) {
-    let builtin = tokio::task::spawn_blocking(fetch_builtin_usage);
+    let builtin = tokio::task::spawn_blocking(fetch_agy_usage);
     // The agents' own servers know more (asked only when a client wanted usage, like the
     // others): OpenCode's its allowance, agy's the saved resets
     let (fetched, opencode, ()) = tokio::join!(
@@ -1295,29 +1295,12 @@ pub async fn refresh_usage(cache: Arc<Mutex<UsageCache>>) {
     if let Some(item) = opencode {
         push_usage(item);
     }
-    let fetched = fetched.unwrap_or_default();
     let mut guard = cache.lock().unwrap();
-    if !fetched.is_empty() {
-        guard.items = fetched;
+    if let Some(agy) = fetched.ok().flatten() {
+        guard.items = vec![agy];
     }
     guard.fetched_at = Some(Instant::now());
     guard.refreshing = false;
-}
-
-fn fetch_builtin_usage() -> Vec<AgentUsage> {
-    let (codexbar_items, agy_item) = std::thread::scope(|s| {
-        let cb = s.spawn(fetch_codexbar_usage);
-        let ag = s.spawn(fetch_agy_usage);
-        (cb.join().unwrap_or_default(), ag.join().ok().flatten())
-    });
-    let mut by_id: HashMap<String, AgentUsage> = HashMap::new();
-    for item in codexbar_items {
-        by_id.insert(item.agent_id.clone(), item);
-    }
-    if let Some(agy) = agy_item {
-        by_id.insert(agy.agent_id.clone(), agy);
-    }
-    by_id.into_values().collect()
 }
 
 /// How long a command that asks for an account's usage may take (they ask their servers).
@@ -1514,107 +1497,6 @@ fn run_custom_usage_command(agent_id: &str, cmd: &str) -> Option<AgentUsage> {
         reset: None,
         ..AgentUsage::default()
     })
-}
-
-/// The weekly percent and reset of a codexbar entry's `secondary` window.
-/// It counts only when it is the weekly window: `windowMinutes` says 10080,
-/// or is absent for Claude and Codex, whose second window it is.
-fn codexbar_weekly(
-    agent_id: &str,
-    secondary: Option<&serde_json::Value>,
-    now: i64,
-    offset: Option<i64>,
-) -> (Option<f64>, Option<i64>) {
-    let Some(sec) = secondary else {
-        return (None, None);
-    };
-    let weekly = match sec.get("windowMinutes").and_then(|v| v.as_i64()) {
-        Some(minutes) => minutes == pace::WEEK_SECS / 60,
-        None => matches!(agent_id, "claude" | "claude-work" | "codex"),
-    };
-    let percent = sec
-        .get("usedPercent")
-        .and_then(|v| v.as_f64())
-        .filter(|v| weekly && v.is_finite())
-        .map(|v| pace::round1(v.clamp(0.0, 100.0)));
-    let reset = percent.and_then(|_| {
-        ["resetsAt", "resetDescription"]
-            .iter()
-            .filter_map(|k| sec.get(k))
-            .find_map(|v| crate::usage_pace::weekly_reset_from_json(v, now, offset))
-    });
-    (percent, reset)
-}
-
-fn fetch_codexbar_usage() -> Vec<AgentUsage> {
-    let Some(output) = Tool::new("codexbar", USAGE_LIMIT)
-        .args(["usage", "--format", "json", "--json-only"])
-        .run()
-        .ok()
-        .and_then(Answer::complete)
-    else {
-        return Vec::new();
-    };
-    let Ok(entries) = serde_json::from_slice::<Vec<serde_json::Value>>(&output) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    let now = crate::usage_pace::now_epoch();
-    let offset = crate::usage_pace::local_offset(now);
-    for entry in entries {
-        let provider = entry
-            .get("provider")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_lowercase();
-        let account = entry
-            .get("account")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_lowercase();
-        let agent_id = match provider.as_str() {
-            "claude" if account == "work" => "claude-work",
-            "claude" => "claude",
-            "codex" => "codex",
-            "antigravity" => "agy",
-            _ => continue,
-        };
-        let usage = entry.get("usage");
-        let primary = usage
-            .and_then(|u| u.get("primary"))
-            .and_then(|p| p.get("usedPercent"))
-            .and_then(|v| v.as_f64())
-            .map(|v| v.round().clamp(0.0, 100.0) as u32);
-        let secondary = usage
-            .and_then(|u| u.get("secondary"))
-            .and_then(|p| p.get("usedPercent"))
-            .and_then(|v| v.as_f64())
-            .map(|v| v.round().clamp(0.0, 100.0) as u32);
-        let reset = usage
-            .and_then(|u| u.get("primary"))
-            .and_then(|p| p.get("resetDescription"))
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-        if primary.is_none() && secondary.is_none() {
-            continue;
-        }
-        let (weekly_percent, weekly_reset_epoch) = codexbar_weekly(
-            agent_id,
-            usage.and_then(|u| u.get("secondary")),
-            now,
-            offset,
-        );
-        out.push(AgentUsage {
-            agent_id: agent_id.to_string(),
-            primary_percent: primary,
-            secondary_percent: secondary,
-            reset,
-            weekly_percent,
-            weekly_reset_epoch,
-            ..AgentUsage::default()
-        });
-    }
-    out
 }
 
 /// The most items one page holds, whatever the client asks for.

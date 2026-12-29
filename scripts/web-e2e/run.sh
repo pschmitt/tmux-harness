@@ -127,16 +127,18 @@ socat "TCP-LISTEN:$((port + 1)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$di
 pids+=($!)
 
 # A third setup for model, mode and usage: its stub has a status line, and a
-# stand-in for codexbar gives a second account
+# stand-in for agy gives a second account
 ctl=$dir/ctl
 mkdir -p "$ctl"/{bin,work/app}
 cp "$dir/seed.jsonl" "$ctl/"
 touch "$ctl/modes"
-cat >"$ctl/bin/codexbar" <<EOF
+cat >"$ctl/bin/agy" <<EOF
 #!/bin/sh
-echo '[{"provider":"codex","usage":{"primary":{"usedPercent":34,"resetDescription":"7:53 PM"},"secondary":{"usedPercent":93,"windowMinutes":10080,"resetsAt":$(($(date +%s) + 90000))}}}]'
+case "\$*" in
+  *usage*) echo '{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.66,"reset_time":"7:53 PM"},{"window":"weekly","remaining_fraction":0.07,"reset_time":$(($(date +%s) + 90000))}]}]}}}' ;;
+esac
 EOF
-chmod +x "$ctl/bin/codexbar"
+chmod +x "$ctl/bin/agy"
 ctlenv=(env -u TMUX HOME="$ctl" PATH="$ctl/bin:$PATH" XDG_STATE_HOME="$ctl/state" XDG_DATA_HOME="$ctl/data" XDG_CACHE_HOME="$ctl/cache")
 "${ctlenv[@]}" tmux -S "$ctl/tmux.sock" -f /dev/null new-session -d -s main -x 120 -y 40 -c "$ctl/work/app" claude
 "${ctlenv[@]}" TMUX="$ctl/tmux.sock,0,0" "$target/debug/tmux-harnessd" --socket "$ctl/d.sock" 2>"$out/ctl-daemon.log" &

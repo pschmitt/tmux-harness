@@ -688,7 +688,7 @@ mod tests {
         .unwrap();
         assert_eq!(weekly_only.weekly_percent, Some(61.4));
         assert_eq!(weekly_only.primary_percent, Some(61));
-        // Without window lengths the second window is the week, as for codexbar
+        // Without window lengths the second window is the week
         let unnamed = codex_usage(
             &json!({"primary": {"usedPercent": 1}, "secondary": {"usedPercent": 2, "resetsAt": 1_798_322_663}}),
             None,
