@@ -6,11 +6,11 @@ import { usage } from './usage.svelte'
 /** The account whose saved reset is being asked about; ResetDialog.svelte asks. */
 export const resetting = $state<{ asked?: { host: string; agentId: string } }>({})
 
-export type Answer = { outcome: string; left?: number } | { problem: string; unknown?: boolean; changed?: boolean }
+export type Answer = { outcome: string; left?: number } | { problem: string; unknown?: boolean; changed?: boolean; lost?: boolean }
 
 /**
  * Uses one. `operationId` stands for this one use: asked again with it, after an answer that got
- * lost, no second one is used.
+ * lost, no second one is used. `lost`: an earlier try got no answer, so it may have used one.
  */
 export async function useReset(host: string, agentId: string, operationId: string, available: number, id?: string): Promise<Answer> {
   for (let failures = 0; ; ) {
@@ -26,7 +26,7 @@ export async function useReset(host: string, agentId: string, operationId: strin
       }
       const changed = error instanceof ApiError && error.code === 'resets_changed'
       if (changed) await usage.load(host)
-      return { problem: reason(error), unknown: open, changed }
+      return { problem: reason(error), unknown: open, changed, lost: failures > 0 }
     }
   }
 }

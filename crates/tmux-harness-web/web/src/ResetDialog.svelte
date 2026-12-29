@@ -3,7 +3,7 @@
   import ProgramIcon from './ProgramIcon.svelte'
   import { newId } from './lib/api'
   import { touch } from './lib/layout'
-  import { canUse, facts, kinds, outcomeText, room } from './lib/resets'
+  import { canUse, changedText, facts, kinds, outcomeText, room } from './lib/resets'
   import { resetting, useReset } from './lib/resets.svelte'
   import { sessions } from './lib/sessions.svelte'
   import { toast } from './lib/toasts.svelte'
@@ -41,6 +41,7 @@
     if (!asked) return
     const { host, agentId } = asked
     const name = label
+    const again = !!sent
     sent ??= { available: saved!.available, id: kind?.id }
     busy = true
     problem = ''
@@ -50,9 +51,10 @@
       toast(outcomeText(answer.outcome, name, answer.left))
       return box.close()
     }
-    problem = answer.changed ? 'The saved resets have changed since. None was used; look at them again.' : `${answer.problem[0]?.toUpperCase() ?? ''}${answer.problem.slice(1)}`
-    if (!answer.unknown) {
-      // Nothing was used: the next press is a new use
+    const lost = again || !!answer.lost
+    problem = answer.changed ? changedText(lost) : `${answer.problem[0]?.toUpperCase() ?? ''}${answer.problem.slice(1)}`
+    if (answer.changed || (!answer.unknown && !lost)) {
+      // The next press is a new use. While a try before is open, it stays the same one
       sent = undefined
       operation = newId()
     }

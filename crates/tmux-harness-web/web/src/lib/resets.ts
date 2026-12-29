@@ -44,6 +44,10 @@ export function room(u: AgentUsage): string | undefined {
   return `No limit is reached yet: at most ${most.percent}% is used (${most.label.toLowerCase()}).`
 }
 
+/** The count is another than the one agreed to. `lost`: a try before got no answer. */
+export const changedText = (lost: boolean) =>
+  lost ? 'The number of saved resets has changed, so the first try may have used one. Look at the limits before you use another.' : 'The saved resets have changed since. None was used; look at them again.'
+
 /** Says what became of it. */
 export function outcomeText(outcome: string, label: string, left?: number): string {
   if (outcome === 'nothingToReset') return `${label} has no limit to reset now. No reset was used`

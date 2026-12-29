@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { facts, kinds, outcomeText, room, savedText } from './resets'
+import { changedText, facts, kinds, outcomeText, room, savedText } from './resets'
 import type { SavedResets } from './types'
 
 const end = '2027-01-10T12:00:00Z'
@@ -40,5 +40,10 @@ describe('saved resets', () => {
     expect(outcomeText('reset', 'Codex', 1)).toBe('Codex’s limits were reset, 1 saved reset left')
     expect(outcomeText('reset', 'Codex', 0)).toContain('the last saved reset')
     expect(outcomeText('nothingToReset', 'Codex')).toContain('No reset was used')
+  })
+
+  it('claims that none was used only when every try was answered', () => {
+    expect(changedText(false)).toContain('None was used')
+    expect(changedText(true)).not.toContain('None was used')
   })
 })
