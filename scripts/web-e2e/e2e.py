@@ -1492,11 +1492,71 @@ def zoom_by_finger(b, url, errs):
     c.close()
 
 
+def step_pictures(b, url, errs):
+    """What an agent looked at or sent is shown without unfolding its steps."""
+    from playwright.sync_api import expect
+
+    def step(id, name, summary, *images, **more):
+        return {"kind": "tool_call", "id": id, "name": name, "summary": f"{name}: {summary}", "status": "ok",
+                "images": [{"id": i, "url": f"/v1/images/{i}", "mimeType": "image/png"} for i in images], **more}
+
+    items = [
+        {"kind": "user", "id": "u0", "text": "Draw it."},
+        step("w1", "Bash", "List the drawings", "listed", output="/tmp/listed.png"),
+        step("w2", "Read", "/tmp/wide.png", "wide"),
+        step("w3", "Read", "/tmp/gone.png", "gone"),
+        step("w4", "SendUserFile", "sent", "tall", "wide", input=json.dumps({"caption": 'Now and "later"', "files": ["/tmp/tall.png", "/tmp/wide.png"]}, indent=2)),
+        {"kind": "assistant", "id": "a", "markdown": "Which one?"},
+        step("w5", "Read", "/tmp/tall.png", "tall"),
+        {"kind": "assistant", "id": "a2", "markdown": "This one."},
+    ]
+    sizes = {"wide": (1200, 500, (70, 120, 210)), "tall": (300, 700, (210, 110, 70)), "listed": (50, 50, (9, 9, 9))}
+    drawn = {i: base64.b64decode(picture(*size)["source"]["data"]) for i, size in sizes.items()}
+
+    def image(route):
+        body = drawn.get(route.request.url.split("/")[-1].split("?")[0])
+        route.fulfill(body=body, content_type="image/png") if body else route.fulfill(status=404)
+
+    for name, size, touch in [("phone", (390, 844), True), ("laptop", (1280, 860), False)]:
+        c = b.new_context(viewport={"width": size[0], "height": size[1]}, has_touch=touch, is_mobile=touch, color_scheme="dark", service_workers="block")
+        g = c.new_page()
+        g.on("pageerror", lambda e: errs.append(str(e)))
+        g.route(re.compile(r"/messages\?"), lambda r: r.fulfill(json={"items": items, "byteOffset": 0, "session": {}}))
+        g.route("**/v1/images/*", image)
+        g.route_web_socket(re.compile(r"/sessions/.*/ws"), lambda ws: ws.send(json.dumps({"type": "ready", "byteOffset": 0})))
+        g.goto(url)
+        first_talk(g).click()
+        first, second = (g.locator(".block.work").nth(n) for n in (0, 1))
+        # Not the one a command listed, the missing one or the same one again
+        expect(first.locator("img:visible")).to_have_count(2)
+        expect(first.locator("figcaption")).to_have_text('Now and "later"')
+        expect(second.locator("img:visible")).to_have_count(1)
+        assert first.locator("details[open]").count() == 0
+        g.wait_for_timeout(600)
+        g.screenshot(path=f"step-pictures-{name}.png")
+        for img in first.locator("img:visible").all():
+            box = img.bounding_box()
+            assert box["width"] > 60 and box["height"] <= 230 and box["x"] + box["width"] <= size[0], box
+        # Unfolded, a step does not show them twice, but has those that are not below
+        first.locator("summary").first.click()
+        steps = first.locator(".steps > details")
+        for n in (0, 1):
+            steps.nth(n).locator("summary").click()
+        expect(steps.nth(0).locator("img")).to_have_count(1)
+        expect(steps.nth(1).locator("img")).to_have_count(0)
+        first.locator(".pictures img:visible").first.click()
+        expect(g.locator("dialog[open] img").first).to_be_visible()
+        g.keyboard.press("Escape")
+        expect(g.locator("dialog[open]")).to_have_count(0)
+        c.close()
+
+
 def talk(b, url, errs):
     """The open conversation with what the stub never says: notices, a long
     prompt, tables, long forms and a running turn."""
     from playwright.sync_api import expect
 
+    step_pictures(b, url, errs)
     long = "\n".join(f"Line {i} of a long prompt" for i in range(20))
     items = [
         {"kind": "user", "id": "u0", "text": long},

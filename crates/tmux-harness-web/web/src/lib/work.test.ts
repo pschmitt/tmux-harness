@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ToolItem } from './types'
-import { label, summary } from './work'
+import { label, pictures, summary } from './work'
 
 let n = 0
 const call = (name: string, summary: string, input?: string, status: 'ok' | 'error' = 'ok'): ToolItem =>
@@ -43,5 +43,18 @@ describe('a step', () => {
     expect(label(edit('/home/me/src/app.ts'))).toEqual({ title: 'Edited app.ts', detail: '~/src' })
     expect(label({ kind: 'tool_call', id: 'x', name: 'mcp__plugin_hm_concord__start_work', summary: 'hm/concord/start_work', status: 'ok' })).toMatchObject({ title: 'Start work', detail: 'Concord' })
     expect(label(call('Grep', 'needle'))).toEqual({ title: 'Needle', detail: 'Grep' })
+  })
+})
+
+describe('the images of the steps', () => {
+  const having = (step: ToolItem, ...ids: string[]) => ({ ...step, images: ids.map((id) => ({ id, url: `/v1/images/${id}` })) }) as ToolItem
+
+  it('are those the agent looked at or sent, each once', () => {
+    const steps = [
+      having(call('Bash', 'List files'), 'listed'), having(call('Read', '/a.png'), 'a'), thought, call('Read', '/b.txt'),
+      having(call('SendUserFile', 'x', '{\n  "caption": "Two \\"new\\" ones",\n  "files": ["/a.png", "/c.p'), 'a', 'c'),
+      having(call('AskUserQuestion', 'x'), 'c'), having(call('mcp__plugin_hm_browser-daemon__browser_take_screenshot', 'x'), 'd'),
+    ]
+    expect(pictures(steps).map((p) => [p.caption, p.images.map((i) => i.id)])).toEqual([['', ['a']], ['Two "new" ones', ['c']], ['', ['d']]])
   })
 })

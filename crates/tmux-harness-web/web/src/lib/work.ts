@@ -1,5 +1,5 @@
 import { brief, command, shortPath } from './timeline'
-import type { ToolItem } from './types'
+import type { ImageRef, ToolItem } from './types'
 
 /** What a step is, for its picture and for the sum of several. */
 export type Sort = 'command' | 'edit' | 'read' | 'search' | 'web' | 'agent' | 'other' | 'yours' | 'thinking'
@@ -38,10 +38,38 @@ function commandOf(item: Extract<ToolItem, { kind: 'tool_call' }>): string {
   const input = item.input ?? ''
   const whole = command(item.name, input)
   if (whole !== input) return whole.trim()
-  const cut = /"(?:command|cmd|CommandLine)":\s*"((?:[^"\\]|\\.)*)/.exec(input)
-  if (!cut) return ''
+  return text(input, 'command|cmd|CommandLine')
+}
+
+/** Whether its images are what the step was about: the agent looked at them, made them or sent them.
+ * A command, a search or a question only has them where its text names a file. */
+export const pictured = (item: ToolItem) =>
+  item.kind === 'tool_call' && !!item.images?.length && !['command', 'search'].includes(sort(item)) && item.name !== 'AskUserQuestion'
+
+export interface Pictures {
+  id: string
+  /** What the agent wrote to files that it sent. */
+  caption: string
+  images: ImageRef[]
+}
+
+/** The images to show without unfolding the steps, each once. */
+export function pictures(items: ToolItem[]): Pictures[] {
+  const seen = new Set<string>()
+  return items.flatMap((item) => {
+    if (item.kind !== 'tool_call' || !pictured(item)) return []
+    const images = item.images!.filter((i) => !seen.has(i.url) && seen.add(i.url))
+    const caption = item.name === 'SendUserFile' ? text(item.input ?? '', 'caption') : ''
+    return images.length || caption ? [{ id: item.id, caption, images }] : []
+  })
+}
+
+/** A text of a tool's JSON input, also when that was cut short. */
+function text(input: string, key: string): string {
+  const found = new RegExp(`"(?:${key})":\\s*"((?:[^"\\\\]|\\\\.)*)`).exec(input)
+  if (!found) return ''
   try {
-    return (JSON.parse(`"${cut[1]}"`) as string).trim()
+    return (JSON.parse(`"${found[1]}"`) as string).trim()
   } catch {
     return ''
   }

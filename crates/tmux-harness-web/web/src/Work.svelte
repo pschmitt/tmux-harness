@@ -3,10 +3,17 @@
   import StepIcon from './StepIcon.svelte'
   import WorkStep from './WorkStep.svelte'
   import type { ToolItem } from './lib/types'
-  import { label, sort, summary } from './lib/work'
+  import { context } from './lib/menu.svelte'
+  import { imageMenu } from './lib/menus'
+  import { label, pictures, sort, summary } from './lib/work'
+  import { getViewer, viewing } from './ImageViewer.svelte'
 
   let { items, conversation, whole }: { items: ToolItem[]; conversation: string; whole?: boolean } = $props()
+  const view = getViewer()
   let open = $state(false)
+  let shown = $derived(pictures(items))
+  /** The file is gone. */
+  const missing = (event: Event) => { (event.currentTarget as HTMLElement).parentElement!.hidden = true }
   let running = $derived(items.findLast((i) => i.kind !== 'thinking' && i.status === 'running'))
   let sum = $derived(summary(items))
 </script>
@@ -33,6 +40,18 @@
   {/if}
 </details>
 {/if}
+{#if shown.length}
+  <div class="pictures">
+    {#each shown as { id, caption, images } (id)}
+      <figure>
+        {#if caption}<figcaption>{caption}</figcaption>{/if}
+        {#each images as image (image.url)}
+          <a href={image.url} target="_blank" rel="noopener" onclick={viewing(view, image)} {@attach context(() => imageMenu(image.url, () => view(image)))}><img src={image.url} alt={image.alt ?? (caption || 'Image of this step')} onerror={missing} /></a>
+        {/each}
+      </figure>
+    {/each}
+  </div>
+{/if}
 
 <style>
   details { color: var(--quiet); }
@@ -52,6 +71,13 @@
   details[open] > summary .turn { rotate: 90deg; }
   .live .text { background: linear-gradient(90deg, var(--working) 35%, var(--text) 50%, var(--working) 65%) 0 / 300% 100%; background-clip: text; color: transparent; animation: shine 2.2s linear infinite; }
   @keyframes shine { from { background-position: 100% 0; } to { background-position: 0 0; } }
+  .pictures, figure { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .pictures { margin-top: 0.5rem; }
+  figure { max-width: 100%; margin: 0; }
+  figcaption { width: 100%; overflow-wrap: anywhere; }
+  figure:has(figcaption) { width: 100%; }
+  figure:has(figcaption):not(:first-child) { margin-top: 0.4rem; }
+  img { display: block; max-width: 100%; max-height: 14rem; border: 1px solid var(--edge); border-radius: 14px; cursor: zoom-in; }
   .steps { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.1rem; margin: 0.4rem 0 0 0.5rem; padding-left: 0.7rem; border-left: 2px solid var(--edge); }
   @media (pointer: coarse) { summary::after { content: ''; position: absolute; inset: -0.4rem 0; } }
 </style>

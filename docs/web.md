@@ -440,6 +440,8 @@ coloured by that. What an account does not have gives way to what it has.
   edited 2 files (1 failed) +37 −4" (`lib/work.ts`); while it works, the line
   tells the running step. Unfolded, each step has what it was for (the agent's
   own description) and below it the command, folder or server.
+- Images the agent looked at, made or sent, with the caption it gave them, stand below
+  that line, folded or not. Those that only a command's output or a question names are in their step.
 - Notices that follow each other stand close together; three or more fold into
   one line. Errors are never folded.
 - A long prompt of one's own is cut to eight lines on a touch screen, with

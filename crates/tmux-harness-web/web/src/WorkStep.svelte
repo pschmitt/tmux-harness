@@ -7,7 +7,7 @@
   import { getTasks } from './lib/tasks'
   import { command } from './lib/timeline'
   import type { ToolItem } from './lib/types'
-  import { label, sort, wrong } from './lib/work'
+  import { label, pictured, sort, wrong } from './lib/work'
   import Diff from './Diff.svelte'
   import StepIcon from './StepIcon.svelte'
   import { getViewer, viewing } from './ImageViewer.svelte'
@@ -34,6 +34,8 @@
   ))
   let shown = $derived(cut && full ? full : item)
   let what = $derived(label(shown))
+  /** Images it only names. The others stand below all steps, folded or not. */
+  let named = $derived(shown.kind === 'tool_call' && !pictured(shown) ? (shown.images ?? []) : [])
 
   const fetched = () =>
     call<ToolItem>('GET', `${session(conversation)}/items/${encodeURIComponent(item.id)}`).then((i) => adoptItem(hostOf(conversation), i))
@@ -72,7 +74,7 @@
       {#if shown.kind === 'tool_call'}
         {#if shown.input}<pre>{command(shown.name, shown.input)}</pre>{/if}
         {#if shown.output}<pre class="output">{shown.output}</pre>{/if}
-        {#each shown.images ?? [] as image, n (n)}
+        {#each named as image, n (n)}
           <a href={image.url} target="_blank" rel="noopener" onclick={viewing(view, image)} {@attach context(() => imageMenu(image.url, () => view(image)))}><img src={image.url} alt={image.alt ?? 'Image of this step'} /></a>
         {/each}
       {:else if shown.kind === 'diff'}
