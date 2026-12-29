@@ -94,5 +94,11 @@
   summary small { flex: 0 100 auto; min-width: 0; margin-left: 0; overflow: hidden; text-overflow: ellipsis; }
   .saved { display: inline-flex; flex: none; align-items: center; gap: 0.2rem; color: var(--quiet); font-size: 0.875rem; font-weight: 400; }
   .now { flex: 0 1 auto; min-width: 0; margin-left: auto; color: var(--quiet); font-weight: 400; font-variant-numeric: tabular-nums; }
-  .full { padding: 0 0.65rem 0.5rem; }
+  /* Two lines for each limit: what it is and until when, then how much, so that all bars are of one length */
+  .full { grid-template-columns: minmax(0, 1fr) 2.7rem; gap: 0.75rem 0.6rem; padding: 0.3rem 0.65rem 1.25rem; }
+  .full :global(.meter) { row-gap: 0.3rem; }
+  .full :global(.meter > small) { grid-column: 1 / -1; justify-self: end; margin: 0; }
+  .full :global(.meter > :is(.track, b)) { grid-row: 2; }
+  .full :global(.meter > .track) { grid-column: 1; }
+  .full :global(.meter > b) { grid-column: 2; line-height: 1; }
 </style>

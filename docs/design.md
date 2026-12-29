@@ -2393,7 +2393,7 @@ of the inbox are never stored or logged.
 
 ```json
 {"usage": [{"agentId": "claude-work", "primaryPercent": 12, "secondaryPercent": 61,
-            "reset": "7:53 PM", "weeklyPercent": 61.0,
+            "reset": "2026-12-19T18:53:00Z", "weeklyPercent": 61.0,
             "weeklyResetAt": "2026-12-23T00:00:00Z",
             "pace": 10.0, "paceSource": "builtin"}]}
 ```
@@ -2403,7 +2403,7 @@ Codex and OpenCode report their own numbers (see
 served instead of codexbar's for `codex` and added as `opencode`, whichever is
 newer.
 
-`primaryPercent` and `reset` are the 5 h window (its reset is a time of day),
+`primaryPercent` and `reset` are the 5 h window (ISO 8601 UTC; a text of the source that is not understood stays as it is),
 `secondaryPercent` the second window. The new fields are the week:
 
 | Field | |

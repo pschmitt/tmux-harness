@@ -3191,7 +3191,7 @@ def phone_list(b, url, errs):
     usage = [
         {"agentId": "claude", "primaryPercent": 40, "weeklyPercent": 68.0, "pace": 8.2, "reset": "2:10 AM"},
         {"agentId": "codex", "primaryPercent": 12, "weeklyPercent": 91.0, "pace": -3.6},
-        {"agentId": "agy", "weeklyPercent": 16.4, "pace": 14.0},
+        {"agentId": "agy", "weeklyPercent": 16.4, "pace": 14.0, "weeklyResetAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3 * 86400))},
         {"agentId": "opencode", "primaryPercent": 74},
     ]
     m.route("**/v1/usage", lambda r: r.fulfill(json={"usage": usage}))
@@ -3244,6 +3244,19 @@ def phone_list(b, url, errs):
     m.reload()
     sidebar(m)
     expect(m.locator("dialog.drawer .limits summary").get_by_role("meter")).to_have_count(4)
+
+    # Opened: every bar is of one length, and nothing is cut off
+    lines.first.locator("summary").tap()
+    bars = m.locator("dialog.drawer .limits .full .track")
+    expect(bars.first).to_be_visible()
+    boxes = [(round(x["x"]), round(x["width"])) for x in (one.bounding_box() for one in bars.all())]
+    assert len(boxes) == 6 and len(set(boxes)) == 1 and boxes[0][1] > 180, boxes
+    assert m.locator("dialog.drawer .scroll").evaluate("e => e.scrollWidth <= e.clientWidth")
+    lines.last.scroll_into_view_if_needed()
+    time.sleep(0.4)
+    m.screenshot(path="usage-open.png")
+    lines.first.locator("summary").tap()
+    expect(bars.first).to_be_hidden()
 
     # Held: its menu, and the line stays closed
     codex = m.locator("dialog.drawer summary", has_text="Codex")

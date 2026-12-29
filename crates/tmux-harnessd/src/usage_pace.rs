@@ -97,6 +97,15 @@ pub fn weekly_reset_from_json(v: &serde_json::Value, now: i64, offset: Option<i6
         .map(|r| r.epoch)
 }
 
+/// The end of the 5 h window as ISO 8601: some sources give a text for people, each in its own
+/// form. It is at most 5 h ahead, or a little past where the source was not read since. A text
+/// that is not understood stays.
+fn five_hour_reset(text: &str, now: i64, offset: Option<i64>) -> String {
+    let next = pace::parse_reset(text, now - 6 * 3600, offset);
+    next.filter(|r| r.epoch - now < 6 * 3600)
+        .map_or_else(|| text.to_string(), |r| pace::format_iso(r.epoch))
+}
+
 /// Fills `weekly_reset_at` and, without a pace yet, the built-in pace.
 fn apply_builtin(item: &mut AgentUsage, now: i64) {
     item.weekly_reset_at = item
@@ -184,8 +193,15 @@ pub async fn enrich(cache: &Arc<Mutex<UsageCache>>, mut items: Vec<AgentUsage>) 
     }
 
     let now = now_epoch();
+    // It takes a process, which only a text without a zone needs
+    let mut texts = items.iter().filter_map(|i| i.reset.as_deref());
+    let zoneless = texts.any(|t| pace::parse_reset(t, now, None).is_none());
+    let offset = zoneless.then(|| local_offset(now)).flatten();
     for item in &mut items {
         apply_builtin(item, now);
+        if let Some(text) = &mut item.reset {
+            *text = five_hour_reset(text, now, offset);
+        }
     }
     crate::resets::fill(&mut items);
     items.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
@@ -313,6 +329,19 @@ mod tests {
         assert_eq!(parse_utc_offset("-0530"), Some(-19_800));
         assert_eq!(parse_utc_offset("+00:00"), None);
         assert_eq!(parse_utc_offset(""), None);
+    }
+
+    #[test]
+    fn the_five_hour_reset_has_one_form() {
+        let now = 1_797_681_600; // 2026-12-19T12:00:00Z
+        let at = |text: &str| five_hour_reset(text, now, Some(3600));
+        assert_eq!(at("4:30 PM"), "2026-12-19T15:30:00Z");
+        assert_eq!(at("Dec 19 at 1:00PM"), "2026-12-19T12:00:00Z");
+        // Read before it ended
+        assert_eq!(at("12:10 PM"), "2026-12-19T11:10:00Z");
+        assert_eq!(at("2026-12-19T14:00:00Z"), "2026-12-19T14:00:00Z");
+        assert_eq!(at("soon"), "soon");
+        assert_eq!(five_hour_reset("4:30 PM", now, None), "4:30 PM");
     }
 
     #[test]
