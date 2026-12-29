@@ -305,9 +305,9 @@ impl Hub {
         let change = LabelRequest {
             title: shelved.title,
             pinned: Some(shelved.pinned),
-            rank: None,
+            ..LabelRequest::default()
         };
-        if let Err(error) = self.labels.set(&id, &change, now_secs()) {
+        if let Err(error) = self.labels.set(&id, &change, None, now_secs()) {
             tracing::warn!(%error, "a conversation arrived on the shelf without its name");
         }
         self.tell_shelf();
@@ -576,7 +576,7 @@ mod tests {
         let hub = Hub::new();
         hub.shelf.put(entry("a", 7)).unwrap();
         let change = serde_json::from_value(json!({"title": "Mine", "pinned": true})).unwrap();
-        hub.labels.set("codex:a", &change, 1).unwrap();
+        hub.labels.set("codex:a", &change, None, 1).unwrap();
         let items = serde_json::to_value(hub.shelf_items()).unwrap();
         let item = &items[0];
         assert_eq!(item["id"], "codex:a");

@@ -3,14 +3,16 @@
 
 mod ui;
 
-use std::{io::IsTerminal, os::unix::process::CommandExt, process::Command, sync::Arc};
+use std::{
+    io::IsTerminal, os::unix::process::CommandExt, path::PathBuf, process::Command, sync::Arc,
+};
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use tmux_harness_core::config::AgentConfig;
+use tmux_harness_core::{config::AgentConfig, resume::state_dir};
 use tmux_harness_history::{
-    Agents, Cache, Session, active_sessions, agents_of, concord_claims, discover, relative_time,
-    switch_live,
+    Agents, Cache, Session, active_sessions, agents_of, concord_claims, discover_named,
+    relative_time, switch_live,
 };
 
 #[derive(Parser)]
@@ -55,6 +57,11 @@ impl Filters {
                 }
             })
     }
+}
+
+/// Where the daemon keeps the names of conversations.
+fn labels() -> PathBuf {
+    state_dir().join("labels.json")
 }
 
 fn load_agents() -> Result<Agents> {
@@ -107,7 +114,7 @@ fn main() -> Result<()> {
     if args.list {
         let active = active_sessions(&agents);
         let mut count = 0;
-        discover(&agents, &Cache::default(), |row| {
+        discover_named(&agents, &Cache::default(), &labels(), |row| {
             if filters.matches(&row) {
                 let live = if active.contains_key(&row.key) {
                     "●"
@@ -131,7 +138,7 @@ fn main() -> Result<()> {
     }
 
     if !args.pick && !selection.is_empty() && !search_term {
-        discover(&agents, &Cache::default(), |row| {
+        discover_named(&agents, &Cache::default(), &labels(), |row| {
             rows.push(Arc::new(row));
             true
         });

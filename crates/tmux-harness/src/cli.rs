@@ -29,7 +29,7 @@ impl Daemon {
         )
     }
 
-    fn client(&self) -> Result<Client, String> {
+    pub(crate) fn client(&self) -> Result<Client, String> {
         let path = self.path().ok_or("no socket path; pass --socket")?;
         let client = Client::new(path.clone());
         client
@@ -95,7 +95,7 @@ pub struct RespondArgs {
     dialog: Option<String>,
 }
 
-fn report(r: Result<(), String>) -> i32 {
+pub(crate) fn report(r: Result<(), String>) -> i32 {
     match r {
         Ok(()) => 0,
         Err(e) => {

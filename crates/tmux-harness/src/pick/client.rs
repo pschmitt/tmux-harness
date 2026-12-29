@@ -49,7 +49,7 @@ pub struct Client {
 }
 
 /// Percent-encodes a path segment.
-fn encode(s: &str) -> String {
+pub(crate) fn encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {
@@ -142,7 +142,7 @@ impl Client {
         parse_response(&raw)
     }
 
-    fn get_json(&self, path: &str) -> Result<Value, String> {
+    pub(crate) fn get_json(&self, path: &str) -> Result<Value, String> {
         let (status, body) = self.request("GET", path, None).map_err(|e| e.to_string())?;
         if status != 200 {
             return Err(format!("daemon answered HTTP {status}"));

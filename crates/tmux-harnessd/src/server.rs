@@ -610,7 +610,7 @@ pub(crate) async fn resume_model(
     }
 }
 
-/// Names or pins a conversation; answers with the session as it is then.
+/// Names or pins a conversation or says its topic; answers with the session as it is then.
 async fn label_session(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -619,7 +619,12 @@ async fn label_session(
     let session = lookup_session(&state.hub, &id)
         .await
         .map_err(session_lookup_error)?;
-    if !crate::labels::nameable(&session.id) {
+    let topic_only = change.topic.is_some()
+        && change.title.is_none()
+        && change.pinned.is_none()
+        && change.rank.is_none();
+    // A topic can wait in the pane
+    if !crate::labels::nameable(&session.id) && !topic_only {
         return Err((
             StatusCode::CONFLICT,
             "it is not known yet which conversation this is; send a first message".into(),
@@ -4703,6 +4708,24 @@ pub(crate) mod activity_tests {
         let back = back.await.unwrap().0;
         assert_eq!(back.title, None);
         assert!(back.live.pinned && !back.live.renamed);
+
+        let topic = |id| label(id, serde_json::json!({"topic": "Early words"}));
+        let early = topic("codex:pane-2").await.unwrap().0;
+        assert_eq!(early.title.as_deref(), Some("Early words"));
+        assert_eq!(early.live.topic.as_deref(), Some("Early words"));
+        // By its pane too
+        let known = topic("%1").await.unwrap().0;
+        assert_eq!(known.live.topic.as_deref(), Some("Early words"));
+        // It stays when the conversation of the pane is known
+        let mut fresh = session(AgentKind::Codex, "%2", "");
+        fresh.id = "codex:def".into();
+        state.hub.upsert_session(fresh);
+        assert_eq!(
+            state.hub.labels.name("codex:def").as_deref(),
+            Some("Early words")
+        );
+        let shown = state.hub.find("codex:def").unwrap();
+        assert_eq!(shown.title.as_deref(), Some("Early words"));
     }
 
     #[tokio::test]

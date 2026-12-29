@@ -715,6 +715,38 @@ pub fn discover(agents: &Agents, cache: &Cache, mut emit: impl FnMut(Session) ->
     }
 }
 
+/// The names the user and the agents gave conversations, by `kind:id`, from
+/// the daemon's `labels.json`. What cannot be read has none.
+pub fn given_names(labels: &Path) -> HashMap<String, String> {
+    let read = || serde_json::from_slice::<Value>(&fs::read(labels).ok()?).ok();
+    let all = read().unwrap_or_default();
+    let labels = all.as_object().into_iter().flatten();
+    labels
+        .filter_map(|(id, label)| {
+            let name = label["title"].as_str();
+            let name = name.or_else(|| label["topic"]["text"].as_str())?;
+            Some((id.clone(), name.to_owned()))
+        })
+        .collect()
+}
+
+/// [`discover`] with the names in the daemon's `labels.json`.
+pub fn discover_named(
+    agents: &Agents,
+    cache: &Cache,
+    labels: &Path,
+    mut emit: impl FnMut(Session) -> bool,
+) {
+    let names = given_names(labels);
+    discover(agents, cache, |mut session| {
+        let id = format!("{}:{}", session.kind.as_str(), session.key.1);
+        if let Some(name) = names.get(&id) {
+            session.title.clone_from(name);
+        }
+        emit(session)
+    });
+}
+
 /// Best effort: no atuin, no daemon or no threads simply yields nothing.
 fn atuin_list() -> Vec<Value> {
     Tool::new("atuin", Duration::from_secs(5))
@@ -1363,6 +1395,27 @@ fn find_from_end<T>(
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn names_come_from_the_daemons_labels() {
+        let root = env::temp_dir().join(format!("resume-names-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let labels = root.join("labels.json");
+        assert!(given_names(&labels).is_empty());
+        fs::write(
+            &labels,
+            r#"{"claude:1":{"title":"Mine","topic":{"text":"Theirs"},"at":1},
+                "codex:2":{"topic":{"text":"Theirs","over":["x"]}},"agy:3":{"pinned":true}}"#,
+        )
+        .unwrap();
+        let names = given_names(&labels);
+        assert_eq!(names.len(), 2);
+        assert_eq!(
+            (&*names["claude:1"], &*names["codex:2"]),
+            ("Mine", "Theirs")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn shared_claude_projects_are_listed_once_under_their_account() {

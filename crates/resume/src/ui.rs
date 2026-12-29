@@ -75,7 +75,7 @@ fn spawn_workers(
         let agents = Arc::clone(agents);
         let updates = sender.clone();
         thread::spawn(move || {
-            sessions::discover(&agents, &Cache::default(), |row| {
+            sessions::discover_named(&agents, &Cache::default(), &crate::labels(), |row| {
                 updates.send(Update::Session(Arc::new(row))).is_ok()
             });
             let _ = updates.send(Update::Discovered);

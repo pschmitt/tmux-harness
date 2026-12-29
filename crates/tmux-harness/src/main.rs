@@ -13,6 +13,7 @@ mod panel;
 mod pick;
 mod status;
 mod statusline;
+mod topic;
 
 use clap::{Parser, Subcommand};
 
@@ -87,6 +88,9 @@ enum Command {
         #[command(subcommand)]
         action: panel::Action,
     },
+    /// Say in a few words what the conversation in this pane is about: clients show it as the
+    /// title. Without words it prints the topic.
+    Topic(topic::Args),
     /// Set the `harness_host` kitty user variable of the terminal at `--tty`
     /// to `--host` (clear it without `--host`), so `pick` with
     /// `enter = "kitty"` on another host can focus that window. For tmux's
@@ -122,6 +126,7 @@ fn main() {
         Command::Send(args) => std::process::exit(cli::send(args)),
         Command::Respond(args) => std::process::exit(cli::respond(args)),
         Command::Panel { action } => std::process::exit(panel::run(action)),
+        Command::Topic(args) => std::process::exit(topic::run(args)),
         Command::KittyMark { tty, host } => {
             let host = host.filter(|h| !h.trim().is_empty());
             if !tty.is_empty() {

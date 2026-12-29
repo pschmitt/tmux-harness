@@ -362,6 +362,10 @@ pub struct Live {
     /// The title is a name the user gave, not the agent's own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub renamed: bool,
+    /// What the conversation is about, as its agent said (`tmux-harness topic`). It is the
+    /// title too, unless the user named the conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
     /// The tool call that runs right now, while the agent works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<Step>,
@@ -824,6 +828,7 @@ pub const CAPABILITIES: &[&str] = &[
     "session-deltas",
     "branch",
     "label",
+    "topic",
 ];
 
 #[derive(Clone, Debug, Serialize)]

@@ -227,6 +227,8 @@ pub struct Hub {
     pub screens: ScreenCache,
     /// The names and pins the user gave.
     pub labels: crate::labels::Labels,
+    /// Claude: the names its window has had, by pane, the latest last.
+    window_names: Mutex<HashMap<String, Vec<String>>>,
     pub shelf: crate::shelf::Shelf,
     pub moves: crate::moving::Moves,
 }
@@ -383,6 +385,7 @@ impl Hub {
             pass_failures: Mutex::default(),
             screens: ScreenCache::default(),
             labels: crate::labels::Labels::default(),
+            window_names: Mutex::new(HashMap::new()),
             shelf: crate::shelf::Shelf::default(),
             moves: crate::moving::Moves::default(),
         }
@@ -819,6 +822,10 @@ impl Hub {
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
                 .retain(|pane, _| live.contains(pane));
+            self.window_names
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|pane, _| live.contains(pane));
             self.claude.retain(&live);
             self.compaction.retain(&live);
             self.own_writes
@@ -834,6 +841,7 @@ impl Hub {
                 .unwrap_or_else(|e| e.into_inner())
                 .retain(|pane, _| live.contains(pane));
         }
+        self.settle_topics();
         for change in changes {
             self.publish(change);
         }
@@ -861,8 +869,17 @@ impl Hub {
                 }
             }
         };
+        self.settle_topics();
         for event in events {
             self.publish(event);
+        }
+    }
+
+    /// Topics that waited in a pane go to the conversations known by now.
+    fn settle_topics(&self) {
+        if self.labels.any_waiting() {
+            self.labels
+                .settle(&self.sessions(), crate::resume::now_secs());
         }
     }
 
@@ -877,6 +894,11 @@ impl Hub {
         };
         if let Some(s) = removed {
             self.forget_summary(&s.pane_id);
+            self.window_names
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&s.pane_id);
+            self.settle_topics();
             self.facts
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
@@ -923,8 +945,37 @@ impl Hub {
                 .get(&session.agent)
                 .cloned();
         }
-        self.labels.apply(session);
+        // A window's name that a hook made Claude's title is not the user's
+        let own = summaries.get(&session.pane_id).map(|s| &s.activity);
+        let own = own.filter(|_| session.agent == AgentKind::Claude);
+        let mut renamed = own.and_then(|a| a.custom_title.as_deref());
+        if self.was_window_name(session, renamed) {
+            renamed = None;
+            if let Some(title) = own.and_then(|a| a.ai_title.clone()) {
+                session.title = Some(title);
+            }
+        }
+        self.labels.apply(session, renamed);
         session.live.moving = self.moves.of(session);
+    }
+
+    /// Notes the name of the session's window, and says whether `title` is one
+    /// it has or had.
+    fn was_window_name(&self, session: &SessionInfo, title: Option<&str>) -> bool {
+        const KEPT: usize = 16;
+        if session.agent != AgentKind::Claude {
+            return false;
+        }
+        let mut all = self.window_names.lock().unwrap_or_else(|e| e.into_inner());
+        let names = all.entry(session.pane_id.clone()).or_default();
+        let name = session.window_name.trim();
+        if !name.is_empty() && !names.iter().any(|n| n == name) {
+            names.push(name.to_string());
+            if names.len() > KEPT {
+                names.remove(0);
+            }
+        }
+        title.is_some_and(|title| names.iter().any(|n| n == title))
     }
 
     /// Publishes the session of the pane when what lies over it has changed.
@@ -955,7 +1006,18 @@ impl Hub {
         change: &crate::labels::LabelRequest,
         now: u64,
     ) -> std::io::Result<()> {
-        self.labels.set(id, change, now)?;
+        let session = self.find(id);
+        if let Some(session) = session.as_ref().filter(|s| !crate::labels::nameable(&s.id)) {
+            if let Some(topic) = &change.topic {
+                self.labels.set_waiting(session, topic);
+            }
+        } else {
+            let title = session.and_then(|s| {
+                let all = self.summaries.read().unwrap_or_else(|e| e.into_inner());
+                all.get(&s.pane_id)?.activity.custom_title.clone()
+            });
+            self.labels.set(id, change, title.as_deref(), now)?;
+        }
         let changed: Vec<SessionInfo> = {
             let mut current = self.sessions.write().unwrap_or_else(|e| e.into_inner());
             current
@@ -1237,6 +1299,8 @@ impl Hub {
             // The user's, not the pane's
             (live.pinned, live.renamed) = (s.live.pinned, s.live.renamed);
             live.rank = s.live.rank;
+            // The conversation's
+            live.topic.clone_from(&s.live.topic);
             // The transcript's, which may have moved on since the caller read them
             (live.step, live.last_words) = (s.live.step.clone(), s.live.last_words.clone());
             if s.live == live {
@@ -1566,6 +1630,54 @@ mod tests {
         hub.remove_pane("%1");
         hub.remove_pane("%1");
         assert_eq!(drain(&mut rx), ["added %1", "updated %1", "removed %1"]);
+    }
+
+    #[test]
+    fn a_title_that_is_the_windows_name_gives_way() {
+        let hub = Hub::new();
+        let window = |name: &str| SessionInfo {
+            id: "claude:abc".into(),
+            window_name: name.into(),
+            ..session("%1", None)
+        };
+        let titled = |custom: &str, ai: Option<&str>| {
+            let mut summary = TranscriptSummary {
+                title: Some(custom.into()),
+                ..Default::default()
+            };
+            summary.activity.custom_title = Some(custom.into());
+            summary.activity.ai_title = ai.map(str::to_string);
+            hub.set_pane_summary("%1", Some(summary));
+            hub.find("%1").unwrap().title.unwrap()
+        };
+        hub.upsert_session(window("web-keys"));
+        assert_eq!(titled("web-keys", None), "web-keys");
+        assert_eq!(
+            titled("web-keys", Some("Keys of the page")),
+            "Keys of the page"
+        );
+        // The window has another name by now, the title follows later
+        hub.upsert_session(window("web-fonts"));
+        assert_eq!(
+            titled("web-keys", Some("Keys of the page")),
+            "Keys of the page"
+        );
+        // The user's own
+        assert_eq!(titled("My keys", Some("Keys of the page")), "My keys");
+
+        let topic = |text: &str| crate::labels::LabelRequest {
+            topic: Some(text.into()),
+            ..Default::default()
+        };
+        hub.set_label("claude:abc", &topic("Fonts"), 1).unwrap();
+        assert_eq!(titled("My keys", None), "Fonts", "the topic is newer");
+        assert_eq!(titled("web-fonts", None), "Fonts");
+        assert_eq!(titled("My fonts", None), "My fonts", "renamed since");
+        hub.set_label("claude:abc", &topic(""), 2).unwrap();
+        assert_eq!(titled("web-fonts", None), "web-fonts");
+
+        hub.remove_pane("%1");
+        assert!(hub.window_names.lock().unwrap().is_empty());
     }
 
     #[test]

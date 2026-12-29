@@ -202,6 +202,12 @@ pub struct Activity {
     /// `ai-title` / `summary`, Codex `thread_name`, OpenCode `session.title`,
     /// agy `conversation_summaries.title`). Outranks the first user prompt.
     pub title: Option<String>,
+    /// Claude: the title of the last `custom-title`: the user's (`/rename`), or one a hook set
+    /// (`sessionTitle`). The transcript does not tell which.
+    pub custom_title: Option<String>,
+    /// Claude: the title it made up itself (`ai-title`, else `summary`), also when a
+    /// `custom-title` outranks it.
+    pub ai_title: Option<String>,
     /// Codex: the permission mode its approval policy and sandbox amount to,
     /// the effort and the token counts, from the rollout's `turn_context`,
     /// `thread_settings_applied` and `token_count` records. The app-server's
@@ -343,9 +349,7 @@ pub struct ActivityFold {
     agy_calls: HashMap<u64, (String, Value)>,
     /// agy: the task that the last record ended.
     agy_ended: Option<(Task, Option<i32>)>,
-    /// True once a user-set `custom-title` has been seen (outranks `ai-title` and `summary`).
-    title_custom: bool,
-    /// True once an `ai-title` (or `custom-title`) has been seen (outranks `summary`).
+    /// True once an `ai-title` has been seen (outranks `summary`).
     title_ai: bool,
 }
 
@@ -371,6 +375,13 @@ impl ActivityFold {
         }
     }
 
+    fn set_ai_title(&mut self, title: String) {
+        if self.activity.custom_title.is_none() {
+            self.activity.title = Some(title.clone());
+        }
+        self.activity.ai_title = Some(title);
+    }
+
     /// Reads one record of a Claude Code transcript.
     pub fn observe_claude(&mut self, v: &Value) {
         if v.get("isSidechain").and_then(Value::as_bool) == Some(true) {
@@ -388,19 +399,18 @@ impl ActivityFold {
                     .and_then(Value::as_str)
                     .and_then(clean_title)
                 {
-                    self.activity.title = Some(t);
-                    self.title_custom = true;
-                    self.title_ai = true;
+                    self.activity.title = Some(t.clone());
+                    self.activity.custom_title = Some(t);
                 }
             }
-            Some("ai-title") if !self.title_custom => {
+            Some("ai-title") => {
                 if let Some(t) = v
                     .get("aiTitle")
                     .and_then(Value::as_str)
                     .and_then(clean_title)
                 {
-                    self.activity.title = Some(t);
                     self.title_ai = true;
+                    self.set_ai_title(t);
                 }
             }
             Some("summary") if !self.title_ai => {
@@ -409,7 +419,7 @@ impl ActivityFold {
                     .and_then(Value::as_str)
                     .and_then(clean_title)
                 {
-                    self.activity.title = Some(t);
+                    self.set_ai_title(t);
                 }
             }
             Some("assistant") => self.claude_assistant(v, ts),

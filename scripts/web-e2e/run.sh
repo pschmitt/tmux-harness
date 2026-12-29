@@ -55,6 +55,7 @@ mkdir -p "$dir"/{bin,work/app,work/docs}
 chmod +x "$dir/bin/claude"
 cp "$repo/crates/tmux-harness-core/tests/fixtures/stubs/fake_claude.sh" "$dir/composer.sh"
 
+export HARNESS=$target/debug/tmux-harness
 export HOME=$dir PATH=$dir/bin:$PATH SHELL=/bin/sh LANG=C.UTF-8
 export XDG_STATE_HOME=$dir/state XDG_DATA_HOME=$dir/data XDG_CACHE_HOME=$dir/cache
 python3 "$here/e2e.py" seed "$dir/work/app" >"$dir/seed.jsonl"

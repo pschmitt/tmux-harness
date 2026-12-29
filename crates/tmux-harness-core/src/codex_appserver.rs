@@ -1263,6 +1263,8 @@ enum Pending {
 #[derive(Debug)]
 struct Thread {
     meta: Option<ThreadMeta>,
+    /// Its name as last told, also while there is no `meta`.
+    name: Option<String>,
     status: ThreadStatus,
     /// Unix seconds: when it stopped being active.
     rested_at: Option<u64>,
@@ -1332,6 +1334,7 @@ impl Thread {
     fn new(now: u64) -> Self {
         Self {
             meta: None,
+            name: None,
             status: ThreadStatus::Idle,
             rested_at: None,
             seen_at: now,
@@ -1757,7 +1760,13 @@ impl ClientCore {
         if let Some(s) = status {
             t.set_status(s, now);
         }
-        t.meta = Some(meta);
+        // Told before the thread itself was known, or left out of this message
+        let name = t.name.clone();
+        t.meta = Some(ThreadMeta {
+            name: meta.name.clone().or(name),
+            ..meta
+        });
+        t.name = t.meta.as_ref().and_then(|m| m.name.clone());
     }
 
     fn on_notification(&mut self, method: &str, p: &Value) {
@@ -1797,8 +1806,10 @@ impl ClientCore {
             }
             ("thread/name/updated", Some(id)) => {
                 let name = p.get("threadName").and_then(Value::as_str);
-                if let Some(meta) = self.thread(id).meta.as_mut() {
-                    meta.name = name.map(str::to_string);
+                let t = self.thread(id);
+                t.name = name.map(str::to_string);
+                if let Some(meta) = t.meta.as_mut() {
+                    meta.name.clone_from(&t.name);
                 }
             }
             ("turn/started", Some(id)) => {
@@ -2934,6 +2945,32 @@ mod tests {
         let out = c.on_frame(&frame(json!({"method": "turn/completed", "params": {
             "threadId": "main", "turn": {"id": "u"}}})));
         assert_eq!(method_ids(&out, "thread/backgroundTerminals/list").len(), 1);
+    }
+
+    #[test]
+    fn a_threads_name_is_not_lost() {
+        let mut c = connected();
+        let named = |name: &str| {
+            frame(json!({"method": "thread/name/updated",
+                "params": {"threadId": "main", "threadName": name}}))
+        };
+        // Before the thread itself is known, which then comes without a name
+        c.on_frame(&named("Fix the\nparser"));
+        let out = read_main(&mut c, 3, json!(null));
+        assert_eq!(
+            facts_of(&out).unwrap().title.as_deref(),
+            Some("Fix the parser")
+        );
+        let out = c.on_frame(&named("Fix the lexer"));
+        assert_eq!(
+            facts_of(&out).unwrap().title.as_deref(),
+            Some("Fix the lexer")
+        );
+
+        let (mut c, _) = subscribed();
+        c.on_frame(&named("Fix the parser"));
+        let out = c.on_frame(&named(""));
+        assert_eq!(facts_of(&out).unwrap().title, None);
     }
 
     /// Built from the schema of codex 0.179 (`Thread.parentThreadId`, `agentRole`).

@@ -3642,6 +3642,10 @@ mod summary_tests {
         fold.ingest(&items);
         fold.set_activity(parser.activity.snapshot());
         assert_eq!(fold.summary().title.as_deref(), Some("User renamed topic"));
+        // Both are known apart, for a custom title that turns out to be no name of the user's
+        let activity = parser.activity.activity();
+        assert_eq!(activity.custom_title.as_deref(), Some("User renamed topic"));
+        assert_eq!(activity.ai_title.as_deref(), Some("Later AI title"));
     }
 
     #[test]

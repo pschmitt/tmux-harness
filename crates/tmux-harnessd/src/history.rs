@@ -302,7 +302,7 @@ async fn list(
     let open = open_sessions(state.hub.sessions());
     let hub = state.hub.clone();
     reading(move |gone| {
-        let named = |id: &str| hub.labels.title(id);
+        let named = |id: &str| hub.labels.name(id);
         page(&agents(), &CACHE, &query, &open, &named, gone)
     })
     .await
@@ -356,7 +356,7 @@ async fn show(
     let hub = state.hub.clone();
     reading(move |gone| {
         let mut session = find(&agent, &id, gone)?;
-        if let Some(name) = hub.labels.title(&registry_id(&session)) {
+        if let Some(name) = hub.labels.name(&registry_id(&session)) {
             session.title = name;
         }
         Some(Shown {

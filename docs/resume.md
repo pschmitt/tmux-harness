@@ -40,5 +40,8 @@ config-dir = "~/.config/claude-team"
 When several Claude variants share one `projects` folder, the conversation
 belongs to the variant whose own files mention it.
 
+They are listed under the names given to them in a client and the
+[topics](design.md#topics) their agents set, else under the agent's own title.
+
 Conversations that [Atuin](https://atuin.sh) synced from other machines are
 listed too; resuming one fetches it first.

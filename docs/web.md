@@ -490,7 +490,9 @@ the week, how full the context is, when it started, how many messages and steps
 it has, its tokens and cost as far as the agent reports
 them, what runs in the background, and its folder.
 
-The pencil beside the name renames it. The dialog opens from the name or the tmux window at the top of a conversation, with
+The name is the one you gave it, else the topic its agent set with
+`tmux-harness topic`, else the agent's own title
+([design.md](design.md#topics)). The pencil beside the name renames it. The dialog opens from the name or the tmux window at the top of a conversation, with
 *Manage* or *Rename* in the context menu, with `m` on a focused row, and from the palette.
 
 ## Your own order

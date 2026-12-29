@@ -393,6 +393,11 @@ async fn a_claude_conversation_goes_and_comes_back() {
     assert_eq!(answer["open"], false);
     assert_eq!(answer["directory"], true);
 
+    let own = format!("/v1/sessions/{}/label", pane.replace('%', "%25"));
+    let topic = json!({ "topic": "What it is about" });
+    let (status, answer) = here.json("POST", &own, topic).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(here.look(&pane).await["title"], "What it is about");
     let (archive, length) = here.pack(&pane, json!([cached, "/etc"])).await;
     // As if this were another disk; what is newer there is kept
     std::fs::remove_dir_all(&cached).unwrap();
@@ -408,7 +413,9 @@ async fn a_claude_conversation_goes_and_comes_back() {
     let (status, session) = there.unpack(&archive, "").await;
     assert_eq!(status, 200, "{session}");
     let new = session["paneId"].as_str().unwrap();
-    assert_eq!(there.look(new).await["conversation"], ID);
+    let arrived = there.look(new).await;
+    assert_eq!(arrived["conversation"], ID);
+    assert_eq!(arrived["title"], "What it is about");
     assert_eq!(
         there.tmux(&[
             "display-message",
@@ -868,7 +875,7 @@ async fn a_shelved_one_goes_to_the_other_shelf() {
         let (here, there) = (Host::new(&shared), Host::new(&shared));
         let pane = here.run(agent, &shared.work());
         here.look(&pane).await;
-        let label = json!({ "title": "Mine", "pinned": true });
+        let label = json!({ "title": "Mine", "pinned": true, "topic": "Theirs" });
         let path = format!("/v1/sessions/{}/label", pane.replace('%', "%25"));
         let (status, answer) = here.json("POST", &path, label).await;
         assert_eq!(status, 200, "{agent}: {answer}");
@@ -958,6 +965,10 @@ async fn a_shelved_one_goes_to_the_other_shelf() {
         assert_eq!(status, 204, "{agent}");
 
         if agent == "claude" {
+            let labels = there.dir.join("state/tmux-harness/labels.json");
+            let labels = std::fs::read(labels).unwrap();
+            let labels: Value = serde_json::from_slice(&labels).unwrap();
+            assert_eq!(labels[&id]["topic"]["text"], "Theirs", "{labels}");
             let (status, session) = there.json("POST", &resume, json!({})).await;
             assert_eq!(status, 200, "{session}");
             let pane = session["paneId"].as_str().unwrap();

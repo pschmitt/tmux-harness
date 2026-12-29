@@ -33,6 +33,7 @@ use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 
 use crate::arrival::{Arriving, Cloned, Put, Receipt};
 use crate::hub::Hub;
+use crate::labels::Topic;
 use crate::order::{self, Target};
 use crate::server::{self, AppState};
 use crate::shelf::Shelved;
@@ -161,6 +162,9 @@ struct Manifest {
     /// The project's git state, which goes along.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tree: Option<Tree>,
+    /// What it is about, as its agent said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    topic: Option<Topic>,
 }
 
 /// The git checkout a conversation works in.
@@ -807,7 +811,7 @@ async fn closed(state: &AppState, id: &str) -> Result<(SessionInfo, Option<Shelv
             session.look.agent_id = Some(found.key.0);
             let folder = found.cwd.file_name().map(|n| n.to_string_lossy());
             session.window_name = folder.unwrap_or_default().into_owned();
-            session.title = hub.labels.title(&id).or(Some(found.title));
+            session.title = hub.labels.name(&id).or(Some(found.title));
             (session, None)
         };
         let agent = session.look.agent_id.clone().unwrap_or_default();
@@ -1021,6 +1025,7 @@ async fn archive(
         session.window_name.clone(),
         session.tmux_session_name.clone(),
     );
+    let topic = state.hub.labels.topic(&session.id);
     let model = if which.closed.is_some() {
         session.model.clone()
     } else {
@@ -1051,6 +1056,7 @@ async fn archive(
                 .filter(|path| it.folders.iter().any(|f| f.path == *path))
                 .collect(),
             shelved,
+            topic,
         };
         let length = it.transcript.as_ref().and_then(|t| t.metadata().ok());
         Ok((it, manifest, project, length.map_or(0, |m| m.len())))
@@ -1595,6 +1601,11 @@ fn settle_in(
         receipt.aside.push((from, kept));
         note(receipt)
     })?;
+    if let Some(topic) = manifest.topic.clone()
+        && let Err(error) = hub.labels.put_topic(&receipt.session(), topic, now_secs())
+    {
+        tracing::warn!(%error, "a conversation arrived without its topic");
+    }
     if how.keep {
         not_abandoned(receipt)?;
         if let Some(shelved) = &manifest.shelved {
@@ -2074,6 +2085,7 @@ mod tests {
             repo: None,
             with: vec!["/tmp/x".into()],
             shelved: None,
+            topic: None,
             tree: None,
         }
     }

@@ -3498,7 +3498,35 @@ def controls(url):
         shot("controls-board.png")
         step("usage on the start page")
 
-        g.locator("nav a.row").first.click()
+        # As the agent does it in its pane
+        topic = lambda *words: subprocess.run([os.environ["HARNESS"], "topic", "--socket", socket_path, "--pane", found[0]["paneId"], *words], capture_output=True, text=True, check=True).stdout.strip()
+        first = g.locator("nav a.row").first
+        before = first.locator(".title").inner_text()
+        topic("Fallback for the web UI")
+        expect(first.locator(".title")).to_have_text("Fallback for the web UI")
+        assert topic() == "Fallback for the web UI"
+        shot("controls-topic.png")
+        first.click()
+        name = g.locator("article header h2")
+        expect(name).to_contain_text("Fallback for the web UI")
+        # The user's own name outranks it
+        name.locator("button").first.click()
+        manage = g.get_by_role("dialog", name="Manage conversation")
+        rename = lambda: manage.get_by_role("button", name="Rename").click()
+        rename()
+        manage.get_by_label("Name", exact=True).fill("Mine")
+        manage.get_by_role("button", name="Save").click()
+        expect(name).to_contain_text("Mine")
+        topic("Something else")
+        assert topic() == "Something else"
+        expect(name).to_contain_text("Mine")
+        rename()
+        manage.get_by_role("button", name="Use the agent's title").click()
+        expect(name).to_contain_text("Something else")
+        manage.get_by_role("button", name="Done").click()
+        topic("--clear")
+        expect(name).to_contain_text(before)
+        step("the topic the agent gave is the title")
         bar = g.get_by_role("group", name="Agent settings")
         model = bar.locator(".model")
         mode = bar.locator(".mode")

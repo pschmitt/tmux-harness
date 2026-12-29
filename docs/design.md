@@ -1836,8 +1836,56 @@ conversation id (`labels.json` in its state directory, mode 0600, the latest 100
 agents can rename a conversation and none knows a pin, and this way they
 survive closing and resuming. `/v1/history` shows and searches the names too.
 The agent's own title does not change, and neither moves to another host with
-the conversation. 409 while only the pane is known, not the conversation (an
+an open conversation; a shelved one takes both along. 409 while only the pane is known, not the conversation (an
 agent that was just started). The health capability is `label`.
+
+### Topics
+
+What agents record as the title is not always readable: Codex, OpenCode and agy
+make one up, but Claude Code titles a conversation once, from its first prompt,
+and a hook that sets `sessionTitle` (say to the tmux window's name) replaces
+that for good. So every agent can say itself what the conversation is about:
+
+```console
+$ tmux-harness topic "Tailscale fallback for the web UI"   # in the agent's pane
+$ tmux-harness topic                                       # prints it
+$ tmux-harness topic --clear
+```
+
+The command finds the agent by `$TMUX_PANE`, or by `--pane` where the shell of
+the agent's tools does not have it, and sends `{"topic": "..."}` to
+`/v1/sessions/{id}/label` (a pane id does as the id; an empty topic takes it
+back). It works the same for all four agents, since it needs nothing of them
+but a shell. The daemon makes one line of at most 80 characters of it, without
+control characters, and keeps it in `labels.json` beside name and pin. While
+only the pane is known, the topic waits there for the conversation, in memory:
+it goes when another process runs in the pane.
+
+A session's `title` is the first of these that there is:
+
+1. the name the user gave it in a client (`renamed: true`);
+2. a title the user gave it in Claude Code (`/rename`) after the topic;
+3. the topic, which sessions also carry as `topic`;
+4. the agent's own title, see [the events](#endpoints);
+5. the start of the first message.
+
+- **What is newer.** Claude's `custom-title` records have no time. With a topic
+  the daemon therefore keeps the title of that moment and the topic before;
+  a custom title that is neither came later. The next topic outranks it again.
+  The other agents do not tell a name the user typed from one they made up, so
+  with them the topic always wins; so it does where only recorded files are
+  read (`/v1/history`, `resume`).
+- **A window's name is no title.** Claude records what a hook set like a
+  `/rename`. A `custom-title` that equals a name the window has, or had while
+  this daemon ran (the last 16), counts as set by a hook: Claude's own
+  `ai-title` or `summary` goes before it, and it stays only without one.
+- **Where it shows.** Lists, notifications, the app API, the shelf,
+  `/v1/history` with its search, and `resume`, which reads `labels.json`. It
+  moves to another host with the conversation, open or not. Clients show
+  `title` and need not know about topics; the window's name is `windowName` as
+  before.
+
+The health capability is `topic`.
 
 ### Recorded conversations
 
@@ -3117,6 +3165,8 @@ verification status in the Codex and OpenCode sections above.
 | `model` | status line `model.id`, `PostModelSwitch`, then the transcript | `thread/settings/updated`, rollout `turn_context` | `session.model.selected`, `GET /api/session/{id}` | transcript (`model` of each `PLANNER_RESPONSE` step) |
 | Switching model and effort | `/model`, `/effort` typed, between turns | `thread/settings/update` | `POST /api/session/{id}/model` (effort is `variant`) | `/model`, `/effort` typed, also while it works |
 | `effort` | status line `effort.level`, else the hook payloads | `thread/settings/updated`, rollout | model variant of `session.model.selected` | transcript: the last word of the `PLANNER_RESPONSE` `model` id (`gemini-4-neon-high` gives `high`; `low`, `medium`, `high`, `xhigh`, `max`, `minimal`; an id without one, such as `gemini-pro-orchestrator`, gives none); `model` stays the full id. A `/model` or `/effort` since then is in `history.jsonl` and wins until another model answers (`AgyChoice`): agy applies it with the next prompt |
+| `title` (after the user's name and the [topic](#topics)) | transcript `custom-title` (not when it is the window's name), `ai-title`, `summary` | `thread/name/updated` and the thread object, `session_index.jsonl` | `session.title` in its database | `conversation_summaries.title` |
+| `topic` | `tmux-harness topic`, run by the agent | the same | the same | the same |
 | `agentName` | - | - | `session.agent.selected` | - |
 | `tokens.contextPercent`, `tokens.window` | status line `context_window`; the window also from the hook payloads | `thread/tokenUsage/updated` (`last` over `modelContextWindow`), rollout `token_count` | none (the event carries no window) | none: agy states no window size, so no percentage is computed (`tokens.context` is set, see below) |
 | `tokens.cost` | status line `cost.total_cost_usd` | none | `session.usage.updated` | none (agy reports no cost) |
