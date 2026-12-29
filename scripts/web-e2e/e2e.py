@@ -3826,6 +3826,15 @@ n=0
 while :; do n=$((n+1)); printf 'tick %s\\n' $n; sleep 0.4; done
 """
 
+AGAIN = """#!/bin/sh
+n=0
+while :; do
+  clear; n=$((n+1)); sleep 1
+  for i in $(seq -w 40); do printf '├─ row %s round %s ─────────────────────────────┤\\n' $i $n; done
+  sleep 4
+done
+"""
+
 
 def panels(url):
     """Panels opened with the real CLI in a tmux of their own."""
@@ -4148,6 +4157,37 @@ def panels(url):
             panel("close", "--kind", "all")
             expect(button).to_have_count(0)
             step("remove")
+
+            # A command that clears its pane and prints as many lines anew, in rows wider than the phone
+            (work / "again.sh").write_text(AGAIN)
+            panel("open", "--title", "again", "--", "sh", str(work / "again.sh"))
+            g.set_viewport_size({"width": 390, "height": 780})
+            expect(button).to_be_visible()
+            # The list may still be open from before
+            if drawer.count():
+                go_to("again")
+            else:
+                button.click()
+            expect(rows.first).to_contain_text("row 01 round")
+            expect(rows).to_have_count(40)
+            round_of = lambda row: int(re.search(r"round (\d+)", row.inner_text())[1])
+            g.evaluate("""() => {
+              const lines = document.querySelector('section.drawer .lines')
+              window.fewest = 99
+              new MutationObserver(() => { fewest = Math.min(fewest, lines.childElementCount) }).observe(lines, { childList: true })
+            }""")
+            for _ in range(2):
+                expect(rows.first).to_contain_text(f"round {round_of(rows.first) + 1} ", timeout=20000)
+            assert abs(round_of(rows.first) - round_of(rows.last)) <= 1, (rows.first.inner_text(), rows.last.inner_text())
+            assert g.evaluate("fewest") >= 40, ("it is not shown empty in between", g.evaluate("fewest"))
+            heights = rows.evaluate_all("all => [...new Set(all.map(e => Math.round(e.getBoundingClientRect().height)))]")
+            assert len(heights) == 1 and heights[0] < 24, ("each row on one line", heights)
+            assert log.evaluate("e => e.scrollWidth <= e.clientWidth"), "and all of it to be seen"
+            shot("panels-phone-again.png")
+            g.set_viewport_size({"width": 1280, "height": 860})
+            panel("close", "--kind", "all")
+            expect(button).to_have_count(0)
+            step("a redraw loop: fresh from top to bottom, never empty, not wrapped")
 
             # The same pane ids on another host
             (pathlib.Path(far) / "work/far-app/chart.png").write_bytes((work / "chart.png").read_bytes())
