@@ -215,6 +215,9 @@ dialog.sure { width: min(27rem, calc(100vw - 2rem)); padding: 1.25rem; outline: 
 /* It goes the way that the other one stands in the list (lib/passage.ts) */
 ::view-transition-old(talk) { animation: leave 0.12s ease-in both; }
 ::view-transition-new(talk) { animation: arrive 0.3s var(--glide) both; }
+/* The phone's drawer slides by itself */
+::view-transition-group(side), ::view-transition-new(side) { animation: none; }
+::view-transition-old(side) { display: none; }
 ::view-transition-group(picked) { animation-duration: 0.42s; animation-timing-function: var(--spring); }
 @keyframes leave { to { opacity: 0; translate: calc(var(--go-x, 0px) / -2) calc(var(--go-y, 0px) / -2); } }
 @keyframes arrive { from { opacity: 0; translate: var(--go-x, 0px) var(--go-y, 0px); } }

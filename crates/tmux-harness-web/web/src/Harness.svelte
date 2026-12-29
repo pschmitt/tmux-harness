@@ -22,6 +22,7 @@
   import { offline } from './lib/offline.svelte'
   import { context } from './lib/menu.svelte'
   import { conversationMenu, hostMenu, pageMenu } from './lib/menus'
+  import { leave } from './lib/leave'
   import { motion } from './lib/prefs.svelte'
   import { seen } from './lib/seen.svelte'
   import { grouped, sessions, stateLabel, type Host } from './lib/sessions.svelte'
@@ -73,7 +74,7 @@
 </script>
 
 {#snippet rows(list: Session[])}
-  {#each list as s (s.id)}<div class="item" animate:flip={{ duration: motion(350) }} in:fade={{ duration: motion(250) }}><HomeRow {s} {now} touch={!phone.current} /></div>{/each}
+  {#each list as s (s.id)}<div class="item" animate:flip={{ duration: motion(350) }} in:fade={{ duration: motion(250) }} out:leave={s}><HomeRow {s} {now} touch={!phone.current} /></div>{/each}
 {/snippet}
 {#snippet group(state: State, list: Session[], title = stateLabel[state])}
   {#if list.length}

@@ -686,6 +686,8 @@ def test(url):
         g.get_by_role("button", name="Reopen").click()
         expect(g.locator(".answer").last).to_contain_text("You pressed 1")
         step("close, reopen")
+        # The closed one is still on its way out
+        expect(g.locator("nav [inert]")).to_have_count(0)
         rows = g.locator("nav a.row").count()
         shelve = lambda: (g.locator("article header .window").click(), g.get_by_role("dialog", name="Manage conversation").get_by_role("button", name="Shelve", exact=True).click())
         shelve()
@@ -3386,6 +3388,22 @@ def saved_resets(b, url, errs):
     expect(ask.get_by_role("alert")).to_contain_text("not connected")
     assert asked[0][1]["operationId"] != asked[1][1]["operationId"], asked
 
+    # A try that got no answer may have used one: nothing claims otherwise
+    asked.clear()
+    answers += [(502, unknown), (409, {"code": "resets_changed", "message": "changed", "duplicateRisk": False})]
+    go.click()
+    expect(ask.get_by_role("alert")).to_contain_text("the first try may have used one")
+    # Refused after one: it stays the same use
+    answers += [(502, unknown), (409, {"code": "reset_refused", "message": "no Codex app-server is connected", "duplicateRisk": False})]
+    go.click()
+    expect(ask.get_by_role("alert")).to_contain_text("No Codex app-server")
+    answers.append((200, {"outcome": "nothingToReset"}))
+    ask.get_by_role("button", name="Ask again").click()
+    expect(ask).to_be_hidden()
+    ids = [a[1]["operationId"] for a in asked]
+    assert ids[0] == ids[1] != ids[2] and ids[2] == ids[3] == ids[4] and len(ids) == 5, ids
+    use_one.click()
+
     # It never becomes known: asking again is the same use
     asked.clear()
     answers += [(502, unknown)] * 6
@@ -4797,6 +4815,7 @@ def board(url):
         b = p.chromium.launch()
         errs = []
         look_at_board(b, url, errs, expect)
+        look_at_leaving(b, url, errs, expect)
         print("board page errors:", errs)
         b.close()
         sys.exit(bool(errs))
@@ -4898,6 +4917,89 @@ def look_at_board(b, url, errs, expect):
     expect(card(g, 6).get_by_role("img", name="New", exact=True)).to_have_count(1)
     expect(card(g, 2).get_by_role("img", name="New", exact=True)).to_have_count(0)
     g.context.close()
+
+
+def look_at_leaving(b, url, errs, expect):
+    """The sidebar while another conversation is opened, one is closed and one is put aside, slowed down."""
+    for name, width, height in [("wide", 1280, 820), ("slim", 1280, 820), ("phone", 390, 844)]:
+        touch = name == "phone"
+        c = b.new_context(viewport={"width": width, "height": height}, has_touch=touch, is_mobile=touch, color_scheme="dark")
+        g = c.new_page()
+        g.on("pageerror", lambda e: errs.append(str(e)))
+        if name == "slim":
+            g.add_init_script("localStorage.setItem('sidebar', 'slim')")
+        sockets, snapshot = [], busy(9) | {"shelf": []}
+        g.route_web_socket(re.compile("/v1/events"), lambda ws: (sockets.append(ws), ws.send(json.dumps(snapshot))))
+        gone = lambda i: sockets[-1].send(json.dumps({"type": "session.removed", "id": f"x:{i}"}))
+
+        def shelve(route):
+            aside = {"id": "x:5", "agent": "claude", "title": "Conversation number 5", "cwd": "/home/me/project-5", "tmuxSession": "main", "shelvedAt": time.time()}
+            gone(5)
+            sockets[-1].send(json.dumps({"type": "shelf.changed", "shelf": [aside]}))
+            route.fulfill(json=aside)
+
+        g.route("**/sessions/*/shelve", shelve)
+        g.goto(url + "#/s/x%3A0")
+        cdp = c.new_cdp_session(g)
+        cdp.send("Animation.enable")
+        pace = lambda rate: cdp.send("Animation.setPlaybackRate", {"playbackRate": rate})
+
+        def frames(what, count, every=350):
+            for n in range(count):
+                g.wait_for_timeout(every)
+                g.screenshot(path=f"leaving-{name}-{what}-{n}.png")
+
+        side = g.locator("dialog.drawer nav" if touch else "nav")
+        row = lambda i: side.locator(f"a[href='#/s/x%3A{i}']")
+        mark = lambda i: row(i).locator(".picked") if name == "slim" else side.locator(f".slot:has(a[href='#/s/x%3A{i}'])").locator(".picked")
+        if touch:
+            g.get_by_role("button", name=re.compile("^Sidebar")).tap()
+        expect(mark(0)).to_be_visible()
+        g.wait_for_timeout(700)
+
+        # The mark of what is open goes to its new row, and there is one again in the end
+        pace(0.1)
+        row(3).dispatch_event("click")
+        frames("open", 5)
+        pace(1)
+        g.wait_for_timeout(900)
+        if touch:
+            expect(side).to_have_count(0)
+            g.get_by_role("button", name=re.compile("^Sidebar")).tap()
+        expect(side.locator(".picked")).to_have_count(1)
+        expect(mark(3)).to_be_visible()
+        g.wait_for_timeout(500)
+
+        # Closed, it goes to the side and says so; the rows below close up
+        rows = side.locator("a[href^='#/s/']")
+        many = rows.count()
+        row(7).scroll_into_view_if_needed()
+        pace(0.1)
+        gone(7)
+        if name != "slim":
+            expect(side.locator(".slot.closed")).to_have_count(1)
+        frames("close", 5)
+        pace(1)
+        expect(rows).to_have_count(many - 1)
+        g.wait_for_timeout(500)
+
+        # Put aside, it drops to the shelf
+        row(5).scroll_into_view_if_needed()
+        if touch:
+            row(5).dispatch_event("contextmenu")
+        else:
+            row(5).click(button="right")
+        pace(0.1)
+        g.get_by_role("menuitem", name="Shelve").dispatch_event("click")
+        expect(side.locator(".parting")).to_have_count(1)
+        frames("shelve", 7)
+        pace(1)
+        expect(rows).to_have_count(many - 2)
+        if name != "slim":
+            expect(side.locator("[data-shelf]")).to_contain_text("1")
+        expect(side.locator("[inert]")).to_have_count(0)
+        c.close()
+        print("ok leaving:", name, flush=True)
 
 
 def push(url):

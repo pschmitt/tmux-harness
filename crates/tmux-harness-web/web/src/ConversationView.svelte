@@ -384,7 +384,7 @@
           {#if text || !out}<p>{text || 'An image'}</p>{/if}
           </div>
           <div class="fate">
-          <small class={{ queued, problem: out?.state === 'unsure' || out?.state === 'failed' }} title={queued ? 'The agent gets to it when its turn ends' : undefined}>
+          <small class={{ problem: out?.state === 'unsure' || out?.state === 'failed' }} title={queued ? 'The agent gets to it when its turn ends' : undefined}>
             {#if queued}<Timer />Queued
             {:else if out?.state === 'sending'}Sending
             {:else if out?.state === 'waiting'}<CloudOff />{host?.link === 'live' && moving ? `Goes out on ${moving.to}` : host?.link === 'live' && session?.dialog ? 'Goes out once the question is answered' : host?.link === 'live' && out.note && out.note !== LOST ? `Trying again. ${out.note}` : host && sessions.link === 'live' && host.link === 'lost' ? `Goes out once ${host.label} is back` : 'Goes out once there is a connection'}
@@ -504,11 +504,13 @@
   .sent-files img { display: block; width: 3.5rem; height: 3.5rem; border-radius: 10px; object-fit: cover; }
   .sent-files span { padding: 0.1rem 0.6rem; border: 1px solid var(--edge); border-radius: 8px; overflow-wrap: anywhere; }
   .outgoing p { white-space: pre-wrap; overflow-wrap: anywhere; }
-  .fate { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
-  .busy .now { flex: none; min-height: 2.25rem; padding: 0 0.5rem; color: var(--link); font-size: 0.86rem; }
-  .fate button { min-height: 2.25rem; padding: 0 0.5rem; color: var(--link); font-size: 0.86rem; }
-  .outgoing small { display: flex; align-items: center; gap: 0.3rem; margin-right: 0.35rem; color: var(--quiet); font-size: 0.8rem; }
-  .outgoing small.queued { color: var(--link); }
+  /* What it is stands there as text; what one can do about it are buttons */
+  .fate { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.4rem; }
+  .busy .now, .fate button { flex: none; min-height: 1.9rem; padding: 0 0.7rem 0 0.6rem; border: 1px solid var(--edge); border-radius: 999px; background: var(--solid); font-size: 0.86rem; }
+  .busy .now:hover:enabled, .fate button:hover:enabled { border-color: color-mix(in oklab, var(--link) 50%, transparent); background: color-mix(in oklab, var(--link) 14%, var(--solid)); }
+  .busy .now :global(svg), .fate button :global(svg) { width: 0.95rem; height: 0.95rem; color: var(--link); }
+  @media (pointer: coarse) { .busy .now, .fate button { min-height: 2.4rem; padding-inline: 0.85rem; } }
+  .outgoing small { display: flex; align-items: center; gap: 0.3rem; margin-right: 0.2rem; color: var(--quiet); font-size: 0.8rem; }
   .outgoing small :global(svg) { width: 0.95rem; height: 0.95rem; }
   .outgoing small.problem { color: var(--failed); }
   .boxed { display: flex; align-items: center; gap: 0.7rem; padding: 0.65rem 0.9rem; border: 1px solid color-mix(in oklab, var(--failed) 55%, transparent); border-radius: 12px; background: color-mix(in oklab, var(--failed) 18%, var(--page)); color: var(--text); }

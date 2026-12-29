@@ -261,7 +261,9 @@ embeds a note instead of the page; the Nix package builds both.
   are not loaded yet) and settles or goes back when it is let go. What scrolls to
   the side itself, and the edges, where the system's back gesture begins, are left out.
 - Another conversation opened in any other way comes from where it stands in the
-  list, from below or from above (`lib/passage.ts`). On a phone a conversation
+  list, from below or from above (`lib/passage.ts`), and the mark of what is open glides
+  to its row, in the sidebar, in the narrow one and in the phone's drawer. In the list one that is
+  closed goes to the side, and one that is shelved drops to the shelf (`lib/leave.ts`). On a phone a conversation
   slides over the start page and away from it again. None of it moves with
   `prefers-reduced-motion`.
 - Prompts in the agent's own queue (`queue` of the `state` frame) are shown

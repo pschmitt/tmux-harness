@@ -2,6 +2,7 @@ import { Archive, Undo2 } from '@lucide/svelte'
 import { ApiError, call, reason, session as path } from './api'
 import { after, closing } from './closing.svelte'
 import { at, daemon, split } from './hosts'
+import { shelving } from './leave'
 import { sessions } from './sessions.svelte'
 import { toast } from './toasts.svelte'
 import type { Session, Shelved } from './types'
@@ -39,6 +40,7 @@ class Shelf {
 
   /** Closes its window and keeps it; false if that failed. */
   async put(id: string): Promise<boolean> {
+    shelving.add(id)
     try {
       const item = await call<Shelved>('POST', `${path(id)}/shelve`, {})
       sessions.remove(id)
@@ -50,6 +52,8 @@ class Shelf {
     } catch (error) {
       toast(`Not shelved: ${reason(error)}`)
       return false
+    } finally {
+      shelving.delete(id)
     }
   }
 

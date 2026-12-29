@@ -17,10 +17,19 @@
   let { now }: { now: number } = $props()
   /** One on its way to another computer is in sight also while it is folded. */
   let shown = $derived(shelf.shown ? shelf.all : shelf.all.filter((s) => hops.moving(s)))
+
+  let box = $state<HTMLElement>()
+  let had = shelf.all.length
+  $effect(() => {
+    const came = shelf.all.length > had
+    had = shelf.all.length
+    // It takes the one that drops into it
+    if (came && motion(1)) box?.querySelector('svg')?.animate([{}, { transform: 'translateY(3px) scale(1.35, 1.15)', color: 'var(--link)' }, { transform: 'translateY(-1px) scale(0.95, 1.05)' }, {}], { duration: 420, delay: 300, easing: 'ease-out' })
+  })
 </script>
 
 {#if shelf.all.length}
-  <section aria-label="Shelf">
+  <section aria-label="Shelf" data-shelf bind:this={box}>
     <FoldHead open={shelf.shown} count={shelf.all.length} onclick={() => shelf.toggle()}><ShelfIcon />Shelf</FoldHead>
     {#if shown.length}
       <div transition:slide={{ duration: motion(200) }}>
@@ -28,7 +37,7 @@
           {const busy = $derived(shelf.busy.includes(s.id))}
           {const moving = $derived(hops.moving(s))}
           <!-- Its menu has to open while it moves, so it is not disabled then -->
-          <button class="plain shelved" aria-busy={busy} aria-disabled={!!moving} disabled={busy} title={moving ? `On its way to ${moving.to}` : `Go on with it, in a new window in ${s.tmuxSession}`} onclick={() => { if (!moving) void shelf.resume(s.id) }} {@attach context(() => shelfMenu(s))}>
+          <button class="plain shelved" transition:slide={{ duration: motion(250) }} aria-busy={busy} aria-disabled={!!moving} disabled={busy} title={moving ? `On its way to ${moving.to}` : `Go on with it, in a new window in ${s.tmuxSession}`} onclick={() => { if (!moving) void shelf.resume(s.id) }} {@attach context(() => shelfMenu(s))}>
             <AgentMark agent={s.agent} color={s.color} />
             <span class="title">{s.title}</span>
             <span class="when">{#if busy}<LoaderCircle class="spin" />{:else}{#if s.pinned}<Pin aria-label="Pinned" />{/if}{#if s.host}<b>{sessions.on(s.host)?.label}</b>{/if}{ago(s.shelvedAt, now)}{/if}</span>

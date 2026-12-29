@@ -2,7 +2,8 @@
   import Away from './Away.svelte'
   import { Bell, BellOff, CloudOff, Gauge, History, PanelLeftClose, Pin, Plus, Search, Server, Settings, SquareTerminal, Unplug, Check, X } from '@lucide/svelte'
   import { flip } from 'svelte/animate'
-  import { fade } from 'svelte/transition'
+  import { cubicOut } from 'svelte/easing'
+  import { crossfade, fade } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
   import FoldHead from './FoldHead.svelte'
   import MoveBar from './MoveBar.svelte'
@@ -23,6 +24,7 @@
   import { context } from './lib/menu.svelte'
   import { app, conversationMenu, pageMenu, terminalMenu } from './lib/menus'
   import { arrange, nudge, reorder, sortable } from './lib/reorder.svelte'
+  import { leave } from './lib/leave'
   import { swipeAway } from './lib/swipeaway'
   import { grouped, sessions, stateLabel, verdicts } from './lib/sessions.svelte'
   import { ago, shortPath } from './lib/timeline'
@@ -82,6 +84,8 @@
     event.preventDefault()
     all[at + by]?.focus()
   }
+  /** In the drawer the mark of what is open goes to its new row by itself: a view transition has no part of a dialog. */
+  const [send, receive] = crossfade({ duration: () => motion(240), easing: cubicOut, fallback: (node) => fade(node, { duration: motion(200) }) })
 </script>
 
 <nav class={{ drawer }} aria-label="Conversations" {@attach context(pageMenu)}>
@@ -101,9 +105,10 @@
       <div>
       <!-- One list, so that a row glides to its new group -->
       {#each entries as { key, state, count, s } (key)}
-        <div class={["slot", state]} animate:flip={{ duration: reorder.settling ? 0 : motion(450) }} in:fade={{ duration: motion(250) }} {@attach context(() => s && conversationMenu(s))} {@attach sortable(s && `${state}${s.pinned ? ' pinned' : ''}`, key, arrange)} {@attach drawer ? undefined : swipeAway(() => s)}>
+        <div class={["slot", state]} animate:flip={{ duration: reorder.settling ? 0 : motion(450) }} in:fade={{ duration: motion(250) }} out:leave={s} {@attach context(() => s && conversationMenu(s))} {@attach sortable(s && `${state}${s.pinned ? ' pinned' : ''}`, key, arrange)} {@attach drawer ? undefined : swipeAway(() => s)}>
           {#if s}
-            {#if s.id === current}<span class="picked"></span>{/if}
+            {#if s.id === current && !drawer}<span class="picked"></span>{/if}
+            {#if s.id === current && drawer}<span class="picked" in:receive={{ key: 'picked' }} out:send={{ key: 'picked' }}></span>{/if}
             <a href="#/s/{encodeURIComponent(s.id)}" class={["row", { stale: sessions.stale(s) }]} {@attach movable(() => s!, false)} {@attach takesFiles(() => s!.id)} aria-current={s.id === current ? 'page' : undefined} title="{s.label ?? s.agent} in {shortPath(s.cwd)}, {s.tmuxSessionName || s.tmuxSession}:{s.windowIndex}">
               <AgentMark agent={s.agent} color={s.color} />
               <span class="title">{s.title || s.windowName}</span>
@@ -136,7 +141,8 @@
           <FoldHead open={!prefs.parts.includes('terminals')} count={shells.length} onclick={() => fold('terminals')}><SquareTerminal />Terminals</FoldHead>
           {#each prefs.parts.includes('terminals') ? [] : shells as w (w.id)}
             <a class="row" {@attach context(() => terminalMenu(w))} {@attach sortable('terminals', w.id, (order) => windows.arrange(order))} href="#/t/{windowKey(w.id)}" aria-current={windowKey(w.id) === terminal ? 'page' : undefined}>
-              {#if windowKey(w.id) === terminal}<span class="picked"></span>{/if}
+              {#if windowKey(w.id) === terminal && !drawer}<span class="picked"></span>{/if}
+              {#if windowKey(w.id) === terminal && drawer}<span class="picked" in:receive={{ key: 'picked' }} out:send={{ key: 'picked' }}></span>{/if}
               <span class="glyph"><ProgramIcon of={w.command} /></span>
               <span class="title">{w.name}</span>
               <span class="when">{windowPlace(w.sessionName, w.index)}</span>
@@ -190,8 +196,9 @@
   .away :global(svg) { flex: none; }
   .row {
     position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 0.65rem; align-items: center; isolation: isolate;
-    padding: 0.35rem 0.6rem; border-radius: 13px; color: inherit; line-height: 1.3; text-decoration: none; transition: background 0.15s;
+    padding: 0.35rem 0.6rem; border-radius: 13px; color: inherit; line-height: 1.3; text-decoration: none; transition: background 0.15s, scale 0.25s var(--spring);
   }
+  .row:active { scale: 0.98; }
   .row :global(.mark) { grid-row: 1 / 3; align-self: start; width: 2rem; height: 2rem; margin-top: 0.1rem; border-radius: 11px; }
   .stale { opacity: 0.6; }
   .then { display: inline-flex; align-items: center; gap: 0.3rem; }
@@ -206,6 +213,7 @@
   .slot { position: relative; isolation: isolate; }
   /* Held by a finger or the mouse */
   .slot:global(.lifted), .row:global(.lifted) { z-index: 3; border-radius: 13px; background: var(--raised); box-shadow: var(--shadow); cursor: grabbing; }
+  .slot:global(.parting) { z-index: 4; border-radius: 13px; background: var(--raised); box-shadow: var(--shadow); }
   .slot, .row, .primary { -webkit-touch-callout: none; user-select: none; }
   /* Swiped: what it does comes in from the side it leaves free */
   .slot:has(> .row) { touch-action: pan-y; }
@@ -215,6 +223,7 @@
   }
   .slot:global(.going)::before { right: calc(100% + 0.4rem); justify-content: flex-end; }
   .slot:global(.going)::after { left: calc(100% + 0.4rem); }
+  .slot:global(.closed)::after { content: 'Closed'; }
   .slot:global(.sure)::before, .slot:global(.sure)::after { background: var(--failed); color: var(--solid); }
   .slot.waiting .row { padding-bottom: 0.2rem; }
   .slot.waiting code { display: block; margin-top: 0.15rem; padding: 0.2rem 0.55rem; border-radius: 9px; background: var(--well); }
@@ -223,6 +232,7 @@
   .slot.idle .row { padding-block: 0.3rem; }
   .slot.idle .row :global(.mark) { grid-row: 1; width: 1.5rem; height: 1.5rem; margin: 0 0.25rem; border-radius: 8px; }
   .slot.idle .row :global(.mark svg) { width: 0.95rem; height: 0.95rem; }
+  .title { transition: color 0.3s; }
   .slot.idle .title { color: var(--quiet); font-weight: 400; }
   .slot.idle .row[aria-current] .title { color: var(--text); }
   /* There is room: between the groups most, then between the rows, then in them */
@@ -245,7 +255,8 @@
   nav.drawer { height: 100%; border: 0; background: none; }
   nav.drawer header { padding-top: calc(0.9rem + env(safe-area-inset-top)); }
   nav.drawer footer { padding-bottom: calc(0.55rem + env(safe-area-inset-bottom)); }
-  .drawer .picked { view-transition-name: none; }
+  /* One that leaves may have it still, and there is only one of a name */
+  .drawer .picked, .slot:global([inert]) .picked { view-transition-name: none; }
   .scroll > * { flex: none; }
   .limits { margin-top: auto; }
   .limits > div { margin-top: 0.2rem; }
