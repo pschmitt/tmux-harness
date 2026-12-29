@@ -79,6 +79,25 @@ impl Env {
             .success()
     }
 
+    /// Ends the server and waits until it is gone: a client that comes while it
+    /// still shuts down would reach it, and not start a new one.
+    fn end_server(&self) {
+        let shown = Command::new(&self.tmux)
+            .arg("-S")
+            .arg(self.dir.join("tmux.sock"))
+            .args(["display-message", "-p", "#{pid}"])
+            .output()
+            .unwrap();
+        let pid = String::from_utf8(shown.stdout).unwrap();
+        let pid: u32 = pid.trim().parse().unwrap();
+        assert!(self.tmux(&["kill-server"]));
+        // Also unreadable for one that ended and was not waited for
+        let program = format!("/proc/{pid}/exe");
+        wait_until("the tmux server to end", || {
+            std::fs::read_link(&program).is_err()
+        });
+    }
+
     fn screen(&self) -> String {
         let shown = Command::new(&self.tmux)
             .arg("-S")
@@ -294,7 +313,7 @@ fn an_action_does_not_reach_another_agent_with_the_same_pane_id() {
 
     // A new tmux server starts again at %0
     wait_until("the second agent", || shows(&env, second));
-    env.tmux(&["kill-server"]);
+    env.end_server();
     let third = "0b6d4a52-3333-4222-8333-444455556666";
     start(&env, &new, third);
     refused(&env, second);
