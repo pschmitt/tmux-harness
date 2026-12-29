@@ -204,7 +204,7 @@
   .stale { opacity: 0.6; }
   .then { display: inline-flex; align-items: center; gap: 0.3rem; }
   .row:hover { background: color-mix(in oklab, var(--quiet) 11%, transparent); }
-  .picked { position: absolute; inset: 0; z-index: -1; border: 1px solid color-mix(in oklab, var(--link) 45%, transparent); border-radius: 13px; background: linear-gradient(100deg, color-mix(in oklab, var(--link) 24%, transparent), color-mix(in oklab, var(--link) 7%, transparent)); view-transition-name: picked; }
+  .picked { position: absolute; inset: 0; z-index: -1; border: 1px solid color-mix(in oklab, var(--link) 45%, transparent); border-radius: 13px; background: color-mix(in oklab, var(--link) 18%, transparent); view-transition-name: picked; }
   .title, .snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .title { font-weight: 650; }
   .when, .snippet { color: var(--quiet); font-size: 0.875rem; }

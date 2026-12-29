@@ -23,7 +23,7 @@
 {/if}
 
 <style>
-  a { position: relative; display: grid; flex: none; place-content: center; width: 2.25rem; height: 2.25rem; border: 1px solid var(--edge); border-radius: 12px; background: var(--well); color: var(--link); transition: background 0.15s; }
-  a:hover { background: var(--raised); }
+  a { position: relative; display: grid; flex: none; place-content: center; width: 2.25rem; height: 2.25rem; border-radius: 12px; color: var(--link); transition: background 0.15s; }
+  @media (hover: hover) and (pointer: fine) { a:hover { background: color-mix(in oklab, var(--quiet) 16%, transparent); } }
   a::after { content: ''; position: absolute; inset: -0.3rem; }
 </style>
