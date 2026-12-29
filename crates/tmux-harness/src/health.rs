@@ -77,23 +77,26 @@ fn status_of(socket: &Path, path: &str, limit: Duration) -> io::Result<u16> {
     let mut stream = UnixStream::connect(socket)?;
     stream.set_read_timeout(Some(limit))?;
     stream.set_write_timeout(Some(limit))?;
-    // A loopback name is one the web UI always goes by
-    write!(
-        stream,
-        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-    )?;
+    // A loopback name is one the web UI always goes by. In one piece, and what went wrong with
+    // it counts only without an answer: a server may give that and hang up before it read all.
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    let sent = stream.write_all(request.as_bytes());
     let mut head = Vec::new();
     let mut part = [0; HEAD];
     while head.len() < HEAD && !head.contains(&b'\n') {
-        match stream.read(&mut part)? {
-            0 => break,
-            n => head.extend_from_slice(&part[..n]),
+        match stream.read(&mut part) {
+            Ok(0) => break,
+            Ok(n) => head.extend_from_slice(&part[..n]),
+            Err(e) => return Err(sent.err().unwrap_or(e)),
         }
     }
     String::from_utf8_lossy(&head)
         .strip_prefix("HTTP/1.")
         .and_then(|rest| rest.split_whitespace().nth(1)?.parse().ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "that is not HTTP"))
+        .ok_or_else(|| {
+            sent.err()
+                .unwrap_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "that is not HTTP"))
+        })
 }
 
 #[cfg(test)]
@@ -110,7 +113,14 @@ mod tests {
         let listener = UnixListener::bind(&socket).unwrap();
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let _ = stream.read(&mut [0; HEAD]);
+            let mut request = Vec::new();
+            let mut part = [0; HEAD];
+            while !request.ends_with(b"\r\n\r\n") {
+                match stream.read(&mut part) {
+                    Ok(n) if n > 0 => request.extend_from_slice(&part[..n]),
+                    _ => return,
+                }
+            }
             match answer {
                 Some(text) => stream.write_all(text.as_bytes()).unwrap(),
                 None => std::thread::sleep(Duration::from_secs(5)),
