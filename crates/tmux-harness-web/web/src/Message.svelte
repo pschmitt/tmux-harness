@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Check, Copy, ChevronDown, ChevronUp, FoldVertical, MessagesSquare } from '@lucide/svelte'
-  import { words } from './lib/attachment'
+  import SentFile from './SentFile.svelte'
+  import { attached, words } from './lib/attachment'
   import { copyButton } from './lib/copy'
   import { render } from './lib/markdown'
   import type { ImageRef, Item, Session, ToolItem } from './lib/types'
@@ -27,7 +28,8 @@
   let peer = $derived(item.kind === 'system' ? sender(item) : undefined)
   let task = $derived(item.kind === 'system' ? outcome(item) : undefined)
   let folded = $derived(item.kind === 'system' ? compaction(item) : undefined)
-  let said = $derived(item.kind === 'user' ? words(item.text, item.images?.length) : '')
+  let prompt = $derived(item.kind === 'user' ? attached(item.text) : undefined)
+  let said = $derived(item.kind === 'user' && prompt ? words(prompt.text, item.images?.length) : '')
   const menu = context((at: At) => messageMenu(item, at, session))
   // A long prompt is cut short on a touch screen, where scrolling inside it would catch the thumb
   let long = $state(false)
@@ -41,9 +43,10 @@
 
 {#if item.kind === 'user'}
   <!-- A prompt of images only has no words to show -->
-  {#if said || item.images?.length}
+  {#if said || item.images?.length || prompt?.files.length}
     <div class="user" data-item={item.id} {@attach menu}>
       {@render pictures(item.images)}
+      {#if prompt?.files.length}<div class="files">{#each prompt.files as name, n (n)}<SentFile {name} />{/each}</div>{/if}
       {#if said}<div class={['text', { all }]} data-text {@attach fits}>{said}</div>{/if}
     </div>
   {/if}
@@ -90,6 +93,7 @@
 
 <style>
   .user { justify-self: end; max-width: 85%; padding: 0.45rem 0.8rem; border: 1px solid var(--bubble-edge); border-radius: 20px 20px 6px 20px; background: var(--bubble); color: var(--bubble-text); overflow-wrap: anywhere; }
+  .files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.4rem; margin-block: 0.15rem 0.35rem; }
   .user .text { max-height: 26rem; white-space: pre-wrap; overflow-y: auto; }
   /* From another session, so on the side of what is not the user's */
   .peer { justify-self: start; max-width: 85%; padding: 0.45rem 0.8rem; border: 1px solid var(--edge); border-radius: 20px 20px 20px 6px; background: var(--well); overflow-wrap: anywhere; }

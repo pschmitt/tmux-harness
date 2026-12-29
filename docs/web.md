@@ -670,7 +670,7 @@ daemon can:
 
 | Agent | Model and effort | Mode |
 | --- | --- | --- |
-| Claude Code | while idle (the picker says so) | while idle, those in its Shift-Tab cycle |
+| Claude Code | any time, also while it works | while idle (the picker says so), those in its Shift-Tab cycle |
 | Codex | with the app-server, any time, for the next turn | with the app-server, all but Auto |
 | OpenCode | with its server | shown only |
 | Antigravity | any time, also while it works | no |

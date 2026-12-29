@@ -1,0 +1,38 @@
+
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Haiku 5.5 with high effort · Claude Team
+ ▝▝   ▝▝   /tmp/project
+
+
+
+❯ Run the bash command: sleep 24 && echo ready. In the foreground. Then answer with ok.
+
+● Sleeping 24 seconds then echo ready · 6s
+  ⎿  $ sleep 24 && echo ready (7s)
+     (ctrl+b twice to run in background)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+✶ Topsy-turvying… (8s · ↓ 92 tokens)
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Switch model?
+  Your next response will be slower and use more tokens
+
+  This conversation is cached for the current model. Switching to Opus 5.6 means the full history gets
+  re-read.
+
+  ❯ 1. Yes, switch to Opus 5.6
+    2. No, go back
+
+  enter to confirm · esc to cancel

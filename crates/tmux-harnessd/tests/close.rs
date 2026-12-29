@@ -1117,6 +1117,49 @@ async fn failed_sends_carry_phase_and_duplicate_risk() {
     assert_eq!(e["duplicateRisk"], true);
 }
 
+/// Claude clears its composer and queues a prompt with a file a moment later: the record of its
+/// queue confirms the send, not only a prompt in the conversation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_that_goes_into_the_queue_late_is_reported_as_queued() {
+    let mut env = Env::new();
+    let dir = env.dir.join(".claude/projects/p");
+    std::fs::create_dir_all(&dir).unwrap();
+    let transcript = dir.join(format!("{CLAUDE_ID}.jsonl"));
+    let text =
+        "/home/u/.cache/tmux-harness/uploads/0ea34a7c9aea98488f71ca80_clip.mp4\nLook at this";
+    let queued = |text: &str| {
+        let record =
+            serde_json::json!({"type": "queue-operation", "operation": "enqueue", "content": text});
+        format!("{record}\n")
+    };
+    // The same words wait there from before: they confirm nothing
+    let first = r#"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"First"}}"#;
+    std::fs::write(&transcript, format!("{first}\n{}", queued(text))).unwrap();
+    let pane = new_claude_pane(&env);
+    let sock = env.start_daemon();
+    let session = session_with_id(&sock, &pane).await;
+    let path = format!("/v1/sessions/{}/send", session["id"].as_str().unwrap());
+    let body = serde_json::json!({"text": text}).to_string();
+
+    let (status, answer) = http(&sock, "POST", &path, &body).await;
+    assert_eq!(status, 502, "{answer}");
+
+    let (answer, ()) = tokio::join!(http(&sock, "POST", &path, &body), async {
+        // Within the 1.5 s this daemon waits, after the look at the screen
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        std::io::Write::write_all(&mut file, queued(text).as_bytes()).unwrap();
+    });
+    let (status, answer) = answer;
+    assert_eq!(status, 200, "{answer}");
+    let report: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(report["queued"], true, "{answer}");
+    assert_eq!(report["delivered"], false, "{answer}");
+}
+
 /// Editing an earlier prompt: the conversation up to it opens in a second
 /// window, and the first one is not touched.
 #[tokio::test(flavor = "multi_thread")]

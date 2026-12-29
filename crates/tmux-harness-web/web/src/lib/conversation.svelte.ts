@@ -23,6 +23,8 @@ export interface Outgoing {
   state: 'waiting' | 'sending' | 'sent' | 'queued' | 'unsure' | 'failed'
   note?: string
   files?: Kept[]
+  /** In the outbox: it was sent, and what became of it is not known yet. */
+  tried?: boolean
   /** The agent's queue had it. */
   held?: boolean
 }
@@ -75,11 +77,10 @@ export class Conversation {
   #earlier: Queued[] = []
   /** What the agent has not got to yet, in the order it will. */
   pending: Pending<Outgoing>[] = $derived.by(() => [
-    ...this.#withIds(inOrder(this.#queue, this.outgoing, isSent)),
-    ...outbox.of(this.id).map(({ id, text, state, note, files }) => {
-      const out: Outgoing = { id, text, files, note, state: outbox.busy.includes(id) ? 'sending' : state }
-      return { key: id, text, out }
-    }),
+    ...this.#withIds(inOrder(this.#queue, [
+      ...this.outgoing,
+      ...outbox.of(this.id).map(({ id, text, state, note, files, tried }): Outgoing => ({ id, text, files, note, tried: !!tried, state: outbox.busy.includes(id) ? 'sending' : state })),
+    ], isSent)),
   ])
   #withIds(list: Pending<Outgoing>[]) {
     const ids = (how?: SendNow | TakeBack) => (how?.scope === 'each' ? idsFor(this.#queue, this.#told, how.ids) : [])
@@ -294,6 +295,12 @@ export class Conversation {
         else void forget(e.id)
       }
       this.#earlier = []
+    }
+    // One whose send was not confirmed: the queue has it, so it arrived
+    for (const { id, text, files, state, tried } of outbox.of(this.id)) {
+      if (state !== 'unsure' || !tried || !queue.some((q) => isSent({ text, files }, q)) || this.outgoing.some((o) => o.id === id)) continue
+      void outbox.take(id)
+      this.outgoing.push({ id, text, files, state: 'queued', held: true })
     }
     for (const o of this.outgoing) {
       const at = left.findIndex((q) => isSent(o, q))

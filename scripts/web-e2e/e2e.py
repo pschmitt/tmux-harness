@@ -2730,8 +2730,48 @@ def resume(b, url, watch, step):
     expect(late.locator(".user", has_text="And the jam?")).to_have_count(1)
     expect(late.locator(".outgoing p")).to_have_text(["Then the shelves."])
     late.close()
+    record(type="queue-operation", operation="remove", content="Then the shelves.")
+
+    # A video sent while it works: the queue has it, though the send was not confirmed
+    sends = b.new_page(viewport={"width": 390, "height": 780}, color_scheme="dark", service_workers="block")
+    # The refused send is meant
+    sends.on("pageerror", lambda e: errs.append(str(e)))
+
+    def unconfirmed(route):
+        said = "the prompt left the composer but the transcript does not show it"
+        route.fulfill(status=502, json={"code": "delivery_unconfirmed", "message": said, "phase": "after_enter_unknown", "duplicateRisk": True})
+
+    sends.route("**/send", unconfirmed)
+    sends.goto(g.url)
+    prompt = sends.get_by_role("combobox", name="Prompt")
+    expect(prompt).to_be_visible()
+    with sends.expect_response("**/upload") as up:
+        sends.locator("input[type=file]").set_input_files({"name": "clip one.mp4", "mimeType": "video/mp4", "buffer": b"no real video"})
+    clip = up.value.json()["path"]
+    prompt.fill("Which jam is that?")
+    prompt.press("Enter")
+    ours = sends.locator(".outgoing", has_text="Which jam is that?")
+    expect(ours).to_contain_text("It may have arrived. The prompt left the composer")
+    record(type="queue-operation", operation="enqueue", content=f"{clip}\nWhich jam is that?")
+    expect(ours).to_contain_text("Queued")
+    expect(ours).to_have_count(1)
+    expect(ours).not_to_contain_text("may have arrived")
+    expect(ours).to_contain_text("clip one.mp4")
+    # Another page did not send it, and shows the file by its name, also once it is taken up
+    theirs = g.locator(".outgoing", has_text="Which jam is that?")
+    expect(theirs).to_contain_text("clip_one.mp4")
+    expect(theirs).not_to_contain_text("/uploads/")
+    sends.screenshot(path="queued-file.png")
+    record(type="queue-operation", operation="remove", content=f"{clip}\nWhich jam is that?")
+    record(type="attachment", uuid="q2", attachment={"type": "queued_command", "prompt": f"{clip}\nWhich jam is that?", "commandMode": "prompt", "origin": {"kind": "human"}})
+    for page in (sends, g):
+        expect(page.locator(".outgoing")).to_have_count(0)
+        expect(page.locator(".user", has_text="Which jam is that?")).to_have_count(1)
+        expect(page.locator(".user", has_text="Which jam is that?")).to_contain_text("clip_one.mp4")
+        expect(page.locator(".user", has_text="/uploads/")).to_have_count(0)
+    sends.close()
     g.close()
-    step("a queued prompt is shown until the agent takes it up")
+    step("a queued prompt is shown until the agent takes it up, also one with a file that was not confirmed")
 
     phone = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
     m = phone.new_page()
@@ -3764,6 +3804,41 @@ def controls(url):
         expect(model).to_contain_text("opus", ignore_case=True)
         expect(model).not_to_contain_text("next")
         step("model switched, and named once the agent answers with it")
+
+        # While it works a model is switched as well, a mode is not
+        def working(ws):
+            server = ws.connect_to_server()
+            read = reader()
+
+            def passed(message):
+                frame = read(message)
+                if frame.get("type") == "state":
+                    frame["state"] = "working"
+                ws.send(json.dumps(frame))
+
+            server.on_message(passed)
+
+        w = c.new_page()
+        w.on("pageerror", lambda e: errs.append(str(e)))
+        w.route_web_socket(re.compile(r"/v1/sessions/.*/ws"), working)
+        w.goto(g.url)
+        expect(w.locator(".busy")).to_be_visible()
+        during = w.get_by_role("group", name="Agent settings")
+        during.locator(".mode").click()
+        sheet = w.get_by_role("dialog", name="Permission mode")
+        expect(sheet).to_contain_text("Claude is working")
+        expect(sheet.get_by_role("button", name="Plan")).to_be_disabled()
+        sheet.get_by_role("button", name="Close").click()
+        during.locator(".model").click()
+        sheet = w.get_by_role("dialog", name="Model")
+        expect(sheet).not_to_contain_text("Claude is working")
+        sheet.get_by_label("Other model").fill("sonnet")
+        with w.expect_response("**/model") as switched:
+            sheet.get_by_role("button", name="Switch", exact=True).click()
+        assert switched.value.status == 204, switched.value.status
+        expect(sheet).to_have_count(0)
+        w.close()
+        step("a model is switched while the agent works")
 
         assert g.evaluate("fetch('/v1/usage', {method: 'POST'}).then(r => r.status)") in (404, 405)
         # The daemon has no way to use one of Claude's, and says so

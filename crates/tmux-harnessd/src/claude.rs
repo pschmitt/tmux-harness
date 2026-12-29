@@ -133,6 +133,18 @@ impl ClaudeFacts {
         Some(self.lock().get(pane)?.tail.facts().prompts())
     }
 
+    /// How many prompts in Claude's queue `is` holds for.
+    pub fn count_queued(&self, pane: &str, path: &str, is: impl Fn(&str) -> bool) -> usize {
+        if path.is_empty() {
+            return 0;
+        }
+        self.poll_transcript(pane, path);
+        let panes = self.lock();
+        panes
+            .get(pane)
+            .map_or(0, |p| p.tail.facts().count_queued(is))
+    }
+
     /// How many prompts were ever taken back out of the queue (a mark for
     /// [`ClaudeFacts::popped_since`]).
     pub fn pops(&self, pane: &str, path: &str) -> u64 {

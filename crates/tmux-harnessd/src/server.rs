@@ -2776,8 +2776,9 @@ fn backend_answer(
 }
 
 /// Types a slash command into the composer and submits it, for an agent with no
-/// call for it, without trampling a draft or answering a question. Claude Code
-/// takes one only between turns; agy also while it works.
+/// call for it, without trampling a draft or answering a question. Both take one
+/// while they work too. `202` when Claude put it into its queue instead: then it
+/// runs when the turn ends.
 async fn type_command(
     state: &AppState,
     session: &SessionInfo,
@@ -2789,9 +2790,6 @@ async fn type_command(
         return Err(busy("a dialog is open in the terminal"));
     }
     match session.state.as_deref() {
-        Some("working") if agent == AgentKind::Claude => {
-            return Err(busy("the agent is working; try again when it is idle"));
-        }
         Some("waiting") => return Err(busy("the agent is waiting for an answer")),
         Some("error") if agent == AgentKind::Claude => {
             return Err(busy("the agent is waiting for an answer"));
@@ -2812,7 +2810,18 @@ async fn type_command(
         )));
     }
     state.hub.nudge();
-    tokio::task::spawn_blocking(move || tmux::send_text_opts(&pane_id, agent, &line, true, false))
+    let waiting = |line: &str| match agent {
+        AgentKind::Claude => crate::sending::queued_like(
+            &state.hub,
+            &session.pane_id,
+            &session.transcript_path,
+            line,
+        ),
+        _ => 0,
+    };
+    let before = waiting(&line);
+    let typed = line.clone();
+    tokio::task::spawn_blocking(move || tmux::send_text_opts(&pane_id, agent, &typed, true, false))
         .await
         .map_err(|_| {
             (
@@ -2821,7 +2830,11 @@ async fn type_command(
             )
         })?
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(if waiting(&line) > before {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::NO_CONTENT
+    })
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -4095,14 +4108,6 @@ pub(crate) mod activity_tests {
             .trim()
             .to_string();
 
-        let mut working = session(AgentKind::Claude, &pane, "");
-        working.id = "claude:working".into();
-        working.state = Some("working".into());
-        state.hub.upsert_session(working);
-        let (status, why) = switch(&state, "claude:working", "opus").await.unwrap_err();
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert!(why.contains("working"), "{why}");
-
         let mut asking = session(AgentKind::Claude, &pane, "");
         asking.id = "claude:asking".into();
         asking.state = Some("waiting".into());
@@ -4167,7 +4172,7 @@ pub(crate) mod activity_tests {
     }
 
     #[tokio::test]
-    async fn agy_switches_while_it_works_claude_does_not() {
+    async fn claude_and_agy_switch_while_they_work() {
         isolate_tmux();
         let dir = tempfile::tempdir().unwrap();
         let state = state(dir.path());
@@ -4208,13 +4213,22 @@ pub(crate) mod activity_tests {
             state.hub.upsert_session(s);
             format!("s:{name}")
         };
+        for (agent, name, now) in [
+            (AgentKind::Agy, "asking", "waiting"),
+            (AgentKind::Claude, "asked", "waiting"),
+            (AgentKind::Claude, "failed", "error"),
+        ] {
+            let id = with(agent, name, now);
+            let status = effort(&state, &id, "low").await.unwrap_err().0;
+            assert_eq!(status, StatusCode::CONFLICT, "{name}");
+        }
         let id = with(AgentKind::Claude, "working", "working");
-        let (status, why) = effort(&state, &id, "low").await.unwrap_err();
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert!(why.contains("working"), "{why}");
-        let id = with(AgentKind::Agy, "asking", "waiting");
-        let status = effort(&state, &id, "low").await.unwrap_err().0;
-        assert_eq!(status, StatusCode::CONFLICT);
+        for done in [
+            effort(&state, &id, "xhigh").await,
+            switch(&state, &id, "opus").await,
+        ] {
+            assert_eq!(done, Ok(StatusCode::NO_CONTENT));
+        }
 
         let id = with(AgentKind::Agy, "busy", "working");
         assert_eq!(

@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ use tmux_harness_core::send::{self, SendError, SendOptions, Took};
 use tmux_harness_core::send_now;
 
 use crate::followers::{Replay, Subscription};
-use crate::hub::HubEvent;
+use crate::hub::{Hub, HubEvent};
 use crate::model::{AgentKind, ChatItem, SessionInfo};
 use crate::operations;
 use crate::order::{self, Place, Target};
@@ -108,6 +108,12 @@ fn shows(text: &str, images: bool, sent: &str) -> bool {
     same_prompt(text, sent) || (images && text.trim().is_empty() && same_prompt("[Image #1]", sent))
 }
 
+/// How many prompts like this one wait in Claude's queue.
+pub fn queued_like(hub: &Hub, pane: &str, path: &str, prompt: &str) -> usize {
+    hub.claude
+        .count_queued(pane, path, |q| same_prompt(q, prompt))
+}
+
 /// `text` without its image paths and `[Image #N]` placeholders, and whether it had any.
 fn without_images(text: &str) -> (String, bool) {
     const EXTS: [&str; 6] = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic"];
@@ -144,6 +150,18 @@ fn without_images(text: &str) -> (String, bool) {
     (words.join(" "), had)
 }
 
+/// How often the queue is looked at while a send waits to be confirmed: one `stat` each time.
+const QUEUE_LOOK: Duration = Duration::from_millis(200);
+
+/// What showed that the agent has a prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+    /// It took it: `hook` or `transcript`.
+    Taken(&'static str),
+    /// It waits in the agent's queue.
+    Queued,
+}
+
 /// Watches for the agent taking a prompt. Created before the prompt is sent, so that
 /// nothing is missed.
 struct Confirmer {
@@ -151,6 +169,9 @@ struct Confirmer {
     prompt: String,
     hub: tokio::sync::broadcast::Receiver<HubEvent>,
     transcript: Option<Subscription>,
+    /// Claude's records tell what waits in its queue: where they are, and how many like this one
+    /// waited before.
+    queue: Option<(Arc<Hub>, String, usize)>,
     /// Whether the agent is known to record every prompt: worth the long wait.
     patient: bool,
 }
@@ -167,18 +188,33 @@ impl Confirmer {
                 Replay::Nothing,
             )
             .await;
+        let queue = (session.agent == AgentKind::Claude && !session.transcript_path.is_empty())
+            .then(|| {
+                let path = session.transcript_path.clone();
+                let before = queued_like(&state.hub, &session.pane_id, &path, prompt);
+                (state.hub.clone(), path, before)
+            });
         Self {
             pane: session.pane_id.clone(),
             prompt: prompt.to_string(),
             hub,
             transcript,
+            queue,
             patient: session.agent == AgentKind::Claude,
         }
     }
 
-    /// The source that showed the prompt, `None` when none did in time. The error is a
+    /// Whether the prompt went into the queue since. Claude clears its composer first and
+    /// queues a prompt with a file a moment later, when the look at the screen is over.
+    fn queued(&self) -> bool {
+        self.queue.as_ref().is_some_and(|(hub, path, before)| {
+            queued_like(hub, &self.pane, path, &self.prompt) > *before
+        })
+    }
+
+    /// What showed the prompt, `None` when nothing did in time. The error is a
     /// transcript that is followed and did not show it.
-    async fn wait(mut self) -> Result<Option<&'static str>, ()> {
+    async fn wait(mut self) -> Result<Option<Shown>, ()> {
         let has_transcript = self.transcript.is_some();
         let limit = if has_transcript && self.patient {
             confirm_timeout()
@@ -188,8 +224,14 @@ impl Confirmer {
         let deadline = tokio::time::sleep(limit);
         tokio::pin!(deadline);
         let mut hooks_open = true;
+        let mut look = tokio::time::interval(QUEUE_LOOK);
         loop {
             tokio::select! {
+                _ = look.tick(), if self.queue.is_some() => {
+                    if self.queued() {
+                        return Ok(Some(Shown::Queued));
+                    }
+                }
                 _ = &mut deadline => {
                     return if has_transcript { Err(()) } else { Ok(None) };
                 }
@@ -207,7 +249,7 @@ impl Confirmer {
                         .and_then(Value::as_str);
                         if prompt.is_some_and(|p| same_prompt(p, &self.prompt))
                         {
-                            return Ok(Some("hook"));
+                            return Ok(Some(Shown::Taken("hook")));
                         }
                     }
                     // No more hooks: the transcript alone decides.
@@ -225,7 +267,7 @@ impl Confirmer {
                         ChatItem::User { text, images, .. } if shows(text, !images.is_empty(), &self.prompt)
                     ));
                     if shown {
-                        return Ok(Some("transcript"));
+                        return Ok(Some(Shown::Taken("transcript")));
                     }
                 }
             }
@@ -556,9 +598,15 @@ pub async fn deliver(
         return Ok(delivery);
     }
     match confirmer.wait().await {
-        Ok(by) => {
-            delivery.delivered = by.is_some();
-            delivery.confirmed_by = by.map(Cow::Borrowed);
+        Ok(shown) => {
+            match shown {
+                Some(Shown::Taken(by)) => {
+                    delivery.delivered = true;
+                    delivery.confirmed_by = Some(Cow::Borrowed(by));
+                }
+                Some(Shown::Queued) => delivery.queued = true,
+                None => {}
+            }
             Ok(delivery)
         }
         // Only Claude's transcript is known to show every prompt at once; the others are told

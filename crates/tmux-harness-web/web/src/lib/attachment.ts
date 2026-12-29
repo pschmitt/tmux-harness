@@ -53,10 +53,29 @@ export function sameUpload(sent: string, seen: string, paths: string[]): boolean
   return plain(rest) === plain(sent)
 }
 
+/** The daemon's name for an upload: the hash of the file, then the name it came with. */
+const UPLOAD = /^(\s*(?:\[Image #\d+\]\s*)*)(["']?)\/\S*\/tmux-harness\/uploads\/[0-9a-f]{24}_([\w.-]+)\2(?:\s+|$)/
+
+/** The files a prompt begins with, by their names, and the prompt without their paths. */
+export function attached(text: string): { files: string[]; text: string } {
+  const files: string[] = []
+  for (let found; (found = UPLOAD.exec(text)); text = found[1] + text.slice(found[0].length)) files.push(found[3]!)
+  return { files, text }
+}
+
+/** The daemon's reason as a sentence of its own. */
+export const sentence = (reason = '') => reason && reason.charAt(0).toUpperCase() + reason.slice(1).replace(/(?<![.!?])$/, '.')
+
 /** A prompt without the `[Image #N]` in front of it, which stand for the images that are shown with it. */
 export function words(text: string, images = 0): string {
   const marks = images ? (text.match(/^(\s*\[Image #\d+\])+\s*/)?.[0] ?? '') : ''
   return marks.split('[').length - 1 > images ? text : text.slice(marks.length)
+}
+
+/** A prompt in a line: what it says, else the names of its files. */
+export function promptText(text: string, images = 0): string {
+  const prompt = attached(text)
+  return words(prompt.text, images) || prompt.files.join(', ')
 }
 
 /** As an address the page's policy lets an image have, which it does not for blob: ones. */

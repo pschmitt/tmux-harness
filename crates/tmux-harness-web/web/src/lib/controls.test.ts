@@ -10,12 +10,17 @@ describe('controls', () => {
     expect(choices('agy').modes).toEqual([])
     expect(choices('other')).toEqual({ model: false, effort: false, modes: [] })
   })
-  it('holds Claude back while it is busy, not Codex', () => {
-    expect(busy('claude', 'working')).toBeTruthy()
-    expect(busy('claude', 'done')).toBeUndefined()
-    expect(busy('codex', 'working')).toBeUndefined()
-    expect(busy('agy', 'working')).toBeUndefined()
-    expect(busy('agy', 'waiting')).toBeTruthy()
+  it('holds a mode back while Claude works, not a model or effort', () => {
+    expect(busy('claude', 'working', 'mode')).toBeTruthy()
+    for (const what of ['model', 'effort']) {
+      expect(busy('claude', 'working', what)).toBeUndefined()
+      expect(busy('claude', 'waiting', what)).toBeTruthy()
+      expect(busy('claude', 'error', what)).toBeTruthy()
+    }
+    expect(busy('claude', 'done', 'mode')).toBeUndefined()
+    expect(busy('codex', 'working', 'mode')).toBeUndefined()
+    expect(busy('agy', 'working', 'effort')).toBeUndefined()
+    expect(busy('agy', 'waiting', 'effort')).toBeTruthy()
   })
   it('finds the efforts of the current model', () => {
     const list = [

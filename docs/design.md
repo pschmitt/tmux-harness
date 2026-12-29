@@ -1635,9 +1635,12 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
 <a id="typed-commands"></a>**Typed commands.** Claude Code and agy have no call
 for these, so the command goes into the composer as a prompt does. `409` with
 the reason as text while a dialog or menu is open, the composer holds a draft
-or the agent asks something. Claude Code takes them only between turns, so
-`409` while it works. agy (checked with 1.6.4) takes `/model` and `/effort`
-during a turn too; its completion list is open when Enter arrives and has the
+or the agent asks something. Both take `/model` and `/effort` during a turn
+too. Claude Code (checked with 2.1.358) applies `/effort` at once and goes on;
+before a `/model` that has to read the conversation anew it asks in a
+`model-change` dialog, while the turn goes on behind it, and clients answer it
+as any other. A Claude that puts the command into its queue instead runs it
+when the turn ends: `202`. agy was checked with 1.6.4; its completion list is open when Enter arrives and has the
 exact id selected (`gemini-pro-orchestrator`, not `...-neon` listed above it).
 agy tries to save the choice in its `settings.json`, and records the command in
 `history.jsonl` as a `slash_command`, which the prompt queue skips.
@@ -1659,7 +1662,10 @@ agy tries to save the choice in its `settings.json`, and records the command in
   footer disappears, and after 6 presses at the latest. Those stops are
   `409 {"error": reason, "mode": <last mode seen>}`. `400` for an unknown mode
   (`dontAsk` has no stop in the cycle), `404` for an unknown session, `501` for
-  other agents, `409` for a second switch on the same pane. The session's
+  other agents, `409` for a second switch on the same pane. Claude takes Shift-Tab
+  during a turn too, but the way to a mode may lead through `auto` or
+  `bypassPermissions`, and a tool call in that moment would run unasked: so it
+  stays refused while the agent works. The session's
   `permissionMode` is updated at once. Switching goes over HTTP only: the
   WebSocket takes no model switch either.
 - **`GET /v1/sessions/{id}/tasks/{transcript}/items`**, implemented: the
@@ -2140,6 +2146,7 @@ switches:
 | `bypass-permissions` | `WARNING: Claude Code running in Bypass Permissions mode` | `No, exit`, `Yes, I accept` |
 | `resume-choice` | `This session is 18h old and 560.4k tokens.` | `Resume from summary (recommended)`, `Resume full session as-is`, `Don't ask me again` |
 | `effort-change` | `Change effort level?` or `Use <model> at <level> effort by default?` | `Yes, switch to <level>` / `No, go back`; `Keep <level>` / `Switch <model> to <level> effort` |
+| `model-change` | `Switch model?` | `Yes, switch to <model>` / `No, go back` |
 | `usage-limit` | `What do you want to do?` under `You've hit your session limit · resets ...` (the title) | `Stop and wait for limit to reset`, `Wait here, then continue automatically at ...`, `Switch to usage credits` |
 | `usage-limit-wait` | the footer `Continuing automatically at 4:00pm · Esc to cancel` | none (answer with `escape`) |
 
@@ -3362,11 +3369,16 @@ it fails. Ideas borrowed from the verified-delivery code of
    error: only Claude's transcript is known to show every prompt at once.
    Without a transcript it waits 4 s for the hook only and then reports
    `delivered: false` instead of failing. A transcript that is followed and
-   does not show the prompt gives `delivery_unconfirmed`.
+   does not show the prompt gives `delivery_unconfirmed`. A prompt that went into
+   Claude's queue meanwhile (its `queue-operation` records, looked at every
+   200 ms for as long as a send waits; one more like it than before) is reported
+   as `queued: true`.
 5. **Steering.** A prompt may be sent while the agent generates (`esc to
    interrupt` on screen): Claude queues it. Dialogs and pickers still refuse
    (`modal_open`). When the screen shows the banner "Press up to edit queued
-   messages" after Enter, the send reports `queued: true` and returns at once:
+   messages" after Enter, the send reports `queued: true` and returns at once
+   (Claude queues a prompt with a file only a moment after it cleared the
+   composer, when there is no banner yet: step 4 finds it):
    the prompt is counted as `delivered` only when the transcript shows it, and
    a queued prompt reaches the transcript when the turn ends. The `queued`
    flag of the `state` frame says the same for a connection that was not the

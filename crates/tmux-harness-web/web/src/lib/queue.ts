@@ -11,13 +11,15 @@ export interface Pending<O> {
 
 /**
  * The agent's queue in its own order, with what was sent from here in its
- * places, and after it what the agent does not name yet.
+ * places, and after it what the agent does not name yet. One that was sent and
+ * not confirmed (`tried`) is through once the queue has it.
  */
-export function inOrder<O extends { id: string; text: string; state: string }>(queue: string[], ours: O[], same: (o: O, queued: string) => boolean): Pending<O>[] {
+export function inOrder<O extends { id: string; text: string; state: string; note?: string; tried?: boolean }>(queue: string[], ours: O[], same: (o: O, queued: string) => boolean): Pending<O>[] {
   const left = [...ours]
   const list = queue.map((text, n): Pending<O> => {
-    const at = left.findIndex((o) => o.state === 'queued' && same(o, text))
-    const [out] = at < 0 ? [] : left.splice(at, 1)
+    const at = left.findIndex((o) => (o.state === 'queued' || o.tried) && same(o, text))
+    const [found] = at < 0 ? [] : left.splice(at, 1)
+    const out = found?.tried ? { ...found, state: 'queued', note: undefined } : found
     return out ? { key: out.id, text: out.text, out } : { key: `queue-${n}`, text }
   })
   return [...list, ...left.map((out) => ({ key: out.id, text: out.text, out }))]

@@ -24,7 +24,8 @@
   import Work from './Work.svelte'
   import { reason } from './lib/api'
   import { says } from './lib/board'
-  import { dataUrl, words } from './lib/attachment'
+  import SentFile from './SentFile.svelte'
+  import { attached, dataUrl, promptText, sentence } from './lib/attachment'
   import { LOST, type Kept } from './lib/deliver'
   import { finding } from './lib/finding.svelte'
   import { hops } from './lib/hop.svelte'
@@ -196,7 +197,7 @@
     return next ? next.type === 'item' && next.item.kind === 'user' : phase !== 'working'
   }
 
-  let prompts = $derived(list.flatMap((b) => (b.type === 'item' && b.item.kind === 'user' ? [{ id: b.id, text: words(b.item.text, b.item.images?.length) }] : [])).slice(-40))
+  let prompts = $derived(list.flatMap((b) => (b.type === 'item' && b.item.kind === 'user' ? [{ id: b.id, text: promptText(b.item.text, b.item.images?.length) }] : [])).slice(-40))
   function jump(to: string) {
     follow.leaving()
     scroller.querySelector(`[data-block="${CSS.escape(to)}"]`)?.scrollIntoView({ block: 'start', behavior: motion(1) ? 'smooth' : 'auto' })
@@ -386,24 +387,28 @@
       {/each}
       {#each talk.pending as { key, text, out, send, take }, n (key)}
         {const queued = $derived(!out || out.state === 'queued')}
+        <!-- One that was not sent from here has its files in its text -->
+        {const foreign = $derived(out ? undefined : attached(text))}
         <div class="outgoing" in:rise>
           <div class="bubble">
           {#if out?.files?.length}
             <div class="sent-files">
               {#each out.files as file, n (n)}
-                {#if file.thumb}<button class="plain" aria-label="Open {file.name}" onclick={() => void viewSent(out, file)}><img src={file.thumb} alt="" /></button>{:else}<span>{file.name}</span>{/if}
+                {#if file.thumb}<button class="plain" aria-label="Open {file.name}" onclick={() => void viewSent(out, file)}><img src={file.thumb} alt="" /></button>{:else}<SentFile name={file.name} />{/if}
               {/each}
             </div>
+          {:else if foreign?.files.length}
+            <div class="sent-files">{#each foreign.files as name, n (n)}<SentFile {name} />{/each}</div>
           {/if}
-          {#if text || !out}<p>{text || 'An image'}</p>{/if}
+          {#if foreign ? foreign.text || !foreign.files.length : text}<p>{(foreign ? foreign.text : text) || 'An image'}</p>{/if}
           </div>
           <div class="fate">
           <small class={{ problem: out?.state === 'unsure' || out?.state === 'failed' }} title={queued ? 'The agent gets to it when its turn ends' : undefined}>
             {#if queued}<Timer />Queued
             {:else if out?.state === 'sending'}Sending
             {:else if out?.state === 'waiting'}<CloudOff />{host?.link === 'live' && moving ? `Goes out on ${moving.to}` : host?.link === 'live' && session?.dialog ? 'Goes out once the question is answered' : host?.link === 'live' && out.note && out.note !== LOST ? `Trying again. ${out.note}` : host && sessions.link === 'live' && host.link === 'lost' ? `Goes out once ${host.label} is back` : 'Goes out once there is a connection'}
-            {:else if out?.state === 'unsure'}It may have arrived. {out.note}
-            {:else if out?.state === 'failed'}Not sent. {out.note}
+            {:else if out?.state === 'unsure'}It may have arrived. {sentence(out.note)}
+            {:else if out?.state === 'failed'}Not sent. {sentence(out.note)}
             {:else}Sent{/if}
           </small>
           {#if send}<button class="plain" title="Send this one into the running turn" disabled={sending || !!moving} onclick={() => void sendNow(send)}><SendHorizontal />Send now</button>
@@ -516,7 +521,6 @@
   .sent-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.4rem; margin-block: 0.15rem 0.35rem; font-size: 0.875rem; }
   .sent-files button { min-height: 0; padding: 0; border: 0; border-radius: 10px; cursor: zoom-in; }
   .sent-files img { display: block; width: 3.5rem; height: 3.5rem; border-radius: 10px; object-fit: cover; }
-  .sent-files span { padding: 0.1rem 0.6rem; border: 1px solid var(--edge); border-radius: 8px; overflow-wrap: anywhere; }
   .outgoing p { white-space: pre-wrap; overflow-wrap: anywhere; }
   /* What it is stands there as text; what one can do about it are buttons */
   .fate { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.4rem; }

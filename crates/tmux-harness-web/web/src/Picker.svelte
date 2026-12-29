@@ -24,7 +24,7 @@
 
   let change = $derived(what === 'usage' ? undefined : controls.get(session.id, what))
   let can = $derived(choices(session.agent))
-  let held = $derived(busy(session.agent, phase))
+  let held = $derived(busy(session.agent, phase, what))
   let limits = $derived(usage.of(session.host, session.agentId ?? session.agent))
   let percent = $derived(contextPercent(session.tokens))
   let rows = $derived(

@@ -65,6 +65,12 @@ impl TranscriptFacts {
         crate::facts::queue_texts(prompts.map(|q| unwrap_pasted_content(q)))
     }
 
+    /// How many entries of the queue `is` holds for, whole as they are.
+    pub fn count_queued(&self, is: impl Fn(&str) -> bool) -> usize {
+        let prompts = self.queue.iter().filter(|q| !is_injected(q));
+        prompts.filter(|q| is(&unwrap_pasted_content(q))).count()
+    }
+
     /// The prompts taken back since `pops` was `mark`, whole and in the order of the queue.
     pub fn popped_since(&self, mark: u64) -> Vec<String> {
         let new = usize::try_from(self.pops.saturating_sub(mark)).unwrap_or(usize::MAX);

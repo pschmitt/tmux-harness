@@ -11,6 +11,12 @@ it('keeps the order of the queue, wherever a prompt was sent from', () => {
 it('shows what the queue does not name yet after it', () => {
   expect(list(['a'], [sent('1', 'b', 'sending'), sent('2', 'a')])).toEqual([['a', true], ['b', true]])
 })
+it('takes one that was not confirmed as arrived once the queue has it', () => {
+  const unsure = { id: '1', text: 'look', state: 'unsure', note: 'lost', tried: true }
+  expect(inOrder(['a', 'look'], [unsure], (o, q) => o.text === q)[1]).toEqual({ key: '1', text: 'look', out: { ...unsure, state: 'queued', note: undefined } })
+  expect(inOrder([], [unsure], (o, q) => o.text === q)[0]!.out).toEqual(unsure)
+  expect(list(['b'], [sent('1', 'b', 'waiting')])).toEqual([['b', false], ['b', true]])
+})
 it('takes each prompt once', () => {
   expect(list(['yes', 'yes'], [sent('1', 'yes')])).toEqual([['yes', true], ['yes', false]])
   expect(list(['yes'], [sent('1', 'yes'), sent('2', 'yes')])).toEqual([['yes', true], ['yes', true]])

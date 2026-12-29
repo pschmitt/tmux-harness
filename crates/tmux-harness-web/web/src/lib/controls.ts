@@ -27,13 +27,14 @@ export function choices(agent: string): { model: boolean; effort: boolean; modes
 }
 
 /**
- * Why the daemon would refuse to switch the model or effort now. Claude and agy are switched by
- * keys: agy takes them while it works, Claude only between turns.
+ * Why the daemon would refuse to switch that now. Claude and agy are switched by keys. Both take a
+ * model or effort while they work. Claude's mode is cycled, maybe through one that asks for
+ * nothing, so that waits for the end of the turn.
  */
-export function busy(agent: string, phase: string | undefined): string | undefined {
+export function busy(agent: string, phase: string | undefined, what: string): string | undefined {
   if (agent === 'agy') return phase === 'waiting' ? 'Answer the agent first.' : undefined
   if (agent !== 'claude') return
-  if (phase === 'working') return 'Claude is working. It switches once it is done.'
+  if (phase === 'working' && what === 'mode') return 'Claude is working. It switches once it is done.'
   if (phase === 'waiting' || phase === 'error') return 'Answer the agent first.'
 }
 

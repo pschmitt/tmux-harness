@@ -21,7 +21,7 @@ struct OptionLine {
 
 // Screen fallback: Claude's PermissionRequest hook, Codex's app-server and OpenCode's events
 // carry approvals and questions; this is the fallback for sessions without them. No channel: the
-// startup dialogs (trust-folder, resume-choice, effort-change), the options of the usage-limit
+// startup dialogs (trust-folder, resume-choice, effort-change, model-change), the options of the usage-limit
 // chooser, and every agy dialog.
 /// The dialog open at the bottom of a plain (ANSI-free) pane capture.
 ///
@@ -215,6 +215,8 @@ fn signature(line: &str, options: &[DialogOption]) -> Option<&'static str> {
         Some("resume-choice")
     } else if lower.contains("change effort level?") || lower.contains("effort by default?") {
         Some("effort-change")
+    } else if lower == "switch model?" && has("yes, switch to") {
+        Some("model-change")
     } else if lower == "what do you want to do?"
         && (has("usage credits") || has("limit to reset") || has("continue automatically"))
     {
@@ -699,6 +701,11 @@ mod tests {
             "limit_numbered" => {
                 include_str!("../tests/fixtures/screens/claude/dialog_usage_limit_2_1_316.txt")
             }
+            "model_change" => {
+                include_str!(
+                    "../tests/fixtures/screens/claude/dialog_model_change_working_2_1_358.txt"
+                )
+            }
             "limit_hidden" => {
                 include_str!("../tests/fixtures/screens/claude/dialog_usage_limit_hidden_index.txt")
             }
@@ -821,6 +828,17 @@ mod tests {
             assert_eq!(d.numbered, name == "resume_numbered");
             assert!(d.options[0].selected);
         }
+    }
+
+    /// Claude asks before a model that has to read the conversation anew, also during a turn.
+    #[test]
+    fn model_dialog() {
+        let d = fixture("model_change");
+        assert_eq!(d.kind.as_deref(), Some("model-change"));
+        assert_eq!(d.question, "Switch model?");
+        assert_eq!(labels(&d), ["Yes, switch to Opus 5.6", "No, go back"]);
+        assert_eq!(d.detail.len(), 3, "{:?}", d.detail);
+        assert!(d.numbered);
     }
 
     #[test]

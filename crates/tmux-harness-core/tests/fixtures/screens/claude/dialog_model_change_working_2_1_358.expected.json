@@ -1,0 +1,27 @@
+{
+  "attachments": [],
+  "dialog": {
+    "detail": [
+      "Your next response will be slower and use more tokens",
+      "This conversation is cached for the current model. Switching to Opus 5.6 means the full history gets",
+      "re-read."
+    ],
+    "kind": "model-change",
+    "options": [
+      {
+        "key": "1",
+        "label": "Yes, switch to Opus 5.6",
+        "selected": true
+      },
+      {
+        "key": "2",
+        "label": "No, go back",
+        "selected": false
+      }
+    ],
+    "question": "Switch model?"
+  },
+  "draft": null,
+  "modal": "Select model",
+  "paneError": null
+}
