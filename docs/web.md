@@ -351,12 +351,15 @@ embeds a note instead of the page; the Nix package builds both.
   browser until then, so neither a closed sheet nor a reload loses it. A daemon
   that does not know `whenReady` types without looking; what it cannot confirm
   comes back into the prompt as well.
-- **Resume** (`Resume.svelte`, also from New conversation) lists what the agents
-  recorded, open or not, and shows the end of the picked one before it is
-  resumed. A search looks at titles and folders first and then goes through the
-  messages, five rounds of `messages=true` at most until one asks for older
-  ones. One whose folder is gone can only be read; one that is open outside
-  tmux asks again.
+- **Resume** (`Resume.svelte`, also from New conversation) lists what the
+  agents of all connected hosts recorded, open or not, or of the host whose
+  menu it was opened from. Each host answers for itself, and the list goes down
+  as far as all that answered have told. A conversation that was moved, or that
+  a host only knows from another one, is listed once. It shows the end of the
+  picked one before it is resumed. A search hides what cannot match at once,
+  asks for titles and folders and then goes through the messages, five rounds
+  of `messages=true` at most until one asks for older ones. One whose folder is
+  gone can only be read; one that is open outside tmux asks again.
 - An answer to a dialog names its `dialogId`, so it cannot reach a later one.
 - **The palette** also finds what was said (`lib/said.svelte.ts`): from three
   letters on, 300 ms after the last one, it asks `/v1/history?messages=true` of

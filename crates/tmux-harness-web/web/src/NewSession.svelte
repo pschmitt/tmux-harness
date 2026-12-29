@@ -16,7 +16,7 @@
   import { usage } from './lib/usage.svelte'
   import { windows } from './lib/windows.svelte'
 
-  let { host: first, agent: wanted, onclose, onopen, onterminal, onresume }: { host: string; agent: string; onclose: () => void; onopen: (id: string) => void; onterminal: (host: string, where: { session?: string; cwd: string }) => Promise<unknown>; onresume: (host: string) => void } = $props()
+  let { host: first, agent: wanted, onclose, onopen, onterminal, onresume }: { host: string; agent: string; onclose: () => void; onopen: (id: string) => void; onterminal: (host: string, where: { session?: string; cwd: string }) => Promise<unknown>; onresume: () => void } = $props()
 
   let box: HTMLDialogElement
   let form = $state<HTMLFormElement>()
@@ -133,7 +133,7 @@
     {#if starter.problem}<p class="problem" role="alert">{starter.problem}</p>{/if}
     {#if kind === 'conversation' && starter.waits && !starter.problem && sessions.on(starter.host)?.link !== 'connecting'}<p class="waits" role="status"><CloudOff />{starter.why}</p>{/if}
     <div class="actions">
-      {#if kind === 'conversation'}<button type="button" class="plain resume" title="Go on with an earlier conversation" onclick={() => onresume(starter.host)}><History />Resume</button>{/if}
+      {#if kind === 'conversation'}<button type="button" class="plain resume" title="Go on with an earlier conversation" onclick={onresume}><History />Resume</button>{/if}
       {#if kind === 'terminal'}<button class="primary" disabled={opening || !live || !starter.found}><SquareTerminal />{opening ? 'Opening' : 'Open'}</button>
       {:else}<button class="primary" disabled={!starter.ready}><Play />{starter.busy ? 'Starting' : 'Start'}</button>{/if}
     </div>

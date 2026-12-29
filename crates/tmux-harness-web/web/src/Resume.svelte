@@ -2,7 +2,7 @@
   import { ArrowLeft, ArrowRightLeft, Folder, Search, ArrowRight, History, Play, TriangleAlert } from '@lucide/svelte'
   import CloseButton from './CloseButton.svelte'
   import { onMount, tick, untrack } from 'svelte'
-  import HostPicker from './HostPicker.svelte'
+  import HostIcon from './HostIcon.svelte'
   import { setViewer } from './ImageViewer.svelte'
   import { setTasks } from './lib/tasks'
   import Message from './Message.svelte'
@@ -14,13 +14,14 @@
   import { at, daemon, split } from './lib/hosts'
   import { managing } from './lib/manage.svelte'
   import { phone, touch } from './lib/layout'
-  import { day, keyOf, merge, pieces } from './lib/recorded'
+  import { complete, day, distinct, keyOf, merge, narrowed, pieces } from './lib/recorded'
   import { sessions } from './lib/sessions.svelte'
   import { ago, shortPath } from './lib/timeline'
   import type { Agent, Item, Recorded, Session } from './lib/types'
 
   let { host: first, said: from, onclose, onopen }: {
-    host: string
+    /** Only that one, else all of them. */
+    host?: string
     /** What a search elsewhere found, and with which words. */
     said?: { query: string; item: Recorded }
     onclose: () => void
@@ -32,6 +33,8 @@
   /** Rounds of a search through the messages, of about 3 seconds each, before one has to ask for more. */
   const ROUNDS = 5
   const PAGE = 30
+  const EVERY = '*'
+  const listed = new Intl.ListFormat('en')
 
   // Recorded messages come without their images
   setViewer(() => {})
@@ -40,23 +43,29 @@
   let box: HTMLDialogElement
   let search: HTMLInputElement
   let list: HTMLElement
-  let host = $state(untrack(() => first))
+  let on = $state(untrack(() => first ?? EVERY))
   let query = $state(untrack(() => from?.query ?? ''))
   let agents = $state.raw<Agent[]>([])
   let agent = $state('')
   let folder = $state('')
   let folders = $state.raw<string[]>([])
   let items = $state.raw<Recorded[]>(untrack(() => (from ? [from.item] : [])))
-  let next = $state.raw<number>()
-  let loading = $state(true)
-  let problem = $state('')
+  /** Before when each host has more. */
+  let next = $state.raw(new Map<string, number>())
+  let waiting = $state(true)
+  /** How many hosts are still looking. */
+  let busy = $state(0)
+  let loading = $derived(waiting || busy > 0)
+  let problems = $state.raw(new Map<string, string>())
 
   /** It stays while the search it is from does: that may take a while to come to it again. */
-  let kept = $derived(from && host === first && query === from.query && !agent && !folder ? [from.item] : [])
+  let kept = $derived(from && on === (first ?? EVERY) && query === from.query && !agent && !folder ? [from.item] : [])
   let picked = $state(untrack(() => (from ? keyOf(from.item) : '')))
   /** On a phone the conversation takes the place of the list. */
   let reading = $state(untrack(() => !!from))
-  let item = $derived(items.find((i) => keyOf(i) === picked) ?? (phone.current ? undefined : items[0]))
+  let shown = $derived(distinct(query.trim() ? items : complete(items, next)))
+  let item = $derived(shown.find((i) => keyOf(i) === picked) ?? (phone.current ? undefined : shown[0]))
+  let host = $derived(item?.host ?? '')
   let key = $derived(item && keyOf(item))
   let said = $state.raw<{ key: string; messages: Said[]; problem?: string }>()
   let tmux = $state('')
@@ -67,7 +76,9 @@
 
   let here = $derived(sessions.all.filter((s) => s.host === host))
   let tmuxSessions = $derived([...new Map(here.map((s) => [s.tmuxSession, s.tmuxSessionName || s.tmuxSession]))])
-  let days = $derived(Map.groupBy(items, (i) => day(i.updatedAt)))
+  let days = $derived(Map.groupBy(shown, (i) => day(i.updatedAt)))
+  let hosts = $derived(sessions.hosts.filter((h) => on === EVERY ? h.link === 'live' : h.name === on).map((h) => h.name))
+  let without = $derived(on === EVERY ? sessions.hosts.filter((h) => h.link !== 'live' && h.label).map((h) => h.label) : [])
   const nameOf = (id: string) => agents.find((a) => a.id === id)?.label ?? id
   /** The account's own colour, towards the text's so that it shows on any theme. */
   const inkOf = (i: Recorded) => {
@@ -86,82 +97,119 @@
     else search.focus()
   })
 
+  // Hosts mostly know the same agents
+  const known = new Set<string>()
   $effect(() => {
-    const from = host
-    call<Agent[] | { agents: Agent[] }>('GET', daemon(from, 'agents')).then(
-      (answer) => { if (from === host) agents = Array.isArray(answer) ? answer : answer.agents },
-      // Their ids do for names
-      () => {},
-    )
+    for (const h of hosts) {
+      if (known.has(h)) continue
+      known.add(h)
+      call<Agent[] | { agents: Agent[] }>('GET', daemon(h, 'agents')).then(
+        (answer) => {
+          const more = Array.isArray(answer) ? answer : answer.agents
+          agents = [...agents, ...more.filter((a) => !agents.some((b) => b.id === a.id))]
+        },
+        // Their ids do for names
+        () => known.delete(h),
+      )
+    }
+  })
+  $effect(() => {
+    void host
+    tmux = ''
   })
   function moved() {
-    agents = []
-    folders = []
-    agent = folder = tmux = picked = ''
+    folder = picked = ''
     reading = false
   }
 
   let stop = new AbortController()
+  let asked = new Set<string>()
   $effect(() => {
     const q = query.trim()
-    void [host, agent, folder]
+    void [on, agent, folder]
     const mine = new AbortController()
     stop = mine
     untrack(() => void find(q, mine.signal))
     return () => mine.abort()
   })
+  // One that connects later is asked then
+  $effect(() => {
+    const now = hosts
+    if (waiting) return
+    untrack(() => { for (const h of now) if (!asked.has(h)) void ask(h, query.trim(), stop.signal) })
+  })
 
-  const page = (signal: AbortSignal, more: Record<string, string>) =>
-    call<Page>('GET', daemon(host, `history?${new URLSearchParams({ limit: String(PAGE), ...(agent && { agent }), ...(folder && { cwd: folder }), ...more })}`), undefined, signal)
+  const page = async (h: string, signal: AbortSignal, more: Record<string, string>) => {
+    const answer = await call<Page>('GET', daemon(h, `history?${new URLSearchParams({ limit: String(PAGE), ...(agent && { agent }), ...(folder && { cwd: folder }), ...more })}`), undefined, signal)
+    return { ...answer, items: answer.items.map((i) => ({ ...i, host: h })) }
+  }
 
   async function find(q: string, signal: AbortSignal) {
-    loading = true
-    problem = ''
+    waiting = true
+    busy = 0
+    problems = new Map()
+    next = new Map()
+    asked = new Set()
+    // What cannot match goes at once, not when the hosts have answered
+    items = merge(kept, narrowed(on === EVERY ? items : items.filter((i) => i.host === on), q, agent, folder))
+    if (list && !kept.length) list.scrollTop = 0
     if (q) await pause(200, signal)
-    if (signal.aborted) return
-    await attempt(signal, async () => {
-      // Titles and folders at once, then what was said
-      const titles = await page(signal, { q })
-      if (signal.aborted) return
-      items = merge(kept, titles.items)
-      next = q ? undefined : titles.next
-      learn(titles.items)
-      if (kept.length) void tick().then(() => list?.querySelector('.row.picked')?.scrollIntoView({ block: 'nearest' }))
-      else list.scrollTop = 0
-      if (q) await messages(q, signal)
-    })
+    if (!signal.aborted) waiting = false
   }
+  function take(h: string, page: Page) {
+    items = merge(items, page.items)
+    const now = new Map(next)
+    if (page.next === undefined) now.delete(h)
+    else now.set(h, page.next)
+    next = now
+    learn(page.items)
+  }
+  const ask = (h: string, q: string, signal: AbortSignal) => attempt(h, signal, async () => {
+    asked.add(h)
+    // Titles and folders at once, then what was said
+    const titles = await page(h, signal, { q })
+    if (signal.aborted) return
+    take(h, q ? { items: titles.items } : titles)
+    if (kept.length) void tick().then(() => list?.querySelector('.row.picked')?.scrollIntoView({ block: 'nearest' }))
+    if (q) await messages(h, q, signal)
+  })
   async function more() {
     const { signal } = stop
     const q = query.trim()
-    loading = true
-    problem = ''
-    await attempt(signal, async () => {
-      if (q) return messages(q, signal)
-      const older = await page(signal, { before: String(next) })
-      if (signal.aborted) return
-      items = merge(items, older.items)
-      next = older.next
-      learn(older.items)
-    })
-  }
-  async function messages(q: string, signal: AbortSignal) {
-    const enough = items.length + PAGE
-    for (let round = 0; round < ROUNDS && items.length < enough; round++) {
-      const found = await page(signal, { q, messages: 'true', ...(next !== undefined && { before: String(next) }) })
-      if (signal.aborted) return
-      items = merge(items, found.items)
-      next = found.next
-      if (next === undefined) return
+    if (q) {
+      await Promise.all([...next.keys()].map((h) => attempt(h, signal, () => messages(h, q, signal))))
+      return
+    }
+    // Only those that hold the list up
+    const enough = shown.length + PAGE
+    for (let round = 0; round < ROUNDS && next.size && shown.length < enough && !problems.size && !signal.aborted; round++) {
+      const edge = Math.max(...next.values())
+      await Promise.all([...next].filter(([, at]) => at === edge).map(([h, at]) => attempt(h, signal, async () => {
+        const older = await page(h, signal, { before: String(at) })
+        if (!signal.aborted) take(h, older)
+      })))
     }
   }
-  async function attempt(signal: AbortSignal, run: () => Promise<void>) {
+  async function messages(h: string, q: string, signal: AbortSignal) {
+    let found = 0
+    for (let round = 0; round < ROUNDS && found < PAGE; round++) {
+      const before = next.get(h)
+      const said = await page(h, signal, { q, messages: 'true', ...(before !== undefined && { before: String(before) }) })
+      if (signal.aborted) return
+      take(h, said)
+      found += said.items.length
+      if (said.next === undefined) return
+    }
+  }
+  async function attempt(h: string, signal: AbortSignal, run: () => Promise<void>) {
+    busy++
+    if (problems.has(h)) problems = new Map([...problems].filter(([name]) => name !== h))
     try {
       await run()
     } catch (error) {
-      if (!signal.aborted) problem = reason(error)
+      if (!signal.aborted) problems = new Map(problems).set(h, reason(error))
     }
-    if (!signal.aborted) loading = false
+    if (!signal.aborted) busy--
   }
   /** The folders to choose from are those seen so far. */
   function learn(seen: Recorded[]) {
@@ -218,12 +266,13 @@
   }
 
   async function open(which: Recorded, force = false) {
-    if (which.session) return onopen(at(host, which.session))
+    if (which.session) return onopen(at(which.host ?? '', which.session))
     if (opening) return
     opening = true
     refused = elsewhere = ''
     try {
       const body = { agent: which.agent, id: which.id, force, tmuxSession: split(tmux)[1] || undefined }
+      const host = which.host ?? ''
       const session = sessions.put(host, await call<Session>('POST', daemon(host, 'history/resume'), body))
       onopen(session.id)
     } catch (error) {
@@ -241,15 +290,17 @@
     <h2 id="resume-title">Resume a conversation</h2>
   </div>
   <div class="find">
-    <HostPicker bind:host onchange={moved} />
     <label class="search"><Search /><input type="search" bind:this={search} bind:value={query} onkeydown={keys} oninput={() => (picked = '')} placeholder="Search titles, folders and messages" aria-label="Search recorded conversations" /></label>
+    {#if sessions.several}
+      <div class="by"><Select label="Computer" bind:value={on} set={on !== EVERY} onchange={moved} options={[{ value: EVERY, label: 'Every computer' }, ...sessions.hosts.map((h) => ({ value: h.name, label: h.label, host: h.name, disabled: h.link !== 'live' }))]} /></div>
+    {/if}
     <div class="by"><Select label="Agent" bind:value={agent} set={!!agent} options={[{ value: '', label: 'Every agent' }, ...agents.map((a) => ({ value: a.id, label: a.label, mark: a }))]} /></div>
     <div class="by"><Select label="Folder" bind:value={folder} set={!!folder} options={[{ value: '', label: 'Every folder' }, ...folders.map((path) => ({ value: path, label: shortPath(path), icon: Folder }))]} /></div>
   </div>
 
   <div class="panes">
     <div class="list" bind:this={list} aria-busy={loading}>
-      {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+      {#each problems as [h, problem] (h)}<p class="problem" role="alert">{sessions.several ? `${sessions.on(h)?.label ?? h}: ` : ''}{problem}</p>{/each}
       {#each days as [name, those] (name)}
         <h3>{name}</h3>
         {#each those as i (keyOf(i))}
@@ -257,15 +308,16 @@
             <span class="kind" style:--agent-ink={inkOf(i)}><ProgramIcon of={kindOf(i)} /></span>
             <span class="title">{@render marked(i.title || 'Untitled')}</span>
             <span class={['when', { open: i.session }]}>{i.session ? 'Open' : ago(i.updatedAt)}</span>
-            <span class="where">{@render marked(shortPath(i.cwd ?? ''))}</span>
+            <span class="where">{#if sessions.several && on === EVERY}<span class="on"><HostIcon host={i.host ?? ''} small />{sessions.on(i.host ?? '')?.label}</span>{/if}{@render marked(shortPath(i.cwd ?? ''))}</span>
             {#if i.match}<span class="match">{@render marked(i.match.text)}</span>{/if}
           </button>
         {/each}
       {:else}
-        {#if !loading && !problem}<p class="none">{query || agent || folder ? 'No recorded conversation matches.' : 'No agent has recorded a conversation here yet.'}</p>{/if}
+        {#if !loading && !problems.size}<p class="none">{query || agent || folder || on !== EVERY ? 'No recorded conversation matches.' : 'No agent has recorded a conversation here yet.'}</p>{/if}
       {/each}
-      {#if loading}<p class="none" role="status">{query && items.length ? 'Searching the messages' : 'Looking'}</p>
-      {:else if next !== undefined}<button class="more" onclick={more}><History />{query ? 'Search older ones' : 'Show older ones'}</button>{/if}
+      {#if loading}<p class="none" role="status">{query && shown.length ? 'Searching the messages' : 'Looking'}</p>
+      {:else if next.size}<button class="more" onclick={more}><History />{query ? 'Search older ones' : 'Show older ones'}</button>{/if}
+      {#if without.length}<p class="none without">Without {listed.format(without)}, which {without.length > 1 ? 'are' : 'is'} offline.</p>{/if}
     </div>
 
     {#if item}
@@ -274,7 +326,7 @@
           {#if phone.current}<button class="plain icon" aria-label="Back to the list" onclick={() => (reading = false)}><ArrowLeft /></button>{/if}
           <div>
             <h3>{item.title || 'Untitled'}</h3>
-            <p><span style:--agent-ink={inkOf(item)}><ProgramIcon of={kindOf(item)} />{nameOf(item.agent)}</span><span><Folder />{shortPath(item.cwd ?? '')}</span><span>{new Date(item.updatedAt * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span></p>
+            <p><span style:--agent-ink={inkOf(item)}><ProgramIcon of={kindOf(item)} />{nameOf(item.agent)}</span>{#if sessions.several}<span><HostIcon {host} small />{sessions.on(host)?.label}</span>{/if}<span><Folder />{shortPath(item.cwd ?? '')}</span><span>{new Date(item.updatedAt * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span></p>
           </div>
         </header>
         {#if movable}<MoveBar s={movable} full closed />{/if}
@@ -318,7 +370,6 @@
   .top { display: flex; align-items: center; min-height: 2.4rem; margin: 1.1rem 0 0.7rem; padding: 0 4rem 0 1.6rem; }
   h2 { margin: 0; font-size: 1.25rem; line-height: 1.3; }
   .find { display: flex; flex-wrap: wrap; align-items: end; gap: 0.6rem; padding: 0 1.6rem 1rem; border-bottom: 1px solid var(--edge); }
-  .find > :global(fieldset) { flex-basis: 100%; }
   .search { position: relative; flex: 1 1 18rem; }
   .search :global(svg) { position: absolute; top: 50%; left: 0.85rem; width: 1.1rem; height: 1.1rem; color: var(--quiet); transform: translateY(-50%); pointer-events: none; }
   .search input { width: 100%; padding-left: 2.6rem; }
@@ -340,10 +391,13 @@
   .when.open { color: var(--done); font-weight: 600; }
   .where, .match { grid-column: 2 / -1; font-size: 0.87rem; }
   .where { color: var(--quiet); }
+  .on { display: inline-flex; gap: 0.3rem; align-items: center; margin-right: 0.7rem; vertical-align: bottom; }
+  .row .on :global(svg) { width: 0.95rem; height: 0.95rem; }
   .match { display: -webkit-box; overflow: hidden; margin-top: 0.15rem; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; }
   .missing .title { color: var(--quiet); }
   mark { border-radius: 3px; background: color-mix(in oklab, var(--yellow) 35%, transparent); color: inherit; }
   .none { padding: 1rem 0.85rem; color: var(--quiet); }
+  .without { padding-block: 0.25rem 0.5rem; font-size: 0.87rem; }
   .list > .problem { padding: 1rem 0.85rem 0; }
   .more { display: flex; margin: 0.75rem auto 0; }
 
@@ -369,7 +423,7 @@
   :global(:root[data-phone]) h2 { font-size: 1.3rem; }
   :global(:root[data-phone]) .find { gap: 0.5rem; padding: 0 1rem 0.7rem; }
   :global(:root[data-phone]) .search { flex-basis: 100%; }
-  :global(:root[data-phone]) .by { flex: 1 1 0; }
+  :global(:root[data-phone]) .by { flex: 1 1 8.5rem; max-width: none; }
   :global(:root[data-phone]) .panes { grid-template-columns: minmax(0, 1fr); }
   :global(:root[data-phone]) .list { padding: 0 0.25rem max(1rem, env(safe-area-inset-bottom)); border: 0; }
   :global(:root[data-phone]) .list h3 { margin: 0 -0.25rem; padding-inline: 1rem; }

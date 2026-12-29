@@ -2360,9 +2360,28 @@ def hosts(url):
         expect(sheet).to_be_visible()
         sheet.get_by_role("button", name="Close", exact=True).click()
         g.get_by_role("button", name="Resume", exact=True).click()
-        expect(g.locator("dialog .list .row").first).to_be_visible()
-        g.get_by_role("dialog", name="Resume a conversation").get_by_role("button", name="Close", exact=True).click()
-        step("new terminal, new conversation, history")
+        sheet = g.get_by_role("dialog", name="Resume a conversation")
+        rows = sheet.locator(".row")
+        # Of all hosts, each with its name
+        expect(rows.filter(has=g.locator(".on", has_text=re.compile("^far$")))).not_to_have_count(0)
+        expect(rows.filter(has=g.locator(".on", has_text=re.compile("^far-mosh$")))).not_to_have_count(0)
+        expect(sheet.locator(".without")).to_contain_text("asleep")
+        every = rows.count()
+        time.sleep(0.4)
+        g.screenshot(path="hosts-resume.png")
+        choose(sheet.get_by_role("button", name=re.compile("^Computer, ")), "far")
+        expect(sheet.locator(".row .on")).to_have_count(0)
+        expect(rows).not_to_have_count(every)
+        expect(rows).not_to_have_count(0)
+        choose(sheet.get_by_role("button", name=re.compile("^Computer, ")), "Every computer")
+        expect(rows).to_have_count(every)
+        g.set_viewport_size({"width": 390, "height": 780})
+        expect(rows.first).to_be_visible()
+        time.sleep(0.4)
+        g.screenshot(path="hosts-resume-phone.png")
+        assert g.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        sheet.get_by_role("button", name="Close", exact=True).click()
+        step("new terminal, new conversation, history of all hosts and of one")
         g.set_viewport_size({"width": 390, "height": 780})
         overview(g)
         time.sleep(0.6)
@@ -2599,6 +2618,23 @@ def resume(b, url, watch, step):
     search.fill("work on beta")
     expect(rows).to_have_count(1)
     expect(sheet.get_by_role("button", name="Go to it")).to_be_visible()
+    # What does not match is gone before the daemon has answered
+    search.fill("")
+    expect(rows).to_have_count(7)
+    held = []
+    g.route(re.compile(r"/v1/history\?"), lambda route: held.append(route))
+    search.fill("work on beta")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("beta")
+    expect(sheet.get_by_role("status")).to_be_visible()
+    g.wait_for_timeout(500)
+    assert held, "it asks the daemon as well"
+    g.unroute(re.compile(r"/v1/history\?"))
+    for route in held:
+        try:
+            route.continue_()
+        except Exception:
+            pass
     # Only a message has this word
     search.fill("marmalade")
     expect(rows).to_have_count(1)

@@ -226,6 +226,8 @@ export interface Dirs {
 }
 
 export interface Recorded {
+  /** Where it was recorded, as the page calls that host. */
+  host?: string
   agent: string
   id: string
   title?: string

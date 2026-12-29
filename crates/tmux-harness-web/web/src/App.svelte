@@ -70,6 +70,8 @@
   let here = $derived(sessions.near(hostOf(current || terminal)))
   /** The host the open sheet starts with. */
   let place = $state('')
+  /** The one host whose recorded conversations Resume lists; undefined: all. */
+  let only = $state<string>()
   let withAgent = $state('')
   let sheet = $state<'new' | 'history' | 'palette' | 'keys' | 'settings'>()
   /** The sidebar on a phone. */
@@ -83,8 +85,9 @@
   /** Any swipe to the right as well, but in a conversation that goes to the one before. Held first, a finger means something else. */
   const openingToo = swipe({ ...pulling, on: (target) => opens(target) && !current, within: 350 })
 
-  function start(what: 'new' | 'history' | 'settings', on = here, agent = '') {
-    place = on
+  function start(what: 'new' | 'history' | 'settings', on?: string, agent = '') {
+    place = on ?? here
+    only = on
     withAgent = agent
     said = undefined
     drawer = false
@@ -99,8 +102,8 @@
       finding.asked = { id, text: query }
       return open(id)
     }
-    start('history', host)
-    said = { query, item }
+    start('history')
+    said = { query, item: { ...item, host } }
   }
   function open(id: string) {
     sheet = undefined
@@ -431,9 +434,9 @@
 </div>
 
 {#if sheet === 'new'}
-  <NewSession host={place} agent={withAgent} onclose={() => (sheet = undefined)} onopen={open} onterminal={newTerminal} onresume={(host) => start('history', host)} />
+  <NewSession host={place} agent={withAgent} onclose={() => (sheet = undefined)} onopen={open} onterminal={newTerminal} onresume={() => start('history')} />
 {:else if sheet === 'history'}
-  <Resume host={place} {said} onclose={() => (sheet = undefined)} onopen={open} />
+  <Resume host={only} {said} onclose={() => (sheet = undefined)} onopen={open} />
 {:else if sheet === 'settings'}
   <Settings onclose={() => { if (sheet === 'settings') sheet = undefined }} />
 {:else if sheet === 'palette'}
