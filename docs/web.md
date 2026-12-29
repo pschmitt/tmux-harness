@@ -97,6 +97,20 @@ tmux commands and the terminals. The control and forwarded sockets are in
 - Under `/h/NAME/` the same routes are allowed as for this host. Only names
   given with `--remote` exist.
 
+**Icons.** `--host-looks FILE` gives hosts an icon and a colour, which the page shows
+wherever it names one (`HostIcon.svelte`); only the icon is coloured. The names are those of
+`--name` and `--remote`:
+
+```json
+{ "desk": { "color": "199", "icon": "laptop" }, "nas": { "color": "#0b87ca", "icon": "nas" } }
+```
+
+- `color`: `#rrggbb`, or what a shell prompt takes: the number of one of the 256 terminal
+  colours, or `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white` or `black`. Too dark
+  or too light for the theme, it is shown lighter or darker.
+- `icon`: `laptop`, `desktop`, `monitor`, `server`, `home`, `cloud`, `nas`, `board`, `router`,
+  `phone` or `tablet`, or a character of a Nerd Font. Without one it is a server.
+
 **Mosh** carries only a screen, so with `--mosh` the terminals of that host use
 it and everything else stays on SSH. A terminal then survives a bad link
 between the gateway and the host. It needs `mosh` on both sides and UDP ports

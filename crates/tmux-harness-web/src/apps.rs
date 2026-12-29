@@ -1,7 +1,7 @@
 //! Apps that use the API without a browser. A user who is signed in gets a
 //! code for one use, and the app trades it for a token of its own.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
@@ -19,6 +19,7 @@ use tokio::sync::{broadcast, watch};
 
 use crate::Config;
 use crate::auth::{now, session};
+use crate::looks::Look;
 
 const PREFIX: &str = "thw_";
 const CODE_AGE: u64 = 300;
@@ -468,9 +469,14 @@ pub async fn unpair(State(config): State<Arc<Config>>, Extension(app): Extension
 
 /// `GET /app/v1`: what is here.
 pub async fn about(State(config): State<Arc<Config>>, Extension(app): Extension<App>) -> Response {
-    let hosts = config.everywhere().into_iter().map(|h| h.name);
-    let hosts: Vec<String> = hosts.filter(|name| !name.is_empty()).collect();
-    Json(serde_json::json!({ "version": 1, "app": app.name, "user": app.user, "hosts": hosts }))
+    let all = config.everywhere();
+    let looks: BTreeMap<_, _> = (all.iter())
+        .filter(|h| !h.label.is_empty() && h.look != Look::default())
+        .map(|h| (&h.label, &h.look))
+        .collect();
+    let hosts: Vec<_> = all.iter().map(|h| &h.name).collect();
+    let hosts: Vec<_> = hosts.into_iter().filter(|name| !name.is_empty()).collect();
+    Json(serde_json::json!({ "version": 1, "app": app.name, "user": app.user, "hosts": hosts, "looks": looks }))
         .into_response()
 }
 

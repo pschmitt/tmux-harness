@@ -1,6 +1,7 @@
 <!-- To which other computer a conversation goes, and what stays behind. -->
 <script lang="ts">
-  import { ArrowLeft, Monitor, ArrowRight } from '@lucide/svelte'
+  import { ArrowLeft, ArrowRight } from '@lucide/svelte'
+  import HostIcon from './HostIcon.svelte'
   import { reason } from './lib/api'
   import { hops, type Movable, type Plan } from './lib/hop.svelte'
   import { sessions } from './lib/sessions.svelte'
@@ -59,7 +60,7 @@
   {:else if closed}<label class="open"><input type="checkbox" bind:checked={open} />Open it there</label>{/if}
   <div class="list">
     {#each others as h (h.name)}
-      <button disabled={h.link !== 'live'} onclick={() => pick(h.name)}><Monitor /><b>{h.label}</b>{#if h.link !== 'live'}<small>Not connected</small>{/if}</button>
+      <button disabled={h.link !== 'live'} onclick={() => pick(h.name)}><HostIcon host={h.name} /><b>{h.label}</b>{#if h.link !== 'live'}<small>Not connected</small>{/if}</button>
     {/each}
   </div>
 {:else}

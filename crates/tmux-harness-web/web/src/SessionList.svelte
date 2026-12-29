@@ -1,6 +1,7 @@
 <script lang="ts">
   import Away from './Away.svelte'
-  import { Bell, BellOff, CloudOff, Gauge, History, PanelLeftClose, Pin, Plus, Search, Server, Settings, SquareTerminal, Unplug, Check, X } from '@lucide/svelte'
+  import { Bell, BellOff, CloudOff, Gauge, History, PanelLeftClose, Pin, Plus, Search, Settings, SquareTerminal, Unplug, Check, X } from '@lucide/svelte'
+  import HostIcon from './HostIcon.svelte'
   import { flip } from 'svelte/animate'
   import { cubicOut } from 'svelte/easing'
   import { crossfade, fade } from 'svelte/transition'
@@ -112,7 +113,7 @@
             <a href="#/s/{encodeURIComponent(s.id)}" class={["row", { stale: sessions.stale(s) }]} {@attach movable(() => s!, false)} {@attach takesFiles(() => s!.id)} aria-current={s.id === current ? 'page' : undefined} title="{s.label ?? s.agent} in {shortPath(s.cwd)}, {s.tmuxSessionName || s.tmuxSession}:{s.windowIndex}">
               <AgentMark agent={s.agent} color={s.color} />
               <span class="title">{s.title || s.windowName}</span>
-              <span class="when">{#if s.pinned}<Pin aria-label="Pinned" />{/if}{#if s.host}<b>{sessions.on(s.host)?.label}</b>{/if}<TaskCount session={s} /> {#if sessions.stale(s)}<span class="then" title="Its computer is away. This is from then"><CloudOff aria-hidden="true" />{clock(sessions.stale(s)!)}</span>{:else}{s.since ? ago(s.since, now) : ''}{/if}</span>
+              <span class="when">{#if s.pinned}<Pin aria-label="Pinned" />{/if}{#if s.host}<b><HostIcon host={s.host} small />{sessions.on(s.host)?.label}</b>{/if}<TaskCount session={s} /> {#if sessions.stale(s)}<span class="then" title="Its computer is away. This is from then"><CloudOff aria-hidden="true" />{clock(sessions.stale(s)!)}</span>{:else}{s.since ? ago(s.since, now) : ''}{/if}</span>
               {#if hops.moving(s)}
                 <span class="snippet"><MoveBar {s} /></span>
               {:else if state === 'waiting' && s.dialog?.detail?.length}
@@ -146,7 +147,7 @@
               <span class="glyph"><ProgramIcon of={w.command} /></span>
               <span class="title">{w.name}</span>
               <span class="when">{windowPlace(w.sessionName, w.index)}</span>
-              <span class="snippet">{w.command}{sessions.several ? ` on ${sessions.on(w.host)?.label}` : ''} in {shortPath(w.cwd)}</span>
+              <span class="snippet">{w.command}{#if sessions.several}{' on '}<HostIcon host={w.host} small />{sessions.on(w.host)?.label}{/if} in {shortPath(w.cwd)}</span>
             </a>
           {/each}
         </section>
@@ -163,7 +164,7 @@
       <section class="limits" aria-label="Usage"><FoldHead open={!prefs.parts.includes('usage')} onclick={() => fold('usage')}><Gauge />Usage</FoldHead><div hidden={prefs.parts.includes('usage')}><Usage compact /></div></section>
     </div>
     <footer>
-      <span title="The computer that serves this page"><Server />{sessions.host || 'tmux-harness'}</span>
+      <span title="The computer that serves this page"><HostIcon host={sessions.here} />{sessions.host || 'tmux-harness'}</span>
       <button class="plain icon" aria-label="Resume" title="Resume a conversation (Alt H)" onclick={onhistory}><History /></button>
       <button class="plain icon" aria-label="Bell" aria-pressed={prefs.bell} title={prefs.bell ? 'The bell is on' : 'The bell is off'} onclick={onbell}>
         {#if prefs.bell}<Bell />{:else}<BellOff />{/if}

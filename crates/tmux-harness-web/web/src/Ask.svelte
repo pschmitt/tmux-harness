@@ -1,5 +1,6 @@
 <script lang="ts">
   import { TriangleAlert, Check, X } from '@lucide/svelte'
+  import HostIcon from './HostIcon.svelte'
   import AgentMark from './AgentMark.svelte'
   import type { Asking } from './lib/asking.svelte'
   import { takesFiles } from './lib/filedrop'
@@ -27,7 +28,7 @@
   <a {href} {@attach movable(() => s, touch)}>
     <AgentMark agent={s.agent} color={s.color} />
     <span class="title">{title}</span>
-    <span class="when">{#if s.host}<b>{sessions.on(s.host)?.label}</b>{/if}{#if sessions.stale(s)}From {clock(sessions.stale(s)!)}{:else}{s.since ? ago(s.since, now / 1000) : ''}{/if}</span>
+    <span class="when">{#if s.host}<b><HostIcon host={s.host} small />{sessions.on(s.host)?.label}</b>{/if}{#if sessions.stale(s)}From {clock(sessions.stale(s)!)}{:else}{s.since ? ago(s.since, now / 1000) : ''}{/if}</span>
     <span class="question">{question}{#if more > 0}<small>and {more} more {more === 1 ? 'question' : 'questions'}</small>{/if}</span>
   </a>
   {#if dialog?.detail?.length}<code class={{ cut: !choices.length }}>{dialog.detail.join('\n')}</code>{/if}

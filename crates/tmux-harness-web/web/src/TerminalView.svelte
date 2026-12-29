@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { AArrowDown, AArrowUp, ArrowDownToLine, ClipboardPaste, CloudOff, EllipsisVertical, Folder, Keyboard, Scaling, Server, X, Maximize2, RotateCw, Copy, Check } from '@lucide/svelte'
+  import { AArrowDown, AArrowUp, ArrowDownToLine, ClipboardPaste, CloudOff, EllipsisVertical, Folder, Keyboard, Scaling, X, Maximize2, RotateCw, Copy, Check } from '@lucide/svelte'
+  import HostIcon from './HostIcon.svelte'
   import { onMount, untrack } from 'svelte'
   import TerminalKeys from './TerminalKeys.svelte'
   import AgentMark from './AgentMark.svelte'
@@ -176,7 +177,7 @@
     <div class="about" title="Ctrl Shift Space: commands. Alt T: the chat of an agent">
       <h2>{name}</h2>
       <p>
-        {#if sessions.several}<span class="extra"><Server />{sessions.on(hostOf(key))?.label}</span>{/if}
+        {#if sessions.several}<span class="extra"><HostIcon host={hostOf(key)} />{sessions.on(hostOf(key))?.label}</span>{/if}
         {#if shown}<span class="mono">{windowPlace(shown.sessionName, shown.index)}</span><span class="extra"><Folder />{shortPath(shown.cwd)}</span>{/if}
       </p>
     </div>

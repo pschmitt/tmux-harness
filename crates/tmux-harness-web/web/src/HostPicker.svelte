@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Server } from '@lucide/svelte'
+  import HostIcon from './HostIcon.svelte'
   import { sessions } from './lib/sessions.svelte'
 
   let { host = $bindable(), onchange }: { host: string; onchange: () => void } = $props()
@@ -10,7 +10,7 @@
     <legend>Host</legend>
     {#each sessions.hosts as h (h.name)}
       <label title={h.problem}>
-        <input type="radio" name="host" value={h.name} bind:group={host} {onchange} disabled={h.link !== 'live' && sessions.link === 'live'} /><Server />{h.label}
+        <input type="radio" name="host" value={h.name} bind:group={host} {onchange} disabled={h.link !== 'live' && sessions.link === 'live'} /><HostIcon host={h.name} />{h.label}
       </label>
     {/each}
   </fieldset>

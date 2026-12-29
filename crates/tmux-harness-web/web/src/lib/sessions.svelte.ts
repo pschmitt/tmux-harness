@@ -7,7 +7,7 @@ import type { List } from './offline.svelte'
 import type { Dialog, Session, Shelved, State } from './types'
 import { usage } from './usage.svelte'
 
-export interface Host {
+export interface Host extends Look {
   /** Empty for the one whose ids bear no name. Mostly it serves this page, but there can be two servers. */
   name: string
   /** What to call it. */
@@ -21,8 +21,11 @@ export interface Host {
   left?: number
 }
 
+/** What tells a host from the others, as far as the server was told: `#rrggbb`, and a name or character for `HostIcon`. */
+export interface Look { color?: string; icon?: string }
+
 /** What the server says of itself and of the hosts it reaches. */
-interface Hosts { here: string; hosts: { name: string; label: string }[] }
+interface Hosts { here: string; hosts: ({ name: string; label: string } & Look)[] }
 
 /** A connection that comes back within this was never gone. A phone drops it whenever the page is left. */
 const GRACE = 10_000
@@ -98,6 +101,8 @@ class Sessions {
       if (!this.on(kept.id)) this.hosts.push({ name: kept.id, label: kept.label, link: 'connecting' })
       const host = this.on(kept.id)!
       host.label ||= kept.label
+      host.color ??= kept.color
+      host.icon ??= kept.icon
       if (host.link === 'live' || this.all.some((s) => s.host === kept.id)) continue
       this.all = [...this.all, ...kept.sessions]
       host.asOf = kept.at
@@ -121,10 +126,11 @@ class Sessions {
         }
         this.hosts = this.hosts.filter((h) => there(h.name))
         this.all = this.all.filter((s) => this.on(s.host))
-        for (const { name, label } of hosts) {
+        for (const { name, label, color, icon } of hosts) {
           const known = this.on(name)
           if (!known) this.hosts.push({ name, label: label || name, link: 'connecting' })
           else if (label) known.label = label
+          Object.assign(this.on(name)!, { color, icon })
           this.#start(this.on(name)!)
         }
         return

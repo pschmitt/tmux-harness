@@ -21,6 +21,7 @@ use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::Config;
+use crate::looks::Look;
 
 const CONNECT: Duration = Duration::from_secs(20);
 /// Requests that come together fail together, not one timeout after the other.
@@ -96,6 +97,7 @@ pub struct Known {
     pub name: String,
     /// What to call it; empty while only its daemon knows.
     pub label: String,
+    pub look: Look,
 }
 
 impl Config {
@@ -112,6 +114,7 @@ impl Config {
         Known {
             name: if bare { String::new() } else { name.into() },
             label: name.into(),
+            look: self.looks.get(name).cloned().unwrap_or_default(),
         }
     }
 
@@ -120,6 +123,9 @@ impl Config {
         let own = Known {
             name: self.own().into(),
             label: self.name.clone().unwrap_or_default(),
+            look: (self.name.as_ref().and_then(|name| self.looks.get(name)))
+                .cloned()
+                .unwrap_or_default(),
         };
         let remotes = self.remotes.iter().map(|r| self.known(&r.name));
         std::iter::once(own).chain(remotes).collect()
@@ -170,7 +176,15 @@ pub async fn list(State(config): State<Arc<Config>>) -> Response {
     let hosts: Vec<_> = config
         .everywhere()
         .into_iter()
-        .map(|h| serde_json::json!({ "name": h.name, "label": h.label }))
+        .map(|h| {
+            let mut host = serde_json::json!({ "name": h.name, "label": h.label });
+            for (key, value) in [("color", h.look.color), ("icon", h.look.icon)] {
+                if let Some(value) = value {
+                    host[key] = value.into();
+                }
+            }
+            host
+        })
         .collect();
     Json(serde_json::json!({ "here": config.own(), "hosts": hosts })).into_response()
 }

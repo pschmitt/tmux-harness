@@ -366,6 +366,7 @@ mod tests {
             moves: None,
             name: None,
             unnamed: None,
+            looks: Default::default(),
             peer: None,
         }))
     }

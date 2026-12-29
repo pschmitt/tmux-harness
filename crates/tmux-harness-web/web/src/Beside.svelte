@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Menu, SquareTerminal } from '@lucide/svelte'
+  import HostIcon from './HostIcon.svelte'
   import AgentMark from './AgentMark.svelte'
   import { says } from './lib/board'
   import { windowPlace } from './lib/hosts'
@@ -18,7 +19,7 @@
     <AgentMark agent={s.agent} color={s.color} state={s.state} />
     <div>
       <b><span>{s.title || s.windowName}</span></b>
-      <small>{#if sessions.several}{sessions.on(s.host)?.label} {/if}<SquareTerminal />{windowPlace(s.tmuxSessionName || s.tmuxSession, s.windowIndex)}</small>
+      <small>{#if sessions.several}<HostIcon host={s.host} small />{sessions.on(s.host)?.label} {/if}<SquareTerminal />{windowPlace(s.tmuxSessionName || s.tmuxSession, s.windowIndex)}</small>
     </div>
   </header>
   <p>{says(s).text}</p>

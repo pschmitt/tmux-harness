@@ -47,6 +47,8 @@ before changing anything; update it when a decision changes.
   - Buttons have an icon before their label, above all those that act (Start,
     Resume, Save, Cancel, Close). The same action has the same icon
     everywhere. Exceptions: numbered answers, breadcrumbs and pieces of text.
+  - A computer's name has `HostIcon.svelte` before it, never another icon.
+    Only sentences and tooltips name one without.
   - Every dialog closes on a press outside of it; `lib/outside.ts` does that
     for all of them.
 - Keep `README.md` short (see the `readme` skill); details go to `docs/`.

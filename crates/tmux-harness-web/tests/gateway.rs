@@ -14,7 +14,7 @@ use tmux_harness_web::apps::Apps;
 use tmux_harness_web::auth::Login;
 use tmux_harness_web::push::Push;
 use tmux_harness_web::remote::Remote;
-use tmux_harness_web::{Config, listen, router};
+use tmux_harness_web::{Config, listen, looks, router};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio_tungstenite::tungstenite;
@@ -198,6 +198,7 @@ impl Gateway {
             moves: None,
             name: None,
             unnamed: None,
+            looks: Default::default(),
             peer: None,
             font: vec![
                 format!("bold={}", font(dir.path()).display())
@@ -1743,6 +1744,13 @@ exec sh -c "$1"
                 moves: Some(dir.join("moves.json")),
                 name: Some(name.into()),
                 unnamed: Some("desk".into()),
+                looks: [("desk", "home"), ("asleep", "laptop")]
+                    .map(|(host, icon)| {
+                        let color = Some("#ff00af".into());
+                        let icon = Some(icon.into());
+                        (host.into(), looks::Look { color, icon })
+                    })
+                    .into(),
                 peer: Some(peer),
                 font: Vec::new(),
             };
@@ -1795,12 +1803,19 @@ exec sh -c "$1"
         assert_eq!(hosts["here"], "build", "{hosts}");
         assert_eq!(
             hosts["hosts"],
-            json!([{ "name": "build", "label": "build" }, { "name": "", "label": "desk" }, { "name": "asleep", "label": "asleep" }]),
+            json!([
+                { "name": "build", "label": "build" },
+                { "name": "", "label": "desk", "color": "#ff00af", "icon": "home" },
+                { "name": "asleep", "label": "asleep", "color": "#ff00af", "icon": "laptop" },
+            ]),
         );
         let hosts = body(&get(&desk, "/hosts").await);
         assert_eq!(
             (&hosts["here"], &hosts["hosts"][0]),
-            (&json!(""), &json!({ "name": "", "label": "desk" })),
+            (
+                &json!(""),
+                &json!({ "name": "", "label": "desk", "color": "#ff00af", "icon": "home" })
+            ),
         );
         for g in [&desk, &build] {
             for (path, whose) in [

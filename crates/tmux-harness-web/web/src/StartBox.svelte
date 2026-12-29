@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte'
-  import { ArrowUp, CloudOff, Folder, FolderSearch, Server, SlidersHorizontal } from '@lucide/svelte'
+  import HostIcon from './HostIcon.svelte'
+  import { ArrowUp, CloudOff, Folder, FolderSearch, SlidersHorizontal } from '@lucide/svelte'
   import FolderPicker from './FolderPicker.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import Select from './Select.svelte'
@@ -56,8 +57,8 @@
     {#if sessions.several}
       <Select
         pill label="Computer" bind:value={starter.host} onchange={() => { chosen = true; starter.moved() }}
-        options={sessions.hosts.map((h) => ({ value: h.name, label: h.label, icon: Server, disabled: h.link !== 'live' && sessions.link === 'live', hint: h.link === 'live' ? undefined : 'Not connected' }))}
-      >{#snippet icon()}<Server />{/snippet}</Select>
+        options={sessions.hosts.map((h) => ({ value: h.name, label: h.label, host: h.name, disabled: h.link !== 'live' && sessions.link === 'live', hint: h.link === 'live' ? undefined : 'Not connected' }))}
+      >{#snippet icon()}<HostIcon host={starter.host} />{/snippet}</Select>
     {/if}
     <button class="primary icon" aria-label="Start" title="Start in {nameOf(starter.folder)} (Enter)" disabled={!ready}><ArrowUp /></button>
   </div>

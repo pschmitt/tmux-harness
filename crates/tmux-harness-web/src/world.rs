@@ -72,7 +72,7 @@ impl World {
     /// One of the `hosts` has no name; without a label either its daemon says
     /// what to call it.
     pub fn new(epoch: String, hosts: impl IntoIterator<Item = Known>) -> Self {
-        let host = |Known { name, label }| Host {
+        let host = |Known { name, label, .. }| Host {
             told: label.is_empty(),
             label,
             name,
@@ -408,6 +408,7 @@ mod tests {
             [("", ""), ("far", "far")].map(|(name, label)| Known {
                 name: name.into(),
                 label: label.into(),
+                look: Default::default(),
             }),
         );
         world.take(

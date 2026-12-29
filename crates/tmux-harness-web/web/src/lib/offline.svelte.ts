@@ -6,7 +6,7 @@ import { ApiError, call, session } from './api'
 import { adoptItem, hostOf } from './hosts'
 import { outbox } from './outbox.svelte'
 import { prefs } from './prefs.svelte'
-import { sessions } from './sessions.svelte'
+import { sessions, type Look } from './sessions.svelte'
 import { starts } from './starts.svelte'
 import { IMAGES, all, del, get, put, wipe } from './store'
 import type { Item, Page, Session } from './types'
@@ -19,7 +19,7 @@ export interface Talk {
   /** In Unix milliseconds. */
   at: number
 }
-export interface List { id: string; label: string; sessions: Session[]; at: number }
+export interface List extends Look { id: string; label: string; sessions: Session[]; at: number }
 
 const TALKS = 40
 const ITEMS = 80
@@ -56,7 +56,7 @@ class Offline {
     this.#working = true
     try {
       for (const h of sessions.hosts) {
-        if (h.link === 'live') await put('lists', { id: h.name, label: h.label, sessions: sessions.all.filter((s) => s.host === h.name), at: Date.now() } satisfies List)
+        if (h.link === 'live') await put('lists', { id: h.name, label: h.label, color: h.color, icon: h.icon, sessions: sessions.all.filter((s) => s.host === h.name), at: Date.now() } satisfies List)
       }
       this.#kept ??= new Map((await all<Talk>('talks')).map((t) => [t.id, t.since]))
       const saves = (navigator as { connection?: { saveData?: boolean } }).connection?.saveData

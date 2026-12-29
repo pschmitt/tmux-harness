@@ -6,6 +6,8 @@ export interface Action {
   icon?: Component<any>
   /** An agent, by its logo and colour. */
   mark?: { kind: string; color?: string }
+  /** A computer, by its icon and colour. */
+  host?: string
   run: () => void
   hint?: string
   keys?: string

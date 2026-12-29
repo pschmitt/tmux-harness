@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { ArrowDown, ChevronRight, CloudOff, TriangleAlert, Folder, SendHorizontal, SendToBack, Server, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X } from '@lucide/svelte'
+  import { ArrowDown, ChevronRight, CloudOff, TriangleAlert, Folder, SendHorizontal, SendToBack, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X } from '@lucide/svelte'
+  import HostIcon from './HostIcon.svelte'
   import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import AgentMark from './AgentMark.svelte'
@@ -326,7 +327,7 @@
         {#if talk.pane?.compacting}<span class="state">Compacting</span>{/if}
       </div>
       <p>
-        {#if sessions.several}<span class="host"><Server /><i>{host?.label}</i></span>{/if}
+        {#if sessions.several}<span class="host"><HostIcon host={hostOf(id)} /><i>{host?.label}</i></span>{/if}
         {#if session}
           <button class="window" title="{session.windowName}. Manage this conversation" onclick={() => manage(session!)}><SquareTerminal /><i>{windowPlace(session.tmuxSessionName || session.tmuxSession, session.windowIndex)}</i></button>
           <span><Folder /><i>{shortPath(session.cwd)}</i></span>

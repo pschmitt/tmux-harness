@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Check } from '@lucide/svelte'
+  import HostIcon from './HostIcon.svelte'
   import { onMount, untrack } from 'svelte'
   import Picker from './Picker.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
@@ -197,14 +198,14 @@
         <div class={['heading', { first: !at }]} role="presentation">{item.heading}{#if item.detail}<code>{item.detail}</code>{/if}</div>
       {:else}
         <!-- What a field offers keeps its icon, with the check mark behind it -->
-        {const behind = $derived(menu.shown?.above !== undefined && !!(item.icon || item.mark))}
+        {const behind = $derived(menu.shown?.above !== undefined && !!(item.icon || item.mark || item.host !== undefined))}
         {const Icon = $derived(item.checked === undefined || behind ? item.icon : item.checked ? Check : undefined)}
         <button
           class={['plain', { danger: item.danger || armed === at, armed: armed === at }]} data-at={at} tabindex="-1"
           role={item.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={item.checked} aria-keyshortcuts={item.keys?.replaceAll(' ', '+')} disabled={item.disabled}
           onclick={() => choose(item, at)} onpointermove={(e) => { if (e.pointerType === 'mouse') e.currentTarget.focus({ preventScroll: true }) }}
         >
-          <span class={['icon', { mark: item.mark }]} style:--agent={item.mark && (item.mark.color ?? program(item.mark.kind).color)} aria-hidden="true">{#if item.mark}<ProgramIcon of={item.mark.kind} />{:else if Icon}<Icon />{/if}</span>
+          <span class={['icon', { mark: item.mark }]} style:--agent={item.mark && (item.mark.color ?? program(item.mark.kind).color)} aria-hidden="true">{#if item.mark}<ProgramIcon of={item.mark.kind} />{:else if item.host !== undefined}<HostIcon host={item.host} />{:else if Icon}<Icon />{/if}</span>
           <span class="label">{armed === at ? item.confirm : item.label}</span>
           {#if item.hint}<small>{item.hint}</small>{/if}
           {#if behind && item.checked}<span class="icon" aria-hidden="true"><Check /></span>{/if}

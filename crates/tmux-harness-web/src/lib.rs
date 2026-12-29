@@ -13,6 +13,7 @@ mod feed;
 pub mod font;
 mod guard;
 pub mod listen;
+pub mod looks;
 pub mod peer;
 mod proxy;
 pub mod push;
@@ -53,6 +54,8 @@ pub struct Config {
     /// The host whose ids are bare; `None`: this one. The same one on all
     /// gateways that share an address, so that an id means the same on each.
     pub unnamed: Option<String>,
+    /// The icons and colours of the hosts, by their names.
+    pub looks: looks::Looks,
     /// The other gateway under the same address.
     pub peer: Option<Arc<peer::Peer>>,
     /// The font of the terminals; empty: the page's own.

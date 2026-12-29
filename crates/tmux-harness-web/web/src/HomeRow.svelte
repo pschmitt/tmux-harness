@@ -1,5 +1,6 @@
 <script lang="ts">
   import { CloudOff, Pin } from '@lucide/svelte'
+  import HostIcon from './HostIcon.svelte'
   import AgentMark from './AgentMark.svelte'
   import MoveBar from './MoveBar.svelte'
   import TaskCount from './TaskCount.svelte'
@@ -31,7 +32,7 @@
     <span class="title">{s.title || s.windowName}</span>
     <span class="when">
       {#if s.pinned}<Pin aria-label="Pinned" />{/if}
-      {#if s.host}<b>{sessions.on(s.host)?.label}</b>{/if}
+      {#if s.host}<b><HostIcon host={s.host} small />{sessions.on(s.host)?.label}</b>{/if}
       <TaskCount session={s} />
       {#if outbox.entries.some((e) => e.to === s.id && !outbox.busy.includes(e.id))}<CloudOff role="img" aria-label="A prompt is not sent yet" />{/if}
       {#if seen.isNew(s)}<i role="img" aria-label="New" title="New since you looked"></i>{/if}

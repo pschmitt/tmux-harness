@@ -1,7 +1,7 @@
 <script lang="ts" module>
   import type { Action } from './lib/menu'
 
-  export interface Option extends Pick<Action, 'icon' | 'mark'> {
+  export interface Option extends Pick<Action, 'icon' | 'mark' | 'host'> {
     value: string
     label: string
     hint?: string
@@ -36,7 +36,7 @@
     const { left, top, bottom, width } = node.getBoundingClientRect()
     menu.open({ x: left, y: bottom + 6, above: top - 6, width, keyboard }, join([
       { heading: label },
-      ...options.map((o) => ({ label: o.label, icon: o.icon, mark: o.mark, hint: o.hint, disabled: o.disabled, checked: o.value === value, run: () => {
+      ...options.map((o) => ({ label: o.label, icon: o.icon, mark: o.mark, host: o.host, hint: o.hint, disabled: o.disabled, checked: o.value === value, run: () => {
         if (o.value === value) return
         value = o.value
         onchange?.(o.value)

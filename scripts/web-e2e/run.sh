@@ -120,7 +120,9 @@ Host *
 EOF
 "$(readlink -f "$(command -v sshd)")" -D -e -f "$dir/sshd_config" 2>"$out/sshd.log" &
 pids+=($!)
-RUNTIME_DIRECTORY=$dir/run RUST_LOG=debug "$target/debug/tmux-harness-web" --daemon "$dir/d.sock" --tmux "$dir/tmux.sock" --socket "$dir/w2.sock" \
+# One icon by its name, one as a character of a Nerd Font
+printf '{"far":{"color":"199","icon":"laptop"},"asleep":{"color":"cyan","icon":"\\uf0a0"}}' >"$dir/looks.json"
+RUNTIME_DIRECTORY=$dir/run RUST_LOG=debug "$target/debug/tmux-harness-web" --daemon "$dir/d.sock" --tmux "$dir/tmux.sock" --socket "$dir/w2.sock" --host-looks "$dir/looks.json" \
   --ssh "ssh -F $dir/ssh_config" --remote far --remote far-mosh --mosh far-mosh --remote asleep 2>"$out/web2.log" &
 pids+=($!)
 socat "TCP-LISTEN:$((port + 1)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$dir/w2.sock" &

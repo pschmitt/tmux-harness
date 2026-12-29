@@ -245,3 +245,8 @@ dialog.sure { width: min(27rem, calc(100vw - 2rem)); padding: 1.25rem; outline: 
   [data-menu]:not([data-selectable]) { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
   [data-menu] :is(input, textarea, [contenteditable]) { -webkit-user-select: text; user-select: text; }
 }
+
+/* HostIcon. The colours are those of a prompt in a dark terminal, so each is as light as it takes to be seen here */
+.host-icon.glyph { display: inline-grid; flex: none; place-items: center; width: 1.2em; font-family: 'Nerd Symbols', var(--mono); font-style: normal; line-height: 1; }
+.host-icon.small { display: inline-block; width: 1em; height: 1em; margin-right: 0.35em; vertical-align: -0.125em; }
+.host-icon.coloured { color: light-dark(oklch(from var(--host) min(l, 0.58) c h), oklch(from var(--host) max(l, 0.7) c h)) !important; }

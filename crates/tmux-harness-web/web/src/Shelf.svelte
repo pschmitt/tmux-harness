@@ -1,6 +1,7 @@
 <!-- The conversations that were put aside, under those that are open. -->
 <script lang="ts">
   import { LoaderCircle, Pin } from '@lucide/svelte'
+  import HostIcon from './HostIcon.svelte'
   import { slide } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
   import FoldHead from './FoldHead.svelte'
@@ -40,7 +41,7 @@
           <button class="plain shelved" transition:slide={{ duration: motion(250) }} aria-busy={busy} aria-disabled={!!moving} disabled={busy} title={moving ? `On its way to ${moving.to}` : `Go on with it, in a new window in ${s.tmuxSession}`} onclick={() => { if (!moving) void shelf.resume(s.id) }} {@attach context(() => shelfMenu(s))}>
             <AgentMark agent={s.agent} color={s.color} />
             <span class="title">{s.title}</span>
-            <span class="when">{#if busy}<LoaderCircle class="spin" />{:else}{#if s.pinned}<Pin aria-label="Pinned" />{/if}{#if s.host}<b>{sessions.on(s.host)?.label}</b>{/if}{ago(s.shelvedAt, now)}{/if}</span>
+            <span class="when">{#if busy}<LoaderCircle class="spin" />{:else}{#if s.pinned}<Pin aria-label="Pinned" />{/if}{#if s.host}<b><HostIcon host={s.host} small />{sessions.on(s.host)?.label}</b>{/if}{ago(s.shelvedAt, now)}{/if}</span>
             {#if moving}<span class="going"><MoveBar {s} /></span>{:else}<span class="where">{shortPath(s.cwd)}</span>{/if}
           </button>
         {/each}

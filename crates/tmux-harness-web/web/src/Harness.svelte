@@ -2,6 +2,7 @@
 <script lang="ts">
   import Away from './Away.svelte'
   import { Gauge, Plus, Server } from '@lucide/svelte'
+  import HostIcon from './HostIcon.svelte'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
   import AgentMark from './AgentMark.svelte'
@@ -146,7 +147,7 @@
               {#each sessions.hosts as h (h.name)}
                 {const off = $derived(away(h))}
                 <div class={{ host: true, off }} title={h.problem} {@attach context(() => hostMenu(h.name))}>
-                  <Server /><b>{h.label || 'This computer'}</b><span>{runs(h)}</span>
+                  <HostIcon host={h.name} /><b>{h.label || 'This computer'}</b><span>{runs(h)}</span>
                   <button class="plain icon" disabled={off} aria-label="Start a conversation on {h.label}" title="Start a conversation on {h.label}" onclick={() => onnew(h.name)}><Plus /></button>
                 </div>
               {/each}

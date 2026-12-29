@@ -43,8 +43,10 @@ conversations between the hosts, with the folders that belong to them, see
 
 ## Requests
 
-- `GET /app/v1` answers `{"version":1,"app","user","hosts"}`. `hosts` names the
-  other hosts.
+- `GET /app/v1` answers `{"version":1,"app","user","hosts","looks"}`. `hosts` names the
+  other hosts. `looks` has the icon and colour of those that were given one, by their label:
+  `{"desk":{"color":"#ff00af","icon":"laptop"}}`. The icons are listed in
+  [web.md](web.md#other-hosts); one that is no such name is a character of a Nerd Font.
 - `/v1/...` is the API of the daemon beside the gateway and `/h/HOST/v1/...`
   that of another host, as in [design.md](design.md#daemon-api). Which routes
   there are is in `proxy.rs`: those of the page, and for apps `GET sessions`,

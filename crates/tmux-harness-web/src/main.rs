@@ -10,7 +10,7 @@ use tmux_harness_web::font::Face;
 use tmux_harness_web::peer::{Peer, SOCKET};
 use tmux_harness_web::push::Push;
 use tmux_harness_web::remote::Remote;
-use tmux_harness_web::{Config, listen, router};
+use tmux_harness_web::{Config, listen, looks, router};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 
@@ -78,6 +78,10 @@ struct Args {
     /// two hosts is the --unnamed one, and its gateway the preferred one
     #[arg(long, value_name = "NAME", requires_all = ["name", "unnamed"])]
     peer: Option<String>,
+    /// A JSON file with the icons and colours of the hosts, by --name and --remote:
+    /// {"NAME": {"color": "#ff8800", "icon": "laptop"}}
+    #[arg(long, value_name = "PATH")]
+    host_looks: Option<PathBuf>,
     /// The key that signs the sessions, made if missing [default: $STATE_DIRECTORY/session.key]
     #[arg(long, value_name = "PATH")]
     session_key: Option<PathBuf>,
@@ -199,6 +203,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
         }
         None => None,
     };
+    let looks = match &args.host_looks {
+        Some(path) => looks::read(path)?,
+        None => Default::default(),
+    };
     let config = Config {
         daemon,
         tmux: args.tmux,
@@ -210,6 +218,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         remotes,
         name: args.name,
         unnamed: args.unnamed,
+        looks,
         peer,
         font: args.font,
         keys,
