@@ -73,12 +73,16 @@ def io_bytes(pid):
 
 
 def main_pid(unit):
-    run = subprocess.run(
-        ["systemctl", "--user", "show", unit, "-p", "MainPID", "--value"],
-        capture_output=True, text=True, check=False,
-    )
-    pid = run.stdout.strip()
-    return int(pid) if pid.isdigit() and pid != "0" else None
+    """The daemon is a user service, the gateway mostly one of the system."""
+    for scope in (["--user"], []):
+        run = subprocess.run(
+            ["systemctl", *scope, "show", unit, "-p", "MainPID", "--value"],
+            capture_output=True, text=True, check=False,
+        )
+        pid = run.stdout.strip()
+        if pid.isdigit() and pid != "0":
+            return int(pid)
+    return None
 
 
 class Service:
@@ -317,7 +321,7 @@ def main():
     p.add_argument("--no-client", action="store_true", help="only the CPU: do not connect")
     p.add_argument("--plain", action="store_true", help="do not ask for compressed streams")
     p.add_argument("--pid", type=int, action="append", default=[],
-                   help="measure this process instead of the user services (repeatable)")
+                   help="measure this process instead of the services (repeatable)")
     p.add_argument("--socket", default=os.environ.get("TMUX_HARNESS_SOCKET")
                    or f"{runtime}/tmux-harness/default.sock")
     p.add_argument("--json", action="store_true", help="for comparing runs")
