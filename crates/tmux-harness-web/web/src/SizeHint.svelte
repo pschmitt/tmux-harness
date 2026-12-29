@@ -19,7 +19,8 @@
 </div>
 
 <style>
-  .room { position: fixed; z-index: 4; top: calc(76px + env(safe-area-inset-top)); left: var(--middle, 50%); translate: -50% 0; }
+  /* Below what a terminal says of its width */
+  .room { position: fixed; z-index: 4; top: calc(104px + env(safe-area-inset-top)); left: var(--middle, 50%); translate: -50% 0; }
   .sizing { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 18px; border: 1px solid var(--edge); border-radius: 999px; background: var(--raised); box-shadow: var(--shadow); font-size: 16px; white-space: nowrap; user-select: none; -webkit-user-select: none; }
   .sizing:has(button) { padding-right: 5px; }
   .sizing > :global(svg) { width: 20px; height: 20px; color: var(--quiet); }
