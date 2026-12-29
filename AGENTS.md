@@ -61,4 +61,7 @@ before changing anything; update it when a decision changes.
   wider, so that it fills the 16 px of a tab. Change both together, and the
   number behind the favicon's address (`index.html`, `auth.rs`).
 - No private infrastructure details in this public repository.
+- Pictures in the docs come from `scripts/web-e2e/shots.py`, which invents all
+  that is on them, never from a real setup. Take them anew when the web UI has
+  changed visibly.
 - License: GPL-3.0-only.

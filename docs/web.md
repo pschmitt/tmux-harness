@@ -6,6 +6,8 @@ and starting, closing and reopening conversations. Every tmux window, with an
 agent or without, also opens as a [terminal](#terminals). The agents keep running in
 tmux, as with every other client.
 
+![The start page: what needs an answer, what works, the latest answers and the usage limits](images/start.png)
+
 It is a client like the TermuxPP Chat View and a process of its own, so the
 daemon stays free of a user interface and of network listeners.
 
@@ -231,6 +233,10 @@ on its own.
 
 ## The page
 
+| Start page | A conversation | A question | A terminal |
+| --- | --- | --- | --- |
+| ![The start page on a phone](images/phone-start.png) | ![A conversation on a phone](images/phone-conversation.png) | ![An agent asks for permission, on a phone](images/phone-question.png) | ![A terminal with its keys, on a phone](images/phone-terminal.png) |
+
 Svelte and TypeScript in `crates/tmux-harness-web/web`, built by Vite and
 embedded in the binary (`build.rs`). `cargo build` works without Node and then
 embeds a note instead of the page; the Nix package builds both.
@@ -410,6 +416,8 @@ Agents and the programs in terminals have the icons TermuxPP gives them
 
 ## Themes
 
+![A conversation in a light theme](images/light.png)
+
 *Settings* (the gear below the list, the menu of an empty spot, or `Ctrl`/`⌘`
 `K`) has the themes with a sample of each, and light or dark, besides how usage
 limits are shown, the prompt box, the keys below a terminal, the bell and the
@@ -435,6 +443,8 @@ mark where an even one would be, and the points ahead (`+`) or to spare (`−`),
 coloured by that. What an account does not have gives way to what it has.
 
 ## The open conversation
+
+![A conversation with the steps of the agent unfolded](images/conversation.png)
 
 - With a mouse the prompt has the focus when a conversation opens, and again
   after an answer.
@@ -505,6 +515,8 @@ Claude tells of its saved resets only in its terminal: beside *Limit reached*
 there is a link to it, where `/limit-reset` shows them.
 
 ## Managing a conversation
+
+![The dialog of a conversation: usage, model, effort, mode, window and folder](images/manage.png)
 
 One dialog (a sheet from below on a phone) has all one can do to a
 conversation: rename it, or give it the agent's own title back; pin it; open its
@@ -779,6 +791,8 @@ the like) counts as no answer, and is never shown.
 
 ## The composer
 
+![A new conversation: its prompt, agent, folder, computer and model](images/new.png)
+
 The prompt box has two layouts, chosen in *Settings* (*Prompt box*): *Traditional*
 has the text on top and below it, in the same box, attach, model, effort, mode,
 context, voice and send in one row; *Compact* is one line of attach, text, voice
@@ -816,6 +830,8 @@ proxy in front must allow that too (nginx: `client_max_body_size 250m`, and
 `proxy_request_buffering off` so that progress means something).
 
 ## Terminals
+
+![A tmux window as a terminal](images/terminal.png)
 
 A terminal is a tmux client of its own: the gateway runs `tmux` in a
 pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
@@ -936,6 +952,9 @@ drives all of it in a browser against a stub agent. Its parts run side by
 side, about two minutes in all; `ONLY="move menus"` runs just those. In CI
 the parts are spread over several jobs; a failed one keeps its screenshots and
 logs as an artifact.
+
+The pictures on this page are made by `scripts/web-e2e/shots.py`, which answers
+all requests of the page itself, with invented computers and conversations.
 
 ## Panels
 

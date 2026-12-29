@@ -18,6 +18,8 @@ Status: `tmux-harnessd` serves the TermuxPP chat view (it was `tpp-chatd`);
 the event stream, the hook and the structured agent backends are next. See
 the [design](docs/design.md).
 
+![The web UI: conversations of several computers, one of which needs an answer](docs/images/start.png)
+
 ## Features
 
 - **Agent sessions.** Finds the agents in all tmux panes, with their session
