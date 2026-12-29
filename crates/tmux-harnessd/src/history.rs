@@ -21,8 +21,8 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use tmux_harness_core::{config, model::SessionInfo, resume::is_plain_id, tmux};
 use tmux_harness_history::{
-    Agents, Cache, Message, Needle, Role, Session, SessionKey, active_sessions, agents_of,
-    discover, preview, search_body,
+    Agents, Cache, Message, Needle, Role, Session, SessionKey, Texts, active_sessions, agents_of,
+    discover, preview, search_messages,
 };
 use tokio::sync::Semaphore;
 
@@ -38,6 +38,7 @@ const SEARCH_FOR: Duration = Duration::from_secs(3);
 const JUST_OPENED: Duration = Duration::from_secs(60);
 
 static CACHE: LazyLock<Cache> = LazyLock::new(Cache::default);
+static TEXTS: LazyLock<Texts> = LazyLock::new(Texts::in_cache);
 /// When and in which pane a conversation was opened.
 type Opened = HashMap<SessionKey, (Instant, String)>;
 static OPENED: LazyLock<Mutex<Opened>> = LazyLock::new(Mutex::default);
@@ -181,9 +182,16 @@ fn in_directory(session: &Session, cwd: &str) -> bool {
     }
 }
 
+/// What a listing reads, and remembers.
+#[derive(Clone, Copy)]
+struct Records<'a> {
+    agents: &'a Agents,
+    cache: &'a Cache,
+    texts: &'a Texts,
+}
+
 fn page(
-    agents: &Agents,
-    cache: &Cache,
+    records: Records,
     query: &ListQuery,
     open: &HashMap<String, SessionInfo>,
     named: &dyn Fn(&str) -> Option<String>,
@@ -203,7 +211,9 @@ fn page(
         next: None,
     };
     let mut last = None;
-    discover(agents, cache, |mut session| {
+    // The messages are searched once it is known where
+    let mut unsure = Vec::new();
+    discover(records.agents, records.cache, |mut session| {
         if gone.load(Ordering::Relaxed) {
             return false;
         }
@@ -214,14 +224,13 @@ fn page(
             return true;
         }
         // There is more: this one and what follows belong to the next page.
-        if listing.items.len() >= limit || (needle.is_some() && Instant::now() >= deadline) {
+        if needle.is_none() && listing.items.len() >= limit {
             listing.next = last;
-            // A search without any progress in its time would never end.
             if listing.next.is_some() {
                 return false;
             }
         }
-        last = Some(session.stamp);
+        let before = last.replace(session.stamp);
         if query.agent.as_ref().is_some_and(|a| *a != session.key.0)
             || query
                 .cwd
@@ -230,20 +239,57 @@ fn page(
         {
             return true;
         }
-        if mentions(&session, &words) {
+        let listed = mentions(&session, &words);
+        if needle.is_some() {
+            unsure.push(Unsure {
+                session,
+                before,
+                listed,
+            });
+        } else if listed {
             listing.items.push(item(&session, open, None));
-        } else if let Some(needle) = &needle
-            && let Some(found) = search_body(&session, needle, || gone.load(Ordering::Relaxed))
+        }
+        true
+    });
+    let Some(needle) = needle else {
+        return listing;
+    };
+    let gone = || gone.load(Ordering::Relaxed);
+    // What the title has needs no message
+    let searched: Vec<_> = unsure
+        .iter()
+        .map(|one| (!one.listed).then_some(&one.session))
+        .collect();
+    search_messages(&searched, &needle, records.texts, gone, |i, found| {
+        let one = &unsure[i];
+        // A search without any progress in its time would never end.
+        if (listing.items.len() >= limit || Instant::now() >= deadline)
+            && let Some(before) = one.before
         {
+            listing.next = Some(before);
+            return false;
+        }
+        if one.listed {
+            listing.items.push(item(&one.session, open, None));
+        } else if let Some(found) = found {
             let found = Message {
-                text: excerpt(&found.text, needle),
+                text: excerpt(&found.text, &needle),
                 ..found
             };
-            listing.items.push(item(&session, open, Some(found)));
+            listing.items.push(item(&one.session, open, Some(found)));
         }
         true
     });
     listing
+}
+
+/// A conversation that a search through the messages comes to.
+struct Unsure {
+    session: Session,
+    /// The stamp of the one before it.
+    before: Option<f64>,
+    /// Its title or folder has the words.
+    listed: bool,
 }
 
 /// The part of `text` around the searched words, on one line.
@@ -303,7 +349,12 @@ async fn list(
     let hub = state.hub.clone();
     reading(move |gone| {
         let named = |id: &str| hub.labels.name(id);
-        page(&agents(), &CACHE, &query, &open, &named, gone)
+        let records = Records {
+            agents: &agents(),
+            cache: &CACHE,
+            texts: &TEXTS,
+        };
+        page(records, &query, &open, &named, gone)
     })
     .await
     .map(Json)
@@ -515,9 +566,13 @@ mod tests {
 
     /// The ids of a page without what atuin knows on the machine that runs this.
     fn ids(agents: &Agents, query: &ListQuery) -> (Vec<String>, Option<f64>) {
-        let listing = page(
+        let records = Records {
             agents,
-            &Cache::default(),
+            cache: &Cache::default(),
+            texts: &Texts::default(),
+        };
+        let listing = page(
+            records,
             query,
             &HashMap::new(),
             &|_| None,
@@ -559,6 +614,29 @@ mod tests {
         assert!(search("needle", false).is_empty());
         assert_eq!(search("needle", true), ["aaa"]);
         assert!(search("nowhere", true).is_empty());
+    }
+
+    #[test]
+    fn a_search_of_the_messages_has_pages_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let agents = conversations(dir.path());
+        let mut query = ListQuery {
+            // Of a title, of a message and of a title
+            q: "e".into(),
+            messages: true,
+            limit: Some(1),
+            ..ListQuery::default()
+        };
+        let mut seen = Vec::new();
+        loop {
+            let (page, next) = ids(&agents, &query);
+            seen.extend(page);
+            query.before = next;
+            if next.is_none() {
+                break;
+            }
+        }
+        assert_eq!(seen, ["ccc", "bbb", "aaa"]);
     }
 
     #[test]

@@ -1,9 +1,9 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::HashSet,
     io::{self, stderr},
     sync::{
         Arc,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread,
@@ -34,7 +34,7 @@ use regex::{Regex, RegexBuilder};
 use unicode_width::UnicodeWidthStr;
 
 use tmux_harness_history::{
-    self as sessions, Active, Agents, Cache, Claims, Kind, Message, Needle, Role, Session,
+    self as sessions, Active, Agents, Cache, Claims, Kind, Message, Needle, Role, Session, Texts,
 };
 
 use crate::Filters;
@@ -94,6 +94,7 @@ fn spawn_workers(
     let (search_tx, search_rx) = mpsc::channel::<Search>();
     let updates = sender.clone();
     thread::spawn(move || {
+        let texts = Texts::in_cache();
         while let Ok(mut request) = search_rx.recv() {
             for latest in search_rx.try_iter() {
                 request = latest;
@@ -103,7 +104,7 @@ fn spawn_workers(
                 let _ = updates.send(Update::Searched(request.generation));
                 continue;
             };
-            search_in_order(&request, &needle, &updates, cancelled);
+            search_in_order(&request, &needle, &texts, &updates, cancelled);
             if !cancelled() && updates.send(Update::Searched(request.generation)).is_err() {
                 return;
             }
@@ -131,58 +132,21 @@ fn spawn_workers(
 fn search_in_order(
     request: &Search,
     needle: &Needle,
+    texts: &Texts,
     updates: &Sender<Update>,
     cancelled: impl Fn() -> bool + Sync,
 ) {
-    let workers = thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(4);
-    let next = AtomicUsize::new(0);
-    thread::scope(|scope| {
-        let (sender, receiver) = mpsc::sync_channel(workers);
-        for _ in 0..workers.min(request.rows.len()) {
-            let sender = sender.clone();
-            let next = &next;
-            let cancelled = &cancelled;
-            scope.spawn(move || {
-                // A copy each, so that concurrent matches get separate scratch space.
-                let needle = needle.clone();
-                while !cancelled() {
-                    let position = next.fetch_add(1, Ordering::Relaxed);
-                    let Some((_, row)) = request.rows.get(position) else {
-                        break;
-                    };
-                    let hit = sessions::search_body(row, &needle, cancelled);
-                    if sender.send((position, hit)).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-        drop(sender);
-        let mut pending = BTreeMap::new();
-        let mut position = 0;
-        // Files finish at different times. Emit in input order to keep the cursor stable.
-        for (finished, hit) in receiver {
-            if cancelled() {
-                break;
-            }
-            pending.insert(finished, hit);
-            while let Some(hit) = pending.remove(&position) {
-                if let Some(hit) = hit
-                    && updates
-                        .send(Update::Found(
-                            request.generation,
-                            request.rows[position].0,
-                            hit,
-                        ))
-                        .is_err()
-                {
-                    return;
-                }
-                position += 1;
-            }
-        }
+    let rows: Vec<_> = request.rows.iter().map(|(_, row)| Some(&**row)).collect();
+    // In the order of the rows, to keep the cursor stable
+    sessions::search_messages(&rows, needle, texts, cancelled, |position, hit| {
+        let Some(hit) = hit else { return true };
+        updates
+            .send(Update::Found(
+                request.generation,
+                request.rows[position].0,
+                hit,
+            ))
+            .is_ok()
     });
 }
 

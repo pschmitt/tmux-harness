@@ -1906,6 +1906,7 @@ the crate `tmux-harness-history` reads it, for the daemon and for the
 client asks; it remembers what an unchanged transcript says about itself (id,
 folder, title), so a second listing only looks at modification times. At most
 two listings or searches run at a time, and one stops when its client goes away.
+How the messages are searched is [below](#searching-the-messages).
 
 - **`GET /v1/history?q=&messages=&agent=&cwd=&limit=&before=`** answers
   `{"items":[...],"next":T}`, the latest conversation first. The words of `q`
@@ -1928,6 +1929,33 @@ two listings or searches run at a time, and one stops when its client goes away.
   it, so that needs `force`. 404 `unknown_conversation`, 502 `not_started`.
 
 The health capability `history` tells a client that these exist.
+
+#### Searching the messages
+
+Nearly all of a transcript is what tools printed: 13 GB on the host used, of
+which 54 MB were said. So `tmux-harness-history` (`texts.rs`) keeps that text in
+`~/.cache/tmux-harness/search` (`0700`, its files `0600`), a file per transcript
+with a line per message, and searches these: all of it takes 0.2 s instead of
+more than 13 s. The very first search reads every transcript once, with four
+threads, in about 15 s; as before it answers every 3 seconds with what it has.
+OpenCode's messages are read from its database.
+
+- **Only a search writes them.** Nothing runs for it otherwise. The daemon and
+  `resume` share the files: each is written whole and then renamed, so whoever
+  comes last wins and nobody reads half of one.
+- **A transcript that grew** (same file, longer, same first and last 4 KiB of
+  what was read) is read on from there. Less than 1 MiB of news is not written
+  while the conversation goes on, only searched.
+- **Anything else makes the text anew**: another file in its place, a shorter
+  one, or one that changed without growing (by the `ctime`, which nobody can
+  set). So what somebody removes from a transcript is gone here with the next
+  search. One case shows late: a change in the middle of a transcript that has
+  also grown since. Because of it one that grows is read from its start again
+  after a day.
+- **Texts of deleted transcripts go** with a search, every ten minutes at most.
+- A broken file, or one of another version (`VERSION`, to be raised when
+  `extract` or `plain` change), is made again. Without a cache directory the
+  transcripts are read each time.
 
 ## Input and approvals
 

@@ -8,10 +8,15 @@ use std::{
     env,
     fs::{self, File},
     io::{BufRead, BufReader, Seek, SeekFrom},
-    os::unix::fs::{FileExt as PositionedRead, MetadataExt},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -25,7 +30,10 @@ use tmux_harness_core::{config::AgentConfig, run::Tool};
 use url::Url;
 use uuid::Uuid;
 
+pub use texts::Texts;
 pub use tmux_harness_core::model::AgentKind as Kind;
+
+mod texts;
 
 /// How concord names the agent.
 fn concord_name(kind: Kind) -> &'static str {
@@ -486,7 +494,7 @@ fn claude_projects(agent: &Agent) -> PathBuf {
 /// Which account started each Claude session, for accounts that share a
 /// projects/ tree: every account logs its own prompts, with the session id,
 /// to history.jsonl in its config dir.
-fn claude_owners(agents: &Agents) -> HashMap<String, &str> {
+fn claude_owners<'a>(agents: &'a Agents, cache: &Cache) -> HashMap<String, &'a str> {
     let mut sharing: HashMap<PathBuf, Vec<(&str, &Agent)>> = HashMap::new();
     for (name, agent) in agents {
         if agent.kind == Kind::Claude {
@@ -505,10 +513,11 @@ fn claude_owners(agents: &Agents) -> HashMap<String, &str> {
         // sessions/ also covers a running session that has no prompt logged yet.
         let live = paths(&agent.config_dir, "sessions/*.json")
             .filter_map(|path| serde_json::from_reader::<_, Value>(File::open(path).ok()?).ok());
-        for row in json_lines(&agent.config_dir.join("history.jsonl")).chain(live) {
-            let id = field(&row, "sessionId");
+        let live = live.map(|row| field(&row, "sessionId").to_owned());
+        let prompted = cache.prompted(&agent.config_dir.join("history.jsonl"));
+        for id in prompted.iter().cloned().chain(live) {
             if !id.is_empty() {
-                owners.entry(id.to_owned()).or_insert(name);
+                owners.entry(id).or_insert(name);
             }
         }
     }
@@ -530,7 +539,11 @@ struct Opening {
 pub struct Cache {
     openings: Mutex<HashMap<PathBuf, (f64, Option<Opening>)>>,
     threads: Mutex<Option<(Instant, Arc<Vec<Value>>)>>,
+    prompted: Mutex<HashMap<PathBuf, (f64, Prompted)>>,
 }
+
+/// The ids of the sessions in a `history.jsonl`.
+type Prompted = Arc<HashSet<String>>;
 
 impl Cache {
     const THREADS_FOR: Duration = Duration::from_secs(60);
@@ -559,6 +572,26 @@ impl Cache {
         list
     }
 
+    /// The sessions that an account's log of prompts names.
+    fn prompted(&self, path: &Path) -> Prompted {
+        let Some(stamp) = modified(path) else {
+            return Prompted::default();
+        };
+        let mut logs = self.prompted.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((seen, ids)) = logs.get(path)
+            && *seen == stamp
+        {
+            return Arc::clone(ids);
+        }
+        let ids: Prompted = Arc::new(
+            json_lines(path)
+                .map(|row| field(&row, "sessionId").to_owned())
+                .collect(),
+        );
+        logs.insert(path.to_owned(), (stamp, Arc::clone(&ids)));
+        ids
+    }
+
     /// Forgets the transcripts that are gone.
     fn keep(&self, present: &HashSet<PathBuf>) {
         self.openings
@@ -574,7 +607,7 @@ pub fn discover(agents: &Agents, cache: &Cache, mut emit: impl FnMut(Session) ->
     let mut seen = HashSet::new();
     let mut candidates = Vec::new();
     let mut titles = HashMap::new();
-    let owners = claude_owners(agents);
+    let owners = claude_owners(agents, cache);
     for (name, agent) in agents {
         if agent.kind == Kind::Claude {
             let projects = claude_projects(agent);
@@ -731,6 +764,19 @@ fn atuin_list() -> Vec<Value> {
 
 /// Conversations atuin synced from other hosts, minus those already on disk.
 fn atuin_threads(agents: &Agents, local: &[String], threads: &[Value]) -> Vec<Session> {
+    // There are thousands of both. A transcript is called after its id, or ends with it.
+    const UUID: usize = 36;
+    let known: HashSet<&str> = local
+        .iter()
+        .flat_map(|name| {
+            let stem = name.strip_suffix(".jsonl").unwrap_or(name);
+            let end = stem.len().checked_sub(UUID).and_then(|at| stem.get(at..));
+            [Some(stem), end].into_iter().flatten()
+        })
+        .collect();
+    let is_local = |id: &str| {
+        known.contains(id) || (id.len() != UUID && local.iter().any(|name| name.contains(id)))
+    };
     threads
         .iter()
         .filter_map(|thread| {
@@ -743,7 +789,7 @@ fn atuin_threads(agents: &Agents, local: &[String], threads: &[Value]) -> Vec<Se
             };
             let id = field(thread, "session_id");
             let atuin_id = field(thread, "atuin_id");
-            if id.is_empty() || atuin_id.is_empty() || local.iter().any(|name| name.contains(id)) {
+            if id.is_empty() || atuin_id.is_empty() || is_local(id) {
                 return None;
             }
             let name = agents
@@ -1234,51 +1280,99 @@ pub fn preview(session: &Session) -> Vec<Message> {
     items
 }
 
-pub fn search_body(
+fn search_body(
     session: &Session,
     needle: &Needle,
-    cancelled: impl Fn() -> bool,
+    texts: &Texts,
+    cancelled: &dyn Fn() -> bool,
 ) -> Option<Message> {
-    let Needle { pattern, prefilter } = needle;
-    if session.kind == Kind::Opencode {
-        let connection =
-            Connection::open_with_flags(&session.source, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-        let v2 = opencode_schema(&connection)?;
-        for row in opencode_rows(&connection, v2, &session.key.1, true, 5000) {
-            if cancelled() {
-                return None;
-            }
-            let Some(text) = opencode_text(&connection, v2, &row) else {
-                continue;
-            };
-            if excluded(text.trim()) {
-                continue;
-            }
-            if let Some(hit) = excerpt(row.role, &plain(&text), pattern) {
-                return Some(hit);
-            }
-        }
-        return None;
+    let pattern = &needle.pattern;
+    if session.kind != Kind::Opencode {
+        return texts.find(session.kind, &session.transcript()?, needle, cancelled);
     }
-    let file = File::open(session.transcript()?).ok()?;
-    find_from_end(&file, cancelled, |raw| {
-        if !may_contain_message(raw, session.kind)
-            || prefilter.as_ref().is_some_and(|pattern| {
-                !pattern.is_match(raw) && memchr::memmem::find(raw, b"\\u").is_none()
-            })
-        {
+    let connection =
+        Connection::open_with_flags(&session.source, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let v2 = opencode_schema(&connection)?;
+    for row in opencode_rows(&connection, v2, &session.key.1, true, 5000) {
+        if cancelled() {
             return None;
         }
-        let message = extract(session.kind, &serde_json::from_slice(raw).ok()?)?;
-        excerpt(message.role, &plain(&message.text), pattern)
-    })
+        let Some(text) = opencode_text(&connection, v2, &row) else {
+            continue;
+        };
+        if excluded(text.trim()) {
+            continue;
+        }
+        if let Some(hit) = excerpt(row.role, &plain(&text), pattern) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+/// Looks through the messages of `sessions` with a few threads, and tells `found` of each one in
+/// their order, with the latest message that has the text, until it returns `false`. `None`
+/// stands for one that need not be searched.
+pub fn search_messages(
+    sessions: &[Option<&Session>],
+    needle: &Needle,
+    texts: &Texts,
+    cancelled: impl Fn() -> bool + Sync,
+    mut found: impl FnMut(usize, Option<Message>) -> bool,
+) {
+    texts.sweep();
+    let workers = thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(4)
+        .min(sessions.len());
+    let next = AtomicUsize::new(0);
+    let stopped = AtomicBool::new(false);
+    let gone = || stopped.load(Ordering::Relaxed) || cancelled();
+    thread::scope(|scope| {
+        let (sender, receiver) = mpsc::sync_channel(workers);
+        for _ in 0..workers {
+            let sender = sender.clone();
+            let (next, gone) = (&next, &gone);
+            scope.spawn(move || {
+                // A copy each, so that concurrent matches get separate scratch space.
+                let needle = needle.clone();
+                while !gone() {
+                    let position = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(session) = sessions.get(position) else {
+                        break;
+                    };
+                    let hit =
+                        session.and_then(|session| search_body(session, &needle, texts, gone));
+                    if sender.send((position, hit)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(sender);
+        // They finish at different times
+        let mut pending = BTreeMap::new();
+        let mut position = 0;
+        'all: for (finished, hit) in receiver {
+            if cancelled() {
+                break;
+            }
+            pending.insert(finished, hit);
+            while let Some(hit) = pending.remove(&position) {
+                if !found(position, hit) {
+                    break 'all;
+                }
+                position += 1;
+            }
+        }
+        stopped.store(true, Ordering::Relaxed);
+    });
 }
 
 /// The text to look for in the messages, ready to be used on many of them.
 #[derive(Clone)]
 pub struct Needle {
     pub pattern: Regex,
-    prefilter: Option<regex::bytes::Regex>,
 }
 
 impl Needle {
@@ -1288,22 +1382,11 @@ impl Needle {
         if query.is_empty() {
             return None;
         }
-        let prefilter = query
-            .split_whitespace()
-            .filter(|term| term.bytes().all(|b| b.is_ascii_alphanumeric()))
-            .max_by_key(|term| term.len())
-            .and_then(|term| {
-                regex::bytes::RegexBuilder::new(term)
-                    .case_insensitive(true)
-                    .build()
-                    .ok()
-            });
         Some(Self {
             pattern: regex::RegexBuilder::new(&regex::escape(query))
                 .case_insensitive(true)
                 .build()
                 .ok()?,
-            prefilter,
         })
     }
 }
@@ -1318,54 +1401,37 @@ fn may_contain_message(raw: &[u8], kind: Kind) -> bool {
     }
 }
 
-// Most chats have large tool logs. Walk backwards to stop at the latest
-// matching message without parsing earlier lines or buffering the whole file.
-fn find_from_end<T>(
-    file: &File,
-    cancelled: impl Fn() -> bool,
-    mut visit: impl FnMut(&[u8]) -> Option<T>,
-) -> Option<T> {
-    let mut offset = file.metadata().ok()?.len();
-    let mut buffer = [0; 128 * 1024];
-    let mut partial = Vec::new();
-    while offset > 0 && !cancelled() {
-        let length = offset.min(buffer.len() as u64) as usize;
-        offset -= length as u64;
-        let chunk = &mut buffer[..length];
-        file.read_exact_at(chunk, offset).ok()?;
-        let mut end = length;
-        for boundary in memchr::memrchr_iter(b'\n', chunk) {
-            if cancelled() {
-                return None;
-            }
-            let suffix = &chunk[boundary + 1..end];
-            let found = if partial.is_empty() {
-                visit(suffix)
-            } else {
-                partial.extend(suffix.iter().rev().copied());
-                partial.reverse();
-                let found = visit(&partial);
-                partial.clear();
-                found
-            };
-            if found.is_some() {
-                return found;
-            }
-            end = boundary;
-        }
-        partial.extend(chunk[..end].iter().rev().copied());
-    }
-    if cancelled() {
-        return None;
-    }
-    partial.reverse();
-    visit(&partial)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+
+    #[test]
+    fn a_thread_of_atuin_that_is_here_is_not_listed_again() {
+        let agents = Agents::from([(
+            "codex".into(),
+            Agent {
+                kind: Kind::Codex,
+                config_dir: "/x".into(),
+                command: "codex".into(),
+            },
+        )]);
+        let uuid = |n: u8| format!("00000000-0000-0000-0000-0000000000{n:02}");
+        let local = [
+            format!("{}.jsonl", uuid(1)),
+            format!("rollout-2026-12-01T10-00-00-{}.jsonl", uuid(2)),
+            "ses_a.jsonl".into(),
+        ];
+        let threads: Vec<Value> = [uuid(1), uuid(2), uuid(3), "ses_a".into(), "ses_b".into()]
+            .into_iter()
+            .map(|id| {
+                serde_json::json!({"harness": "codex", "session_id": id, "atuin_id": "t",
+                    "updated_at": "2026-12-01T10:00:00Z"})
+            })
+            .collect();
+        let found = atuin_threads(&agents, &local, &threads);
+        let ids: Vec<_> = found.iter().map(|session| &session.key.1).collect();
+        assert_eq!(ids, [&uuid(3), "ses_b"]);
+    }
 
     #[test]
     fn names_come_from_the_daemons_labels() {
@@ -1445,31 +1511,6 @@ mod tests {
                 key("claude-work", "work"),
             ]
         );
-    }
-
-    #[test]
-    fn reads_newest_match_across_buffer_boundaries() {
-        let path = env::temp_dir().join(format!("resume-transcript-{}", std::process::id()));
-        let mut file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .unwrap();
-        fs::remove_file(path).unwrap();
-        let newer = "x".repeat(140_000) + " newer match";
-        write!(file, "older match\n{newer}\nlast line without newline").unwrap();
-
-        let found = find_from_end(
-            &file,
-            || false,
-            |line| {
-                let line = std::str::from_utf8(line).ok()?;
-                line.contains("match").then(|| line.to_owned())
-            },
-        );
-        assert_eq!(found.as_deref(), Some(newer.as_str()));
-        assert_eq!(find_from_end(&file, || true, |_| Some(())), None);
     }
 
     #[test]
@@ -1579,7 +1620,7 @@ mod tests {
             ["first question", "part one\npart two", "a needle appears"]
         );
         let needle = Needle::new("NEEDLE").unwrap();
-        let hit = search_body(alpha, &needle, || false).unwrap();
+        let hit = search_body(alpha, &needle, &Texts::default(), &|| false).unwrap();
         assert!(hit.text.contains("needle"));
         fs::remove_dir_all(&root).unwrap();
     }
