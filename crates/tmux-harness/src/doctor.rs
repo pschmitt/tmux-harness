@@ -41,7 +41,8 @@ const CODEX_EVENTS: [&str; 7] = [
     "Stop",
     "SessionEnd",
 ];
-const AGY_EVENTS: [&str; 5] = [
+const AGY_EVENTS: [&str; 6] = [
+    "SessionStart",
     "PreInvocation",
     "PostInvocation",
     "PreToolUse",

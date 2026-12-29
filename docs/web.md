@@ -98,6 +98,9 @@ tmux commands and the terminals. The control and forwarded sockets are in
   until then its conversations stay. One that was there is tried again every 15
   seconds or sooner, one that is off less and less often, down to once a minute.
   The others are not affected.
+- `DESTINATION` is whatever `ssh` takes, so a host with several addresses needs only its ways
+  in the SSH config; the NixOS module writes that for `remotes.NAME.fallbacks`
+  ([Nix](nix.md)).
 - Under `/h/NAME/` the same routes are allowed as for this host. Only names
   given with `--remote` exist.
 

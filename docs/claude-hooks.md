@@ -196,6 +196,7 @@ agy reads `~/.gemini/config/hooks.json`:
 ```json
 {
   "tmux-harness": {
+    "SessionStart": [{"type": "command", "command": "tmux-harness hook"}],
     "PreInvocation": [{"type": "command", "command": "tmux-harness hook"}],
     "PostInvocation": [{"type": "command", "command": "tmux-harness hook"}],
     "PreToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": "tmux-harness hook"}]}],

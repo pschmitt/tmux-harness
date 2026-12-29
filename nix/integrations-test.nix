@@ -111,6 +111,7 @@ let
     agyHooks = config.home.file.".gemini/config/hooks.json".text or null;
     appServer = config.home.file.".codex/packages/standalone/current/codex".source or null;
     tmux = config.programs.tmux.extraConfig;
+    tmuxFile = config.xdg.configFile."tmux/harness.conf".text or null;
   };
   changes =
     from: to:
@@ -122,14 +123,29 @@ let
 
   none = homeWith [ ];
   default = home { };
+  # Home Manager throws when an assertion fails
+  works = config: (builtins.tryEval (outcome config).tmuxFile).success;
   everything = home {
     claude.allowBashInBypass = true;
     codex.appServer = true;
     tmux = {
       passthrough = true;
       pickKey = "b";
+      kittyFocus = true;
     };
   };
+  # A tmux.conf that Home Manager has nothing to do with
+  ownTmux =
+    tmux:
+    homeWith [
+      {
+        programs.tmux.enable = lib.mkForce false;
+        services.tmux-harness = {
+          enable = true;
+          integrations = { inherit tmux; };
+        };
+      }
+    ];
 
   # What is different, and nothing else
   cases = {
@@ -141,6 +157,8 @@ let
         tmux = {
           passthrough = true;
           pickKey = "b";
+          kittyFocus = true;
+          configFile = "tmux/harness.conf";
         };
       }))
       [ ]
@@ -197,6 +215,17 @@ let
       switch.tmux.pickKey = "b";
       changed = "tmux";
     };
+    tmux-kitty = {
+      switch.tmux.kittyFocus = true;
+      changed = "tmux";
+    };
+    tmux-own-file = {
+      switch.tmux = {
+        pickKey = "b";
+        configFile = "tmux/harness.conf";
+      };
+      changed = "tmuxFile";
+    };
   };
   wrong = lib.filterAttrs (_: case: lib.elemAt case 0 != lib.elemAt case 1) cases;
 
@@ -207,6 +236,7 @@ let
       commands (outcome config).claudeHooks.PermissionRequest
     );
   harness = "/home/alice/.nix-profile/bin/tmux-harness";
+  agents = self.lib;
 
   # Settings that are the user's own file stay that, and a program that is not enabled is let be
   untouched = homeWith [
@@ -234,6 +264,28 @@ assert
     "${harness} hook"
   ];
 assert (outcome default).statusLine.padding == 2;
+assert (builtins.fromJSON (outcome default).agyHooks).tmux-harness ? SessionStart;
+# A file without lines is not written; lines without a place are refused
+assert
+  (changes none (home {
+    tmux.configFile = "tmux/harness.conf";
+  })) == changes none default;
+assert works (ownTmux { });
+assert
+  !works (ownTmux {
+    pickKey = "b";
+  });
+assert works (ownTmux {
+  pickKey = "b";
+  configFile = "tmux/harness.conf";
+});
+# Codex's hooks beside others in one file, as for requirements.toml
+assert
+  lib.length
+    (agents.mergeHooks [
+      user.programs.codex.hooks
+      (agents.codexHooks { })
+    ]).Stop == 2;
 assert !allowing default && allowing everything;
 assert untouched.programs.claude-code.settings == { };
 assert lib.any (lib.hasInfix "settings is empty") untouched.warnings;
@@ -293,6 +345,14 @@ pkgs.runCommand "tmux-harness-integrations"
     [[ $(tmux -L test show -gv status) == off ]]
     tmux -L test list-keys -T prefix b | tee key
     grep -q 'tmux-harness pick --client #{client_name}' key
+    # Read again, the hooks do not pile up
+    tmux -L test source-file "$all/.config/tmux/tmux.conf"
+    for event in client-attached client-focus-in client-detached; do
+      [[ $(tmux -L test show-hooks -g $event | grep -c kitty-mark) == 1 ]]
+    done
+    # Quiet where the program is gone, as it is here
+    line=$(tmux -L test show-hooks -g client-attached | grep -o '! command.*[^"\\]' | sed 's|#{q:[a-z_]*}|x|g')
+    [[ -z $(sh -c "$line" 2>&1) ]]
     tmux -L test kill-server
     touch $out
   ''

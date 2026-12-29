@@ -45,16 +45,22 @@ pkgs.testers.runNixOSTest {
           ];
         };
         tmux-harness = {
-          gatewayKeys = [ keys.snakeOilEd25519PublicKey ];
-          settings.agents = [
+          gatewayKeys = [
             {
-              id = "claude-team";
-              kind = "claude";
-              label = "Claude Team";
-              command = "claude-team";
-              env.CLAUDE_CONFIG_DIR = "*/team";
+              key = keys.snakeOilEd25519PublicKey;
+              # The network of the test, not of its machines' other interface
+              from = [
+                "192.168.1.0/24"
+                "2001:db8:1::/64"
+              ];
             }
           ];
+          agents.claude-team = {
+            kind = "claude";
+            label = "Claude Team";
+            command = "claude-team";
+            env.CLAUDE_CONFIG_DIR = "*/team";
+          };
           web = {
             enable = true;
             hostNames = [ "agents.example.org" ];
@@ -76,11 +82,21 @@ pkgs.testers.runNixOSTest {
     build = {
       imports = [ common ];
       environment.etc."gateway-key" = key;
-      programs.ssh.knownHosts.desk.publicKey = keys.snakeOilEd25519PublicKey;
+      programs.ssh.knownHosts = {
+        desk.publicKey = keys.snakeOilEd25519PublicKey;
+        "gone.example.org".publicKey = keys.snakeOilEd25519PublicKey;
+      };
       services.tmux-harness.web = {
         enable = true;
         auth = "none";
-        remotes.desk = { };
+        remotes = {
+          desk = { };
+          # The same one, by a way that is not there
+          far = {
+            destination = "gone.example.org";
+            fallbacks = [ "desk" ];
+          };
+        };
         ssh.keyFile = "/etc/gateway-key";
       };
     };
@@ -130,6 +146,20 @@ pkgs.testers.runNixOSTest {
         assert "here-desk" in got, got
         got = build.succeed(f"su -l alice -c '{web} -f http://localhost/h/desk/v1/agents'")
         assert "Claude Team" in got, got
+
+    with subtest("the other host by its second address"):
+        got = build.wait_until_succeeds(f"su -l alice -c '{web} -f http://localhost/h/far/term/windows'", timeout=120)
+        assert "here-desk" in got, got
+
+    with subtest("health"):
+        for machine in desk, build:
+            machine.succeed("su -l alice -c 'tmux-harness health'")
+            machine.succeed("tmux-harness health --socket /run/user/1000/tmux-harness/default.sock")
+            machine.succeed("tmux-harness health --web")
+        desk.succeed("systemctl --user --machine=alice@.host kill -s STOP tmux-harnessd")
+        desk.fail("su -l alice -c 'tmux-harness health --timeout 2'")
+        desk.succeed("systemctl --user --machine=alice@.host kill -s CONT tmux-harnessd")
+        desk.succeed("su -l alice -c 'tmux-harness health'")
 
     with subtest("a restart keeps the key of the sessions"):
         before = desk.succeed("sha256sum /var/lib/tmux-harness-web/session.key")

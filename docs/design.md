@@ -1441,6 +1441,11 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   still be healthy. The HTTP status stays 200 for older clients that use it
   to detect a reachable daemon. This endpoint reads in-memory state only.
 
+- **`tmux-harness health`** is that request for a service monitor (systemd
+  notices a daemon that ended, not one that hangs): one request, a deadline for
+  all of it, exit 0 or 1. With `--web` it asks the web UI's socket for `/`; a
+  redirect to the sign-in is an answer too. It judges nothing else, so that a
+  monitor never restarts a daemon for what `status` or `doctor` complain about.
 - **`GET /v1/events`** (WebSocket), implemented: first the frame
   `{"type":"snapshot","host":...,"sessions":[...]}`, then every hub event as
   JSON with camelCase fields: `session.added`, `session.updated` (session
@@ -2236,6 +2241,11 @@ models = [                      # what a client offers for `--model` and `/model
 ]
 default-model = "opus"          # what it starts with; only where that cannot be found out
 ```
+
+The Nix modules ([nix.md](nix.md)) write this file: typed options for the
+entries, their models and the usage sensors, and a free-form `settings` for
+everything, which wins where both say something. So a new key needs no new
+option to be usable.
 
 An entry with an `id` of a built-in one overrides the fields it sets. `*` is
 the only wildcard. `kind` is the closed set the daemon has parsers for; an

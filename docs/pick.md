@@ -160,7 +160,8 @@ ESC P @kitty-cmd {"cmd":"focus-window","no_response":true,"payload":{"match":"va
 The window is found by its kitty user variable `harness_host`, which the
 host's own tmux sets in the window of every client that attaches, with
 `tmux-harness kitty-mark` from two hooks (put them in the tmux configuration
-of every host that `pick` lists):
+of every host that `pick` lists; the Home Manager module does with
+`integrations.tmux.kittyFocus`, see [Nix](nix.md#integrations)):
 
 ```tmux
 set-hook -ga client-attached 'run-shell -b "tmux-harness kitty-mark --tty #{q:hook_client} --host #{q:host_short}"'
@@ -194,6 +195,7 @@ through ssh (the text travels on stdin), and the window is not switched.
 | --- | --- |
 | `tmux-harness sessions [--json] [--socket PATH]` | The daemon's session list (with `--json` the raw `/v1/sessions?summary=1` answer, else tab-separated rows) |
 | `tmux-harness status [--json] [--socket PATH]` | How the daemon is doing: uptime, whether tmux answers, sessions and connections to the agents' servers, who told each session's state, failures, resources; exits with 1 when something is wrong |
+| `tmux-harness health [--web [SOCKET]] [--socket PATH] [--timeout S]` | Whether the daemon answers, or with `--web` the web UI: for a service monitor. Nothing but one request; exits with 1 when no good answer came in time (10 s) |
 | `tmux-harness doctor [--report] [--socket PATH]` | What is not set up right, each with a suggested fix: socket, daemon, hooks, transcripts, connections, agent versions. Changes nothing; exits with 1 when it found a problem. With `--report`: JSON to give to somebody else, without private data |
 | `tmux-harness panel open [--title T] -- CMD` / `panel close` | Run in an agent's pane: open (or reuse) or close that agent's panel (see [design](design.md#panels)) |
 | `tmux-harness send [--socket PATH] ID [TEXT]` | Send a line; the text comes from stdin when omitted |

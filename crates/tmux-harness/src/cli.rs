@@ -20,7 +20,7 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    fn path(&self) -> Option<PathBuf> {
+    pub(crate) fn path(&self) -> Option<PathBuf> {
         let runtime = crate::pick::runtime_dir();
         crate::pick::socket_path(
             self.socket.as_deref(),

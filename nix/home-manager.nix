@@ -27,7 +27,13 @@ let
   # The module also takes Gemini CLI
   isAgy = package: package != null && lib.getName package != "gemini-cli";
   agyOn = on && programs.antigravity-cli.enable or false;
-  tmuxOn = on && programs.tmux.enable;
+  tmuxLines = lib.optionalString on (
+    agents.tmuxConfig {
+      inherit command;
+      inherit (own.tmux) passthrough pickKey kittyFocus;
+    }
+  );
+  configFile = common.configFile cfg;
 
   managesClaude = settings: settings != { };
   areEvents = hooks: lib.isAttrs hooks && !lib.isDerivation hooks;
@@ -112,6 +118,20 @@ in
           example = "b";
           description = "Key after the prefix that opens the session picker in a popup.";
         };
+        kittyFocus = integration ''
+          Mark the kitty window of every client with this host's name, so that the picker of
+          another host can focus it (`pick.enter = "kitty"` there, see docs/pick.md).
+        '' false;
+        configFile = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          example = "tmux/tmux-harness.conf";
+          description = ''
+            For a `tmux.conf` that Home Manager does not write: the lines of this section go
+            into this file below `xdg.configHome`, which yours has to `source`. Without it
+            they go into `programs.tmux.extraConfig`.
+          '';
+        };
       };
     };
   };
@@ -171,8 +191,8 @@ in
             message = "services.tmux-harness: tmux-harnessd runs on Linux only.";
           }
           {
-            assertion = on && (own.tmux.passthrough || own.tmux.pickKey != null) -> programs.tmux.enable;
-            message = "services.tmux-harness.integrations.tmux needs programs.tmux.enable.";
+            assertion = tmuxLines != "" -> programs.tmux.enable || own.tmux.configFile != null;
+            message = "services.tmux-harness.integrations.tmux needs programs.tmux.enable, or tmux.configFile for a tmux.conf of your own.";
           }
         ];
 
@@ -210,12 +230,15 @@ in
           Install.WantedBy = [ "default.target" ];
         };
       }
-      (lib.mkIf (cfg.settings != { }) {
-        xdg.configFile."tmux-harness/config.toml".source = common.configFile cfg.settings;
+      (lib.mkIf (common.settings cfg != { }) {
+        xdg.configFile."tmux-harness/config.toml".source = configFile;
       })
       (lib.mkIf (codexOn && own.codex.appServer && programs.codex.package != null) {
-        home.file."${sessionVariables.CODEX_HOME or ".codex"}/packages/standalone/current/codex".source =
-          "${programs.codex.package}/bin/codex";
+        home.file."${sessionVariables.CODEX_HOME or ".codex"}/packages/standalone/current/codex" = {
+          source = "${programs.codex.package}/bin/codex";
+          # Codex puts its own there whenever it finds none
+          force = true;
+        };
       })
       (lib.mkIf (agyOn && own.agy.hooks && isAgy programs.antigravity-cli.package) (
         let
@@ -227,14 +250,12 @@ in
         else
           { home.file.".gemini/config/hooks.json".text = builtins.toJSON hooks; }
       ))
-      (lib.mkIf (tmuxOn && (own.tmux.passthrough || own.tmux.pickKey != null)) {
+      (lib.mkIf (tmuxLines != "" && own.tmux.configFile == null && programs.tmux.enable) {
         # First, so that the user's own lines win
-        programs.tmux.extraConfig = lib.mkBefore (
-          lib.optionalString own.tmux.passthrough "set -g allow-passthrough on\n"
-          + lib.optionalString (own.tmux.pickKey != null) ''
-            bind-key ${own.tmux.pickKey} run-shell -C 'display-popup -w 90% -h 90% -E "${command} pick --client #{client_name}"'
-          ''
-        );
+        programs.tmux.extraConfig = lib.mkBefore tmuxLines;
+      })
+      (lib.mkIf (tmuxLines != "" && own.tmux.configFile != null) {
+        xdg.configFile.${own.tmux.configFile}.text = tmuxLines;
       })
     ]
   );

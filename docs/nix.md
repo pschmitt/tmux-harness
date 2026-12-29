@@ -63,6 +63,63 @@ directory (`/run/user/…`), set `tmuxTmpdir = null`.
 **Agents** are found in the profiles of the user, in `~/.local/bin` and in
 `extraPackages`.
 
+### Agents, models and usage
+
+Variants of agents and how agents look, by id:
+
+```nix
+services.tmux-harness = {
+  agents = {
+    claude-team = {
+      order = 1; # variants before their plain agent
+      kind = "claude";
+      label = "Claude Team";
+      color = "#8b5cf6";
+      command = "claude-team";
+      env.CLAUDE_CONFIG_DIR = "*/team";
+      configDir = "~/.config/claude-team";
+      models = [ { id = "opus"; label = "Opus"; } ];
+      usage.pace.homeassistant = "sensor.claude_team_pace";
+    };
+    codex.color = "#48cdb9"; # the rest stays as it is
+  };
+  homeAssistant = {
+    url = "https://ha.example.org";
+    tokenFile = "/run/secrets/home-assistant-token";
+  };
+};
+```
+
+An agent has `enable`, `order`, `kind`, `label`, `icon`, `color`, `processes`,
+`paneAgent`, `args`, `env`, `command`, `configDir`, `models`, `defaultModel` and
+`usage.{pace,weekly}.homeassistant`; what they mean is in
+[Design](design.md#configuration). Several modules can add to one agent, and
+`enable = false` leaves it out. All other settings of `config.toml` go into
+`settings`, which wins; `settings.agents` still works and comes last.
+
+### Is it well?
+
+`tmux-harness health` asks the daemon and `tmux-harness health --web` the web UI,
+each for ten seconds at most (`--timeout`): one line, and 0 or 1. systemd restarts what
+ends; a monitor with these also notices what hangs. With Monit on NixOS:
+
+```nix
+{ config, lib, ... }:
+let
+  health = "${lib.getExe' config.services.tmux-harness.package "tmux-harness"} health";
+in
+{
+  services.monit.config = ''
+    check program tmux-harness-web with path "${health} --web"
+      if status != 0 for 3 cycles then alert
+    check program tmux-harnessd with path "${health} --socket /run/user/1000/tmux-harness/default.sock"
+      if status != 0 for 3 cycles then alert
+  '';
+}
+```
+
+It runs as root here, which may open both sockets. The module sets up no monitor itself.
+
 ## The web UI
 
 **Whoever reaches the page can run commands as `user`.** So it does not start
@@ -89,17 +146,6 @@ A full setup, with OpenID Connect, nginx and a second host:
   services.tmux-harness = {
     enable = true;
     user = "alice";
-
-    settings.agents = [
-      {
-        id = "claude-team";
-        kind = "claude";
-        label = "Claude Team";
-        command = "claude-team";
-        env.CLAUDE_CONFIG_DIR = "*/team";
-        config-dir = "~/.config/claude-team";
-      }
-    ];
 
     web = {
       enable = true;
@@ -134,7 +180,12 @@ A full setup, with OpenID Connect, nginx and a second host:
   services.tmux-harness = {
     enable = true;
     user = "alice";
-    gatewayKeys = [ "ssh-ed25519 AAAA… tmux-harness-web@desk" ];
+    gatewayKeys = [
+      {
+        key = "ssh-ed25519 AAAA… tmux-harness-web@desk";
+        from = [ "10.0.0.0/8" ]; # optional: only from there
+      }
+    ];
   };
 }
 ```
@@ -143,7 +194,13 @@ A full setup, with OpenID Connect, nginx and a second host:
   redirect URI `https://agents.example.org/auth/callback`, and the groups in the
   ID token. The name there (`preferred_username`) has to be `alice`, or set
   `web.allowedUsers`.
-- **The SSH key** has no passphrase: `ssh-keygen -t ed25519 -N ''`.
+- **The SSH key** has no passphrase: `ssh-keygen -t ed25519 -N ''`. On the other
+  host it opens terminals and reaches sockets, nothing else, and with `from` only
+  from those addresses.
+- **A second way** to a host, for instance through another VPN:
+  `web.remotes.build.fallbacks = [ "build.other.example.org" ]`. A destination that
+  does not answer on its SSH port within three seconds is skipped, and the last one
+  is taken unasked. The host key is looked up under the first name for all of them.
 - **Reach.** The module opens no firewall port. Keep the page on a private
   network or VPN, for instance with `allow` and `deny` in the virtual host's
   `extraConfig`.
@@ -162,7 +219,7 @@ answers 504 when its gateway is gone.
 
 The Home Manager module connects the agents and tmux to the daemon. It touches
 only programs that are enabled there (`programs.claude-code`, `programs.codex`,
-`programs.antigravity-cli`, `programs.tmux`), adds to your own hooks and
+`programs.antigravity-cli`, `programs.tmux` or a [file for tmux](#your-own-tmuxconf)), adds to your own hooks and
 settings, and leaves no trace of what is switched off. Everything is below
 `services.tmux-harness.integrations`; `enable = false` switches all of it off.
 
@@ -173,21 +230,39 @@ settings, and leaves no trace of what is switched off. Everything is below
 | `claude.allowBashInBypass` | off | the hook **answers for you** when Claude asks about Bash in bypass mode ([details](claude-hooks.md#bash-questions-in-bypass-mode)) | you are asked |
 | `codex.hooks` | on | hooks in `programs.codex.hooks`; trust them once with `/hooks` in Codex | states come from Codex's app-server alone, or from its files |
 | `codex.appServer` | off | the app-server starts from `programs.codex.package`, not from a store path that Codex remembers | after a garbage collection Codex may say "daemon executable not found" |
-| `agy.hooks` | on | hooks in `~/.gemini/config/hooks.json` | states come from its server or its reports (next line) |
+| `agy.hooks` | on | hooks in `~/.gemini/config/hooks.json`, also one at the start of a session | states come from its server or its reports (next line), and an agy that was only opened may show late |
 | `agy.wrapper` | on | `agy` starts with `AGY_CLI_OSC7501=on` and a new `ANTIGRAVITY_SERVER_CSRF_TOKEN`; no other flag or variable changes | questions and permissions are read from the screen and answered with keys |
 | `tmux.passthrough` | off | `allow-passthrough on`: images in terminals. Output of programs can then reach your terminal past tmux | no images from programs in tmux |
 | `tmux.pickKey` | `null` | the key after the prefix that opens the [session picker](pick.md), such as `"b"` | bind it yourself |
+| `tmux.kittyFocus` | off | three hooks that mark the kitty window of each client, so that the picker of another host can [focus it](pick.md#focusing-a-kitty-window) | the picker opens a window for the host |
+| `tmux.configFile` | `null` | where the lines of `tmux.*` go instead of `programs.tmux.extraConfig` | with `programs.tmux.enable`, there |
 
 - **Files you keep yourself** are not overwritten. With an empty
   `programs.claude-code.settings` the module leaves `settings.json` alone and
-  warns. If `~/.codex/hooks.json`, `~/.gemini/config/hooks.json` or, with
-  `codex.appServer`, `~/.codex/packages/standalone/current/codex` exists, Home
+  warns. If `~/.codex/hooks.json` or `~/.gemini/config/hooks.json` exists, Home
   Manager stops and names it: move it away (`home-manager switch -b backup`) or
-  switch the integration off.
+  switch the integration off. The exception is `codex.appServer`: it replaces
+  `~/.codex/packages/standalone/current/codex`, which Codex writes itself.
 - **OpenCode** needs nothing: the daemon finds its server.
 - **`resume`** and the variants of agents read `settings.agents`, as the daemon does.
 - **[Topics](design.md#topics)** need a line in your agents' instructions, for
   instance: "Set the topic of the conversation with `tmux-harness topic TEXT`".
+
+### Your own tmux.conf
+
+Without `programs.tmux`, let the module write a file and read it from yours:
+
+```nix
+services.tmux-harness.integrations.tmux = {
+  pickKey = "b";
+  kittyFocus = true;
+  configFile = "tmux/tmux-harness.conf";
+};
+```
+
+```tmux
+source-file -q ~/.config/tmux/tmux-harness.conf
+```
 
 ### Without Home Manager
 
@@ -199,6 +274,10 @@ The flake's `lib` has the same pieces:
   claude = tmux-harness.lib.claudeHooks { };
   codex = tmux-harness.lib.codexHooks { };
   agy = tmux-harness.lib.agyHooks { };
+  # One of them beside your own hooks, for instance in Codex's requirements.toml
+  both = tmux-harness.lib.mergeHooks [ myHooks (tmux-harness.lib.codexHooks { }) ];
+  # Lines for tmux.conf
+  tmux = tmux-harness.lib.tmuxConfig { pickKey = "b"; kittyFocus = true; };
   # Around a status line of your own
   statusLine = tmux-harness.lib.claudeStatusLine { own.command = "my-status-line"; };
   # The wrapped agy, for environment.systemPackages
@@ -209,12 +288,13 @@ The flake's `lib` has the same pieces:
 }
 ```
 
-For all but `wrapAgy`, `command` names another `tmux-harness` than the one in
+For all but `wrapAgy` and `mergeHooks`, `command` names another `tmux-harness` than the one in
 `PATH`.
 
 ## Options
 
-All below `services.tmux-harness`. The modules' source has their full
+All below `services.tmux-harness`. What is empty, `null` or off leaves no trace in what the
+modules write. The modules' source has their full
 descriptions.
 
 | Option | Default | |
@@ -223,10 +303,14 @@ descriptions.
 | `user` | | whose tmux it watches (NixOS only) |
 | `package`, `tmuxPackage` | the flake's, nixpkgs' | the programs |
 | `tmuxTmpdir` | from `programs.tmux` | `$TMUX_TMPDIR` of the tmux server; `null` is the runtime directory |
-| `settings` | `{ }` | `config.toml`: variants of agents, usage sources ([Design](design.md#configuration)) |
+| `agents` | `{ }` | variants of agents, looks, models and usage sensors ([above](#agents-models-and-usage)) |
+| `agents.NAME.enable` | `true` | `false` leaves the entry out |
+| `homeAssistant.url`, `.urlFile`, `.tokenFile` | `null` | where the sensors are read |
+| `settings` | `{ }` | the rest of `config.toml` ([Design](design.md#configuration)) |
 | `extraPackages`, `environment`, `extraArgs` | | more for the daemon's `PATH`, environment and command line |
 | `integrations` | see [above](#integrations) | hooks, wrappers and tmux settings (Home Manager only) |
-| `gatewayKeys` | `[ ]` | SSH keys of web UIs elsewhere that show this host (NixOS only, as all below) |
+| `gatewayKeys` | `[ ]` | SSH keys of web UIs elsewhere that show this host: a string, or `{ key; from; }` (NixOS only, as all below) |
+| `gatewayKeys.*.from` | `[ ]` | addresses the key is limited to; empty: none |
 | `web.enable` | `false` | the web UI |
 | `web.hostNames` | `[ ]` | names the page is opened under |
 | `web.auth` | `"oidc"` | `"oidc"`, `"proxy"` (a login proxy sets `Remote-User`) or `"none"` |
@@ -236,6 +320,7 @@ descriptions.
 | `web.socket`, `web.socketUser` | `/run/tmux-harness-web.sock`, nginx or `user` | where it listens, and who may open it |
 | `web.sessionKeyFile` | made at the first start | the key that signs the sessions |
 | `web.remotes.NAME.destination`, `.mosh` | `NAME`, `false` | other hosts to show |
+| `web.remotes.NAME.fallbacks` | `[ ]` | other addresses of the host, for when `destination` does not answer |
 | `web.ssh.keyFile`, `web.ssh.extraConfig` | | how it reaches them |
 | `web.name`, `web.unnamed`, `web.peer` | the host name | names, and two gateways |
 | `web.looks.NAME.color`, `.icon` | | how the hosts look |

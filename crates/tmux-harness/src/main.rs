@@ -6,6 +6,7 @@
 
 mod cli;
 mod doctor;
+mod health;
 mod hook;
 mod nudge;
 mod osc_tap;
@@ -75,6 +76,9 @@ enum Command {
     /// How the daemon is doing: uptime, whether tmux answers, connections to the agents'
     /// servers, failures, resources. Exits with 1 when something is wrong.
     Status(cli::StatusArgs),
+    /// Whether the daemon, or with `--web` the web UI, answers in time: for monitors. Exits
+    /// with 0 when it does, else with 1.
+    Health(health::Args),
     /// What is not set up right and how to fix it: socket, daemon, hooks, transcripts,
     /// connections, agent versions. Changes nothing; exits with 1 when it found a problem.
     Doctor(cli::DoctorArgs),
@@ -122,6 +126,7 @@ fn main() {
         Command::Pick(args) => std::process::exit(pick::run(args)),
         Command::Sessions(args) => std::process::exit(cli::sessions(args)),
         Command::Status(args) => std::process::exit(cli::status(args)),
+        Command::Health(args) => std::process::exit(health::run(args)),
         Command::Doctor(args) => std::process::exit(cli::doctor(args)),
         Command::Send(args) => std::process::exit(cli::send(args)),
         Command::Respond(args) => std::process::exit(cli::respond(args)),

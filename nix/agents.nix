@@ -81,6 +81,29 @@ rec {
   # Hooks of one event after those that are there already
   mergeHooks = lib.zipAttrsWith (_: lib.concatLists);
 
+  # Lines for tmux.conf, `""" when nothing is chosen. The hooks have an index, so that reading
+  # the file again replaces them, and are quiet when tmux-harness is gone.
+  tmuxConfig =
+    {
+      command ? "tmux-harness",
+      passthrough ? false,
+      pickKey ? null,
+      kittyFocus ? false,
+    }:
+    let
+      mark =
+        event: arguments:
+        "set-hook -g ${event}[70] 'run-shell -b \"! command -v ${command} >/dev/null || ${command} kitty-mark --tty #{q:hook_client}${arguments}\"'\n";
+      host = " --host #{q:host_short}";
+    in
+    lib.optionalString passthrough "set -g allow-passthrough on\n"
+    + lib.optionalString (pickKey != null) ''
+      bind-key ${pickKey} run-shell -C 'display-popup -w 90% -h 90% -E "${command} pick --client #{client_name}"'
+    ''
+    + lib.optionalString kittyFocus (
+      mark "client-attached" host + mark "client-focus-in" host + mark "client-detached" ""
+    );
+
   # agy that reports its state in tmux (OSC 7501), and whose server lets the daemon in: with a
   # token that is new for every start. Nothing else about it changes.
   wrapAgy =

@@ -1,4 +1,5 @@
-# What the modules refuse, and what they say then. Evaluates only, builds nothing.
+# What the modules refuse, and what they say then; what the options write, and that they leave
+# no trace when they are not used.
 #   nix build .#checks.x86_64-linux.modules
 {
   self,
@@ -48,6 +49,7 @@ let
               profileDirectory = "/home/alice/.nix-profile";
               sessionVariables = { };
             };
+            xdg.configFile = { };
             programs.tmux = {
               enable = true;
               secureSocket = true;
@@ -67,9 +69,11 @@ let
       lib.filter (a: !a.assertion && lib.hasPrefix "services.tmux-harness" a.message) config.assertions
     );
 
-  web =
+  webWith =
     settings:
-    refusals (nixos {
+    nixos {
+      # Only named, never run
+      package = pkgs.hello;
       web = lib.recursiveUpdate {
         enable = true;
         hostNames = [ "agents.example.org" ];
@@ -78,7 +82,96 @@ let
           group = "agents";
         };
       } settings;
-    });
+    };
+  web = settings: refusals (webWith settings);
+
+  key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ web@desk";
+  keysOf =
+    gatewayKeys: (nixos { inherit gatewayKeys; }).users.users.alice.openssh.authorizedKeys.keys;
+  refused = value: !(builtins.tryEval (builtins.deepSeq value value)).success;
+
+  # The same agents, as options and as they are in the file
+  typed = {
+    agents = {
+      # Before `claude`, which the alphabet has first
+      claude-team = {
+        order = 1;
+        kind = "claude";
+        label = "Claude Team";
+        color = "#8b5cf6";
+        paneAgent = "claude-team";
+        env.CLAUDE_CONFIG_DIR = "*/team";
+        configDir = "~/team";
+        models = [
+          {
+            id = "opus";
+            label = "Opus";
+          }
+          { id = "haiku"; }
+        ];
+        defaultModel = "opus";
+        usage.pace.homeassistant = "sensor.pace";
+      };
+      claude.color = "#d97757";
+      codex.enable = false;
+    };
+    homeAssistant = {
+      url = "https://ha.example.org";
+      tokenFile = "/run/secrets/ha";
+    };
+  };
+  written = {
+    agents = [
+      {
+        id = "claude-team";
+        kind = "claude";
+        label = "Claude Team";
+        color = "#8b5cf6";
+        pane-agent = "claude-team";
+        env.CLAUDE_CONFIG_DIR = "*/team";
+        config-dir = "~/team";
+        models = [
+          {
+            id = "opus";
+            label = "Opus";
+          }
+          { id = "haiku"; }
+        ];
+        default-model = "opus";
+        usage.pace.homeassistant = "sensor.pace";
+      }
+      {
+        id = "claude";
+        color = "#d97757";
+      }
+    ];
+    homeassistant = {
+      url = "https://ha.example.org";
+      token-file = "/run/secrets/ha";
+    };
+  };
+  common = import ./options.nix { inherit self lib pkgs; };
+  file =
+    settings:
+    common.settings
+      (lib.evalModules {
+        modules = [
+          { inherit (common) options; }
+          {
+            config = {
+              tmuxTmpdir = null;
+            }
+            // settings;
+          }
+        ];
+      }).config;
+
+  sshConfig =
+    remotes:
+    (webWith {
+      inherit remotes;
+      ssh.keyFile = "/run/secrets/ssh-key";
+    }).systemd.services.tmux-harness-web.serviceConfig.ExecStart;
 
   peer = {
     remotes.build = { };
@@ -164,6 +257,23 @@ let
       })
       "this host itself"
     ];
+    fallback = [
+      (web {
+        remotes.build.fallbacks = [ "build.vpn.example.org" ];
+        ssh.keyFile = "/run/secrets/ssh-key";
+      })
+      null
+    ];
+    fallback-url = [
+      (web {
+        remotes.build = {
+          destination = "ssh://build:2222";
+          fallbacks = [ "build.vpn.example.org" ];
+        };
+        ssh.keyFile = "/run/secrets/ssh-key";
+      })
+      "HOST or USER@HOST"
+    ];
     two-gateways = [
       (web peer)
       null
@@ -198,4 +308,108 @@ assert lib.assertMsg (wrong == { }) "unexpected answers of the modules: ${builti
 assert lib.elem "\"X=a b\""
   (home { environment.X = "a b"; }).systemd.user.services.tmux-harnessd.Service.Environment;
 assert (home { settings.agents = [ { id = "x"; } ]; }).xdg.configFile ? "tmux-harness/config.toml";
-pkgs.runCommand "tmux-harness-modules" { } "touch $out"
+# Typed settings: as written by hand, together with those, and none at all
+assert file typed == written;
+assert file { settings = written; } == written;
+assert
+  file (
+    typed
+    // {
+      settings = {
+        agents = [ { id = "x"; } ];
+        homeassistant.url = "https://b";
+      };
+    }
+  ) == {
+    agents = written.agents ++ [ { id = "x"; } ];
+    homeassistant = written.homeassistant // {
+      url = "https://b";
+    };
+  };
+assert file { } == { };
+assert file { agents.codex.enable = false; } == { };
+assert refused (file {
+  agents.x.color = "red";
+});
+assert (home typed).xdg.configFile ? "tmux-harness/config.toml";
+assert (home { agents.codex.enable = false; }).xdg.configFile == { };
+assert !((nixos { }).environment.sessionVariables ? TMUX_HARNESS_CONFIG);
+assert (nixos typed).environment.sessionVariables ? TMUX_HARNESS_CONFIG;
+# Keys: as before without `from`, and nothing gets in with either
+assert keysOf [ ] == [ ];
+assert
+  keysOf [
+    key
+    "${key}\n"
+    { inherit key; }
+  ] == lib.replicate 3 "restrict,pty,port-forwarding ${key}";
+assert
+  keysOf [
+    {
+      inherit key;
+      from = [
+        "10.0.0.0/8"
+        "fd00::/8"
+      ];
+    }
+  ] == [ ''from="10.0.0.0/8,fd00::/8",restrict,pty,port-forwarding ${key}'' ];
+assert lib.all (bad: refused (keysOf [ bad ])) [
+  "command=\"sh\" ${key}"
+  "agent-forwarding,${key}"
+  "${key}\nssh-ed25519 AAAA"
+  "ssh-ed25519"
+  ""
+  {
+    inherit key;
+    from = [ ''10.0.0.1",command="sh'' ];
+  }
+  {
+    inherit key;
+    from = [ "10.0.0.1,*" ];
+  }
+];
+pkgs.runCommand "tmux-harness-modules"
+  {
+    nativeBuildInputs = [
+      pkgs.openssh
+      pkgs.python3
+    ];
+    plain = sshConfig { build.destination = "alice@build.example.org"; };
+    three = sshConfig {
+      build = {
+        destination = "build.example.org";
+        fallbacks = [
+          "127.0.0.1"
+          "bob@last.example.org"
+        ];
+      };
+    };
+  }
+  ''
+    config() { grep -o '/nix/store/[^ "]*-ssh_config' <<< "$1" | head -1; }
+    echo "== without fallbacks there is nothing of them"
+    [[ $plain == *build=alice@build.example.org* ]]
+    ! grep -E 'Match|HostName|HostKeyAlias' "$(config "$plain")"
+
+    echo "== with them, the first that answers is taken"
+    [[ $three == *build=build* ]]
+    export RUNTIME_DIRECTORY=$TMPDIR CREDENTIALS_DIRECTORY=$TMPDIR
+    python3 - > port << 'EOF' &
+    import socket, time
+    s = socket.create_server(("127.0.0.1", 0))
+    print(s.getsockname()[1], flush=True)
+    time.sleep(600)
+    EOF
+    server=$!
+    until [[ -s port ]]; do sleep 0.1; done
+    # Another user of the port: not the one ssh would talk to
+    goes() { ssh -G -F "$(config "$three")" -p "$1" build | grep -E '^(user|hostname|hostkeyalias) ' | sort | tr '\n' ' '; }
+    [[ $(goes "$(< port)") == "hostkeyalias build.example.org hostname 127.0.0.1 user alice " ]]
+    kill $server
+    [[ $(goes "$(< port)") == "hostkeyalias build.example.org hostname last.example.org user bob " ]]
+
+    echo "== a connection that is open is not asked about"
+    python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("build.ctl")'
+    [[ $(goes "$(< port)") == "hostkeyalias build.example.org hostname build.example.org user alice " ]]
+    touch $out
+  ''

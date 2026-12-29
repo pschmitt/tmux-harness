@@ -14,6 +14,7 @@ let
   common = import ./options.nix { inherit self lib pkgs; };
   json = pkgs.formats.json { };
 
+  configured = common.settings cfg != { };
   oidc = web.auth == "oidc";
   remotes = lib.attrNames web.remotes;
   mosh = lib.filter (name: web.remotes.${name}.mosh) remotes;
@@ -33,9 +34,44 @@ let
     ssh-key = web.ssh.keyFile;
   };
 
+  # `user@host` in two
+  hostOf = destination: lib.last (lib.splitString "@" destination);
+  userOf =
+    destination:
+    let
+      user = lib.removeSuffix "@${hostOf destination}" destination;
+    in
+    lib.optionalString (user != destination) "User ${user}\n";
+  answers = pkgs.writeShellScript "tmux-harness-web-answers" ''
+    # Whether to go to HOST:PORT for NAME. Over a connection that is open ssh goes nowhere,
+    # but reads its configuration all the same: no need to ask then.
+    [[ -S "$RUNTIME_DIRECTORY/$1.ctl" ]] && exit 0
+    exec ${lib.getExe' pkgs.coreutils "timeout"} 3 ${pkgs.runtimeShell} -c 'exec 3<>"/dev/tcp/$0/$1"' "$2" "$3" 2>/dev/null
+  '';
+  # Every destination but the last is asked, in their order, until one answers. `host` stops
+  # matching as soon as there is a HostName, so no more are asked. It is one host with one key,
+  # known under its first destination.
+  ways =
+    name: r:
+    let
+      all = [ r.destination ] ++ r.fallbacks;
+      key = hostOf r.destination;
+      to = destination: ''
+        ${userOf destination}HostName ${hostOf destination}
+        HostKeyAlias ${key}
+      '';
+    in
+    lib.concatMapStrings (destination: ''
+      Match originalhost ${name} host ${name} exec "${answers} ${name} ${hostOf destination} %p"
+      ${to destination}'') (lib.init all)
+    + ''
+      Match originalhost ${name} host ${name}
+      ${to (lib.last all)}'';
+  withFallbacks = lib.filterAttrs (_: r: r.fallbacks != [ ]) web.remotes;
+
   sshConfig = pkgs.writeText "tmux-harness-web-ssh_config" ''
     ${web.ssh.extraConfig}
-    Host *
+    ${lib.concatStrings (lib.mapAttrsToList ways withFallbacks)}Host *
       User ${cfg.user}
       IdentityFile ''${CREDENTIALS_DIRECTORY}/ssh-key
       IdentitiesOnly yes
@@ -74,7 +110,12 @@ let
     ++ flag "--name" web.name
     ++ flag "--unnamed" web.unnamed
     ++ flag "--peer" web.peer
-    ++ flags "--remote" (lib.mapAttrsToList (name: r: "${name}=${r.destination}") web.remotes)
+    ++ flags "--remote" (
+      # With fallbacks, `ways` above has the destinations
+      lib.mapAttrsToList (
+        name: r: "${name}=${if r.fallbacks == [ ] then r.destination else name}"
+      ) web.remotes
+    )
     ++ flags "--mosh" mosh
     ++ lib.optionals (remotes != [ ]) [
       "--ssh"
@@ -124,9 +165,33 @@ in
     };
 
     gatewayKeys = mkOption {
-      type = types.listOf types.str;
+      type = types.listOf (
+        types.coercedTo types.str (key: { key = lib.trim key; }) (
+          types.submodule {
+            options = {
+              key = mkOption {
+                # Nothing before the key type, where sshd reads options, and one line
+                type = types.strMatching "(sk-)?(ssh|ecdsa)-[a-z0-9@.-]+ [A-Za-z0-9+/]+=*( [^\n\r]*)?";
+                description = "The public key.";
+              };
+              from = mkOption {
+                type = types.listOf (types.strMatching "!?[A-Za-z0-9.:*?_/%-]+");
+                default = [ ];
+                example = [ "10.0.0.0/8" ];
+                description = "Addresses, networks or patterns it is taken from, as `from=` of `sshd`. Empty: from everywhere.";
+              };
+            };
+          }
+        )
+      );
       default = [ ];
-      example = [ "ssh-ed25519 AAAA… web@desk" ];
+      example = [
+        "ssh-ed25519 AAAA… web@desk"
+        {
+          key = "ssh-ed25519 AAAA… web@nas";
+          from = [ "100.64.0.0/10" ];
+        }
+      ];
       description = ''
         Public SSH keys of the web UIs on other hosts that show this one too. Each may open
         terminals and reach the daemon as `user`, which is as much as a login.
@@ -228,6 +293,16 @@ in
                   default = name;
                   example = "alice@build.example.org";
                   description = "What `ssh` takes.";
+                };
+                fallbacks = mkOption {
+                  type = types.listOf (types.strMatching "([A-Za-z0-9._-]+@)?[A-Za-z0-9.:_-]+");
+                  default = [ ];
+                  example = [ "build.vpn.example.org" ];
+                  description = ''
+                    Other addresses of the same host, `HOST` or `USER@HOST`, for when
+                    `destination` does not answer within three seconds: the first that does is
+                    taken, the last one unasked. Its key is looked up as that of `destination`.
+                  '';
                 };
                 mosh = lib.mkEnableOption "mosh for the terminals of this host (it needs mosh and open UDP ports there)";
               };
@@ -352,16 +427,18 @@ in
         environment = {
           systemPackages = [ cfg.package ];
           # `tmux-harness pick` and `resume` read it as well
-          etc."tmux-harness/config.toml" = lib.mkIf (cfg.settings != { }) {
-            source = common.configFile cfg.settings;
-          };
-          sessionVariables = lib.mkIf (cfg.settings != { }) {
+          etc."tmux-harness/config.toml" = lib.mkIf configured { source = common.configFile cfg; };
+          sessionVariables = lib.mkIf configured {
             TMUX_HARNESS_CONFIG = "/etc/tmux-harness/config.toml";
           };
         };
 
         users.users.${cfg.user} = {
-          openssh.authorizedKeys.keys = map (key: "restrict,pty,port-forwarding ${key}") cfg.gatewayKeys;
+          openssh.authorizedKeys.keys = map (
+            { key, from }:
+            lib.optionalString (from != [ ]) ''from="${lib.concatStringsSep "," from}",''
+            + "restrict,pty,port-forwarding ${key}"
+          ) cfg.gatewayKeys;
           # The web UI needs the daemon also while nobody is logged in
           linger = lib.mkIf (web.enable || cfg.gatewayKeys != [ ]) (lib.mkDefault true);
         };
@@ -381,8 +458,8 @@ in
                 "/run/current-system/sw/bin"
               ]
             )
-            // lib.optionalAttrs (cfg.settings != { }) {
-              TMUX_HARNESS_CONFIG = "${common.configFile cfg.settings}";
+            // lib.optionalAttrs configured {
+              TMUX_HARNESS_CONFIG = "${common.configFile cfg}";
             };
           serviceConfig = common.service // {
             ExecStart = common.command cfg;
@@ -421,6 +498,12 @@ in
           {
             assertion = remotes != [ ] -> web.ssh.keyFile != null;
             message = "services.tmux-harness.web.remotes needs web.ssh.keyFile: the service does not see ~/.ssh.";
+          }
+          {
+            assertion = lib.all (
+              r: builtins.match "([A-Za-z0-9._-]+@)?[A-Za-z0-9.:_-]+" r.destination != null
+            ) (lib.attrValues withFallbacks);
+            message = "services.tmux-harness.web.remotes: with fallbacks, destination has to be HOST or USER@HOST.";
           }
           {
             assertion = !lib.elem web.name remotes;
