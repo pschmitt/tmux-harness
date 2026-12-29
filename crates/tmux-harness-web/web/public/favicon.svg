@@ -1,7 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <!-- The logo for a tab: a dark tile is lost on a dark tab bar, and only its narrow clip was left -->
-  <rect width="256" height="256" rx="58" fill="#93bcff"/>
-  <path d="M208 92a44 44 0 0 0-44-44H104a56 56 0 0 0-56 56V152a56 56 0 0 0 56 56H164a44 44 0 0 0 44-44" fill="none" stroke="#141b2e" stroke-width="28" stroke-linecap="round"/>
-  <rect x="190" y="98" width="36" height="60" rx="6" fill="#0f7a43"/>
-  <path d="M106 96l32 32-32 32" fill="none" stroke="#141b2e" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- assets/logo.svg for a browser tab. A dark tab bar swallows its tile, and the narrow clip alone looks
+       squished: the rim keeps the square visible. The mark is scaled as a whole, its lines a bit heavier,
+       and the rim and the gate lie on whole pixels at 16 px. -->
+  <rect width="256" height="256" rx="58" fill="#141b2e"/>
+  <rect x="8" y="8" width="240" height="240" rx="50" fill="none" stroke="#4a6190" stroke-width="16"/>
+  <g transform="translate(14.2 16.6) scale(.87)" fill="none" stroke-linecap="round">
+    <path d="M186 74a42 42 0 0 0-42-38h-28a48 48 0 0 0-48 48v88a48 48 0 0 0 48 48h28a42 42 0 0 0 42-38" stroke="#93bcff" stroke-width="34.5"/>
+    <path d="M108 100l28 28-28 28" stroke="#eef3ff" stroke-width="27.6" stroke-linejoin="round"/>
+  </g>
+  <rect x="160" y="102" width="32" height="52" rx="6" fill="#6fd391"/>
 </svg>

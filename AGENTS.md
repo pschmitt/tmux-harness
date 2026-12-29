@@ -51,6 +51,8 @@ before changing anything; update it when a decision changes.
     for all of them.
 - Keep `README.md` short (see the `readme` skill); details go to `docs/`.
 - The logo is `assets/logo.svg`; Circus and the README use it. Browser tabs have
-  `web/public/favicon.svg`, the same on a light tile.
+  `web/public/favicon.svg`: the same mark and tile with a rim, so that the tile
+  shows on a dark tab bar. Change both together, and the number behind the
+  favicon's address (`index.html`, `auth.rs`).
 - No private infrastructure details in this public repository.
 - License: GPL-3.0-only.
