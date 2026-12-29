@@ -322,11 +322,13 @@ embeds a note instead of the page; the Nix package builds both.
   conversation, or opens a shell in a new tmux window (computer, tmux session,
   folder). Menus and the palette open a terminal without
   asking, and so does holding the button (`lib/longpress.ts`).
-- **New conversation** has the folder in one row, with the
-  folders in use below it, and under the agents the usage limits of the chosen
-  one's account. A press on the folder opens the folder list (`FolderPicker.svelte`)
-  over the sheet; back leaves it without a change. The folders in use are those
-  just chosen, that of the last start, and then where an agent did something last. The field filters, or takes a
+- **New conversation** begins with the prompt, which is optional, then the agents with the usage
+  limits of the chosen one's account, the folder with those in use below it, the computer and the
+  model. "Default" says which model that is where the host knows it (`defaultModel` of `GET agents`).
+  All of it fits a desktop's sheet without scrolling. A press on the folder opens the folder list
+  (`FolderPicker.svelte`) over the sheet; back leaves it without a change. The path and the way up
+  stay above the list. The folders in use are those just chosen, that of the last start, and then
+  where an agent did something last. The field filters, or takes a
   path (`~/src/ap`). By keyboard: the arrows and `Enter` go into a folder,
   `Backspace` goes up, `Ctrl` `Enter` uses the one that is shown.
 - Its **prompt** is optional. The conversation opens at once and says above

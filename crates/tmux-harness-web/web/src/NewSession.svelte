@@ -1,14 +1,14 @@
 <script lang="ts">
   import ProgramIcon from './ProgramIcon.svelte'
-  import { CloudOff, Folder, History, ChevronRight, MessageSquare, Play, SquareTerminal, X } from '@lucide/svelte'
+  import { ChevronRight, CloudOff, Folder, History, MessageSquare, Play, SquareTerminal, X } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import FolderPicker from './FolderPicker.svelte'
-  import HostPicker from './HostPicker.svelte'
+  import HostIcon from './HostIcon.svelte'
   import Meters from './Meters.svelte'
   import Select from './Select.svelte'
   import { nameOf } from './lib/folders'
   import { touch } from './lib/layout'
-  import { modelOption } from './lib/controls'
+  import { defaultOption, modelOption } from './lib/controls'
   import { sessions } from './lib/sessions.svelte'
   import { Starter, draft } from './lib/start.svelte'
   import { shortPath } from './lib/timeline'
@@ -20,6 +20,7 @@
   let box: HTMLDialogElement
   let form = $state<HTMLFormElement>()
   let changer = $state<HTMLButtonElement>()
+  let words = $state<HTMLTextAreaElement>()
   const starter = untrack(() => new Starter(first, wanted))
   /** Of the account that the chosen agent runs on. */
   let limits = $derived(usage.of(starter.host, starter.agentId))
@@ -27,6 +28,9 @@
   let opening = $state(false)
   /** Those of the host; `starter` only knows the ones with a conversation. */
   let places = $derived([...new Map(windows.all.filter((w) => w.host === starter.host).map((w) => [w.session, w.sessionName]))])
+  let tmux = $derived(kind === 'terminal' ? places : starter.tmuxSessions)
+  /** Where a folder is, unless its name says that. */
+  const inside = (path: string) => { const short = shortPath(path); return short === nameOf(path) ? '' : short.slice(0, short.lastIndexOf('/')) || '/' }
   let live = $derived(sessions.on(starter.host)?.link === 'live')
   /** The folder list is over the sheet. */
   let choosing = $state(false)
@@ -35,7 +39,7 @@
     box.showModal()
     // A keyboard would cover half of the sheet
     if (touch()) box.focus()
-    else changer?.focus()
+    else words?.focus()
   })
   function keys(event: KeyboardEvent) {
     if (choosing || event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return
@@ -71,61 +75,65 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <dialog bind:this={box} {onclose} oncancel={(e) => { if (choosing && e.target === box) { e.preventDefault(); void leave() } }} onkeydown={keys} tabindex="-1" aria-labelledby={choosing ? 'folder-title' : 'new-title'}>
   {#if choosing}<FolderPicker host={starter.host} folder={starter.folder} onuse={use} onback={leave} />{:else}
-  <div class="top"><h2 id="new-title">New {kind}</h2>{#if kind === 'conversation'}<button type="button" class="plain" onclick={() => onresume(starter.host)}><History />Resume</button>{/if}</div>
-  <form bind:this={form} onsubmit={start}>
-    <div class="fields">
+  <div class="top">
+    <h2 id="new-title" class="sr">New {kind}</h2>
     <div class="which" role="radiogroup" aria-label="What to open">
       <label><input type="radio" name="kind" value="conversation" bind:group={kind} /><MessageSquare />Conversation</label>
       <label><input type="radio" name="kind" value="terminal" bind:group={kind} /><SquareTerminal />Terminal</label>
     </div>
-    <HostPicker bind:host={starter.host} onchange={() => starter.moved()} />
-    {#if kind === 'conversation'}
-    <fieldset>
-      <legend>Agent</legend>
-      {#each starter.agents as a (a.id)}
-        <label class="agent" style:--agent={a.color}>
-          <input type="radio" name="agent" value={a.id} bind:group={starter.agentId} onchange={() => (starter.model = '')} />
-          <ProgramIcon of={a.kind} />{a.label}
-        </label>
-      {/each}
-    </fieldset>
-    {#if limits}<div class="limits" role="group" aria-label="Usage limits"><Meters usage={limits} host={starter.host} /></div>{/if}
-    <div class="pair">
-      {#if starter.agent?.models?.length}
-        <div class="field"><span aria-hidden="true">Model</span>
-          <Select label="Model" bind:value={starter.model} options={[{ value: '', label: 'Default' }, ...starter.agent.models.map((m) => ({ value: m.id, label: modelOption(m) }))]} />
-        </div>
+    <button type="button" class="plain icon" aria-label="Close" title="Close (Esc)" onclick={() => box.close()}><X /></button>
+  </div>
+  <form bind:this={form} onsubmit={start}>
+    <div class="fields">
+      {#if kind === 'conversation'}
+        <textarea bind:this={words} bind:value={draft.text} rows="3" aria-label="Prompt" placeholder="What should it do? You can leave this empty." autocapitalize="sentences"></textarea>
+        <fieldset>
+          <legend class="sr">Agent</legend>
+          {#each starter.agents as a (a.id)}
+            <label class="agent" style:--agent={a.color}>
+              <input type="radio" name="agent" value={a.id} bind:group={starter.agentId} onchange={() => (starter.model = '')} />
+              <ProgramIcon of={a.kind} />{a.label}
+            </label>
+          {/each}
+        </fieldset>
+        {#if limits}<div class="limits" role="group" aria-label="Usage limits"><Meters usage={limits} host={starter.host} slim /></div>{/if}
       {/if}
-      {#if starter.tmuxSessions.length > 1}
-        <div class="field"><span aria-hidden="true">tmux session</span>
-          <Select label="tmux session" bind:value={starter.tmux} options={[{ value: '', label: 'Automatic' }, ...starter.tmuxSessions.map(([id, name]) => ({ value: id, label: name }))]} />
-        </div>
-      {/if}
-    </div>
-    {:else if places.length > 1}
-      <div class="field"><span aria-hidden="true">tmux session</span>
-        <Select label="tmux session" bind:value={starter.tmux} options={[{ value: '', label: 'Automatic' }, ...places.map(([id, name]) => ({ value: id, label: name }))]} />
+      <div class="folder">
+        <span aria-hidden="true">Folder</span>
+        <button type="button" class="where" bind:this={changer} aria-label="Folder, {shortPath(starter.folder)}" title={shortPath(starter.folder)} onclick={() => (choosing = true)}>
+          <Folder /><b>{nameOf(starter.folder)}</b><small>{inside(starter.folder)}</small><ChevronRight />
+        </button>
+        {#if starter.recent.length > 1 || (starter.recent[0] && starter.recent[0] !== starter.folder)}
+          <div class="recent" role="group" aria-label="Folders in use">
+            {#each starter.recent as path (path)}<button type="button" title={shortPath(path)} aria-pressed={path === starter.folder} onclick={() => (starter.folder = path)}><Folder />{nameOf(path)}</button>{/each}
+          </div>
+        {/if}
       </div>
-    {/if}
-    <div class="folder">
-      <span id="new-folder">Folder</span>
-      <button type="button" class="where" bind:this={changer} aria-label="Folder, {shortPath(starter.folder)}" title="Choose another folder" onclick={() => (choosing = true)}>
-        <Folder /><span class="names"><b>{nameOf(starter.folder)}</b>{#if shortPath(starter.folder) !== nameOf(starter.folder)}<small>{shortPath(starter.folder)}</small>{/if}</span><ChevronRight />
-      </button>
-      {#if starter.recent.length > 1 || (starter.recent[0] && starter.recent[0] !== starter.folder)}
-        <div class="recent" role="group" aria-label="Folders in use">
-          {#each starter.recent as path (path)}<button type="button" title={shortPath(path)} aria-pressed={path === starter.folder} onclick={() => (starter.folder = path)}><Folder />{nameOf(path)}</button>{/each}
-        </div>
-      {/if}
-    </div>
-    {#if kind === 'conversation'}<label>Prompt
-      <textarea bind:value={draft.text} rows="2" placeholder="Optional. What should it do?" autocapitalize="sentences"></textarea>
-    </label>{/if}
+      <div class="more">
+        {#if sessions.several}
+          <div class="field"><span aria-hidden="true">Computer</span>
+            <Select
+              label="Computer" bind:value={starter.host} onchange={() => starter.moved()}
+              options={sessions.hosts.map((h) => ({ value: h.name, label: h.label, host: h.name, disabled: h.link !== 'live' && sessions.link === 'live', hint: h.link === 'live' ? undefined : 'Not connected' }))}
+            >{#snippet icon()}<HostIcon host={starter.host} />{/snippet}</Select>
+          </div>
+        {/if}
+        {#if kind === 'conversation' && starter.agent?.models?.length}
+          <div class="field"><span aria-hidden="true">Model</span>
+            <Select label="Model" bind:value={starter.model} options={[{ value: '', label: defaultOption(starter.agent) }, ...starter.agent.models.map((m) => ({ value: m.id, label: modelOption(m) }))]} />
+          </div>
+        {/if}
+        {#if tmux.length > 1}
+          <div class="field"><span aria-hidden="true">tmux session</span>
+            <Select label="tmux session" bind:value={starter.tmux} options={[{ value: '', label: 'Automatic' }, ...tmux.map(([id, name]) => ({ value: id, label: name }))]} />
+          </div>
+        {/if}
+      </div>
     </div>
     {#if starter.problem}<p class="problem" role="alert">{starter.problem}</p>{/if}
     {#if kind === 'conversation' && starter.waits && !starter.problem && sessions.on(starter.host)?.link !== 'connecting'}<p class="waits" role="status"><CloudOff />{starter.why}</p>{/if}
     <div class="actions">
-      <button type="button" onclick={() => box.close()}><X />Cancel</button>
+      {#if kind === 'conversation'}<button type="button" class="plain resume" title="Go on with an earlier conversation" onclick={() => onresume(starter.host)}><History />Resume</button>{/if}
       {#if kind === 'terminal'}<button class="primary" disabled={opening || !live || !starter.found}><SquareTerminal />{opening ? 'Opening' : 'Open'}</button>
       {:else}<button class="primary" disabled={!starter.ready}><Play />{starter.busy ? 'Starting' : 'Start'}</button>{/if}
     </div>
@@ -134,8 +142,8 @@
 </dialog>
 
 <style>
-  .which { display: grid; grid-template-columns: 1fr 1fr; gap: 0.2rem; padding: 0.2rem; border-radius: 14px; background: var(--well); }
-  .which label { display: flex; align-items: center; justify-content: center; gap: 0.5rem; min-height: 2.4rem; border-radius: 11px; color: var(--quiet); font-weight: 600; cursor: pointer; }
+  .which { display: grid; flex: 0 1 21rem; grid-template-columns: 1fr 1fr; gap: 0.2rem; padding: 0.2rem; border-radius: 14px; background: var(--well); }
+  .which label { display: flex; padding-inline: 0.6rem; white-space: nowrap; align-items: center; justify-content: center; gap: 0.5rem; min-height: 2.4rem; border-radius: 11px; color: var(--quiet); font-weight: 600; cursor: pointer; }
   .which label:has(:checked) { background: color-mix(in oklab, var(--link) 24%, var(--solid)); color: var(--link); }
   .which label:focus-within { outline: 2px solid var(--link); outline-offset: 2px; }
   .which input { position: absolute; width: 1px; height: 1px; min-height: 0; margin: 0; opacity: 0; }
@@ -144,40 +152,43 @@
   .waits :global(svg) { width: 1.1rem; height: 1.1rem; }
   dialog { outline: none; }
   dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
-  .top { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.6rem; }
-  h2 { margin: 0; font-size: min(1.4rem, 5.6vw); white-space: nowrap; }
-  .top button { padding-inline: 0.5rem; white-space: nowrap; }
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.65rem; }
+  .sr { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+  .top button { flex: none; margin-right: -0.5rem; }
   form { display: flex; flex-direction: column; gap: 0.6rem; min-height: 0; flex: 1; }
   /* Scrolls when the sheet is short, so that Start stays where it is */
-  .fields { display: flex; flex: 1; flex-direction: column; gap: 0.6rem; min-height: 0; margin-inline: -1.5rem; padding-inline: 1.5rem; overflow-y: auto; }
-  /* Room for the ring around the last field */
-  .fields > :last-child { margin-bottom: 4px; }
+  .fields { display: flex; flex: 1; flex-direction: column; gap: 0.95rem; min-height: 0; margin-inline: -1.5rem; padding-inline: 1.5rem; overflow-y: auto; }
+  /* Room for the ring around the first and the last field */
+  .fields > :global(:first-child) { margin-top: 4px; }
+  .fields > :global(:last-child) { margin-bottom: 4px; }
   .fields > :global(*) { flex: none; }
-  .actions { flex: none; margin-top: 0; }
-  .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.6rem; }
-  .pair:empty { display: none; }
-  .limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.35rem 1.25rem; font-size: 0.93rem; }
+  .actions { flex: none; margin-top: 0.3rem; }
+  .resume { margin-right: auto; margin-left: -0.6rem; }
+  .more { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.7rem; }
+  .more:empty { display: none; }
+  .field > span, .folder > span { color: var(--quiet); font-size: 0.875rem; }
+  .limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.35rem 1.5rem; font-size: 0.875rem; }
   label, .field { display: grid; gap: 0.25rem; min-width: 0; }
   fieldset { display: flex; flex-wrap: wrap; gap: 0.45rem; margin: 0; padding: 0; border: 0; }
-  textarea { width: 100%; max-height: 14rem; padding: 0.6rem 0.9rem; border-radius: 16px; line-height: 1.45; resize: none; field-sizing: content; }
-  legend { margin-bottom: 0.25rem; padding: 0; }
+  textarea { width: 100%; min-height: 5.4rem; max-height: 14rem; padding: 0.6rem 0.9rem; border-radius: 16px; line-height: 1.45; resize: none; field-sizing: content; }
   .agent { --agent-ink: color-mix(in oklab, var(--agent, var(--link)) 70%, var(--text)); display: flex; align-items: center; gap: 0.5rem; min-height: 2.6rem; padding: 0 0.9rem 0 0.7rem; border: 1px solid var(--edge); border-radius: 12px; background: var(--well); cursor: pointer; }
   .agent:has(:checked) { border-color: var(--agent-ink); background: color-mix(in oklab, var(--agent, var(--link)) 20%, var(--solid)); }
   .agent:focus-within { outline: 2px solid var(--link); outline-offset: 2px; }
   .agent input { position: absolute; width: 1px; height: 1px; min-height: 0; margin: 0; opacity: 0; }
   .folder { display: grid; gap: 0.25rem; }
-  .where { justify-content: flex-start; gap: 0.8rem; width: 100%; min-height: 3.6rem; padding: 0.4rem 0.9rem; border-radius: 16px; background: var(--well); text-align: left; }
-  .where > :global(svg) { width: 1.35rem; height: 1.35rem; color: var(--link); }
-  .names { display: grid; flex: 1; min-width: 0; line-height: 1.35; }
-  .names > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  b { font-weight: 600; }
-  small { color: var(--quiet); font-size: 0.85rem; }
-  .where > :global(svg:last-child) { width: 1.1rem; height: 1.1rem; color: var(--quiet); }
+  .where { justify-content: flex-start; gap: 0.65rem; width: 100%; min-height: 2.85rem; padding: 0.4rem 0.8rem; background: var(--well); font-weight: 400; text-align: left; }
+  .where > :global(svg) { flex: none; width: 1.2rem; height: 1.2rem; color: var(--link); }
+  .where > :global(svg:last-child) { width: 1rem; height: 1rem; color: var(--quiet); }
+  .where > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  b { flex: 0 1 auto; min-width: 0; font-weight: 600; }
+  small { flex: 1 100 0; min-width: 0; color: var(--quiet); font-size: 0.875rem; }
   /* To the edge of the sheet */
-  .recent { display: flex; gap: 0.4rem; margin: 0.35rem -1.5rem 0; padding: 2px 1.5rem; overflow-x: auto; scrollbar-width: none; }
+  .recent { display: flex; gap: 0.4rem; margin: 0.35rem -1.5rem 0; padding: 2px 1.5rem; mask-image: linear-gradient(to right, transparent, #000 1.5rem calc(100% - 2.5rem), transparent); overflow-x: auto; scrollbar-width: none; }
   .recent button { flex: none; max-width: 14rem; min-height: 2.2rem; padding: 0 0.9rem; border-radius: 999px; font-size: 0.92rem; }
   .recent [aria-pressed='true'] { border-color: transparent; background: color-mix(in oklab, var(--link) 24%, var(--solid)); color: var(--link); font-weight: 600; }
   @media (pointer: coarse) { .recent button { min-height: 2.6rem; } }
   :global(:root[data-phone]) dialog { width: 100%; max-width: 100%; height: 100dvh; max-height: 100dvh; margin: 0; padding: max(0.9rem, env(safe-area-inset-top)) 0.9rem max(0.75rem, env(safe-area-inset-bottom)); border: 0; border-radius: 0; }
-  :global(:root[data-phone]) .actions button { flex: 1; min-height: 44px; }
+  :global(:root[data-phone]) .actions button { min-height: 44px; }
+  :global(:root[data-phone]) .actions .primary { flex: 1; }
+  :global(:root[data-phone]) .resume { margin-left: 0; }
 </style>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowLeft, ChevronRight, CornerLeftUp, Folder, Search, Check } from '@lucide/svelte'
+  import { ArrowLeft, ArrowUp, ChevronRight, Folder, Search, Check } from '@lucide/svelte'
   import { onMount, untrack } from 'svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import { call, reason } from './lib/api'
@@ -21,8 +21,8 @@
 
   /** What is listed: the folder filtered, or the one of a path that is typed. */
   let ask = $derived(wanted(path, filter))
-  let up = $derived(filter ? undefined : dirs?.parent)
-  let rows = $derived([...(up ? [{ name: 'Up one folder', path: up, isGitRepo: false, up: true }] : []), ...(dirs?.entries ?? []).map((d) => ({ ...d, up: false }))])
+  let up = $derived(dirs?.parent)
+  let rows = $derived(dirs?.entries ?? [])
   let trail = $derived(crumbs(dirs?.current ?? path))
 
   onMount(() => { if (!touch()) finder.focus() })
@@ -75,21 +75,24 @@
     <button type="button" class="plain icon" aria-label="Back" onclick={onback}><ArrowLeft /></button>
     <h2 id="folder-title">Choose a folder</h2>
   </div>
-  <!-- The end of a long path is what counts -->
-  <nav aria-label="Path" {@attach (node) => { void trail; node.scrollLeft = node.scrollWidth }}>
-    {#each trail as crumb, i (crumb.path)}
-      {#if i}<ChevronRight />{/if}
-      <button type="button" class="plain" aria-current={i === trail.length - 1 ? 'location' : undefined} onclick={() => go(crumb.path)}>{crumb.name}</button>
-    {/each}
-  </nav>
+  <div class="where">
+    <button type="button" class="plain icon" aria-label="Up one folder" title="Up one folder (Backspace)" disabled={!up} onclick={() => go(up!)}><ArrowUp /></button>
+    <!-- The end of a long path is what counts -->
+    <nav aria-label="Path" {@attach (node) => { void trail; node.scrollLeft = node.scrollWidth }}>
+      {#each trail as crumb, i (crumb.path)}
+        {#if i}<ChevronRight />{/if}
+        <button type="button" class="plain" aria-current={i === trail.length - 1 ? 'location' : undefined} onclick={() => go(crumb.path)}>{crumb.name}</button>
+      {/each}
+    </nav>
+  </div>
   <label class="find"><Search /><input bind:this={finder} bind:value={filter} onkeydown={keys} placeholder="Filter, or type a path" aria-label="Filter folders" autocapitalize="off" autocomplete="off" spellcheck="false" enterkeyhint="go" /></label>
   <div class="entries" bind:this={list}>
     {#each rows as d, i (d.path)}
-      <button type="button" class={['plain', { at: i === at, up: d.up }]} onclick={() => go(d.path)}>
-        <span class="glyph">{#if d.up}<CornerLeftUp />{:else if d.isGitRepo}<ProgramIcon of="git" />{:else}<Folder />{/if}</span>
+      <button type="button" class={['plain', { at: i === at }]} onclick={() => go(d.path)}>
+        <span class="glyph">{#if d.isGitRepo}<ProgramIcon of="git" />{:else}<Folder />{/if}</span>
         <span class="name">{d.name}</span>
         {#if d.isGitRepo}<span class="sr">git repository</span>{/if}
-        {#if !d.up}<ChevronRight />{/if}
+        <ChevronRight />
       </button>
     {/each}
     {#if problem}<p class="problem" role="alert">{problem}</p>
@@ -104,9 +107,10 @@
   @keyframes in { from { opacity: 0; transform: translateX(1.5rem); } }
   .top { display: flex; align-items: center; gap: 0.35rem; margin-left: -0.5rem; }
   h2 { margin: 0; }
-  nav { display: flex; flex: none; align-items: center; overflow-x: auto; scrollbar-width: none; color: var(--quiet); }
+  .where { display: flex; flex: none; align-items: center; gap: 0.15rem; padding: 0.2rem; border: 1px solid var(--edge); border-radius: 14px; }
+  .where .icon { flex: none; border-radius: 10px; }
+  nav { display: flex; flex: 1; align-items: center; min-width: 0; overflow-x: auto; scrollbar-width: none; color: var(--quiet); }
   nav button { flex: none; min-height: 2.2rem; padding: 0 0.5rem; border-radius: 9px; }
-  nav button:first-child { margin-left: -0.5rem; }
   nav [aria-current] { color: var(--text); font-weight: 650; }
   nav > :global(svg) { width: 0.9rem; opacity: 0.7; }
   .find { position: relative; flex: none; }
@@ -119,7 +123,6 @@
   .glyph { display: grid; flex: none; place-items: center; width: 1.5rem; color: var(--quiet); }
   .glyph :global(svg.lucide) { width: 1.25rem; height: 1.25rem; }
   .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .up .name { color: var(--quiet); }
   .entries p { padding: 0.75rem 0.7rem; }
   .use { flex: none; min-height: 2.85rem; border-radius: 16px; }
   .use span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

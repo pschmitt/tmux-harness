@@ -205,6 +205,8 @@ export interface Agent {
   label: string
   color?: string
   models?: Model[]
+  /** What it takes when none is chosen, as far as the host can tell: one of `models`, or a full id. */
+  defaultModel?: string
 }
 
 export interface Model {

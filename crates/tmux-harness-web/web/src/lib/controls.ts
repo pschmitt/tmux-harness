@@ -83,6 +83,14 @@ export function modelOption({ id, label }: { id: string; label: string }): strin
   return effort && /\(\w+\)$/.test(label) ? `${modelName(id, effort)} (${effortName(effort).toLowerCase()})` : label
 }
 
+/** The choice of no model, with what that comes to. */
+export function defaultOption({ models = [], defaultModel }: { models?: { id: string; label: string; resolved?: string }[]; defaultModel?: string }): string {
+  if (!defaultModel) return 'Default'
+  const listed = models.find((m) => m.id === defaultModel) ?? models.find((m) => m.resolved === defaultModel)
+  const name = listed && listed.label !== listed.id ? modelOption(listed) : modelName(defaultModel)
+  return `Default (${name.replace(/ \(([^)]+)\)$/, ', $1')})`
+}
+
 /** Whether `option` is the model in use; aliases such as `opus` stand for a full id. */
 export function isCurrent(current: string | undefined, option: string) {
   if (!current) return false

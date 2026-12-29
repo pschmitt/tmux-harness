@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { busy, choices, contextPercent, effortName, effortNow, efforts, isCurrent, modelName, modelOption } from './controls'
+import { busy, choices, contextPercent, effortName, effortNow, efforts, isCurrent, defaultOption, modelName, modelOption } from './controls'
 import { accounts, bars, level, meters, paceText, resetText } from './usage'
 
 describe('controls', () => {
@@ -48,6 +48,16 @@ describe('controls', () => {
     expect(effortName('xhigh')).toBe('Extra high')
     expect(modelOption({ id: 'gemini-4-neon-xhigh', label: 'Gemini Neon (XHigh)' })).toBe('Gemini 4 Neon (extra high)')
     expect(modelOption({ id: 'opus', label: 'Opus 5.6' })).toBe('Opus 5.6')
+  })
+  it('names the default model', () => {
+    const models = [{ id: 'opus', label: 'Opus 5.6', resolved: 'claude-opus-5-6' }, { id: 'gemini-4-hydrogen-medium', label: 'Gemini Hydrogen (Medium)' }, { id: 'subscriptions/gpt-6.1-terra', label: 'subscriptions/gpt-6.1-terra' }]
+    const says = (defaultModel?: string) => defaultOption({ models, defaultModel })
+    expect(says('opus')).toBe('Default (Opus 5.6)')
+    expect(says('claude-opus-5-6')).toBe('Default (Opus 5.6)')
+    expect(says('claude-sonnet-5-6')).toBe('Default (Sonnet 5.6)')
+    expect(says('gemini-4-hydrogen-medium')).toBe('Default (Gemini 4 Hydrogen, medium)')
+    expect(says('subscriptions/gpt-6.1-terra')).toBe('Default (GPT-6.1 Terra)')
+    expect(says()).toBe('Default')
   })
   it('knows aliases', () => {
     expect(isCurrent('claude-opus-5-5', 'opus')).toBe(true)

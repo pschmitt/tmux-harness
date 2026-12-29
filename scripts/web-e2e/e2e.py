@@ -378,6 +378,7 @@ def layouts(b, url, errs):
         g.wait_for_timeout(300)
         shot(g, f"folder-{width}.png")
         assert use.bounding_box()["y"] + use.bounding_box()["height"] <= height
+        assert g.get_by_role("button", name="Up one folder").bounding_box()["height"] >= 40
         assert g.locator(".entries").bounding_box()["height"] > height * 0.5
         assert g.evaluate("document.activeElement.tagName") != "INPUT", "the keyboard came up"
         # What the back gesture sends
@@ -388,7 +389,7 @@ def layouts(b, url, errs):
         # What the menus say fits them, beside their arrow
         for menu in g.locator("dialog .pair .select span").all():
             assert menu.evaluate("e => e.scrollWidth <= e.clientWidth"), menu.inner_text()
-    g.get_by_role("button", name="Cancel").tap()
+    g.get_by_role("dialog", name="New conversation").get_by_role("button", name="Close", exact=True).tap()
     done(g)
 
     g = page(1280, 720)
@@ -420,10 +421,12 @@ def layouts(b, url, errs):
     g.keyboard.press("Escape")
     g.keyboard.press("Alt+n")
     where = g.get_by_role("dialog", name="New conversation").get_by_role("button", name="Folder, ")
-    expect(where).to_be_focused()
+    expect(g.get_by_role("dialog", name="New conversation").get_by_label("Prompt", exact=True)).to_be_focused()
+    # All of it is in view
+    assert g.locator("dialog[open] .fields").evaluate("e => e.scrollHeight <= e.clientHeight")
     shot(g, "new-1280.png")
     before = where.inner_text()
-    g.keyboard.press("Enter")
+    where.press("Enter")
     chooser = g.get_by_role("dialog", name="Choose a folder")
     finder = chooser.get_by_role("textbox", name="Filter folders")
     expect(finder).to_be_focused()
@@ -435,8 +438,27 @@ def layouts(b, url, errs):
     expect(chooser.locator("nav [aria-current]")).to_have_text("usr")
     expect(finder).to_have_value("")
     shot(g, "folder-1280.png")
+    # The way up stays in view while the folders scroll
+    finder.fill("/sys/cl")
+    expect(chooser.locator(".entries button", has_text="class")).to_have_class(re.compile(r"\bat\b"))
+    finder.press("Enter")
+    expect(chooser.locator("nav [aria-current]")).to_have_text("class")
+    up, entries = chooser.get_by_role("button", name="Up one folder"), chooser.locator(".entries")
+    expect(entries.locator("button").nth(12)).to_be_attached()
+    top = up.bounding_box()["y"]
+    assert entries.evaluate("e => { e.scrollTop = 200; return e.scrollTop }") == 200
+    assert up.bounding_box()["y"] == top
+    shot(g, "folder-scrolled.png")
+    up.click()
+    expect(chooser.locator("nav [aria-current]")).to_have_text("sys")
+    finder.fill("/us")
+    expect(entry).to_have_class(re.compile(r"\bat\b"))
+    finder.press("Enter")
+    expect(chooser.locator("nav [aria-current]")).to_have_text("usr")
+    expect(up).to_be_visible()
     finder.press("Backspace")
     expect(chooser.locator("nav [aria-current]")).to_have_text("/")
+    expect(up).to_be_disabled()
     g.keyboard.press("Escape")
     expect(g.get_by_role("dialog", name="New conversation")).to_be_visible()
     expect(where).to_have_text(before, use_inner_text=True)
@@ -444,7 +466,7 @@ def layouts(b, url, errs):
     finder.fill("/usr/")
     expect(chooser.get_by_role("button", name="Use usr")).to_be_visible()
     finder.press("Control+Enter")
-    expect(where).to_contain_text("/usr")
+    expect(where).to_have_accessible_name("Folder, /usr")
     expect(g.get_by_role("group", name="Folders in use").get_by_role("button", name="usr", exact=True)).to_have_attribute("aria-pressed", "true")
     g.keyboard.press("Escape")
     expect(g.locator("dialog[open]")).to_have_count(0)
@@ -669,7 +691,7 @@ def test(url):
         g.get_by_role("button", name="New", exact=True).click()
         expect(g.get_by_role("button", name="Start", exact=True)).to_be_enabled()
         shot("new.png")
-        g.get_by_role("button", name="Cancel").click()
+        g.get_by_role("dialog", name="New conversation").get_by_role("button", name="Close", exact=True).click()
         expect(g.locator("dialog[open]")).to_have_count(0)
         g.get_by_role("button", name="Resume", exact=True).click()
         expect(g.locator("dialog .list .row").first).to_be_visible()
@@ -2147,8 +2169,8 @@ def hosts(url):
         g.keyboard.press("Escape")
         computers.nth(1).click(button="right")
         g.get_by_role("menuitem", name="New conversation on far").click()
-        expect(g.get_by_role("radio", name="far", exact=True)).to_be_checked()
-        g.get_by_role("button", name="Cancel").click()
+        expect(g.get_by_role("dialog", name="New conversation").get_by_role("button", name="Computer, far", exact=True)).to_be_visible()
+        g.get_by_role("dialog", name="New conversation").get_by_role("button", name="Close", exact=True).click()
         time.sleep(0.8)
         g.screenshot(path="hosts-board.png")
         step("listed, and the one that does not answer")
@@ -2308,11 +2330,15 @@ def hosts(url):
         g.keyboard.press("Enter")
         expect(g.locator("nav a.row[href='#/t/far/2']")).to_be_visible()
         g.get_by_role("button", name="New", exact=True).click()
-        expect(g.get_by_role("radio", name="far", exact=True)).to_be_checked()
-        expect(g.get_by_role("radio", name="asleep")).to_be_disabled()
-        expect(g.get_by_role("dialog", name="New conversation").get_by_role("button", name="Start", exact=True)).to_be_enabled()
+        sheet = g.get_by_role("dialog", name="New conversation")
+        expect(sheet.get_by_role("button", name="Start", exact=True)).to_be_enabled()
         g.screenshot(path="hosts-new.png")
-        g.get_by_role("button", name="Cancel").click()
+        sheet.get_by_role("button", name="Computer, far", exact=True).click()
+        expect(g.get_by_role("menuitemradio", name="asleep")).to_be_disabled()
+        expect(g.get_by_role("menuitemradio", name="far", exact=True)).to_be_checked()
+        g.keyboard.press("Escape")
+        expect(sheet).to_be_visible()
+        sheet.get_by_role("button", name="Close", exact=True).click()
         g.get_by_role("button", name="Resume", exact=True).click()
         expect(g.locator("dialog .list .row").first).to_be_visible()
         g.get_by_role("dialog", name="Resume a conversation").get_by_role("button", name="Close", exact=True).click()
@@ -4549,7 +4575,7 @@ def menus(url):
         right(g.locator("main .page > .scroll"), position={"x": 600, "y": 8})
         item("New conversation").click()
         expect(g.get_by_role("dialog", name="New conversation").get_by_role("button", name="Start", exact=True)).to_be_enabled()
-        g.get_by_role("button", name="Cancel").click()
+        g.get_by_role("dialog", name="New conversation").get_by_role("button", name="Close", exact=True).click()
         shell = g.locator("nav a.row[href^='#/t/']")
         right(shell)
         item("Copy link").click()
@@ -5416,7 +5442,7 @@ def start(url):
         g.keyboard.press("Escape")
         g.get_by_role("button", name="New", exact=True).click()
         expect(g.get_by_role("dialog").get_by_label("Prompt", exact=True)).to_have_value("kept for later")
-        g.get_by_role("button", name="Cancel").click()
+        g.get_by_role("dialog", name="New conversation").get_by_role("button", name="Close", exact=True).click()
         step("folders by last use, the text stays")
 
         for width, height in [(390, 844), (360, 640)]:
@@ -5426,8 +5452,7 @@ def start(url):
             go = sheet.get_by_role("button", name="Start", exact=True)
             expect(go).to_be_enabled()
             assert m.evaluate("document.activeElement.tagName") == "DIALOG", "the keyboard came up"
-            title = m.get_by_role("heading", name="New conversation").bounding_box()
-            assert title["height"] < 40 and sheet.get_by_role("button", name="Resume", exact=True).bounding_box()["height"] <= 48, title
+            assert sheet.get_by_role("button", name="Resume", exact=True).bounding_box()["height"] <= 48
             words = sheet.get_by_label("Prompt", exact=True)
             words.scroll_into_view_if_needed()
             assert float(words.evaluate("e => parseFloat(getComputedStyle(e).fontSize)")) >= 16
