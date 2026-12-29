@@ -75,10 +75,21 @@ struct Args {
     upload_dir: Option<PathBuf>,
 }
 
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // glibc gives every thread of the blocking pool a heap of its own, and each keeps what a
+    // long transcript once needed. Must come before the first other thread.
+    #[cfg(target_env = "gnu")]
+    // SAFETY: only sets a number of the allocator, with no other thread running
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
+    run()
+}
+
 // Two workers are plenty: the daemon is I/O bound, and blocking work (tmux, /proc) goes
 // to the blocking pool, which only grows when something runs.
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer())

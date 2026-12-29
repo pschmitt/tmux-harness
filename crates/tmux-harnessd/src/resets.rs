@@ -58,12 +58,12 @@ fn without_expired(mut resets: Resets, now: &str) -> Resets {
     resets
 }
 
-/// Asks agy's server, where one is connected: called when agy's limits are read. One that
-/// cannot be asked now leaves what is known.
-pub async fn refresh_agy() {
-    if let Some(Ok(resets)) = crate::agy_server::resets().await {
-        note(AGY, resets);
-    }
+/// Asks agy's server, where one is connected, and returns its answer, which has the limits as
+/// well. One that cannot be asked now leaves what is known.
+pub async fn refresh_agy() -> Option<serde_json::Value> {
+    let answer = crate::agy_server::quota().await?.ok()?;
+    note(AGY, tmux_harness_core::resets::agy(&answer));
+    Some(answer)
 }
 
 #[derive(Clone, Deserialize)]

@@ -16,7 +16,7 @@ use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use tmux_harness_core::agy_server::{Envelopes, Server, Track, Tracker, envelope, server_of};
 use tmux_harness_core::model::{AgentKind, QuestionAnswer};
-use tmux_harness_core::resets::{Outcome, Resets};
+use tmux_harness_core::resets::Outcome;
 use tmux_harness_core::send::SendError;
 use tmux_harness_core::state::{Action, State};
 
@@ -63,12 +63,11 @@ pub async fn respond(
     }
 }
 
-/// The account's saved resets, from the server of any open window; `None` without one. The
-/// inner `None`: it does not tell of any.
-pub async fn resets() -> Option<Result<Option<Resets>, ApiFailure>> {
+/// What the server of any open window tells of the account's limits and saved resets; `None`
+/// without one.
+pub async fn quota() -> Option<Result<Value, ApiFailure>> {
     let server = BACKEND.get()?.any()?;
-    let answer = ask(&server, "RetrieveUserQuotaSummary", &json!({})).await;
-    Some(answer.map(|a| tmux_harness_core::resets::agy(&a)))
+    Some(ask(&server, "RetrieveUserQuotaSummary", &json!({})).await)
 }
 
 /// Uses a saved reset. `repeated`: the same key was sent before, and its answer never came.

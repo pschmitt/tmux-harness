@@ -2406,7 +2406,11 @@ of the inbox are never stored or logged.
 Every number comes from the agent itself (see
 [Facts from structured channels](#facts-from-structured-channels)): Claude's
 from its status line, Codex's from its app-server, OpenCode's from its server
-and Antigravity's from `agy usage --json`. An account of which no agent has
+and Antigravity's from the server of an open window
+(`RetrieveUserQuotaSummary`). `agy usage --json` has the same numbers, but
+starts every MCP server that agy is configured with, 10 s of CPU and more each
+time, and has no option against it. So it runs only where no server can be
+asked, at most once an hour. An account of which no agent has
 reported anything since the daemon started has no entry. No other tool is
 asked: codexbar was, and cost 35 s of CPU each time, nearly all of it for
 Antigravity numbers that `agy` gives as well.
@@ -2519,7 +2523,7 @@ to all clients. Errors: 409 `reset_refused` (with the agent's reason), 409
 | Agent | Shown | Used |
 | --- | --- | --- |
 | Codex (0.180) | `rateLimitResetCredits` of `account/rateLimits/read`: count, and title, description and end of each. It does not say which windows one refills. Read when the app-server connects, after a use, and with an `account/rateLimits/updated` when the last read is 15 minutes old (the notification leaves the resets out, and comes only while the account is in use, so nothing is read at rest) | `account/rateLimitResetCredit/consume`. With app-servers of several `CODEX_HOME`s connected it is refused: they may be other accounts |
-| agy (1.6.4) | `bankedResets` of `RetrieveUserQuotaSummary` on [its server](#agy-shared-server), read along with `agy usage --json` | `ClaimBankedQuotaReset {resetId, requestId}` there. Both need an open window whose server the daemon can reach |
+| agy (1.6.4) | `bankedResets` of `RetrieveUserQuotaSummary` on [its server](#agy-shared-server), the answer that has the limits as well | `ClaimBankedQuotaReset {resetId, requestId}` there. Both need an open window whose server the daemon can reach |
 | Claude (2.1.358) | not shown | in its terminal: `/limit-reset`. At a limit its chooser is a dialog like any other, whose options the daemon passes on |
 | OpenCode (2.6.7) | has none | has none |
 
@@ -2548,6 +2552,9 @@ could not complete. This avoids encouraging retries of completed actions.
 The daemon must cost next to nothing while the agents are idle, and little
 while they work. The budget for a host with a dozen agent panes and a client:
 
+- **Memory: two malloc arenas.** glibc gives each thread of the blocking pool
+  an arena of its own by default, and each kept what one long transcript had
+  needed: 230 MB in nine of them after an hour with a dozen agents.
 - **Idle, nobody following: zero captures.** One `tmux list-panes` every 5 s
   (2 s during the first 30 s after something happened), and one batched
   capture of the watched panes every 60 s as a safety net: about 13 `tmux`
@@ -3182,7 +3189,7 @@ verification status in the Codex and OpenCode sections above.
 | `tokens.contextPercent`, `tokens.window` | status line `context_window`; the window also from the hook payloads | `thread/tokenUsage/updated` (`last` over `modelContextWindow`), rollout `token_count` | none (the event carries no window) | none: agy states no window size, so no percentage is computed (`tokens.context` is set, see below) |
 | `tokens.cost` | status line `cost.total_cost_usd` | none | `session.usage.updated` | none (agy reports no cost) |
 | `tokens.total`, `tokens.context` | none | `thread/tokenUsage/updated` | `session.usage.updated` (`total`) | `context` only: the latest successful `PLANNER_RESPONSE`'s `input_tokens` plus `cache_read_tokens` (the prompt that call sent; `input_tokens` alone is only the uncached part). `output_tokens` is not summed into a `total` (the cached prefix would be counted on every call) |
-| `/v1/usage`, pace | status line `rate_limits` (preferred), then the fetched numbers | `account/rateLimits/updated` | `/api/experimental/usage/limits` | `agy usage --json` |
+| `/v1/usage`, pace | status line `rate_limits` (preferred), then the fetched numbers | `account/rateLimits/updated` | `/api/experimental/usage/limits` | `RetrieveUserQuotaSummary` of [its server](#agy-shared-server); `agy usage --json` without one, hourly at most |
 | [Saved resets](#saved-resets) | in its terminal only (`/limit-reset`): no channel tells of them in a known form | app-server `account/rateLimits/read` and `account/rateLimitResetCredit/consume` | none: OpenCode has no such thing | `RetrieveUserQuotaSummary` and `ClaimBankedQuotaReset` of [its server](#agy-shared-server) |
 | Working | hooks, registry file; transcript and screen only without both | app-server status | server events | hooks; OSC 7501 without them; the stream of [its server](#agy-shared-server) where reachable |
 | Blocked on the user | hooks | app-server | server events | `PreToolUse` of `ask_question`, OSC 7501 `blocked`; else screen dialog; the stream of [its server](#agy-shared-server) where reachable |

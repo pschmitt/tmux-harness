@@ -61,6 +61,8 @@ pub struct UsageCache {
     pub fetched_at: Option<Instant>,
     pub refreshing: bool,
     pub items: Vec<AgentUsage>,
+    /// When `agy usage` last ran (see `refresh_agy_usage`).
+    pub agy_command_at: Option<Instant>,
     pub custom: HashMap<String, CustomUsageEntry>,
     /// What Home Assistant answered (see `usage_pace`).
     pub ha: crate::homeassistant::HaCache,
@@ -1285,19 +1287,13 @@ fn trigger_usage_refresh(cache: Arc<Mutex<UsageCache>>) {
 
 /// Reads the built-in numbers now.
 pub async fn refresh_usage(cache: Arc<Mutex<UsageCache>>) {
-    let builtin = tokio::task::spawn_blocking(fetch_agy_usage);
-    // The agents' own servers know more (asked only when a client wanted usage, like the
-    // others): OpenCode's its allowance, agy's the saved resets
-    let (fetched, opencode, ()) = tokio::join!(
-        builtin,
-        crate::opencode::usage_limits(),
-        crate::resets::refresh_agy()
-    );
+    // Asked only when a client wanted usage
+    let (agy, opencode) = tokio::join!(refresh_agy_usage(&cache), crate::opencode::usage_limits());
     if let Some(item) = opencode {
         push_usage(item);
     }
     let mut guard = cache.lock().unwrap();
-    if let Some(agy) = fetched.ok().flatten() {
+    if let Some(agy) = agy {
         guard.items = vec![agy];
     }
     guard.fetched_at = Some(Instant::now());
@@ -1306,6 +1302,33 @@ pub async fn refresh_usage(cache: Arc<Mutex<UsageCache>>) {
 
 /// How long a command that asks for an account's usage may take (they ask their servers).
 const USAGE_LIMIT: Duration = Duration::from_secs(60);
+
+/// `agy usage` starts every MCP server that agy is configured with (10 s of CPU and more), and
+/// no option of 1.6.4 stops it. So it runs only where no server can be asked, and not often.
+const AGY_COMMAND_EVERY: Duration = Duration::from_secs(3600);
+
+/// agy's limits from the server of an open window, else from its command. `None` leaves the
+/// numbers as they are.
+async fn refresh_agy_usage(cache: &Mutex<UsageCache>) -> Option<AgentUsage> {
+    if let Some(answer) = crate::resets::refresh_agy().await
+        && let Some(usage) = parse_agy_usage_json("agy", &answer)
+    {
+        return Some(usage);
+    }
+    {
+        let mut guard = cache.lock().unwrap();
+        if !agy_command_due(guard.agy_command_at) {
+            return None;
+        }
+        guard.agy_command_at = Some(Instant::now());
+    }
+    let command = tokio::task::spawn_blocking(fetch_agy_usage);
+    command.await.ok().flatten()
+}
+
+fn agy_command_due(last: Option<Instant>) -> bool {
+    last.is_none_or(|at| at.elapsed() >= AGY_COMMAND_EVERY)
+}
 
 fn fetch_agy_usage() -> Option<AgentUsage> {
     // Not into agy's own log directory: a log is named by the second and truncated at the
@@ -1319,16 +1342,18 @@ fn fetch_agy_usage() -> Option<AgentUsage> {
     parse_agy_usage_json("agy", &val)
 }
 
+/// The output of `agy usage --json`, or `RetrieveUserQuotaSummary` of agy's server: the same
+/// groups under other names.
 fn parse_agy_usage_json(agent_id: &str, val: &serde_json::Value) -> Option<AgentUsage> {
     let groups = val
-        .get("command")
-        .and_then(|c| c.get("data"))
-        .and_then(|d| d.get("groups"))
+        .pointer("/command/data/groups")
+        .or_else(|| val.pointer("/response/groups"))
         .and_then(|g| g.as_array())?;
     let group = groups
         .iter()
         .find(|g| {
             g.get("name")
+                .or_else(|| g.get("displayName"))
                 .and_then(|n| n.as_str())
                 .is_some_and(|n| n.to_lowercase().contains("gemini"))
         })
@@ -1342,7 +1367,13 @@ fn parse_agy_usage_json(agent_id: &str, val: &serde_json::Value) -> Option<Agent
     let now = crate::usage_pace::now_epoch();
     let offset = crate::usage_pace::local_offset(now);
     for b in buckets {
-        let Some(rem) = b.get("remaining_fraction").and_then(|v| v.as_f64()) else {
+        let resets = b.get("reset_time").or_else(|| b.get("resetTime"));
+        let left = b
+            .get("remaining_fraction")
+            .or_else(|| b.get("remainingFraction"))
+            .and_then(|v| v.as_f64());
+        // Proto JSON leaves a zero out: a limit used up has only its reset
+        let Some(rem) = left.or_else(|| b.get("resetTime").map(|_| 0.0)) else {
             continue;
         };
         let used = ((1.0 - rem) * 100.0).round().clamp(0.0, 100.0) as u32;
@@ -1354,22 +1385,15 @@ fn parse_agy_usage_json(agent_id: &str, val: &serde_json::Value) -> Option<Agent
         if win == "5h" || win.contains("hour") {
             primary = Some(used);
             if reset.is_none() {
-                reset = b
-                    .get("reset_time")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string);
+                reset = resets.and_then(|v| v.as_str()).map(str::to_string);
             }
         } else if win == "weekly" || win.contains("week") {
             secondary = Some(used);
             weekly = Some(pace::round1((1.0 - rem).clamp(0.0, 1.0) * 100.0));
-            weekly_reset = b
-                .get("reset_time")
-                .and_then(|v| crate::usage_pace::weekly_reset_from_json(v, now, offset));
+            weekly_reset =
+                resets.and_then(|v| crate::usage_pace::weekly_reset_from_json(v, now, offset));
             if reset.is_none() {
-                reset = b
-                    .get("reset_time")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string);
+                reset = resets.and_then(|v| v.as_str()).map(str::to_string);
             }
         } else if primary.is_none() {
             primary = Some(used);
@@ -1389,6 +1413,58 @@ fn parse_agy_usage_json(agent_id: &str, val: &serde_json::Value) -> Option<Agent
         weekly_reset_epoch: weekly_reset,
         ..AgentUsage::default()
     })
+}
+
+#[cfg(test)]
+mod agy_usage_tests {
+    use super::*;
+
+    #[test]
+    fn server_and_command_give_the_same() {
+        let server: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tmux-harness-core/tests/fixtures/agy/quota-summary-1.6.4.json"
+        ))
+        .unwrap();
+        let command = serde_json::json!({"command": {"data": {"groups": [
+            {"name": "Claude and GPT models", "buckets": [
+                {"window": "5h", "remaining_fraction": 1.0}]},
+            {"name": "Gemini Models", "buckets": [
+                {"window": "weekly", "remaining_fraction": 0.8281074,
+                 "reset_time": "2026-12-29T09:54:30Z"},
+                {"window": "5h", "remaining_fraction": 0.0046528666,
+                 "reset_time": "2026-12-29T01:46:41Z"}]}]}}});
+        let a = parse_agy_usage_json("agy", &server).unwrap();
+        let b = parse_agy_usage_json("agy", &command).unwrap();
+        assert_eq!(
+            (a.primary_percent, a.secondary_percent),
+            (Some(100), Some(17))
+        );
+        assert_eq!(a.weekly_percent, Some(17.2));
+        assert!(a.weekly_reset_epoch.is_some());
+        assert_eq!(
+            serde_json::to_value(&a).unwrap(),
+            serde_json::to_value(&b).unwrap()
+        );
+        assert_eq!(a.weekly_reset_epoch, b.weekly_reset_epoch);
+    }
+
+    #[test]
+    fn a_limit_used_up_has_no_fraction() {
+        let answer = serde_json::json!({"response": {"groups": [{"displayName": "Gemini Models",
+            "buckets": [{"window": "5h", "resetTime": "2026-12-29T01:46:41Z"},
+                        {"window": "weekly"}]}]}});
+        let usage = parse_agy_usage_json("agy", &answer).unwrap();
+        assert_eq!(
+            (usage.primary_percent, usage.secondary_percent),
+            (Some(100), None)
+        );
+    }
+
+    #[test]
+    fn the_command_does_not_run_often() {
+        assert!(agy_command_due(None));
+        assert!(!agy_command_due(Some(Instant::now())));
+    }
 }
 
 fn run_custom_usage_command(agent_id: &str, cmd: &str) -> Option<AgentUsage> {
