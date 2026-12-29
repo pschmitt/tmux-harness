@@ -664,11 +664,12 @@ A press outside of a dialog closes it, whichever it is (`lib/outside.ts`).
 
 In the prompt box, or under it with the compact one: the model by the name
 people use (`gemini-4-neon-medium` is *Gemini 4 Neon*, the id is in the
-tooltip), the reasoning effort, the permission mode, how full the context is and
+tooltip), the reasoning effort, how full the context is and
 the account's usage limits (inside the box only the worst one, once it is a
-warning; narrow phones drop the numbers first). Model, effort and mode are
-switched there, from the palette or the conversation's menu, as far as the
-daemon can:
+warning; narrow phones drop the numbers first). Model and effort are switched
+there, the permission mode in the [conversation's dialog](#managing-a-conversation),
+and all three from the palette or the conversation's menu, as far as the daemon
+can:
 
 | Agent | Model and effort | Mode |
 | --- | --- | --- |

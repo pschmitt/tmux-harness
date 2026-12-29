@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { Brain, Cpu, LoaderCircle, Shield, ShieldAlert, Gauge } from '@lucide/svelte'
+  import { Brain, Cpu, LoaderCircle, Gauge } from '@lucide/svelte'
   import { untrack } from 'svelte'
   import LimitHit from './LimitHit.svelte'
   import Picker from './Picker.svelte'
-  import { account, choices, contextPercent, effortName, effortNow, efforts, isCurrent, modeLabel, modelName, modelNow } from './lib/controls'
+  import { account, choices, contextPercent, effortName, effortNow, efforts, isCurrent, modelName, modelNow } from './lib/controls'
   import { controls, models, type What } from './lib/controls.svelte'
   import type { Model, Session } from './lib/types'
   import { level, meters } from './lib/usage'
@@ -14,7 +14,6 @@
 
   let can = $derived(choices(session.agent))
   let model = $derived(controls.get(session.id, 'model'))
-  let mode = $derived(controls.get(session.id, 'mode'))
   let list = $state.raw<Model[]>([])
   // The daemon reports the new model only with the next answer
   let next = $derived(model?.state === 'requested' && session.model === model.from && !(list.length ? modelNow(list, session.model)?.id === model.target : isCurrent(session.model, model.target)) ? model.target : undefined)
@@ -55,12 +54,7 @@
   {:else if session.effort}
     <span class="chip effort" title="Reasoning effort">{effortName(session.effort)}</span>
   {/if}
-  {#if session.permissionMode || can.modes.length}
-    <button class={["plain chip mode", session.permissionMode]} disabled={!can.modes.length} title={`Permission mode${session.permissionMode ? `: ${modeLabel(session.permissionMode)}` : ''}. ${can.modes.length ? 'Switch' : 'This agent cannot switch it from here'}`} aria-label={inside ? `Permission mode${session.permissionMode ? `: ${modeLabel(session.permissionMode)}` : ''}` : undefined} onclick={() => open('mode')}>
-      {#if mode?.state === 'sending'}<LoaderCircle class="spin" />{:else if session.permissionMode === 'bypassPermissions'}<ShieldAlert />{:else}<Shield />{/if}
-      <span>{session.permissionMode ? modeLabel(session.permissionMode) : 'Mode'}</span>
-    </button>
-  {:else if session.agentName}
+  {#if session.agentName && !session.permissionMode && !can.modes.length}
     <span class="chip">{session.agentName}</span>
   {/if}
   {#if !inside}<LimitHit {session} />{/if}
@@ -91,9 +85,6 @@
   .model span { max-width: 14rem; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
   em { color: var(--link); font-style: normal; }
   .effort { border: 1px solid var(--edge); min-height: 1.4rem; }
-  .mode.acceptEdits, .mode.auto { color: var(--link); }
-  .mode.plan { color: var(--done); }
-  .mode.bypassPermissions { color: var(--yellow); }
   .numbers { gap: 0.8rem; margin-left: auto; font-variant-numeric: tabular-nums; }
   .numbers span { display: inline-flex; align-items: center; gap: 0.3rem; color: var(--text); }
   .numbers small { color: var(--quiet); }
@@ -123,11 +114,10 @@
   .inside button.chip::after { content: none; }
   .inside .model { flex: 0 1 auto; min-width: 2.5rem; }
   .inside .effort { flex: 0 8 auto; min-width: 1.5rem; border: 0; padding-left: 0.1rem; }
-  .inside :is(.model, .effort) > :global(svg:not(.spin)), .inside .mode span, .inside .numbers small { display: none; }
+  .inside :is(.model, .effort) > :global(svg:not(.spin)), .inside .numbers small { display: none; }
   .inside :is(.model, .effort) :is(span, em), .inside span.effort { max-width: none; overflow: hidden; text-overflow: ellipsis; }
   .inside :is(.model, .effort) span:has(+ em) { display: none; }
   .inside .effort { color: var(--quiet); }
-  .inside .mode :global(svg) { width: 1.15rem; height: 1.15rem; }
   .inside .numbers { gap: 0.6rem; }
   .inside .numbers :is(.limit, .context).working { color: var(--yellow); }
   .inside .numbers .limit small { display: inline; }
@@ -136,5 +126,5 @@
     .inside .numbers :is(.limit, .percent) { display: none; }
   }
   @container (max-width: 11.5rem) { .inside .effort { display: none; } }
-  @container (max-width: 9rem) { .inside :is(.numbers, .mode) { display: none; } }
+  @container (max-width: 9rem) { .inside .numbers { display: none; } }
 </style>
