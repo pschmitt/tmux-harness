@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte'
+  import CloseButton from './CloseButton.svelte'
   import HostIcon from './HostIcon.svelte'
   import { ArrowUp, CloudOff, Folder, FolderSearch, SlidersHorizontal } from '@lucide/svelte'
   import FolderPicker from './FolderPicker.svelte'
@@ -67,8 +68,9 @@
 </form>
 
 {#if choosing}
-  <dialog aria-labelledby="folder-title" {@attach (box) => box.showModal()} onclose={() => (choosing = false)}>
+  <dialog class="window" aria-labelledby="folder-title" {@attach (box) => box.showModal()} onclose={() => (choosing = false)}>
     <FolderPicker host={starter.host} folder={starter.folder} onuse={(path) => { chosen = true; starter.use(path); choosing = false }} onback={() => (choosing = false)} />
+    <CloseButton />
   </dialog>
 {/if}
 

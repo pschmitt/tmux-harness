@@ -3,7 +3,7 @@ import { words } from './attachment'
 import {
   ArchiveRestore, ArrowDownUp, ArrowRightLeft, Ban, Brain, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, GitBranch, History,
   Link, Maximize, MessageSquare, Square, Palette, Settings, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
-  PanelLeft, Pin, PinOff, Search, SlidersHorizontal, TextCursorInput, TextQuote, TextSelect, Trash2, X,
+  PanelLeft, Pin, PinOff, Search, SlidersHorizontal, TextCursorInput, TextQuote, Trash2, X,
 } from '@lucide/svelte'
 import { call, reason, session as path } from './api'
 import { closing } from './closing.svelte'
@@ -190,15 +190,6 @@ function linkItems(target: Element): MenuItem[] {
   ]
 }
 
-/** On a touch screen the long press is the menu's, so selecting by hand is asked for here. */
-const selecting = (node: Element): MenuItem => ({
-  label: 'Select text', icon: TextSelect,
-  run: () => {
-    node.setAttribute('data-selectable', '')
-    getSelection()?.selectAllChildren(node)
-  },
-})
-
 /** Goes on from an earlier prompt in a second conversation, with the prompt to be edited. */
 async function editInNewChat(s: Session, item: { id: string; text: string }) {
   try {
@@ -222,21 +213,19 @@ function quoting(target: Element, node: Element, selection: string): MenuItem | 
 }
 
 /** `session`: the conversation it is in, when it can be gone on from there. */
-export function messageMenu(item: Exclude<Item, ToolItem>, { target, selection, touch }: At, session?: Session): MenuItem[] {
+export function messageMenu(item: Exclude<Item, ToolItem>, { target, selection }: At, session?: Session): MenuItem[] {
   const node = target.closest('.answer, .user, .system') ?? target
   const selected = !!selection && copying('Copy selection', () => selection, Clipboard, { selection: true })
   const quote = quoting(target, node, selection)
-  const select = touch && [selecting(node)]
   if (item.kind === 'user') {
     const said = words(item.text, item.images?.length)
     return join(
       [selected, quote],
       [copying('Copy prompt', () => said), !!composer.put && { label: 'Put into the composer', icon: Pencil, run: () => composer.put?.(said) }],
       !!session && [{ label: 'Edit in a new chat', icon: GitBranch, run: () => void editInNewChat(session, item) }],
-      select,
     )
   }
-  if (item.kind === 'system') return join([selected, quote], [copying('Copy message', () => item.text)], select)
+  if (item.kind === 'system') return join([selected, quote], [copying('Copy message', () => item.text)])
   const code = target.closest('.code')?.querySelector('code')
   return join(
     linkItems(target),
@@ -249,7 +238,6 @@ export function messageMenu(item: Exclude<Item, ToolItem>, { target, selection, 
         return text.textContent!.trim()
       }, FileText),
     ],
-    select,
   )
 }
 
@@ -270,7 +258,7 @@ export function imageMenu(url: string, view?: () => void): MenuItem[] {
 /** `full` fetches what the stream cut short. */
 export function stepMenu(
   item: ToolItem,
-  { open, toggle, full, selection, touch, node }: { open: boolean; toggle: () => void; full: () => Promise<ToolItem>; selection: string; touch: boolean; node: Element },
+  { open, toggle, full, selection }: { open: boolean; toggle: () => void; full: () => Promise<ToolItem>; selection: string },
 ): MenuItem[] {
   const got = async (read: (it: any) => string | undefined, cut?: boolean) => read(cut ? await full() : item) ?? ''
   const copies: (MenuItem | false)[] =
@@ -285,7 +273,6 @@ export function stepMenu(
     [!!selection && copying('Copy selection', () => selection, Clipboard, { selection: true })],
     copies,
     [{ label: open ? 'Collapse' : 'Expand', icon: open ? ChevronsDownUp : ChevronsUpDown, run: toggle }],
-    touch && open && [selecting(node)],
   )
 }
 

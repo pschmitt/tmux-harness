@@ -1,5 +1,6 @@
 <script lang="ts">
   import { TriangleAlert, Undo2, X } from '@lucide/svelte'
+  import CloseButton from './CloseButton.svelte'
   import AgentMark from './AgentMark.svelte'
   import { closing, end } from './lib/closing.svelte'
   import { hostOf } from './lib/hosts'
@@ -33,7 +34,7 @@
   }
 </script>
 
-<dialog class="sure" tabindex="-1" bind:this={box} onclose={() => (closing.asked = undefined)} aria-labelledby="sure-title">
+<dialog class="window sure" tabindex="-1" bind:this={box} onclose={() => (closing.asked = undefined)} aria-labelledby="sure-title">
   <header>
     {#if about}<AgentMark agent={about.agent} color={about.color} state={about.state} />{/if}
     <div>
@@ -58,6 +59,7 @@
       <button class="plain" autofocus onclick={() => box.close()}><Undo2 />Keep open</button>
     </div>
   {/if}
+  <CloseButton />
 </dialog>
 
 <style>

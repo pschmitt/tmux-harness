@@ -1,6 +1,7 @@
 <!-- All one can do to a conversation, and what there is to know about it. -->
 <script lang="ts">
   import { AppWindow, ArrowLeft, ChevronDown, Folder, Pencil, Pin, PinOff, Square, SquareTerminal, X, Check, Undo2 } from '@lucide/svelte'
+  import CloseButton from './CloseButton.svelte'
   import { onMount } from 'svelte'
   import AgentMark from './AgentMark.svelte'
   import Meters from './Meters.svelte'
@@ -88,10 +89,10 @@
   }
 </script>
 
-<dialog bind:this={box} onclose={() => (managing.asked = undefined)} aria-label="Manage conversation">
+<dialog class="window" bind:this={box} onclose={() => (managing.asked = undefined)} aria-label="Manage conversation">
   {#if s}
   <div class="sheet">
-    <header>
+    <header class="head">
       {#if moving && !away}<button class="plain icon" aria-label="Back" onclick={() => (moving = false)}><ArrowLeft /></button>{:else}<AgentMark agent={s.agent} color={s.color} />{/if}
       {#if typed !== undefined && !moving}
         <!-- Escape leaves the name, not the dialog -->
@@ -102,7 +103,6 @@
           {#if !moving}<p class={s.state ?? 'idle'}><StateIcon state={s.state} label="" />{stateLabel[s.state ?? 'idle']}{s.since ? ` for ${lasting(now / 1000 - s.since)}` : ''}{#if running}<span title="Running in the background">+ {running} {running === 1 ? 'task' : 'tasks'}</span>{/if}</p>{/if}
         </div>
       {/if}
-      <button class="plain icon" aria-label="Done" onclick={() => box.close()}><X /></button>
     </header>
     {#if moving}
       <Move session={s} bind:away ondone={() => box.close()} />
@@ -158,19 +158,20 @@
     {/if}
   </div>
   {/if}
+  <CloseButton />
 </dialog>
 
 <style>
-  dialog { width: min(30rem, calc(100vw - 2rem)); padding: 0; outline: none; }
-  .sheet { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.9rem; padding: 1rem 1.25rem 1.25rem; }
-  header { display: flex; align-items: center; gap: 0.6rem; }
+  dialog { width: min(30rem, calc(100vw - 2rem)); }
+  dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
+  .sheet { display: grid; outline: none; grid-template-columns: minmax(0, 1fr); gap: 0.9rem; min-height: 0; margin: -1.1rem -1.25rem -1.25rem; padding: 1.1rem 1.25rem max(1.25rem, env(safe-area-inset-bottom)); overflow-y: auto; }
+  .sheet > .head { margin: 0; }
   .about { flex: 1; min-width: 0; }
   .about p { display: flex; align-items: center; gap: 0.3rem; color: var(--state); font-size: 0.9rem; font-variant-numeric: tabular-nums; }
   .about p :global(svg) { width: 1rem; height: 1rem; }
   h2 button { min-height: 0; margin: -0.3rem 0 -0.3rem 0.15rem; padding: 0.45rem; vertical-align: middle; color: var(--quiet); }
   h2 button :global(svg) { width: 1rem; height: 1rem; }
   header input { flex: 1; min-width: 0; font-weight: 600; }
-  h2 { margin: 0; overflow-wrap: anywhere; font-size: 1.25rem; line-height: 1.3; }
   form div { display: flex; justify-content: flex-end; gap: 0.4rem; }
   .own { margin-right: auto; padding-inline: 0.3rem; color: var(--link); }
   small { color: var(--quiet); font-size: 0.83rem; font-weight: 400; }
@@ -201,8 +202,4 @@
   .place b { color: var(--link); font-size: 0.92rem; font-weight: 600; }
   .acts { display: flex; gap: 0.5rem; }
   .acts button { flex: 1 1 0; flex-direction: column; gap: 0.15rem; min-width: 0; padding: 0.45rem 0.25rem; font-size: 0.92rem; }
-  @media (max-width: 50rem) {
-    dialog { width: 100%; max-width: 100%; max-height: 88dvh; margin: auto 0 0; border-width: 1px 0 0; border-radius: 22px 22px 0 0; }
-    .sheet { padding-bottom: max(1.25rem, env(safe-area-inset-bottom)); }
-  }
 </style>

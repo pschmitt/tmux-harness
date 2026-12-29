@@ -39,7 +39,7 @@
 
   const fetched = () =>
     call<ToolItem>('GET', `${session(conversation)}/items/${encodeURIComponent(item.id)}`).then((i) => adoptItem(hostOf(conversation), i))
-  const menu = context((at) => stepMenu(item, { ...at, node: at.target.closest('details')!, open, toggle: () => (open = !open), full: async () => full ?? fetched() }))
+  const menu = context((at) => stepMenu(item, { ...at, open, toggle: () => (open = !open), full: async () => full ?? fetched() }))
 
   // The stream carries short bodies; the rest comes when it is looked at, and
   // again when the item changes meanwhile
@@ -69,7 +69,7 @@
     {#if started}<button class="plain open" onclick={(e) => { e.preventDefault(); tasks.open(started) }}><PanelRight />Open</button>{/if}
   </summary>
   {#if open}
-    <div class="body">
+    <div class="body" data-text>
       {#if problem && cut && !full}<p class="problem">Could not load the rest: {problem}</p>{/if}
       {#if shown.kind === 'tool_call'}
         {#if shown.input}<pre>{command(shown.name, shown.input)}</pre>{/if}

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { RefreshCw, TimerReset, TriangleAlert, Undo2 } from '@lucide/svelte'
+  import CloseButton from './CloseButton.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import { newId } from './lib/api'
   import { touch } from './lib/layout'
@@ -61,7 +62,7 @@
   }
 </script>
 
-<dialog class="sure" tabindex="-1" bind:this={box} onclose={() => (resetting.asked = undefined)} aria-labelledby="sure-reset">
+<dialog class="window sure" tabindex="-1" bind:this={box} onclose={() => (resetting.asked = undefined)} aria-labelledby="sure-reset">
   {#if asked}
     <header>
       <span class="mark"><ProgramIcon of={asked.agentId} /></span>
@@ -95,6 +96,7 @@
     </div>
     {#if sent && !busy}<p class="quiet">Asking again never uses a second one.</p>{/if}
   {/if}
+  <CloseButton />
 </dialog>
 
 <style>

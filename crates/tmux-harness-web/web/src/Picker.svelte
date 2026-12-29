@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { Check, LoaderCircle, X } from '@lucide/svelte'
+  import { Check, LoaderCircle } from '@lucide/svelte'
+  import CloseButton from './CloseButton.svelte'
   import { onMount } from 'svelte'
   import Meters from './Meters.svelte'
   import { reason } from './lib/api'
@@ -65,11 +66,10 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<dialog bind:this={box} onclose={closed} onkeydown={keys} aria-label={title[what]}>
+<dialog class="window" bind:this={box} onclose={closed} onkeydown={keys} aria-label={title[what]}>
   <div class="sheet">
-    <header>
+    <header class="head">
       <h2>{title[what]}</h2>
-      <button class="plain icon" aria-label="Done" onclick={() => box.close()}><X /></button>
     </header>
     {#if what === 'usage'}
       {#if percent !== undefined}
@@ -115,13 +115,14 @@
       {/if}
     {/if}
   </div>
+  <CloseButton />
 </dialog>
 
 <style>
-  dialog { width: min(28rem, calc(100vw - 2rem)); padding: 0; outline: none; }
-  .sheet { display: grid; gap: 0.75rem; padding: 1rem 1.25rem 1.25rem; }
-  header { display: flex; align-items: center; justify-content: space-between; }
-  header h2 { margin: 0; font-size: 1.25rem; }
+  dialog { width: min(28rem, calc(100vw - 2rem)); }
+  dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
+  .sheet { display: grid; outline: none; gap: 0.75rem; min-height: 0; margin: -1.1rem -1.25rem -1.25rem; padding: 1.1rem 1.25rem max(1.25rem, env(safe-area-inset-bottom)); overflow-y: auto; }
+  .sheet > .head { margin: 0; }
   .rows { display: grid; gap: 0.25rem; max-height: min(22rem, 45dvh); overflow-y: auto; }
   .rows button { justify-content: space-between; gap: 0.75rem; min-height: 3rem; padding: 0.35rem 0.8rem; text-align: left; }
   .rows button.current { background: color-mix(in oklab, var(--link) 18%, transparent); }
@@ -157,8 +158,4 @@
   .limits { display: grid; gap: 0.6rem; }
   .sheet :global(.spin) { animation: spin 0.9s linear infinite; }
   @keyframes spin { to { rotate: 1turn; } }
-  @media (max-width: 50rem) {
-    dialog { width: 100%; max-width: 100%; max-height: 85dvh; margin: auto 0 0; border-width: 1px 0 0; border-radius: 22px 22px 0 0; }
-    .sheet { padding-bottom: max(1.25rem, env(safe-area-inset-bottom)); }
-  }
 </style>

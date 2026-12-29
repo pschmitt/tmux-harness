@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { File as FileIcon, Text, X } from '@lucide/svelte'
+  import { File as FileIcon, Text } from '@lucide/svelte'
+  import CloseButton from './CloseButton.svelte'
   import AgentMark from './AgentMark.svelte'
   import StateIcon from './StateIcon.svelte'
   import { grouped, sessions } from './lib/sessions.svelte'
@@ -25,8 +26,8 @@
   }
 </script>
 
-<dialog bind:this={box} {@attach (node) => (node as HTMLDialogElement).showModal()} onclose={() => shared.drop()} aria-labelledby="share-title">
-  <h2 id="share-title">Add to which conversation?</h2>
+<dialog class="window" bind:this={box} {@attach (node) => (node as HTMLDialogElement).showModal()} onclose={() => shared.drop()} aria-labelledby="share-title">
+  <div class="head"><h2 id="share-title">Add to which conversation?</h2></div>
   <ul class="what" aria-label="Shared">
     {#each shared.files as file, i (i)}<li><FileIcon /><span>{file.name}</span></li>{/each}
     {#if shared.text}<li><Text /><span>{shared.text}</span></li>{/if}
@@ -40,12 +41,11 @@
       </button>
     {:else}<p class="quiet">No conversation is open.</p>{/each}
   </div>
-  <div class="actions"><button type="button" onclick={() => box.close()}><X />Cancel</button></div>
+  <CloseButton />
 </dialog>
 
 <style>
   button:focus-visible { outline-offset: -2px; }
-  dialog { padding: 1.1rem; }
   dialog[open] { display: flex; flex-direction: column; }
   h2 { margin: 0 0.4rem 0.6rem; font-size: 1.2rem; }
   .what { display: grid; gap: 0.25rem; margin: 0 0.4rem 0.6rem; padding: 0; color: var(--quiet); font-size: 0.92rem; list-style: none; }

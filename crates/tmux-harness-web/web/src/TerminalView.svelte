@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { AArrowDown, AArrowUp, ArrowDownToLine, ClipboardPaste, CloudOff, EllipsisVertical, Folder, Keyboard, Scaling, X, Maximize2, RotateCw, Copy, Check } from '@lucide/svelte'
+  import { AArrowDown, AArrowUp, ArrowDownToLine, ClipboardPaste, CloudOff, EllipsisVertical, Folder, Keyboard, Scaling, X, Maximize2, RotateCw, Copy } from '@lucide/svelte'
+  import CloseButton from './CloseButton.svelte'
   import HostIcon from './HostIcon.svelte'
   import { onMount, untrack } from 'svelte'
   import TerminalKeys from './TerminalKeys.svelte'
@@ -226,13 +227,13 @@
 </article>
 
 {#if picking !== undefined}
-  <dialog class="pick" aria-label="Select text" {@attach (node) => node.showModal()} onclose={() => (picking = undefined)}>
-    <h2>Select text</h2>
+  <dialog class="window pick" aria-label="Select text" {@attach (node) => node.showModal()} onclose={() => (picking = undefined)}>
+    <div class="head"><h2>Select text</h2></div>
     <pre>{picking}</pre>
     <div class="actions">
       <button onclick={() => void copyText(picking!)}><Copy />Copy all</button>
-      <button class="primary" onclick={(e) => e.currentTarget.closest('dialog')!.close()}><Check />Done</button>
     </div>
+    <CloseButton />
   </dialog>
 {/if}
 
@@ -268,8 +269,7 @@
   .bring { position: absolute; z-index: 5; right: 0.75rem; bottom: 0.75rem; display: none; width: 2.75rem; height: 2.75rem; padding: 0; border-radius: 50%; box-shadow: var(--shadow); }
   .bottom:has(~ .bring) { right: 4.25rem; }
   .below, .paste { display: none; }
-  .pick { width: min(60rem, calc(100vw - 1rem)); padding: 0.9rem; }
-  .pick h2 { margin-bottom: 0.6rem; }
+  .pick { width: min(60rem, calc(100vw - 1rem)); }
   .pick pre { max-height: 60dvh; margin: 0; padding: 0.6rem; overflow: auto; border-radius: 12px; background: var(--well); font-size: 0.78rem; line-height: 1.4; -webkit-user-select: text; user-select: text; }
   .pick .actions { margin-top: 0.75rem; }
   @media (pointer: coarse) {

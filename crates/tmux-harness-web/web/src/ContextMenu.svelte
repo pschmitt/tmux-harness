@@ -117,7 +117,7 @@
     const hold = () => {
       const at = held
       drop()
-      if (at && at.target.isConnected && open(at.target, at.x, at.y, true)) swallow = true
+      return !!at && at.target.isConnected && open(at.target, at.x, at.y, true) && (swallow = true)
     }
 
     on('pointerdown', (e) => {
@@ -146,8 +146,8 @@
       if (box?.contains(target)) return e.preventDefault()
       // Android says so itself on a long press
       if (held) {
-        e.preventDefault()
-        return hold()
+        if (hold()) e.preventDefault()
+        return
       }
       if (swallow) return e.preventDefault()
       if (open(target, e.clientX, e.clientY, (e as PointerEvent).pointerType === 'touch')) e.preventDefault()
@@ -158,9 +158,6 @@
       if (!target || target === document.body || target.closest('.xterm') || box?.contains(target)) return
       const at = target.getBoundingClientRect()
       if (open(target, at.left + Math.min(24, at.width / 2), Math.min(at.bottom, innerHeight - 8), false, true)) e.preventDefault()
-    })
-    on('selectionchange', () => {
-      if (getSelection()?.isCollapsed) for (const node of document.querySelectorAll('[data-selectable]')) node.removeAttribute('data-selectable')
     })
     for (const type of ['resize', 'blur', 'hashchange']) addEventListener(type, close, { signal: stop.signal })
     return () => {

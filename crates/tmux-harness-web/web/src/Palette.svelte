@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, type Component } from 'svelte'
+  import CloseButton from './CloseButton.svelte'
   import { LoaderCircle } from '@lucide/svelte'
   import AgentMark from './AgentMark.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
@@ -105,15 +106,17 @@
     {/each}
     {#if search.silent.length}<p class="quiet">No answer from {search.silent.join(', ')}.</p>{/if}
   </div>
+  <CloseButton />
 </dialog>
 
 <style>
   dialog { width: min(42rem, calc(100vw - 1.5rem)); margin-top: min(14vh, 8rem); padding: 0; overflow: hidden; }
   dialog[open] { display: flex; flex-direction: column; }
-  input:not([type='radio']) { min-height: 48px; padding: 0 1rem; border: 0; border-bottom: 1px solid var(--edge); border-radius: 0; background: none; font-size: 1.05rem; outline: none; }
+  input:not([type='radio']) { min-height: 3.4rem; padding: 0 3.75rem 0 1.1rem; border: 0; border-bottom: 1px solid var(--edge); border-radius: 0; background: none; font-size: 1.05rem; outline: none; }
   #entries { max-height: min(34rem, 65dvh); overflow-y: auto; padding: 0.35rem; }
-  button { display: flex; justify-content: flex-start; gap: 0.65rem; width: 100%; min-height: 2.5rem; padding: 0.2rem 0.6rem; border-radius: 10px; line-height: 1.3; text-align: left; }
-  button[aria-selected='true'], button[aria-selected='true']:hover:not(:disabled) { background: color-mix(in oklab, var(--link) 18%, transparent); }
+  dialog > :global(.leave) { top: 0.5rem; right: 0.6rem; }
+  #entries button { display: flex; justify-content: flex-start; gap: 0.65rem; width: 100%; min-height: 2.5rem; padding: 0.2rem 0.6rem; border-radius: 10px; line-height: 1.3; text-align: left; }
+  #entries button[aria-selected='true'], #entries button[aria-selected='true']:hover:not(:disabled) { background: color-mix(in oklab, var(--link) 18%, transparent); }
   .glyph, button :global(.mark) { display: grid; flex: none; place-items: center; width: 1.7rem; height: 1.7rem; border-radius: 9px; }
   .glyph { background: var(--well); color: var(--link); }
   .name { display: flex; flex: 1; align-items: baseline; gap: 0.6rem; min-width: 0; white-space: nowrap; }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import Apps from './Apps.svelte'
+  import CloseButton from './CloseButton.svelte'
   import KeysEditor from './KeysEditor.svelte'
   import UsageBars from './UsageBars.svelte'
   import { usageNames, usageStyles } from './lib/usage'
@@ -21,8 +22,8 @@
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-<dialog class="look" aria-labelledby="look" {@attach (box) => box.showModal()} {onclose}>
-  <h2 id="look">Settings</h2>
+<dialog class="window look" aria-labelledby="look" {@attach (box) => box.showModal()} {onclose}>
+  <div class="head"><h2 id="look">Settings</h2></div>
   <div class="all">
     <h3>Appearance</h3>
     <fieldset class="schemes">
@@ -99,14 +100,14 @@
     {/if}
     <div class="actions"><button onclick={(e) => e.currentTarget.closest('dialog')!.close()}><Check />Done</button></div>
   </div>
+  <CloseButton />
 </dialog>
 
 <style>
-  .look { width: min(34rem, calc(100vw - 2rem)); padding: 0; overflow: hidden; }
+  .look { width: min(34rem, calc(100vw - 2rem)); overflow: hidden; }
   .look[open] { display: flex; flex-direction: column; }
-  .look h2 { margin: 0; padding: 1.25rem 1.25rem 0.75rem; }
   /* Its scrollbar ends before the round corners, and stands off the edge */
-  .all { min-height: 0; margin: 0 0.35rem 1.1rem 0; padding: 0.15rem 0.9rem 0.15rem 1.25rem; overflow-y: auto; overscroll-behavior: contain; outline: none; }
+  .all { min-height: 0; margin: 0 -0.9rem 0 -1.25rem; padding: 0.15rem 0.9rem 0.15rem 1.25rem; overflow-y: auto; overscroll-behavior: contain; outline: none; }
   fieldset { margin: 0; padding: 0; border: 0; }
   .sr, input[type='radio'] { position: absolute; width: 1px; height: 1px; min-height: 0; margin: 0; overflow: hidden; opacity: 0; clip-path: inset(50%); }
   label { position: relative; cursor: pointer; }

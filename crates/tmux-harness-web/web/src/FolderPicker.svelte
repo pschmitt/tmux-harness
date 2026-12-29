@@ -105,8 +105,8 @@
 <style>
   .picker { display: flex; flex: 1; flex-direction: column; gap: 0.6rem; min-height: 0; height: 40rem; animation: in 0.22s ease-out; }
   @keyframes in { from { opacity: 0; transform: translateX(1.5rem); } }
-  .top { display: flex; align-items: center; gap: 0.35rem; margin-left: -0.5rem; }
-  h2 { margin: 0; }
+  .top { display: flex; align-items: center; gap: 0.35rem; min-height: 2.4rem; margin-left: -0.5rem; padding-right: 3rem; }
+  h2 { margin: 0; font-size: 1.25rem; line-height: 1.3; }
   .where { display: flex; flex: none; align-items: center; gap: 0.15rem; padding: 0.2rem; border: 1px solid var(--edge); border-radius: 14px; }
   .where .icon { flex: none; border-radius: 10px; }
   nav { display: flex; flex: 1; align-items: center; min-width: 0; overflow-x: auto; scrollbar-width: none; color: var(--quiet); }

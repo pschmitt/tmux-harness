@@ -108,7 +108,8 @@ wherever it names one (`HostIcon.svelte`); only the icon is coloured. The names 
 - `color`: `#rrggbb`, or what a shell prompt takes: the number of one of the 256 terminal
   colours, or `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white` or `black`. Too dark
   or too light for the theme, it is shown lighter or darker.
-- `icon`: `laptop`, `desktop`, `monitor`, `server`, `home`, `cloud`, `nas`, `board`, `router`,
+- `icon`: `laptop`, `desktop`, `monitor`, `server`, `home`, `cloud`, `mini` (a small
+  box), `nas`, `board`, `router`,
   `phone` or `tablet`, or a character of a Nerd Font. Without one it is a server.
 
 **Mosh** carries only a screen, so with `--mosh` the terminals of that host use
@@ -273,9 +274,11 @@ embeds a note instead of the page; the Nix package builds both.
   (`lib/swipetoast.ts`).
 - On a touch screen, a swipe to the side in a conversation goes to the one before or after it in
   the list, in place (`lib/swipe.ts`). The page follows the finger with the next
-  one beside it (`Beside.svelte`: its name, state and last words, as its messages
-  are not loaded yet) and settles or goes back when it is let go. What scrolls to
+  one beside it (`Beside.svelte`) and settles or goes back when it is let go. What scrolls to
   the side itself, and the edges, where the system's back gesture begins, are left out.
+  On a touch screen the end of both neighbours is loaded once the open one is there, and again
+  when their state changes (`lib/near.svelte.ts`); a conversation begins with that, or with
+  what it had when it was last open, until its own messages have come.
 - Another conversation opened in any other way comes from where it stands in the
   list, from below or from above (`lib/passage.ts`), and the mark of what is open glides
   to its row, in the sidebar, in the narrow one and in the phone's drawer. In the list one that is
@@ -636,9 +639,10 @@ Right click, the Menu key or `Shift` `F10`, or a long press on a touch screen
 
 The browser's own menu stays in text fields, on a selection ours has nothing
 for, in a terminal without one, and always with `Shift` held. On a touch screen
-*Select text* in a message gives the long press back to the browser there.
-*Quote* puts the paragraph that was pressed into the prompt as a Markdown quote;
-selected text has a button for that (`QuoteButton.svelte`, `Alt` `Q`).
+holding the text of a message (`data-text`) selects it, as anywhere else; above the
+prompt box then stand *Quote* and *More*, which opens the menu of the message.
+*Quote* puts the paragraph that was pressed into the prompt as a Markdown quote,
+or what is selected (`QuoteButton.svelte`, `Alt` `Q`).
 A finger's menu is shorter: no *Open* (a tap does that), and what copies is
 behind *Copy…*.
 

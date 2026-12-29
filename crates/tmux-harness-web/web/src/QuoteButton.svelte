@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { TextQuote } from '@lucide/svelte'
+  import { Ellipsis, TextQuote } from '@lucide/svelte'
   import { tick } from 'svelte'
+  import { itemsFor, menu } from './lib/menu.svelte'
   import { composer } from './lib/menus'
 
   /** Stands at the text that is selected in `within`; on a touch screen above `foot`, out of the way of the system's own menu. */
@@ -42,6 +43,8 @@
     soon = setTimeout(() => void look(), 120) as unknown as number
   }
   $effect(() => () => clearTimeout(soon))
+  // Under an open menu nothing counts as selected; it is again once that is gone
+  $effect(() => { if (!menu.shown) later() })
 
   function quote() {
     const chosen = range()
@@ -50,6 +53,14 @@
     getSelection()!.removeAllRanges()
     at = undefined
     composer.quote?.(text)
+  }
+  /** All there is for the message, which holding its text no longer opens. */
+  function more() {
+    const from = range()?.startContainer
+    const target = from instanceof Element ? from : from?.parentElement
+    const items = target && itemsFor(target, true, true)
+    const box = button!.getBoundingClientRect()
+    if (items) menu.open({ x: box.left, y: box.top }, items)
   }
   function onkeydown(event: KeyboardEvent) {
     if (event.code !== 'KeyQ' || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !composer.quote || !range()) return
@@ -67,9 +78,14 @@
 
 {#if at}
   <!-- Pressing it must not take the selection away -->
-  <button bind:this={button} class="quote" style:left="{at.x}px" style:top="{at.y}px" title="Answer this part (Alt Q)" onpointerdown={(e) => e.preventDefault()} onmousedown={(e) => e.preventDefault()} onclick={quote}><TextQuote />Quote</button>
+  <div bind:this={button} class="quote" role="toolbar" tabindex="-1" aria-label="Selected text" style:left="{at.x}px" style:top="{at.y}px" onpointerdown={(e) => e.preventDefault()} onmousedown={(e) => e.preventDefault()}>
+    <button title="Answer this part (Alt Q)" onclick={quote}><TextQuote />Quote</button>
+    {#if touch.matches}<button class="icon" aria-label="More" title="More" onclick={more}><Ellipsis /></button>{/if}
+  </div>
 {/if}
 
 <style>
-  .quote { position: absolute; z-index: 3; translate: -50%; border-radius: 999px; background: var(--solid); box-shadow: var(--shadow); white-space: nowrap; user-select: none; }
+  .quote { position: absolute; z-index: 3; translate: -50%; display: flex; gap: 0.35rem; outline: none; white-space: nowrap; user-select: none; }
+  button { border-radius: 999px; background: var(--solid); box-shadow: var(--shadow); }
+  @media (pointer: coarse) { button { min-height: 44px; } .icon { min-width: 44px; } }
 </style>

@@ -44,13 +44,13 @@
   {#if said || item.images?.length}
     <div class="user" data-item={item.id} {@attach menu}>
       {@render pictures(item.images)}
-      {#if said}<div class={['text', { all }]} {@attach fits}>{said}</div>{/if}
+      {#if said}<div class={['text', { all }]} data-text {@attach fits}>{said}</div>{/if}
     </div>
   {/if}
   {#if long}<button class="plain more" aria-expanded={all} onclick={() => (all = !all)}>{#if all}<ChevronUp />{:else}<ChevronDown />{/if}{all ? 'Show less' : 'Show more'}</button>{/if}
 {:else if item.kind === 'assistant'}
   <!-- Sanitized in lib/markdown.ts -->
-  <div class="answer" data-item={item.id} {@attach menu} {@attach (node) => {
+  <div class="answer" data-item={item.id} data-text {@attach menu} {@attach (node) => {
     void html
     for (const block of node.querySelectorAll('.code')) block.append(copyButton('Copy code', () => block.querySelector('code')!.textContent))
     // A cell cannot be capped, a box in it can
@@ -69,10 +69,10 @@
   <p class="compacted" data-item={item.id} title="What was said before is summed up for the agent from here on" {@attach menu}><FoldVertical /><span>{folded.title}</span>{#if folded.how}<small>{folded.how}</small>{/if}</p>
 {:else}
   {#if item.kind === 'system' && peer}
-    <div class="peer" data-item={item.id} {@attach menu}><b><MessagesSquare />{peer.name}</b><div class={['text', { all }]} {@attach fits}>{peer.text}</div></div>
+    <div class="peer" data-item={item.id} {@attach menu}><b><MessagesSquare />{peer.name}</b><div class={['text', { all }]} data-text {@attach fits}>{peer.text}</div></div>
     {#if long}<button class="plain more" aria-expanded={all} onclick={() => (all = !all)}>{#if all}<ChevronUp />{:else}<ChevronDown />{/if}{all ? 'Show less' : 'Show more'}</button>{/if}
   {:else}
-  <p class={["system", { problem: failed(item) }]} data-item={item.id} {@attach menu}>{item.text}{item.status === 'retrying' ? ' (trying again)' : ''}</p>
+  <p class={["system", { problem: failed(item) }]} data-item={item.id} data-text {@attach menu}>{item.text}{item.status === 'retrying' ? ' (trying again)' : ''}</p>
   {/if}
 {/if}
 {#if item.kind === 'assistant'}{@render pictures(item.images)}{/if}

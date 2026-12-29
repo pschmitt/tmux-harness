@@ -1,5 +1,6 @@
 <script module lang="ts">
   import { createContext } from 'svelte'
+  import CloseButton from './CloseButton.svelte'
   import type { ImageRef } from './lib/types'
 
   /** Opens the viewer of the conversation at an image. */
@@ -16,7 +17,7 @@
 </script>
 
 <script lang="ts">
-  import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Maximize, Pencil, X, ZoomIn, ZoomOut } from '@lucide/svelte'
+  import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Maximize, Pencil, ZoomIn, ZoomOut } from '@lucide/svelte'
   import { onMount } from 'svelte'
   import Annotate from './Annotate.svelte'
   import { closer, fit, held, paired, strays, zoomed, type Tap, type View } from './lib/zoom'
@@ -172,7 +173,7 @@
       <a class="icon" href={image.url} download={image.url.startsWith('data:') ? image.alt : ''} aria-label="Download" title="Download"><Download /></a>
       {#if !image.url.startsWith('data:')}<a class="icon wide" href={image.url} target="_blank" rel="noopener" aria-label="Open in a new tab" title="Open in a new tab"><ExternalLink /></a>{/if}
     {/if}
-    <button class="plain icon" aria-label="Close images" title="Close" onclick={() => box.close()}><X /></button>
+    <CloseButton label="Close images" />
   </header>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div data-pinch class={["stage", { moving, zoomed: view.scale > 1 }]} bind:this={stage} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onlostpointercapture={up} onwheel={wheel} {@attach context(() => image && imageMenu(image.url))}>
@@ -209,6 +210,7 @@
   header p b { color: var(--text); }
   header p span { overflow: hidden; text-overflow: ellipsis; }
   header button { flex: none; }
+  header :global(.leave) { position: relative; inset: auto; flex: none; margin-left: 0.35rem; }
   a.icon { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; border-radius: 12px; color: inherit; }
   a.icon:hover { background: color-mix(in oklab, var(--quiet) 14%, transparent); }
   .percent { min-width: 3.6rem; text-align: center; color: var(--quiet); font-variant-numeric: tabular-nums; }

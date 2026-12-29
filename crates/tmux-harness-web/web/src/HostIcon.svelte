@@ -1,12 +1,12 @@
 <!-- What stands before a computer's name: its own icon in its own colour, where the server was told of them. -->
 <script lang="ts">
-  import { Cloud, Cpu, HardDrive, House, Laptop, Monitor, PcCase, Router, Server, Smartphone, Tablet } from '@lucide/svelte'
+  import { Cloud, Cpu, Database, HardDrive, House, Laptop, Monitor, PcCase, Router, Server, Smartphone, Tablet } from '@lucide/svelte'
   import { sessions } from './lib/sessions.svelte'
 
   /** `small`: in a line of text. */
   let { host, small = false }: { host: string; small?: boolean } = $props()
 
-  const ICONS = { laptop: Laptop, desktop: PcCase, monitor: Monitor, server: Server, home: House, cloud: Cloud, nas: HardDrive, board: Cpu, router: Router, phone: Smartphone, tablet: Tablet }
+  const ICONS = { laptop: Laptop, desktop: PcCase, monitor: Monitor, server: Server, home: House, cloud: Cloud, mini: HardDrive, nas: Database, board: Cpu, router: Router, phone: Smartphone, tablet: Tablet }
   let look = $derived(sessions.on(host))
   let icon = $derived(look?.icon ?? '')
   let Icon = $derived(ICONS[icon as keyof typeof ICONS] ?? Server)

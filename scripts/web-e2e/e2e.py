@@ -821,7 +821,7 @@ def test(url):
         look.get_by_text("Light", exact=True).click()
         shot("theme-picker-light.png")
         look.get_by_text("Dark", exact=True).click()
-        look.get_by_role("button", name="Done").click()
+        look.get_by_role("button", name="Close", exact=True).click()
         g.reload()
         said = g.locator(".user").last
         expect(said).to_be_visible()
@@ -831,7 +831,7 @@ def test(url):
         shot("theme-termuxpp.png")
         g.get_by_role("button", name="Settings").click()
         look.get_by_text("Light", exact=True).click()
-        look.get_by_role("button", name="Done").click()
+        look.get_by_role("button", name="Close", exact=True).click()
         time.sleep(0.3)
         shot("theme-termuxpp-light.png")
         g.locator("nav a.row", has_text="shell").click()
@@ -843,7 +843,7 @@ def test(url):
         g.get_by_role("button", name="Settings").click()
         look.get_by_text("Slate", exact=True).click()
         look.get_by_text("Dark", exact=True).click()
-        look.get_by_role("button", name="Done").click()
+        look.get_by_role("button", name="Close", exact=True).click()
         time.sleep(0.3)
         shot("theme-slate-terminal.png")
         g.evaluate("localStorage.removeItem('scheme'); document.documentElement.dataset.scheme = 'system'")
@@ -1140,7 +1140,7 @@ def test(url):
         phone.screenshot(path="phone-terminal-select.png")
         sheet.get_by_role("button", name="Copy all").tap()
         expect(phone.locator(".toast", has_text="Copied")).to_be_visible()
-        sheet.get_by_role("button", name="Done").tap()
+        sheet.get_by_role("button", name="Close", exact=True).tap()
         expect(sheet).to_have_count(0)
         assert not focused(), "a long press brought up the keyboard"
         was = int(phone.evaluate("localStorage.getItem('terminal-size')"))
@@ -1351,12 +1351,12 @@ def terminal_keys(phone, touch, tmux, soon, pane, docs):
     expect(sheet.get_by_role("alert")).to_contain_text("Not JSON")
     text.fill('[["ESC", {"display": "x"}]]')
     expect(sheet.get_by_role("alert")).to_contain_text("Row 1, key 2")
-    sheet.get_by_role("button", name="Done").tap()
+    sheet.get_by_role("button", name="Close", exact=True).tap()
     expect(key("Run")).to_be_visible()
     phone.get_by_role("button", name="Terminal options").tap()
     phone.get_by_role("button", name="Change the keys").tap()
     sheet.get_by_role("button", name="Back to the usual keys").tap()
-    sheet.get_by_role("button", name="Done").tap()
+    sheet.get_by_role("button", name="Close", exact=True).tap()
     expect(key("Run")).to_have_count(0)
     expect(key("End")).to_be_visible()
 
@@ -2764,7 +2764,18 @@ def resume(b, url, watch, step):
 
     here = at()
     depth = m.evaluate("history.length")
-    swipe(300, 120)
+    # What comes in under the finger has its messages, and nothing changes when it is there
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": 300, "y": 420}]})
+    for x in (280, 240, 200, 160, 120):
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": x, "y": 420}]})
+        time.sleep(0.03)
+    beside = m.locator(".beside .block").last
+    expect(beside).to_be_visible()
+    m.screenshot(path="swipe-beside.png")
+    coming = beside.inner_text()
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    m.wait_for_timeout(800)
+    assert coming.strip() and coming in m.locator("article .column").last.inner_text(), coming
     there = at()
     assert there != here, "a swipe to the left goes to the next one"
     swipe(100, 280)
@@ -2775,7 +2786,10 @@ def resume(b, url, watch, step):
     swipe(100, 280, rest=0.3)
     loading = at()
     assert loading not in (here, there) and held, (loading, held)
-    line = m.locator("article .column.waiting > p").last.bounding_box()
+    # It begins with what was fetched beside the one before
+    line = m.locator("article .column .block").last
+    expect(line).to_be_visible()
+    line = line.bounding_box()
     y = line["y"] + line["height"] / 2
     cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": 300, "y": y}]})
     cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": 260, "y": y}]})
@@ -3364,7 +3378,7 @@ def phone_list(b, url, errs):
             look.locator(".usage").scroll_into_view_if_needed()
             time.sleep(0.4)
             m.screenshot(path="usage-settings.png")
-        look.get_by_role("button", name="Done").tap()
+        look.get_by_role("button", name="Close", exact=True).tap()
         sidebar(m)
         expect(m.locator("dialog.drawer .limits summary").get_by_role("meter")).to_have_count(count)
         time.sleep(0.5)
@@ -3673,7 +3687,7 @@ def controls(url):
         rename()
         manage.get_by_role("button", name="Use the agent's title").click()
         expect(name).to_contain_text("Something else")
-        manage.get_by_role("button", name="Done").click()
+        manage.get_by_role("button", name="Close", exact=True).click()
         topic("--clear")
         expect(name).to_contain_text(before)
         step("the topic the agent gave is the title")
@@ -3691,14 +3705,14 @@ def controls(url):
         g.get_by_role("button", name="Settings").click()
         look = g.get_by_role("dialog", name="Settings")
         look.locator(".styles label", has_text="Compact").click()
-        look.get_by_role("button", name="Done").click()
+        look.get_by_role("button", name="Close", exact=True).click()
         expect(g.locator(".pill.tall, .pill .controls")).to_have_count(0)
         expect(bar).to_contain_text("Default")
         expect(bar).to_contain_text("81%")
         shot("controls-chat-compact.png")
         g.get_by_role("button", name="Settings").click()
         look.locator(".styles label", has_text="Traditional").click()
-        look.get_by_role("button", name="Done").click()
+        look.get_by_role("button", name="Close", exact=True).click()
         expect(g.locator(".pill.tall .controls")).to_have_count(1)
         step("shown in the conversation, with both prompt boxes")
 
@@ -3721,7 +3735,7 @@ def controls(url):
         sheet.get_by_role("button", name="Bypass").click()
         expect(sheet.get_by_role("alert")).to_contain_text("not in this session's Shift-Tab cycle")
         shot("controls-refused.png")
-        sheet.get_by_role("button", name="Done").click()
+        sheet.get_by_role("button", name="Close", exact=True).click()
         expect(sheet).to_have_count(0)
         step("a refused mode says why")
 
@@ -3773,7 +3787,7 @@ def controls(url):
         picks = [p.bounding_box() for p in manage.locator(".picks button").all()]
         assert len({round(p["y"]) for p in picks}) == 1 and max(p["height"] for p in picks) < 66, picks
         shot("controls-phone-manage.png")
-        manage.get_by_role("button", name="Done").click()
+        manage.get_by_role("button", name="Close", exact=True).click()
         limits = sidebar(g).get_by_role("region", name="Usage limits")
         limits.scroll_into_view_if_needed()
         expect(limits).to_be_visible()
@@ -3931,7 +3945,7 @@ def controls(url):
         p1.goto(url)
         p1.evaluate(share, "text")
         p1.reload()
-        sheet.get_by_role("button", name="Cancel").click()
+        sheet.get_by_role("button", name="Close", exact=True).click()
         p1.wait_for_function("caches.has('shared').then(has => !has)")
         p1.evaluate(share, "text")
         p1.reload()
@@ -4536,7 +4550,7 @@ def menus(url):
         right(g.locator("article > header h2"))
         item("Permission mode").click()
         expect(g.get_by_role("dialog", name="Permission mode")).to_be_visible()
-        g.get_by_role("button", name="Done").click()
+        g.get_by_role("button", name="Close", exact=True).click()
         # One that has answered is on the start page
         box.fill("on the start page")
         box.press("Enter")
@@ -4550,11 +4564,11 @@ def menus(url):
         item("Manage").click()
         manage = g.get_by_role("dialog", name="Manage conversation")
         expect(manage.get_by_role("button", name=re.compile("^Window .*Move$"))).to_be_visible()
-        manage.get_by_role("button", name="Done").click()
+        manage.get_by_role("button", name="Close", exact=True).click()
         right(card)
         item("Switch model").click()
         expect(g.get_by_role("dialog", name="Model")).to_be_visible()
-        g.get_by_role("button", name="Done").click()
+        g.get_by_role("button", name="Close", exact=True).click()
         step("header and card: the sheets of mode and model")
 
         # An empty part of the board and of the sidebar
@@ -4563,7 +4577,7 @@ def menus(url):
         item("Settings").click()
         look = g.get_by_role("dialog", name="Settings")
         look.get_by_text("Light", exact=True).click()
-        look.get_by_role("button", name="Done").click()
+        look.get_by_role("button", name="Close", exact=True).click()
         assert g.evaluate("document.documentElement.dataset.scheme") == "light"
         right(card)
         shot("menus-light.png")
@@ -4696,7 +4710,14 @@ def menus(url):
         g.route("**/messages?*", unknown)
         g.evaluate("to => { location.hash = to }", there)
         expect(g.locator(".answer").last).to_contain_text("You pressed 1")
+        # What it had when it was open stands there meanwhile
+        for _ in range(100):
+            if len(refused) == 2:
+                break
+            g.wait_for_timeout(100)
         assert len(refused) == 2, refused
+        g.wait_for_timeout(500)
+        expect(g.locator("article .problem")).to_have_count(0)
         g.unroute("**/messages?*")
         step("unknown for a moment")
 
@@ -4739,11 +4760,31 @@ def menus(url):
         time.sleep(0.8)
         said = phone.locator(".user").last
         said.scroll_into_view_if_needed()
-        press(said, 0.9)
-        sheet.get_by_role("menuitem", name="Select text").tap()
+        # Holding text is the browser's, which selects a word there; the test's one has no such gesture on every system
+        phone.evaluate("addEventListener('contextmenu', e => window.ours = e.defaultPrevented)")
+        press(said.locator("[data-text]"), 0.9)
+        time.sleep(0.4)
         expect(sheet).to_have_count(0)
-        assert phone.evaluate("getSelection().toString().trim()") == said.inner_text().strip()
-        phone.evaluate("getSelection().removeAllRanges()")
+        assert not phone.evaluate("window.ours"), "the browser was kept from selecting"
+        assert said.locator("[data-text]").evaluate("e => getComputedStyle(e).userSelect") == "text"
+        bar = phone.get_by_role("toolbar", name="Selected text")
+        part = said.locator("[data-text]").evaluate("e => { const t = e.firstChild; getSelection().setBaseAndExtent(t, 0, t, 3); return t.data.slice(0, 3) }")
+        bar.get_by_role("button", name="More").tap()
+        expect(sheet.get_by_role("menuitem", name="Copy selection")).to_be_visible()
+        expect(sheet.get_by_role("menuitem", name="Copy prompt")).to_be_visible()
+        time.sleep(0.5)
+        shot("menus-selection.png", phone)
+        phone.keyboard.press("Escape")
+        expect(sheet).to_have_count(0)
+        said.locator("[data-text]").evaluate("e => { const t = e.firstChild; getSelection().setBaseAndExtent(t, 0, t, 3) }")
+        time.sleep(0.3)
+        shot("menus-selected.png", phone)
+        bar.get_by_role("button", name="Quote").tap()
+        expect(bar).to_have_count(0)
+        field = phone.get_by_label("Prompt", exact=True)
+        assert f"> {part.strip()}" in field.evaluate("e => e.value ?? e.innerText"), field.evaluate("e => e.innerText")
+        field.fill("")
+        phone.evaluate("document.activeElement.blur()")
         press(phone.locator(".answer table").last, 0.1)
         time.sleep(0.6)
         expect(sheet).to_have_count(0)

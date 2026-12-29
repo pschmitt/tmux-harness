@@ -7,6 +7,7 @@ import { adoptItem, at, hostOf } from './hosts'
 import { clock, offline } from './offline.svelte'
 import { outbox } from './outbox.svelte'
 import { sessions } from './sessions.svelte'
+import { near } from './near.svelte'
 import { merge, samePrompt } from './timeline'
 import type { Delivery, Dialog, Item, Page, State } from './types'
 import type { Attachment } from './uploads.svelte'
@@ -114,7 +115,12 @@ export class Conversation {
       this.#earlier = found
       if (this.pane) this.#queued(this.#queue, this.pane.state === 'working')
     })
+    const seen = near.of(id)
     if (sessions.on(this.#host)?.link !== 'live') void this.#recall()
+    else if (seen) {
+      this.items = seen
+      this.loading = false
+    }
     void this.#follow()
   }
 
@@ -145,6 +151,7 @@ export class Conversation {
   }
 
   close() {
+    if (!this.asOf && !this.problem) near.put(this.id, this.items)
     if (outbox.views.get(this.id) === this.#shows) outbox.views.delete(this.id)
     if (this.#keeping) {
       clearTimeout(this.#keeping)

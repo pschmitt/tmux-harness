@@ -1,6 +1,7 @@
 <script lang="ts">
   import ProgramIcon from './ProgramIcon.svelte'
-  import { ChevronRight, CloudOff, Folder, History, MessageSquare, Play, SquareTerminal, X } from '@lucide/svelte'
+  import CloseButton from './CloseButton.svelte'
+  import { ChevronRight, CloudOff, Folder, History, MessageSquare, Play, SquareTerminal } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import FolderPicker from './FolderPicker.svelte'
   import HostIcon from './HostIcon.svelte'
@@ -73,7 +74,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<dialog bind:this={box} {onclose} oncancel={(e) => { if (choosing && e.target === box) { e.preventDefault(); void leave() } }} onkeydown={keys} tabindex="-1" aria-labelledby={choosing ? 'folder-title' : 'new-title'}>
+<dialog class="window" bind:this={box} {onclose} oncancel={(e) => { if (choosing && e.target === box) { e.preventDefault(); void leave() } }} onkeydown={keys} tabindex="-1" aria-labelledby={choosing ? 'folder-title' : 'new-title'}>
   {#if choosing}<FolderPicker host={starter.host} folder={starter.folder} onuse={use} onback={leave} />{:else}
   <div class="top">
     <h2 id="new-title" class="sr">New {kind}</h2>
@@ -81,7 +82,6 @@
       <label><input type="radio" name="kind" value="conversation" bind:group={kind} /><MessageSquare />Conversation</label>
       <label><input type="radio" name="kind" value="terminal" bind:group={kind} /><SquareTerminal />Terminal</label>
     </div>
-    <button type="button" class="plain icon" aria-label="Close" title="Close (Esc)" onclick={() => box.close()}><X /></button>
   </div>
   <form bind:this={form} onsubmit={start}>
     <div class="fields">
@@ -139,6 +139,7 @@
     </div>
   </form>
   {/if}
+  <CloseButton />
 </dialog>
 
 <style>
@@ -150,14 +151,12 @@
   @media (pointer: coarse) { .which label { min-height: 44px; } }
   .waits { display: flex; align-items: center; gap: 0.5rem; color: var(--quiet); font-size: 0.93rem; }
   .waits :global(svg) { width: 1.1rem; height: 1.1rem; }
-  dialog { outline: none; }
   dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
-  .top { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.65rem; }
+  .top { display: flex; align-items: center; min-height: 2.4rem; margin-bottom: 0.65rem; padding-right: 3rem; }
   .sr { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
-  .top button { flex: none; margin-right: -0.5rem; }
   form { display: flex; flex-direction: column; gap: 0.6rem; min-height: 0; flex: 1; }
   /* Scrolls when the sheet is short, so that Start stays where it is */
-  .fields { display: flex; flex: 1; flex-direction: column; gap: 0.95rem; min-height: 0; margin-inline: -1.5rem; padding-inline: 1.5rem; overflow-y: auto; }
+  .fields { display: flex; flex: 1; flex-direction: column; gap: 0.95rem; min-height: 0; margin-inline: -1.25rem; padding-inline: 1.25rem; overflow-y: auto; }
   /* Room for the ring around the first and the last field */
   .fields > :global(:first-child) { margin-top: 4px; }
   .fields > :global(:last-child) { margin-bottom: 4px; }
@@ -183,7 +182,7 @@
   b { flex: 0 1 auto; min-width: 0; font-weight: 600; }
   small { flex: 1 100 0; min-width: 0; color: var(--quiet); font-size: 0.875rem; }
   /* To the edge of the sheet */
-  .recent { display: flex; gap: 0.4rem; margin: 0.35rem -1.5rem 0; padding: 2px 1.5rem; mask-image: linear-gradient(to right, transparent, #000 1.5rem calc(100% - 2.5rem), transparent); overflow-x: auto; scrollbar-width: none; }
+  .recent { display: flex; gap: 0.4rem; margin: 0.35rem -1.25rem 0; padding: 2px 1.25rem; mask-image: linear-gradient(to right, transparent, #000 1.25rem calc(100% - 2.5rem), transparent); overflow-x: auto; scrollbar-width: none; }
   .recent button { flex: none; max-width: 14rem; min-height: 2.2rem; padding: 0 0.9rem; border-radius: 999px; font-size: 0.92rem; }
   .recent [aria-pressed='true'] { border-color: transparent; background: color-mix(in oklab, var(--link) 24%, var(--solid)); color: var(--link); font-weight: 600; }
   @media (pointer: coarse) { .recent button { min-height: 2.6rem; } }

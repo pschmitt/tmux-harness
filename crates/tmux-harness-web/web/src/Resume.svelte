@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { ArrowLeft, ArrowRightLeft, Folder, Search, ArrowRight, History, Play, TriangleAlert, X } from '@lucide/svelte'
+  import { ArrowLeft, ArrowRightLeft, Folder, Search, ArrowRight, History, Play, TriangleAlert } from '@lucide/svelte'
+  import CloseButton from './CloseButton.svelte'
   import { onMount, tick, untrack } from 'svelte'
   import HostPicker from './HostPicker.svelte'
   import { setViewer } from './ImageViewer.svelte'
@@ -238,7 +239,6 @@
 <dialog bind:this={box} {onclose} oncancel={cancel} tabindex="-1" aria-labelledby="resume-title" class={{ reading: phone.current && reading && item }}>
   <div class="top">
     <h2 id="resume-title">Resume a conversation</h2>
-    <button class="plain" onclick={() => box.close()}><X />Close</button>
   </div>
   <div class="find">
     <HostPicker bind:host onchange={moved} />
@@ -309,13 +309,14 @@
       </section>
     {/if}
   </div>
+  <CloseButton />
 </dialog>
 
 <style>
   dialog { width: min(76rem, calc(100vw - 3rem)); max-width: none; height: min(54rem, calc(100dvh - 3rem)); max-height: none; padding: 0; outline: none; overflow: hidden; }
   dialog[open] { display: flex; flex-direction: column; }
-  .top { display: flex; align-items: center; justify-content: space-between; padding: 1.1rem 1rem 0.7rem 1.6rem; }
-  h2 { margin: 0; font-size: 1.5rem; font-weight: 700; line-height: 1.2; letter-spacing: -0.02em; }
+  .top { display: flex; align-items: center; min-height: 2.4rem; margin: 1.1rem 0 0.7rem; padding: 0 4rem 0 1.6rem; }
+  h2 { margin: 0; font-size: 1.25rem; line-height: 1.3; }
   .find { display: flex; flex-wrap: wrap; align-items: end; gap: 0.6rem; padding: 0 1.6rem 1rem; border-bottom: 1px solid var(--edge); }
   .find > :global(fieldset) { flex-basis: 100%; }
   .search { position: relative; flex: 1 1 18rem; }

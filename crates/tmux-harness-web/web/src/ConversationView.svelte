@@ -33,6 +33,8 @@
   import { addToDraft } from './lib/drafts'
   import { below } from './lib/below'
   import { composer, conversationMenu } from './lib/menus'
+  import { touch } from './lib/layout'
+  import { near } from './lib/near.svelte'
   import { outbox } from './lib/outbox.svelte'
   import { Conversation, type Outgoing } from './lib/conversation.svelte'
   import { manage } from './lib/manage.svelte'
@@ -77,7 +79,9 @@
     on: () => slide?.then !== 'go',
     move: (dx) => {
       clearTimeout(settling)
-      slide = { dx, to: neighbour(dx < 0 ? 1 : -1) }
+      const to = neighbour(dx < 0 ? 1 : -1)
+      if (to && slide?.to?.id !== to.id) void near.load(to.id, true)
+      slide = { dx, to }
     },
     end: settle,
   })
@@ -96,6 +100,15 @@
   const talk = untrack(() => new Conversation(id, (now) => onreplaced(now)))
   onMount(() => {
     return () => talk.close()
+  })
+
+  // Those a swipe would show, once this one is there
+  $effect(() => {
+    if (talk.loading || !touch()) return
+    for (const by of [1, -1]) {
+      const to = neighbour(by)
+      if (to) untrack(() => void near.load(to.id))
+    }
   })
 
   const panels = new PanelDock()

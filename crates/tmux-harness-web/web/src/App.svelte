@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { ArrowDown, ArrowLeftRight, SlidersHorizontal, ArrowUp, Bell, BellOff, BellRing, Brain, Cog, Cpu, Download, History as Clock, Keyboard, LogOut, House, Palette as Paint, PanelLeft, PencilLine, Plus, Search, Shield, Square, SquareTerminal, SunMoon, TextCursorInput, X, LogIn } from '@lucide/svelte'
+  import { ArrowDown, ArrowLeftRight, SlidersHorizontal, ArrowUp, Bell, BellOff, BellRing, Brain, Cog, Cpu, Download, History as Clock, Keyboard, LogOut, House, Palette as Paint, PanelLeft, PencilLine, Plus, Search, Shield, Square, SquareTerminal, SunMoon, TextCursorInput, LogIn, X } from '@lucide/svelte'
+  import CloseButton from './CloseButton.svelte'
   import { onMount, tick, untrack } from 'svelte'
   import { fly } from 'svelte/transition'
   import ResetDialog from './ResetDialog.svelte'
@@ -435,11 +436,12 @@
 {:else if sheet === 'palette'}
   <Palette {commands} onclose={() => { if (sheet === 'palette') sheet = undefined }} onopen={open} onsaid={openSaid} />
 {:else if sheet === 'keys'}
-  <dialog class="keys" aria-label="Keyboard shortcuts" {@attach (box) => box.showModal()} onclose={() => { if (sheet === 'keys') sheet = undefined }}>
-    <div>
-      <h2>Keyboard shortcuts</h2>
+  <dialog class="window keys" aria-label="Keyboard shortcuts" {@attach (box) => box.showModal()} onclose={() => { if (sheet === 'keys') sheet = undefined }}>
+    <div class="head"><h2>Keyboard shortcuts</h2></div>
+    <div class="all">
       <dl>{#each shortcuts as [keys, what] (keys)}<dt><kbd>{keys}</kbd></dt><dd>{what}</dd>{/each}</dl>
     </div>
+    <CloseButton />
   </dialog>
 {/if}
 
@@ -471,8 +473,9 @@
   .toast { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.4rem 0.5rem 0.4rem 1.25rem; min-height: 3.25rem; border: 1px solid var(--edge); border-radius: 999px; background: var(--raised); box-shadow: var(--shadow); overflow-wrap: anywhere; }
   .toast span { padding-right: 0.75rem; }
   .toast button { border-radius: 999px; color: var(--link); font-weight: 650; white-space: nowrap; }
-  .keys { width: min(28rem, calc(100vw - 2rem)); padding: 0; }
-  .keys div { padding: 1.25rem 1.5rem; }
+  .keys { width: min(28rem, calc(100vw - 2rem)); }
+  .keys[open] { display: flex; flex-direction: column; overflow: hidden; }
+  .keys .all { min-height: 0; outline: none; margin-inline: -1.25rem; padding-inline: 1.25rem; overflow-y: auto; }
   .keys dl { display: grid; grid-template-columns: auto 1fr; gap: 0.4rem 1rem; margin: 0; }
   .keys dd { margin: 0; }
   :global(:root[data-phone]) .app { grid-template-columns: minmax(0, 1fr); }

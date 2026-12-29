@@ -1,5 +1,6 @@
 <script lang="ts">
   import { SquareTerminal, Undo2, X } from '@lucide/svelte'
+  import CloseButton from './CloseButton.svelte'
   import { closing, endTerminal } from './lib/closing.svelte'
   import { touch } from './lib/layout'
   import type { TmuxWindow } from './lib/types'
@@ -33,7 +34,7 @@
   }
 </script>
 
-<dialog class="sure" tabindex="-1" bind:this={box} onclose={() => (closing.terminal = undefined)} aria-labelledby="sure-terminal">
+<dialog class="window sure" tabindex="-1" bind:this={box} onclose={() => (closing.terminal = undefined)} aria-labelledby="sure-terminal">
   {#if asked}
     <header>
       <span class="mark"><SquareTerminal /></span>
@@ -48,6 +49,7 @@
       <button class="danger" disabled={busy} onclick={close}><X />Close terminal</button>
     </div>
   {/if}
+  <CloseButton />
 </dialog>
 
 <style>

@@ -51,6 +51,10 @@ before changing anything; update it when a decision changes.
     Only sentences and tooltips name one without.
   - Every dialog closes on a press outside of it; `lib/outside.ts` does that
     for all of them.
+  - Every dialog looks the same: `class="window"` with the title in `.head`, and
+    `CloseButton.svelte`, the round X in the top right corner, last in it. On a
+    phone it comes from below. Menus, the search and the image viewer have their
+    own frame, the latter two with the same X.
 - Keep `README.md` short (see the `readme` skill); details go to `docs/`.
 - The logo is `assets/logo.svg`; Circus and the README use it. Browser tabs have
   `web/public/favicon.svg`: the same mark, but without the tile and a little
