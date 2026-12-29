@@ -2262,8 +2262,9 @@ aliases `opus`, `sonnet` and `haiku`. A wrapper for a gateway should list its
 The daemon runs the CLIs in parallel at startup and answers
 `GET /v1/agents` from that cache, so no request waits for a CLI (OpenCode's
 takes seconds, and one after another they could outlast a client's timeout).
-A list older than ten minutes (one minute when the CLI is missing, fails or
-lists nothing) is still served, and the request that found it starts one
+A list older than ten minutes (six hours for Antigravity, whose `agy models`
+starts every MCP server it is configured with; one minute when the CLI is
+missing, fails or lists nothing) is still served, and the request that found it starts one
 refresh in the background; nothing runs while nobody asks. The CLI runs
 without a session, so it costs no tokens. An entry's own
 `models` always win. Except for Claude Code, entries of one kind share the list

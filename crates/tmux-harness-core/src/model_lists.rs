@@ -12,9 +12,9 @@
 //!
 //! Running a CLI costs a process (OpenCode's takes seconds), so the daemon
 //! loads the lists once at startup ([`prefetch`]) and answers from its cache:
-//! a list older than ten minutes (a minute when it failed or was empty) is
-//! still served, and refreshed in the background. Nothing runs while nobody
-//! asks.
+//! a list older than ten minutes (six hours for Antigravity, a minute when it
+//! failed or was empty) is still served, and refreshed in the background.
+//! Nothing runs while nobody asks.
 //!
 //! Claude Code also tells which model it starts with ([`applied`]).
 
@@ -37,6 +37,9 @@ use crate::tmux::{valid_effort, valid_model};
 
 /// How long a list is kept.
 pub const TTL: Duration = Duration::from_secs(600);
+/// The same for Antigravity: `agy models` starts every MCP server that agy is configured
+/// with, seconds of CPU for a list that hardly changes.
+const AGY_TTL: Duration = Duration::from_secs(6 * 3600);
 /// How long a failed or empty answer is kept before the CLI is asked again.
 pub const RETRY: Duration = Duration::from_secs(60);
 
@@ -380,6 +383,15 @@ fn parse_claude(answer: &Value) -> Vec<ModelOption> {
     )
 }
 
+/// How long this answer is kept.
+fn ttl(kind: AgentKind, models: &[ModelOption]) -> Duration {
+    match kind {
+        _ if models.is_empty() => RETRY,
+        AgentKind::Agy => AGY_TTL,
+        _ => TTL,
+    }
+}
+
 /// Lists kept per [`Key`], with the time they stop being valid.
 #[derive(Default)]
 pub struct Cache {
@@ -422,7 +434,7 @@ impl Cache {
             return false;
         }
         let models = load();
-        let ttl = if models.is_empty() { RETRY } else { TTL };
+        let ttl = ttl(key.kind, &models);
         self.lists
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -457,7 +469,7 @@ impl Cache {
             return models.clone();
         }
         let models = load();
-        let ttl = if models.is_empty() { RETRY } else { TTL };
+        let ttl = ttl(key.kind, &models);
         lists.insert(key.clone(), (now + ttl, models.clone()));
         models
     }
@@ -713,6 +725,20 @@ mod tests {
                 .get(&key(AgentKind::Agy, ""), soon, Vec::new)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn the_list_of_agy_is_kept_longer() {
+        let cache = Cache::default();
+        let agy = key(AgentKind::Agy, "");
+        assert!(cache.load(&agy, || vec![ModelOption::new("a", "A")]));
+        let at = |after| cache.peek(&agy, Instant::now() + after);
+        let minute = Duration::from_secs(60);
+        assert!(matches!(at(AGY_TTL - minute), Cached::Fresh(_)));
+        assert!(matches!(at(AGY_TTL + minute), Cached::Stale(_)));
+        // One that failed is asked again as soon as any other
+        assert!(cache.load(&agy, Vec::new));
+        assert!(matches!(at(RETRY + minute), Cached::Stale(_)));
     }
 
     #[test]
