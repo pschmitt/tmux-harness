@@ -55,12 +55,12 @@
 </script>
 
 {#if to === undefined}
-  <h3>To another computer</h3>
-  {#if closed === 'shelved'}<p class="quiet">It goes from this shelf to the one there.</p>
-  {:else if closed}<label class="open"><input type="checkbox" bind:checked={open} />Open it there</label>{/if}
+  <h3>To another host</h3>
+  {#if closed === 'shelved'}<p class="quiet">It stays shelved.</p>
+  {:else if closed}<label class="open"><input type="checkbox" bind:checked={open} />Open after moving</label>{/if}
   <div class="list">
     {#each others as h (h.name)}
-      <button disabled={h.link !== 'live'} onclick={() => pick(h.name)}><HostIcon host={h.name} /><b>{h.label}</b>{#if h.link !== 'live'}<small>Not connected</small>{/if}</button>
+      <button disabled={h.link !== 'live'} onclick={() => pick(h.name)}><HostIcon host={h.name} /><b>{h.label}</b>{#if h.link !== 'live'}<small>Offline</small>{/if}</button>
     {/each}
   </div>
 {:else}
@@ -68,7 +68,7 @@
   {#if problem}
     <p class="problem" role="alert">{problem}</p>
   {:else if !plan}
-    <p class="quiet" role="status">Looking at what goes along…</p>
+    <p class="quiet" role="status">Checking what will be moved…</p>
   {:else}
     <ul>
       {#each plan.notes as note (note.code)}
@@ -77,13 +77,13 @@
           {#if note.code === 'folders'}
             {#each note.items ?? [] as item (item)}<code>{item}</code>{/each}
           {:else if note.items?.length}
-            <details><summary>{note.items.length === 1 ? 'Show it' : 'Show them'}</summary>{#each note.items as item, n (n)}<code>{item}</code>{/each}</details>
+            <details><summary>Show</summary>{#each note.items as item, n (n)}<code>{item}</code>{/each}</details>
           {/if}
         </li>
       {/each}
     </ul>
-    {#if plan.tree}<label class="open"><input type="checkbox" bind:checked={along} disabled={busy} onchange={() => look(to!)} />Take the project's changes along</label>{/if}
-    {#if plan.busy}<p class="quiet">The agent finishes its turn first.</p>{/if}
+    {#if plan.tree}<label class="open"><input type="checkbox" bind:checked={along} disabled={busy} onchange={() => look(to!)} />Include local changes</label>{/if}
+    {#if plan.busy}<p class="quiet">Moves after this turn.</p>{/if}
   {/if}
   <div class="actions">
     <button onclick={() => (to = undefined)}><ArrowLeft />Back</button>

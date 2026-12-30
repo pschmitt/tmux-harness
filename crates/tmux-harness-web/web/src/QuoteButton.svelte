@@ -86,7 +86,7 @@
 {#if at}
   <!-- Pressing it must not take the selection away -->
   <div bind:this={button} class="quote" role="toolbar" tabindex="-1" aria-label="Selected text" style:left="{at.x}px" style:top="{at.y}px" onpointerdown={(e) => e.preventDefault()} onmousedown={(e) => e.preventDefault()}>
-    {#if !native.on}<button title="Answer this part (Alt Q)" onclick={quote}><TextQuote />Quote</button>{/if}
+    {#if !native.on}<button title="Quote (Alt Q)" onclick={quote}><TextQuote />Quote</button>{/if}
     {#if touch.matches}<button class="icon" aria-label="More" title="More" onclick={more}><Ellipsis /></button>{/if}
   </div>
 {/if}

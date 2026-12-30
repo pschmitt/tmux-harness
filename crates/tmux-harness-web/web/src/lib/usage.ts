@@ -74,7 +74,7 @@ export function paceText(pace: number | null | undefined): string | undefined {
   if (pace == null) return
   const points = Math.round(Math.abs(pace))
   if (!points) return 'On pace for the week'
-  return pace > 0 ? `${points} points ahead of an even week` : `${points} points to spare this week`
+  return pace > 0 ? `${points} points above weekly pace` : `${points} points below weekly pace`
 }
 
 /** How an account's line shows its limits. */

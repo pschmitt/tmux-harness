@@ -38,7 +38,7 @@ export function compaction(item: Note): { title: string; how: string } | undefin
   if (item.status !== 'compacted') return
   const [title = '', ...rest] = item.text.split(' · ')
   // That it was automatic is the usual; asked for is worth a word
-  const how = rest.filter((word) => word !== 'auto').map((word) => (word === 'manual' ? 'as you asked' : word.replace(/^(.+) tokens$/, 'from $1 tokens')))
+  const how = rest.filter((word) => word !== 'auto').map((word) => (word === 'manual' ? 'manual' : word.replace(/^(.+) tokens$/, 'from $1 tokens')))
   return { title, how: how.join(', ') }
 }
 

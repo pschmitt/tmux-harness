@@ -12,7 +12,7 @@ export async function pastedImages(): Promise<File[]> {
   try {
     items = await navigator.clipboard.read()
   } catch {
-    toast('This browser did not let the clipboard be read. Allow it for this page.')
+    toast('Clipboard access is blocked. Allow it for this page.')
     return []
   }
   const files: File[] = []
@@ -20,6 +20,6 @@ export async function pastedImages(): Promise<File[]> {
     const type = item.types.find((t) => t.startsWith('image/'))
     if (type) files.push(new File([await item.getType(type)], `pasted.${type.slice(6).replace(/\+.*/, '')}`, { type }))
   }
-  if (!files.length) toast('There is no image in the clipboard')
+  if (!files.length) toast('No image in the clipboard')
   return files
 }

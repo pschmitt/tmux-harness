@@ -364,16 +364,13 @@ fn internal(message: impl Into<String>) -> Error {
 }
 
 fn not_there() -> Error {
-    (StatusCode::NOT_FOUND, "it is not on the shelf".into())
+    (StatusCode::NOT_FOUND, "not on the shelf".into())
 }
 
 /// Not opened or thrown away while it is being copied.
 fn stays_put(hub: &Hub, id: &str) -> Result<(), Error> {
     if hub.moves.at(id).is_some() {
-        return Err((
-            StatusCode::CONFLICT,
-            "it is being moved to another host".into(),
-        ));
+        return Err((StatusCode::CONFLICT, "being moved to another host".into()));
     }
     Ok(())
 }
@@ -391,7 +388,7 @@ async fn discard(
     let was = tokio::task::spawn_blocking(move || hub.off_the_shelf(&id))
         .await
         .map_err(|_| internal("worker join error"))?
-        .map_err(|e| internal(format!("not saved: {e}")))?;
+        .map_err(|e| internal(format!("couldn't save: {e}")))?;
     if was {
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -414,7 +411,7 @@ async fn shelve(
         let (_turn, session) = order::admit(&state.hub, place, &target).await?;
         let mut record = server::closing_record(&session).await.ok_or((
             StatusCode::CONFLICT,
-            "it is not known yet which conversation this is; send a first message".to_string(),
+            "conversation not identified yet. Send a message first".to_string(),
         ))?;
         record.closed_at = now_secs();
         // The number of a tmux session does not outlive its server
@@ -432,7 +429,7 @@ async fn shelve(
             let (id, pane) = (entry.id(), entry.pane.clone());
             let item = hub.shelf_item(&entry);
             let saved = hub.shelf.put(entry);
-            saved.map_err(|e| internal(format!("not saved, so it stays open: {e}")))?;
+            saved.map_err(|e| internal(format!("couldn't save, conversation left open: {e}")))?;
             if let Err(error) = tmux::kill_pane(&pane) {
                 // After a timeout the pane may still go
                 if error != TmuxError::TimedOut

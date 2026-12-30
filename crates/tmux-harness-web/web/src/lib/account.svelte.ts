@@ -36,7 +36,7 @@ class Account {
 
   async signOut() {
     const unsent = (await all('outbox')).length + JSON.parse(localStorage.getItem(STARTS) ?? '[]').length
-    if (unsent && !confirm(`${unsent === 1 ? 'A prompt is' : `${unsent} prompts are`} not sent yet. Sign out and delete ${unsent === 1 ? 'it' : 'them'}?`)) return
+    if (unsent && !confirm(`${unsent === 1 ? '1 unsent prompt' : `${unsent} unsent prompts`} will be deleted. Sign out anyway?`)) return
     const { ok } = await fetch('/auth/logout', { method: 'POST' })
     if (ok) await wipe()
     if (ok) location.assign('/auth/signed-out')

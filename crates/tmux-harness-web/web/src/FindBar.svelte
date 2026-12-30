@@ -170,18 +170,18 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<div class="findbar" role="search" aria-label="In this conversation" {onkeydown}>
-  <input type="search" bind:this={field} bind:value={typed} placeholder="Find in this conversation" aria-label="Find in this conversation" enterkeyhint="search" autocomplete="off" />
+<div class="findbar" role="search" aria-label="Find in conversation" {onkeydown}>
+  <input type="search" bind:this={field} bind:value={typed} placeholder="Find in conversation" aria-label="Find in conversation" enterkeyhint="search" autocomplete="off" />
   <span class="count" role="status">
     {#if query && !talk.loading}
-      {#if place >= 0}{all.length - place} of {all.length}{talk.older !== undefined ? '+' : ''}{:else if !searching}{all.length ? `${all.length} found` : 'Not found'}{/if}
+      {#if place >= 0}{all.length - place} of {all.length}{talk.older !== undefined ? '+' : ''}{:else if !searching}{all.length ? `${all.length} found` : 'No results'}{/if}
       {#if searching}<LoaderCircle class="spin" /><span class="long">Searching earlier messages</span>{/if}
     {/if}
   </span>
-  {#if query && !searching && !all.length && talk.older !== undefined && !talk.loading}<button class="plain more" onclick={older}><History />Search further back</button>{/if}
-  <button class="plain icon" aria-label="Earlier match" title="Earlier match (Enter)" disabled={!query || searching || (!all.length && talk.older === undefined)} onclick={earlier}><ArrowUp /></button>
-  <button class="plain icon" aria-label="Later match" title="Later match (Shift Enter)" disabled={!all.length} onclick={later}><ArrowDown /></button>
-  <button class="plain icon" aria-label="Close the search" title="Close (Esc)" onclick={onclose}><X /></button>
+  {#if query && !searching && !all.length && talk.older !== undefined && !talk.loading}<button class="plain more" onclick={older}><History />Search older messages</button>{/if}
+  <button class="plain icon" aria-label="Previous match" title="Previous match (Enter)" disabled={!query || searching || (!all.length && talk.older === undefined)} onclick={earlier}><ArrowUp /></button>
+  <button class="plain icon" aria-label="Next match" title="Next match (Shift Enter)" disabled={!all.length} onclick={later}><ArrowDown /></button>
+  <button class="plain icon" aria-label="Close search" title="Close (Esc)" onclick={onclose}><X /></button>
 </div>
 
 <style>

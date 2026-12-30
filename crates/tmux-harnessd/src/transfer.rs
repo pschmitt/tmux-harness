@@ -259,10 +259,7 @@ pub(crate) fn private_dirs(path: &Path) -> io::Result<()> {
 }
 
 fn unknown() -> Error {
-    conflict(
-        "unknown_conversation",
-        "it is not known which conversation this window shows",
-    )
+    conflict("unknown_conversation", "conversation not identified")
 }
 
 /// The regular files below `dir`, with their paths from there, and the links.
@@ -330,7 +327,7 @@ fn conversation(session: &SessionInfo) -> Result<Conversation, Error> {
     let (agent, entry) = agent_of(session, &agents).ok_or_else(|| {
         conflict(
             "unknown_agent",
-            "the configuration does not say where this agent keeps its conversations",
+            "no conversation folder configured for this agent",
         )
     })?;
     let dir = &entry.config_dir;
@@ -439,7 +436,7 @@ fn conversation(session: &SessionInfo) -> Result<Conversation, Error> {
 const OPENCODE: &str = "session.json";
 
 fn nothing() -> Error {
-    conflict("nothing_recorded", "nothing is recorded of it yet")
+    conflict("nothing_recorded", "no messages yet")
 }
 
 /// Claude looks for a conversation in the folder named after the directory it
@@ -663,7 +660,7 @@ fn clone(repo: &Repo) -> Result<(), Error> {
         root.parent().filter(|_| root.is_absolute()),
         root.file_name(),
     ) else {
-        return Err(failed("there is nowhere to clone it from".into()));
+        return Err(failed("no git remote to clone from".into()));
     };
     if fs::symlink_metadata(root).is_ok() {
         return Err(failed(format!("{} exists already", root.display())));
@@ -710,7 +707,7 @@ fn clone(repo: &Repo) -> Result<(), Error> {
         || head.is_some_and(|h| git(&at, &["checkout", "-q", "--detach", h, "--"]).is_some());
     // What was never pushed cannot be there, and the user was told
     if !there && repo.unpushed == 0 {
-        return Err(failed("the clone does not have its commit".into()));
+        return Err(failed("commit not found in the clone".into()));
     }
     fs::rename(&made.0, root).map_err(broken)
 }
@@ -789,7 +786,7 @@ async fn session_of(state: &AppState, id: &str) -> Result<SessionInfo, Error> {
 /// A conversation without a window, shelved or only recorded. It has no pane.
 async fn closed(state: &AppState, id: &str) -> Result<(SessionInfo, Option<Shelved>), Error> {
     if state.hub.find(id).is_some() {
-        return Err(conflict("opened", "it is open here by now"));
+        return Err(conflict("opened", "already open here"));
     }
     let (hub, id) = (state.hub.clone(), id.to_owned());
     blocking(move || {
@@ -800,11 +797,11 @@ async fn closed(state: &AppState, id: &str) -> Result<(SessionInfo, Option<Shelv
                 error(
                     StatusCode::NOT_FOUND,
                     "unknown_conversation",
-                    "there is no such conversation",
+                    "conversation not found",
                 )
             })?;
             if found.remote.is_some() {
-                return Err(conflict("not_here", "it is recorded on another host"));
+                return Err(conflict("not_here", "recorded on another host"));
             }
             let mut session = SessionInfo::bare(found.kind, &id, "");
             session.cwd = found.cwd.to_string_lossy().into_owned();
@@ -817,7 +814,7 @@ async fn closed(state: &AppState, id: &str) -> Result<(SessionInfo, Option<Shelv
         let agent = session.look.agent_id.clone().unwrap_or_default();
         let conversation = id.split_once(':').map_or("", |(_, id)| id);
         if active_sessions(&agents()).contains_key(&(agent, conversation.to_owned())) {
-            return Err(conflict("opened", "it is open in a terminal here"));
+            return Err(conflict("opened", "already open in a terminal"));
         }
         Ok((session, shelved))
     })
@@ -931,7 +928,7 @@ async fn state_is(
     };
     let moving = blocking(move || {
         hub.move_is(&session, &request.to, phase, request.arrived, request.by)
-            .map_err(|_| conflict("moving", "it is being moved already"))?;
+            .map_err(|_| conflict("moving", "already being moved"))?;
         Ok(hub.moves.at(&session.pane_id))
     })
     .await?;
@@ -1282,7 +1279,7 @@ async fn done(
         Err(error) => return Err(error),
     };
     let place = order::queue(&session.pane_id);
-    let changed = || conflict("changed", "the conversation went on here meanwhile");
+    let changed = || conflict("changed", "the conversation has changed here");
     if busy(&session).await.is_some() {
         return Err(changed());
     }
@@ -1332,7 +1329,7 @@ async fn done(
         other => {
             is_back(&marker);
             let why = other.and_then(Result::err).map(|(_, why)| why);
-            Err(broken(why.unwrap_or_else(|| "it was not closed".into())))
+            Err(broken(why.unwrap_or_else(|| "couldn't close it".into())))
         }
     }
 }
@@ -1453,7 +1450,7 @@ async fn receive(
     let mut out = tokio::fs::File::create(&file).await.map_err(broken)?;
     let mut parts = body.into_data_stream();
     while let Some(part) = parts.next().await {
-        let part = part.map_err(|e| invalid(format!("it did not arrive: {e}")))?;
+        let part = part.map_err(|e| invalid(format!("transfer failed: {e}")))?;
         out.write_all(&part).await.map_err(broken)?;
     }
     out.flush().await.map_err(broken)?;
@@ -1487,7 +1484,7 @@ async fn receive(
             .ok_or_else(|| {
                 conflict(
                     "unknown_agent",
-                    format!("there is no agent {}", manifest.agent),
+                    format!("agent {} not found", manifest.agent),
                 )
             })?;
         if is_open(
@@ -1497,7 +1494,7 @@ async fn receive(
             &manifest.id,
             &agents,
         ) {
-            return Err(conflict("open", "the conversation is open here already"));
+            return Err(conflict("open", "the conversation is already open here"));
         }
         forget_replaced();
         let mut receipt = Receipt {
@@ -1693,7 +1690,7 @@ fn bring(
 
 fn not_abandoned(receipt: &Receipt) -> Result<(), Error> {
     if crate::arrival::is_abandoned(&receipt.token) {
-        return Err(conflict("abandoned", "the move was called off"));
+        return Err(conflict("abandoned", "move canceled"));
     }
     Ok(())
 }
@@ -1795,7 +1792,7 @@ fn inspect(file: &Path) -> Result<Manifest, Error> {
         }
         size = size.saturating_add(entry.size());
         if size > MOST {
-            return Err(invalid("it is too large"));
+            return Err(invalid("too large"));
         }
         let name = entry.path().map_err(invalid)?.into_owned();
         match &manifest {
@@ -1803,17 +1800,17 @@ fn inspect(file: &Path) -> Result<Manifest, Error> {
                 let read: Manifest =
                     serde_json::from_reader(entry.by_ref().take(8 << 20)).map_err(invalid)?;
                 if read.format != FORMAT {
-                    return Err(invalid("another version of tmux-harness made it"));
+                    return Err(invalid("created by another version of tmux-harness"));
                 }
                 if !sound(&read.id)
                     || !read.with.iter().all(|path| is_folder(path))
                     || !read.tree.as_ref().is_none_or(Tree::is_sound)
                 {
-                    return Err(invalid("it names what is no conversation"));
+                    return Err(invalid("not a conversation"));
                 }
                 manifest = Some(read);
             }
-            None => return Err(invalid("it does not say what it is")),
+            None => return Err(invalid("manifest missing")),
             Some(_) if name == Path::new("end") => complete = true,
             Some(manifest) => {
                 let kind = entry.header().entry_type();
@@ -1831,7 +1828,7 @@ fn inspect(file: &Path) -> Result<Manifest, Error> {
     io::copy(&mut archive.into_inner(), &mut io::sink()).map_err(invalid)?;
     manifest
         .filter(|_| complete)
-        .ok_or_else(|| invalid("it is not complete"))
+        .ok_or_else(|| invalid("incomplete"))
 }
 
 #[derive(Debug, PartialEq)]

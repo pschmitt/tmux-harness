@@ -66,7 +66,7 @@
 {#if problem}
   <div class="say">
     <p class="problem" role="alert">{problem}</p>
-    <button onclick={() => tries++}><RotateCw />Try again</button>
+    <button onclick={() => tries++}><RotateCw />Retry</button>
   </div>
 {:else if !content}
   <div class="soon"><Skeleton kind="text" label="Loading" /></div>
@@ -84,7 +84,7 @@
     {:else}
       <div class="say"><p class="quiet">No changes</p></div>
     {/each}
-    {#if content.truncated}<p class="quiet cut">Only the start of this diff is shown.</p>{/if}
+    {#if content.truncated}<p class="quiet cut">Diff truncated</p>{/if}
   </div>
 {:else}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -94,7 +94,7 @@
       <pre class="numbers" aria-hidden="true">{Array.from({ length: count }, (_, i) => i + 1).join('\n')}</pre>
       <pre class="text"><code>{@html markup}</code></pre>
     </div>
-    {#if content.truncated}<p class="quiet cut">Only the start of this file is shown.</p>{/if}
+    {#if content.truncated}<p class="quiet cut">File truncated</p>{/if}
   </div>
 {/if}
 

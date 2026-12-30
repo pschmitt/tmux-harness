@@ -116,7 +116,7 @@ function phrase(what: Sort, items: ToolItem[]): string {
     case 'edit': return some(files, 'edited a file', 'edited # files')
     case 'read': return some(files, 'read a file', 'read # files')
     case 'search': return some(n, 'searched once', 'searched # times')
-    case 'web': return 'looked on the web'
+    case 'web': return 'searched the web'
     case 'agent': return some(n, 'started an agent', 'started # agents')
     case 'yours': return some(n, 'you ran a command', 'you ran # commands')
     case 'thinking': return 'thought'

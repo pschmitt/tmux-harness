@@ -69,7 +69,7 @@
       <div><h2 id="sure-reset">Use a saved reset?</h2><p>{label}{sessions.several ? ` on ${sessions.on(asked.host)?.label ?? asked.host}` : ''}</p></div>
     </header>
     {#if choices.length > 1}
-      <div class="kinds" role="radiogroup" aria-label="Which one">
+      <div class="kinds" role="radiogroup" aria-label="Type">
         {#each choices as k (k.id)}
           <label class={{ off: !canUse(k) }}>
             <input type="radio" name="reset" value={k.id} checked={k.id === kind?.id} disabled={busy || !!sent || !canUse(k)} onchange={() => (picked = k.id)} />
@@ -81,7 +81,7 @@
     {#if saved}
       <dl>
         {#each facts(saved, kind) as f (f.what)}<div><dt>{f.what}</dt><dd>{f.value}</dd></div>{/each}
-        {#if account?.reset}<div><dt>Without it</dt><dd>5 hours reset {resetText(account.reset)}</dd></div>{/if}
+        {#if account?.reset}<div><dt>Without reset</dt><dd>5-hour limit resets {resetText(account.reset)}</dd></div>{/if}
       </dl>
     {/if}
     {#if problem}<p class="note bad" role="alert"><TriangleAlert />{problem}</p>
@@ -89,12 +89,12 @@
     {:else if early}<p class="note"><TriangleAlert />{early}</p>{/if}
     <div class="ways two">
       <!-- svelte-ignore a11y_autofocus -->
-      <button autofocus onclick={() => box.close()}><Undo2 />{sent && !busy ? 'Close' : 'Keep it'}</button>
+      <button autofocus onclick={() => box.close()}><Undo2 />{sent && !busy ? 'Close' : 'Cancel'}</button>
       <button class="primary" disabled={busy || (blocked && !sent)} onclick={use}>
-        {#if sent && !busy}<RefreshCw />Ask again{:else}<TimerReset />{busy ? 'Using it…' : 'Use reset'}{/if}
+        {#if sent && !busy}<RefreshCw />Retry{:else}<TimerReset />{busy ? 'Resetting…' : 'Use reset'}{/if}
       </button>
     </div>
-    {#if sent && !busy}<p class="quiet">Asking again never uses a second one.</p>{/if}
+    {#if sent && !busy}<p class="quiet">Retrying never uses a second reset.</p>{/if}
   {/if}
   <CloseButton />
 </dialog>

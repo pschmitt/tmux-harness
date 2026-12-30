@@ -96,7 +96,7 @@
     <header>
       <a class="home" href="#/" aria-label="Overview" title="Overview" aria-current={beside ? undefined : 'page'}><img src="/logo.svg" alt="" width="36" height="36" /></a>
       <button class="find" onclick={onpalette}><Search /><span>Search</span>{#if !drawer}<kbd>{command}</kbd>{/if}</button>
-      <button class="primary icon" aria-label="New" title="New conversation or terminal (Alt N). Hold it for a terminal at once" onclick={onnew} {@attach longPress(() => app.newTerminal())}><Plus /></button>
+      <button class="primary icon" aria-label="New" title="New conversation (Alt N). Hold for a terminal" onclick={onnew} {@attach longPress(() => app.newTerminal())}><Plus /></button>
     </header>
     {#if sessions.link === 'lost'}
       <div class="lost"><Away text={offline.says} card /></div>
@@ -113,7 +113,7 @@
             <a href="#/s/{encodeURIComponent(s.id)}" class={["row", { stale: sessions.stale(s) }]} {@attach movable(() => s!, false)} {@attach takesFiles(() => s!.id)} aria-current={s.id === current ? 'page' : undefined} title="{s.label ?? s.agent} in {shortPath(s.cwd)}, {s.tmuxSessionName || s.tmuxSession}:{s.windowIndex}">
               <AgentMark agent={s.agent} color={s.color} state={part === 'quick' ? state : undefined} />
               <span class="title">{s.title || s.windowName}</span>
-              <span class="when">{#if s.pinned}<Pin aria-label="Pinned" />{/if}{#if s.host}<b><HostIcon host={s.host} small />{sessions.on(s.host)?.label}</b>{/if}<TaskCount session={s} /> {#if sessions.stale(s)}<span class="then" title="Its computer is away. This is from then"><CloudOff aria-hidden="true" />{clock(sessions.stale(s)!)}</span>{:else}{s.since ? ago(s.since, now) : ''}{/if}</span>
+              <span class="when">{#if s.pinned}<Pin aria-label="Pinned" />{/if}{#if s.host}<b><HostIcon host={s.host} small />{sessions.on(s.host)?.label}</b>{/if}<TaskCount session={s} /> {#if sessions.stale(s)}<span class="then" title="Host offline. Last update"><CloudOff aria-hidden="true" />{clock(sessions.stale(s)!)}</span>{:else}{s.since ? ago(s.since, now) : ''}{/if}</span>
               {#if hops.moving(s)}
                 <span class="snippet"><MoveBar {s} /></span>
               {:else if state === 'waiting' && s.dialog?.detail?.length}
@@ -134,7 +134,7 @@
           {/if}
         </div>
       {:else}
-        <p class="none">{sessions.link === 'live' ? 'No agent is running in tmux.' : 'Connecting.'}</p>
+        <p class="none">{sessions.link === 'live' ? 'No agents running' : 'Connecting…'}</p>
       {/each}
       <Shelf {now} />
       {#if shells.length}
@@ -164,13 +164,13 @@
       <section class="limits" aria-label="Usage"><FoldHead open={!prefs.parts.includes('usage')} onclick={() => fold('usage')}><Gauge />Usage</FoldHead><div hidden={prefs.parts.includes('usage')}><Usage compact /></div></section>
     </div>
     <footer>
-      <span title="The computer that serves this page"><HostIcon host={sessions.here} />{sessions.host || 'tmux-harness'}</span>
-      <button class="plain icon" aria-label="Resume" title="Resume a conversation (Alt H)" onclick={onhistory}><History /></button>
-      <button class="plain icon" aria-label="Bell" aria-pressed={prefs.bell} title={prefs.bell ? 'The bell is on' : 'The bell is off'} onclick={onbell}>
+      <span title="Current server"><HostIcon host={sessions.here} />{sessions.host || 'tmux-harness'}</span>
+      <button class="plain icon" aria-label="Resume" title="Resume conversation (Alt H)" onclick={onhistory}><History /></button>
+      <button class="plain icon" aria-label="Notifications" aria-pressed={prefs.bell} title={prefs.bell ? 'Notifications on' : 'Notifications off'} onclick={onbell}>
         {#if prefs.bell}<Bell />{:else}<BellOff />{/if}
       </button>
       <button class="plain icon" aria-label="Settings" title="Settings" onclick={() => app.start('settings')}><Settings /></button>
-      {#if !drawer}<button class="plain icon" data-fold aria-label="Collapse the sidebar" title="Collapse the sidebar (Alt B)" onclick={() => setSlim(true, true)}><PanelLeftClose /></button>{/if}
+      {#if !drawer}<button class="plain icon" data-fold aria-label="Collapse sidebar" title="Collapse sidebar (Alt B)" onclick={() => setSlim(true, true)}><PanelLeftClose /></button>{/if}
     </footer>
   {/if}
 </nav>

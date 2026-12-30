@@ -446,12 +446,12 @@ impl Push {
             Ok(answer) => match answer.status().as_u16() {
                 200..=299 => Sent::Done,
                 404 | 410 => Sent::Gone,
-                status @ (429 | 500..=599) => Sent::Later(format!("it answered {status}")),
-                status => Sent::Refused(format!("it answered {status}")),
+                status @ (429 | 500..=599) => Sent::Later(format!("error {status}")),
+                status => Sent::Refused(format!("error {status}")),
             },
             // Without the address, which is a secret of the browser
-            Err(error) if error.is_timeout() => Sent::Later("it did not answer in time".into()),
-            Err(_) => Sent::Later("it cannot be reached".into()),
+            Err(error) if error.is_timeout() => Sent::Later("timed out".into()),
+            Err(_) => Sent::Later("unreachable".into()),
         }
     }
 
@@ -715,7 +715,7 @@ fn notice(id: &str, session: &Value, asks: bool) -> Notice {
         let state = if session["state"] == "error" {
             "Failed"
         } else {
-            "Needs you"
+            "Needs input"
         };
         let said = text("lastSnippet").filter(|_| !asks || state == "Failed");
         let otherwise = if asks { state } else { "Done" };
@@ -880,12 +880,12 @@ pub async fn subscribe(
         return unknown();
     };
     if push.accepts(&asked.endpoint).is_none() {
-        return wrong("This browser's push service is not known here.");
+        return wrong("This browser's push service is not supported.");
     }
     let key = decode(&asked.keys.p256dh).filter(|k| PublicKey::from_sec1_bytes(k).is_ok());
     let secret = decode(&asked.keys.auth).filter(|s| s.len() == 16);
     let (Some(key), Some(secret)) = (key.filter(|k| k.len() == 65), secret) else {
-        return wrong("The browser's keys are not right.");
+        return wrong("The browser's keys are invalid.");
     };
     let session = auth::session(&config, &headers);
     let user = match &session {
@@ -969,11 +969,11 @@ pub async fn test(State(config): State<Arc<Config>>, Json(which): Json<Which>) -
             .into_response()
     };
     let Some(to) = to else {
-        let why = "This browser is not subscribed. Turn the bell off and on again.";
+        let why = "This browser is not subscribed. Turn notifications off and on again.";
         return refused(StatusCode::CONFLICT, why.into());
     };
     let notice = Notice {
-        body: json!({ "title": "Notifications work", "body": "Agents reach you like this.", "test": true }),
+        body: json!({ "title": "Notifications work", "body": "You'll be notified when agents need input.", "test": true }),
         topic: "test".into(),
         ttl: 60,
         urgent: true,
@@ -982,11 +982,11 @@ pub async fn test(State(config): State<Arc<Config>>, Json(which): Json<Which>) -
         Sent::Done => StatusCode::NO_CONTENT.into_response(),
         Sent::Gone => refused(
             StatusCode::CONFLICT,
-            "The browser has ended its subscription. Turn the bell off and on again.".into(),
+            "The subscription has ended. Turn notifications off and on again.".into(),
         ),
         Sent::Later(why) | Sent::Refused(why) => refused(
             StatusCode::BAD_GATEWAY,
-            format!("The push service did not take it: {why}."),
+            format!("Rejected by the push service: {why}."),
         ),
     }
 }
@@ -1100,7 +1100,10 @@ mod tests {
         assert_eq!(rings("done", 1004, 1004), Some(("It works.".into(), 2)));
         assert_eq!(rings("idle", 1005, 1005), None);
         assert_eq!(rings("done", 1006, 1006), None, "it did not work before");
-        assert_eq!(rings("waiting", 1007, 1007), Some(("Needs you".into(), 5)));
+        assert_eq!(
+            rings("waiting", 1007, 1007),
+            Some(("Needs input".into(), 5))
+        );
         assert_eq!(rings("error", 1008, 1008), Some(("It works.".into(), 6)));
         assert_eq!(
             rings("waiting", 999, 1009),

@@ -15,7 +15,7 @@
   let says = $derived([
     runs ? `${runs} running` : '',
     progress ? `step ${Math.min(finished(progress) + 1, progress.steps.length)} of ${progress.steps.length}` : '',
-    failed ? 'a panel has failed' : '',
+    failed ? 'panel failed' : '',
   ].filter(Boolean).join(', '))
 </script>
 

@@ -17,7 +17,7 @@
 {#if saved?.available}
   <div class={['saved', { short }]}>
     {#if !short}<span>{savedText(saved)}</span>{/if}
-    <button type="button" aria-label={short ? 'Use a saved reset' : undefined} title={savedText(saved)} onclick={ask}><TimerReset />{short ? 'Use reset' : 'Use one'}</button>
+    <button type="button" aria-label={short ? 'Use a saved reset' : undefined} title={savedText(saved)} onclick={ask}><TimerReset />Use reset</button>
   </div>
 {/if}
 

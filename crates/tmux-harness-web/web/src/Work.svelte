@@ -46,7 +46,7 @@
       <figure>
         {#if caption}<figcaption>{caption}</figcaption>{/if}
         {#each images as image (image.url)}
-          <a href={image.url} target="_blank" rel="noopener" onclick={viewing(view, image)} {@attach context(() => imageMenu(image.url, () => view(image)))}><img src={image.url} alt={image.alt ?? (caption || 'Image of this step')} onerror={missing} /></a>
+          <a href={image.url} target="_blank" rel="noopener" onclick={viewing(view, image)} {@attach context(() => imageMenu(image.url, () => view(image)))}><img src={image.url} alt={image.alt ?? (caption || 'Image')} onerror={missing} /></a>
         {/each}
       </figure>
     {/each}

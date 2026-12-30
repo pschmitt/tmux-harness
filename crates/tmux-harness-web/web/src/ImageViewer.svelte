@@ -164,21 +164,21 @@
   <div class="viewer" inert={editing}>
   <header>
     <p>{#if images.length > 1}<b>{at + 1} of {images.length}</b>{/if}<span>{image?.alt ?? ''}</span>{#if own[0]}<span class="wide">{own[0]} × {own[1]}</span>{/if}</p>
-    {#if own[0] && (image?.replace || composer.attach)}<button title={image?.replace ? 'Edit (E)' : 'Edit a copy for your next message (E)'} onclick={() => (editing = true)}><Pencil />Edit</button>{/if}
+    {#if own[0] && (image?.replace || composer.attach)}<button title={image?.replace ? 'Edit (E)' : 'Edit a copy (E)'} onclick={() => (editing = true)}><Pencil />Edit</button>{/if}
     <button class="plain icon wide" aria-label="Zoom out" title="Zoom out" disabled={view.scale <= 1} onclick={() => zoom(1 / 1.4)}><ZoomOut /></button>
     <span class="percent">{percent} %</span>
     <button class="plain icon wide" aria-label="Zoom in" title="Zoom in" onclick={() => zoom(1.4)}><ZoomIn /></button>
-    <button class="plain icon wide" aria-label="Show all of it" title="Show all of it" disabled={view.scale <= 1} onclick={whole}><Maximize /></button>
+    <button class="plain icon wide" aria-label="Fit to screen" title="Fit to screen" disabled={view.scale <= 1} onclick={whole}><Maximize /></button>
     <button class="plain icon" aria-label="Copy image" title="Copy image" onclick={() => copyImage(image!.url)}><Copy /></button>
     {#if image}
       <a class="icon" href={image.url} download={image.url.startsWith('data:') ? image.alt : ''} aria-label="Download" title="Download"><Download /></a>
-      {#if !image.url.startsWith('data:') && !native.on}<a class="icon wide" href={image.url} target="_blank" rel="noopener" aria-label="Open in a new tab" title="Open in a new tab"><ExternalLink /></a>{/if}
+      {#if !image.url.startsWith('data:') && !native.on}<a class="icon wide" href={image.url} target="_blank" rel="noopener" aria-label="Open in new tab" title="Open in new tab"><ExternalLink /></a>{/if}
     {/if}
     <CloseButton label="Close images" />
   </header>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div data-pinch class={["stage", { moving, zoomed: view.scale > 1 }]} bind:this={stage} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onlostpointercapture={up} onwheel={wheel} {@attach context(() => image && imageMenu(image.url))}>
-    {#if failed}<p class="problem">This image did not load.</p>
+    {#if failed}<p class="problem">Couldn't load image</p>
     {:else if image}
       {#key image.url}
         <img

@@ -25,7 +25,7 @@ export async function end(id: string, show = true): Promise<boolean> {
     after.closed(id)
     return true
   } catch (error) {
-    toast(`Not closed: ${reason(error)}`)
+    toast(`Couldn't close: ${reason(error)}`)
     return false
   }
 }
@@ -44,7 +44,7 @@ export async function endTerminal(w: TmuxWindow): Promise<boolean | 'changed'> {
     }
     // It ended by itself
     if (!(error instanceof ApiError && error.status === 404)) {
-      toast(`Not closed: ${reason(error)}`)
+      toast(`Couldn't close: ${reason(error)}`)
       return false
     }
   }
@@ -59,6 +59,6 @@ async function reopen(host: string, token: string, show: boolean) {
     const back = sessions.put(host, await call<Session>('POST', daemon(host, 'sessions/resume'), { token }))
     if (show) after.opened(back.id)
   } catch (error) {
-    toast(`Not reopened: ${reason(error)}`)
+    toast(`Couldn't reopen: ${reason(error)}`)
   }
 }

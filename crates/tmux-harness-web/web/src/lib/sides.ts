@@ -8,10 +8,10 @@ export const sideNames: Record<SideAction, string> = {
   next: 'Next conversation',
   previous: 'Previous conversation',
   list: 'All conversations',
-  latest: 'Go to latest',
-  terminal: 'Show the terminal',
+  latest: 'Jump to latest',
+  terminal: 'Show terminal',
   new: 'New conversation',
-  app: "The app's own",
+  app: 'App action',
   off: 'Nothing',
 }
 

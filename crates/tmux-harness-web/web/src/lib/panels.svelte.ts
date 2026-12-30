@@ -78,7 +78,7 @@ export class PanelDock {
     } catch (error) {
       // Gone already is as good as closed
       if (!(what === 'close' && error instanceof ApiError && error.status === 404)) {
-        return toast(`Not ${what === 'stop' ? 'stopped' : 'closed'}: ${error instanceof Error ? error.message : error}`)
+        return toast(`Couldn't ${what === 'stop' ? 'stop' : 'remove'} panel: ${error instanceof Error ? error.message : error}`)
       }
     }
     if (what === 'close') {

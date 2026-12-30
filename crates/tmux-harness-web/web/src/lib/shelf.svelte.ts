@@ -50,7 +50,7 @@ class Shelf {
       after.closed(id)
       return true
     } catch (error) {
-      toast(`Not shelved: ${reason(error)}`)
+      toast(`Couldn't shelve: ${reason(error)}`)
       return false
     } finally {
       shelving.delete(id)
@@ -66,7 +66,7 @@ class Shelf {
       this.#drop(id)
       after.opened(back.id)
     } catch (error) {
-      toast(`Not opened: ${reason(error)}`)
+      toast(`Couldn't open: ${reason(error)}`)
     } finally {
       this.busy = this.busy.filter((b) => b !== id)
     }
@@ -78,10 +78,10 @@ class Shelf {
       await call('DELETE', daemon(host, `shelf/${encodeURIComponent(own)}`))
     } catch (error) {
       // Somebody else was faster
-      if (!(error instanceof ApiError && error.status === 404)) return toast(`Still on the shelf: ${reason(error)}`)
+      if (!(error instanceof ApiError && error.status === 404)) return toast(`Couldn't remove: ${reason(error)}`)
     }
     this.#drop(id)
-    toast('Taken off the shelf. Resume still finds it.')
+    toast('Removed from shelf. You can still resume it.')
   }
 }
 

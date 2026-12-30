@@ -35,28 +35,28 @@
 {/snippet}
 
 {#if moving && full}
-  <section class={['banner', { asks: moving.phase === 'asking' }]} aria-label="Moving to another computer">
+  <section class={['banner', { asks: moving.phase === 'asking' }]} aria-label="Moving to another host">
     {#if moving.phase === 'asking'}<MessageCircleQuestion />{:else}<ArrowRightLeft />{/if}
     <div class="what">
       <b>Moving from {sessions.on(hostOf(s.id))?.label ?? 'here'} to {moving.to}</b>
       <span>{step(moving)}{done === undefined ? '' : `, ${done}%`}</span>
     </div>
     <div class="acts">
-      {#if answer}<button class="primary" onclick={() => (location.hash = `#/s/${encodeURIComponent(answer)}`)}><MessageCircleQuestion />Answer there</button>{/if}
+      {#if answer}<button class="primary" onclick={() => (location.hash = `#/s/${encodeURIComponent(answer)}`)}><MessageCircleQuestion />Answer</button>{/if}
       {#if hop && moving.phase !== 'closing'}<button class="plain" disabled={stopping} onclick={cancel}><X />Cancel</button>{/if}
     </div>
     {@render track()}
     <p>{#if moving.phase === 'asking' && hop?.message}<em>{hop.message}</em>{' '}{/if}{#if details(moving)}<span class="numbers">{details(moving)}.</span>{' '}{/if}{rule(moving, closed)}</p>
   </section>
 {:else if lost && full}
-  <section class="banner lost" aria-label="Not moved">
+  <section class="banner lost" aria-label="Move failed">
     <TriangleAlert />
-    <div class="what"><b>Not moved to {sessions.on(lost.to)?.label ?? lost.to}</b><span>{lost.message}</span></div>
+    <div class="what"><b>Couldn't move to {sessions.on(lost.to)?.label ?? lost.to}</b><span>{lost.message}</span></div>
     <div class="acts">
-      <button disabled={trying} onclick={again}><RotateCw />Try again</button>
+      <button disabled={trying} onclick={again}><RotateCw />Retry</button>
       <button class="plain" onclick={() => hops.dismiss(lost!)}><Check />OK</button>
     </div>
-    {#if lost.said?.length}<pre aria-label="The last lines of the agent there">{lost.said.join('\n')}</pre>{/if}
+    {#if lost.said?.length}<pre aria-label="Last output">{lost.said.join('\n')}</pre>{/if}
   </section>
 {:else if moving}
   <span class={['row', { bare }]}>

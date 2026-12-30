@@ -7,7 +7,7 @@ const day = (iso: string) => new Date(iso).toLocaleDateString([], { day: 'numeri
 export function savedText(r: SavedResets): string {
   const count = r.available === 1 ? '1 saved reset' : `${r.available} saved resets`
   const first = r.list?.find((k) => k.expiresAt)?.expiresAt
-  return first ? `${count}, ${r.available === 1 ? 'until' : 'the first until'} ${day(first)}` : count
+  return first ? `${count}, ${r.available === 1 ? 'expires' : 'first expires'} ${day(first)}` : count
 }
 
 export const canUse = (kind: SavedReset) => kind.usable !== false
@@ -28,11 +28,11 @@ export function kinds(r: SavedResets): SavedReset[] {
 export function facts(r: SavedResets, kind: SavedReset | undefined): { what: string; value: string }[] {
   const left = r.available - 1
   const list: { what: string; value: string }[] = [
-    { what: 'Refills', value: kind?.refills?.join(', ') || kind?.description || kind?.title || 'The usage limits it applies to; the agent does not say which' },
+    { what: 'Resets', value: kind?.refills?.join(', ') || kind?.description || kind?.title || 'Not specified by the agent' },
   ]
-  if (kind?.keeps?.length) list.push({ what: 'Stays as it is', value: kind.keeps.join(', ') })
-  if (kind?.expiresAt) list.push({ what: 'Usable until', value: day(kind.expiresAt) })
-  list.push({ what: 'Left after it', value: left ? String(left) : 'None' })
+  if (kind?.keeps?.length) list.push({ what: 'Not affected', value: kind.keeps.join(', ') })
+  if (kind?.expiresAt) list.push({ what: 'Expires', value: day(kind.expiresAt) })
+  list.push({ what: 'Remaining', value: left ? String(left) : 'None' })
   return list
 }
 
@@ -41,16 +41,16 @@ export function room(u: AgentUsage): string | undefined {
   const all = meters(u)
   if (!all.length || all.some((m) => m.percent >= 90)) return
   const most = all.reduce((a, b) => (b.percent > a.percent ? b : a))
-  return `No limit is reached yet: at most ${most.percent}% is used (${most.label.toLowerCase()}).`
+  return `No limit reached yet. Highest: ${most.percent}% (${most.label.toLowerCase()}).`
 }
 
 /** The count is another than the one agreed to. `lost`: a try before got no answer. */
 export const changedText = (lost: boolean) =>
-  lost ? 'The number of saved resets has changed, so the first try may have used one. Look at the limits before you use another.' : 'The saved resets have changed since. None was used; look at them again.'
+  lost ? 'The number of saved resets has changed: one may already have been used. Check your limits first.' : 'Your saved resets have changed. None was used. Check them again.'
 
 /** Says what became of it. */
 export function outcomeText(outcome: string, label: string, left?: number): string {
-  if (outcome === 'nothingToReset') return `${label} has no limit to reset now. No reset was used`
-  if (outcome === 'noneLeft') return `${label} has no saved reset left`
-  return `${label}’s limits were reset${left === undefined ? '' : left ? `, ${left} saved ${left === 1 ? 'reset' : 'resets'} left` : '. That was the last saved reset'}`
+  if (outcome === 'nothingToReset') return `${label}: nothing to reset. No reset was used`
+  if (outcome === 'noneLeft') return `${label}: no saved resets left`
+  return `${label}: limits reset${left === undefined ? '' : left ? `, ${left} saved ${left === 1 ? 'reset' : 'resets'} left` : ', no saved resets left'}`
 }

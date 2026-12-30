@@ -10,7 +10,7 @@ describe('uploads', () => {
   it('refuses what the daemon would', () => {
     expect(refusal(0)).toMatch('empty')
     expect(refusal(MAX_UPLOAD)).toBeUndefined()
-    expect(refusal(MAX_UPLOAD + 1)).toMatch('limit of 250 MiB')
+    expect(refusal(MAX_UPLOAD + 1)).toMatch('250 MiB limit')
   })
   it('keeps names fit for a header', () => {
     expect(headerName('Fotö ✓.png')).toBe('Fot_ _.png')
@@ -18,9 +18,9 @@ describe('uploads', () => {
   it('says what went wrong', () => {
     expect(failure(413, 'upload exceeds the 250 MiB limit')).toBe('upload exceeds the 250 MiB limit')
     expect(failure(413, '<html>413 Request Entity Too Large</html>')).toMatch('proxy')
-    expect(failure(502, '{"code":"daemon_unreachable","message":"tmux-harnessd does not answer"}')).toBe('tmux-harnessd does not answer')
-    expect(failure(0, '')).toMatch('connection')
-    expect(failure(500, '')).toBe('The upload failed (500).')
+    expect(failure(502, '{"code":"daemon_unreachable","message":"tmux-harnessd is not responding"}')).toBe('tmux-harnessd is not responding')
+    expect(failure(0, '')).toMatch('Connection')
+    expect(failure(500, '')).toBe('Upload failed (500).')
   })
   it('knows its prompt again', () => {
     const paths = ['/up/ab_a.png', '/up/cd_b.txt']

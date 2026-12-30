@@ -2237,7 +2237,7 @@ exec sh -c "$1"
         let one = body(&begin(&desk, "", "build", "claude:a").await)["id"].clone();
         app.until(phase(&one, "waiting")).await;
         let answer = begin(&build, "desk", "build", "claude:a").await;
-        assert!(answer.contains("being moved already"), "{answer}");
+        assert!(answer.contains("lready being moved"), "{answer}");
         let two = body(&begin(&build, "build", "", "claude:b").await)["id"].clone();
         let parity = |id: &Value| id.as_u64().unwrap() % 2;
         assert_eq!((parity(&one), parity(&two)), (0, 1));
@@ -2268,7 +2268,7 @@ exec sh -c "$1"
         assert!(phase(&three, "waiting")(&late.next().await.unwrap()));
         let answer = act(&build, &three, "cancel").await;
         assert!(
-            answer.starts_with("HTTP/1.1 409") && answer.contains("desk moves it"),
+            answer.starts_with("HTTP/1.1 409") && answer.contains("desk is handling this move"),
             "{answer}"
         );
         let desk = mesh.start("desk");

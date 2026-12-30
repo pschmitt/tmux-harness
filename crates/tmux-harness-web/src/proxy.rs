@@ -139,7 +139,8 @@ pub async fn forward(
         Err(error) => {
             tracing::warn!(%error, "the daemon did not answer");
             // The page tells this one from the daemon's own errors by the code
-            let body = r#"{"code":"daemon_unreachable","message":"tmux-harnessd does not answer"}"#;
+            let body =
+                r#"{"code":"daemon_unreachable","message":"tmux-harnessd is not responding"}"#;
             (
                 StatusCode::BAD_GATEWAY,
                 [(header::CONTENT_TYPE, "application/json")],

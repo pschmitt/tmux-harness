@@ -9,7 +9,7 @@ export async function label(s: Pick<Session, 'id' | 'host'>, change: { title?: s
     sessions.put(s.host, await call<Session>('POST', `${path(s.id)}/label`, change))
     return true
   } catch (error) {
-    toast(`Not saved: ${reason(error)}`)
+    toast(`Couldn't save: ${reason(error)}`)
     return false
   }
 }

@@ -50,7 +50,7 @@ describe('timeline', () => {
   it('says what a compaction was', () => {
     const said = (text: string, status = 'compacted') => compaction({ kind: 'system', id: 'a', text, status })
     expect(said('Conversation compacted · auto · 444k tokens')).toEqual({ title: 'Conversation compacted', how: 'from 444k tokens' })
-    expect(said('Conversation compacted · manual · 90k tokens')?.how).toBe('as you asked, from 90k tokens')
+    expect(said('Conversation compacted · manual · 90k tokens')?.how).toBe('manual, from 90k tokens')
     expect(said('Conversation compacted')).toEqual({ title: 'Conversation compacted', how: '' })
     expect(said('Conversation compacted', 'notice')).toBeUndefined()
   })

@@ -45,7 +45,7 @@ export class Tray {
 
   add(files: Iterable<File>) {
     for (const file of files) {
-      if (this.items.length >= MOST) return toast(`Not more than ${MOST} files at once`)
+      if (this.items.length >= MOST) return toast(`Up to ${MOST} files at once`)
       const no = refusal(file.size)
       this.items.push({
         key: ++keys, file, name: file.name || 'file', thumb: '', progress: 0,
@@ -145,7 +145,7 @@ function upload(conversation: string, a: Attachment) {
     else {
       if (xhr.status === 401) account.out = true
       a.state = unwanted(xhr.status) ? 'failed' : 'held'
-      if (a.state === 'failed') a.error = a.file.size > MAX_UPLOAD ? `Over the limit of ${size(MAX_UPLOAD)}.` : failure(xhr.status, xhr.responseText)
+      if (a.state === 'failed') a.error = a.file.size > MAX_UPLOAD ? `Exceeds the ${size(MAX_UPLOAD)} limit.` : failure(xhr.status, xhr.responseText)
     }
     pump()
   }

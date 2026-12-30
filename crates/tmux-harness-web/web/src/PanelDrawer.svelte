@@ -316,7 +316,7 @@
     {#if beside}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
       <div
-        class="edge" role="separator" tabindex="0" aria-label="Size of the panel" aria-orientation="vertical"
+        class="edge" role="separator" tabindex="0" aria-label="Resize panel" aria-orientation="vertical"
         aria-valuemin={20} aria-valuemax={75} aria-valuenow={dock.width} onpointerdown={drag} onkeydown={nudge}
       ></div>
     {:else}
@@ -342,19 +342,19 @@
       {/if}
       <span class="buttons">
         {#if panel.kind === 'diff'}
-          <button class="plain icon wrap" aria-label="Wrap lines" title="Wrap long lines" aria-pressed={wrap} onclick={fold}><WrapText /></button>
+          <button class="plain icon wrap" aria-label="Wrap lines" title="Wrap lines" aria-pressed={wrap} onclick={fold}><WrapText /></button>
         {/if}
         <!-- One button that ends something: the command while it runs, then what is left of it. X only hides; the sheet is swiped away -->
         {#if running}
-          <button class={['plain', 'end', 'danger', { armed }]} title="Send Ctrl-C to the command; its output stays" onclick={stop}>
-            <Square fill="currentColor" /><span>{armed ? 'Stop it?' : 'Stop'}</span>
+          <button class={['plain', 'end', 'danger', { armed }]} title="Stop the command (Ctrl C)" onclick={stop}>
+            <Square fill="currentColor" /><span>{armed ? 'Confirm stop' : 'Stop'}</span>
           </button>
         {:else}
-          <button class="plain end" title="Remove this panel and its pane" disabled={turned} onclick={() => void remove(panel!.paneId)}>
+          <button class="plain end" title="Remove panel and tmux pane" disabled={turned} onclick={() => void remove(panel!.paneId)}>
             <Trash2 /><span>Remove</span>
           </button>
         {/if}
-        {#if !sheet}<button class="plain icon" title="Hide (Esc)" aria-label="Hide the panel" onclick={() => dock.dismiss()}><X /></button>{/if}
+        {#if !sheet}<button class="plain icon" title="Hide (Esc)" aria-label="Hide panel" onclick={() => dock.dismiss()}><X /></button>{/if}
       </span>
     </header>
     {:else}
@@ -371,7 +371,7 @@
         <Layers />
         <h3>Panels and tasks</h3>
       {/if}
-      {#if !sheet}<span class="buttons"><button class="plain icon" title="Hide (Esc)" aria-label="Hide the list" onclick={() => dock.dismiss()}><X /></button></span>{/if}
+      {#if !sheet}<span class="buttons"><button class="plain icon" title="Hide (Esc)" aria-label="Hide list" onclick={() => dock.dismiss()}><X /></button></span>{/if}
     </header>
     {/if}
     <div class="body">

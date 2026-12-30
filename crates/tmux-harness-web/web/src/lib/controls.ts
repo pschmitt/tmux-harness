@@ -5,7 +5,7 @@ export const modes = [
   { id: 'default', label: 'Default', hint: 'Asks before edits and commands' },
   { id: 'acceptEdits', label: 'Accept edits', hint: 'Edits files without asking' },
   { id: 'plan', label: 'Plan', hint: 'Reads and plans, changes nothing' },
-  { id: 'auto', label: 'Auto', hint: 'Approves safe actions itself, asks for the rest' },
+  { id: 'auto', label: 'Auto', hint: 'Approves safe actions automatically' },
   { id: 'bypassPermissions', label: 'Bypass', hint: 'Skips every permission prompt', risky: true },
 ] as const
 
@@ -32,10 +32,10 @@ export function choices(agent: string): { model: boolean; effort: boolean; modes
  * nothing, so that waits for the end of the turn.
  */
 export function busy(agent: string, phase: string | undefined, what: string): string | undefined {
-  if (agent === 'agy') return phase === 'waiting' ? 'Answer the agent first.' : undefined
+  if (agent === 'agy') return phase === 'waiting' ? 'Answer the question first.' : undefined
   if (agent !== 'claude') return
-  if (phase === 'working' && what === 'mode') return 'Claude is working. It switches once it is done.'
-  if (phase === 'waiting' || phase === 'error') return 'Answer the agent first.'
+  if (phase === 'working' && what === 'mode') return 'Available when Claude has finished.'
+  if (phase === 'waiting' || phase === 'error') return 'Answer the question first.'
 }
 
 const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1)
@@ -127,7 +127,7 @@ export function tokenLines(tokens: Tokens | undefined): [string, string][] {
   const lines: [string, string][] = []
   if (tokens.context !== undefined) lines.push(['In context', `${count(tokens.context)} tokens`])
   if (tokens.window) lines.push(['Context window', `${count(tokens.window)} tokens`])
-  if (tokens.total) lines.push(['Used by this conversation', `${count(tokens.total)} tokens`])
+  if (tokens.total) lines.push(['Total used', `${count(tokens.total)} tokens`])
   if (tokens.cost !== undefined) lines.push(['Cost', `$${tokens.cost.toFixed(2)}`])
   return lines
 }

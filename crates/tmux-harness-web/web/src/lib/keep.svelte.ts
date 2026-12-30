@@ -12,9 +12,9 @@ export async function keep(s: Pick<Session, 'id'>) {
   keeping.busy = s.id
   try {
     sessions.put(split(s.id)[0], await call<Session>('POST', `${path(s.id)}/keep`, {}))
-    toast('Kept. It is a normal conversation now.')
+    toast('Kept as a regular conversation')
   } catch (error) {
-    toast(`Not kept: ${reason(error)}`)
+    toast(`Couldn't keep: ${reason(error)}`)
   } finally {
     keeping.busy = undefined
   }

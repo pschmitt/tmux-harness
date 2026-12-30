@@ -78,11 +78,11 @@ async function load(use: FontUse, bytes: ArrayBuffer) {
 /** Takes a file as the font from now on. */
 export async function ownFont(use: FontUse, name: string, bytes: ArrayBuffer): Promise<boolean> {
   try {
-    if (bytes.byteLength > LARGEST_FILE) throw new Error('it is larger than 24 MB')
-    await load(use, bytes.slice(0)).catch(() => { throw new Error('it is not a font that a browser can read') })
+    if (bytes.byteLength > LARGEST_FILE) throw new Error('larger than 24 MB')
+    await load(use, bytes.slice(0)).catch(() => { throw new Error('not a supported font file') })
     await (await caches.open(CACHE)).put(place(use), new Response(bytes))
   } catch (error) {
-    toast(`${name} is not used: ${error instanceof Error ? error.message : error}`)
+    toast(`Couldn't use ${name}: ${error instanceof Error ? error.message : error}`)
     return false
   }
   fonts.names[use] = name

@@ -40,18 +40,18 @@ export async function toggleBell(): Promise<string> {
   if (!prefs.bell) {
     if (native.notes) void native.bell(false)
     void push.leave()
-    return 'Bell off'
+    return 'Notifications off'
   }
   chime(true)
   if (native.on) {
-    if (!native.options) return 'Bell on: a sound only. A newer app has notifications too'
+    if (!native.options) return 'Sound only. Update the app to get notifications'
     const { on, problem } = await native.bell(true)
-    return on ? 'Bell on: a sound, and a notification while the app is not open' : `Bell on: a sound only. ${problem ?? ''}`
+    return on ? 'Notifications on' : `Sound only. ${problem ?? ''}`
   }
   const allowed = 'Notification' in window && (await Notification.requestPermission()) === 'granted'
   if (allowed) await push.join()
-  if (push.on) return 'Bell on: a sound, and a notification while the page is hidden or closed'
-  return allowed ? 'Bell on: a sound, and a notification while the page is hidden' : 'Bell on: a sound only, this browser blocks notifications'
+  if (push.on) return 'Notifications on, even when this page is closed'
+  return allowed ? 'Notifications on while this page is open' : 'Sound only: notifications are blocked by the browser'
 }
 
 const before = new Map<string, State | undefined>()
@@ -73,6 +73,6 @@ export function ring(all: Session[], looking: string, open: (id: string) => void
     // The gateway sends it, with more to it
     if (push.on) continue
     if (!document.hidden || !('Notification' in window) || Notification.permission !== 'granted') continue
-    void notify(s.id, s.title || s.windowName, asks ? (s.dialog?.question ?? 'Needs you') : (s.lastSnippet ?? 'Done'), open)
+    void notify(s.id, s.title || s.windowName, asks ? (s.dialog?.question ?? 'Needs input') : (s.lastSnippet ?? 'Done'), open)
   }
 }

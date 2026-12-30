@@ -11,7 +11,7 @@ export function copyButton(label: string, text: () => string): HTMLButtonElement
       await navigator.clipboard.writeText(text())
       button.textContent = 'Copied'
     } catch {
-      button.textContent = 'Not allowed to copy'
+      button.textContent = "Couldn't copy"
     }
     setTimeout(() => (button.textContent = label), 1600)
   }
@@ -27,7 +27,7 @@ export async function copyText(text: string | Promise<string>) {
     // One is enough for copies in a row
     if (!toasts.some((t) => t.text === 'Copied')) toast('Copied')
   } catch {
-    toast('This browser did not let it be copied')
+    toast("Couldn't copy")
   }
 }
 
@@ -49,6 +49,6 @@ export async function copyImage(url: string) {
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
     toast('Image copied')
   } catch {
-    toast('This browser did not let the image be copied')
+    toast("Couldn't copy image")
   }
 }

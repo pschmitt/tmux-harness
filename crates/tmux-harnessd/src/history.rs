@@ -462,7 +462,7 @@ async fn resume(
             return Err(error(
                 StatusCode::CONFLICT,
                 "moving",
-                "it is being moved to another host",
+                "being moved to another host",
             ));
         }
         launch(&session, request.tmux_session.as_deref(), request.force)
@@ -511,7 +511,7 @@ fn launch(
         return Err(error(
             StatusCode::CONFLICT,
             "open_elsewhere",
-            "it is open in a terminal outside tmux",
+            "already open in a terminal outside tmux",
         ));
     }
     tmux::resume_conversation(

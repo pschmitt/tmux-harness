@@ -38,7 +38,7 @@
           {const busy = $derived(shelf.busy.includes(s.id))}
           {const moving = $derived(hops.moving(s))}
           <!-- Its menu has to open while it moves, so it is not disabled then -->
-          <button class="plain shelved" transition:slide={{ duration: motion(250) }} aria-busy={busy} aria-disabled={!!moving} disabled={busy} title={moving ? `On its way to ${moving.to}` : `Go on with it, in a new window in ${s.tmuxSession}`} onclick={() => { if (!moving) void shelf.resume(s.id) }} {@attach context(() => shelfMenu(s))}>
+          <button class="plain shelved" transition:slide={{ duration: motion(250) }} aria-busy={busy} aria-disabled={!!moving} disabled={busy} title={moving ? `Moving to ${moving.to}` : `Reopen in tmux session ${s.tmuxSession}`} onclick={() => { if (!moving) void shelf.resume(s.id) }} {@attach context(() => shelfMenu(s))}>
             <AgentMark agent={s.agent} color={s.color} />
             <span class="title">{s.title}</span>
             <span class="when">{#if busy}<LoaderCircle class="spin" />{:else}{#if s.pinned}<Pin aria-label="Pinned" />{/if}{#if s.host}<b><HostIcon host={s.host} small />{sessions.on(s.host)?.label}</b>{/if}{ago(s.shelvedAt, now)}{/if}</span>

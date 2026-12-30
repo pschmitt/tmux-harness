@@ -131,7 +131,7 @@ async fn use_one(
 fn unknown(why: &str) -> SendError {
     SendError::after_enter(
         "outcome_unknown",
-        format!("{why}; whether the reset was used is not known"),
+        format!("{why}; the reset may have been used"),
     )
 }
 
@@ -159,7 +159,7 @@ async fn run(state: &AppState, agent: &str, request: Request) -> Result<Used, Se
         AGY => crate::agy_server::use_reset(&request.into(), repeated).await,
         _ => Err(SendError::before_write(
             "unsupported",
-            "this agent lets saved resets be used in its terminal only",
+            "saved resets can only be used in this agent's terminal",
         )),
     }?;
     if agent == AGY {
@@ -201,14 +201,14 @@ impl Wanted {
         let Some(now) = now else {
             return Err(SendError::before_write(
                 "unsupported",
-                "the agent does not tell of saved resets",
+                "the agent doesn't report saved resets",
             ));
         };
         let one = now.list.iter().find(|r| Some(&r.id) == self.id.as_ref());
         if now.available != self.available || (self.id.is_some() && one.is_none()) {
             return Err(SendError::before_write(
                 "resets_changed",
-                "the saved resets have changed since; none was used",
+                "the saved resets have changed. None was used",
             ));
         }
         match one {
@@ -216,7 +216,7 @@ impl Wanted {
                 "reset_refused",
                 r.why_not
                     .clone()
-                    .unwrap_or_else(|| "it cannot be used now".into()),
+                    .unwrap_or_else(|| "not available now".into()),
             )),
             _ => Ok(()),
         }

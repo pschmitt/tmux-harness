@@ -46,22 +46,22 @@
 </script>
 
 <form class={['start', { slim }]} onsubmit={submit}>
-  <textarea bind:value={draft.text} onkeydown={keys} rows={slim ? 1 : 2} aria-label="Prompt of a new conversation" placeholder="What should an agent do?" autocapitalize="sentences"></textarea>
+  <textarea bind:value={draft.text} onkeydown={keys} rows={slim ? 1 : 2} aria-label="New conversation prompt" placeholder="What should the agent do?" autocapitalize="sentences"></textarea>
   <div class="with">
     <span class="agent" style:--agent={starter.agent?.color}>
       <Select pill label="Agent" bind:value={starter.agentId} options={starter.agents.map((a) => ({ value: a.id, label: a.label, mark: { kind: a.icon ?? a.kind, color: a.color } }))} onchange={() => { chosen = true; starter.model = '' }}
-        more={onmore && [{ label: 'Model and more…', icon: SlidersHorizontal, run: () => onmore(starter.host, starter.agentId) }]}>
+        more={onmore && [{ label: 'More options…', icon: SlidersHorizontal, run: () => onmore(starter.host, starter.agentId) }]}>
         {#snippet icon()}<ProgramIcon of={starter.agent?.icon ?? starter.agent?.kind ?? ''} />{/snippet}
       </Select>
     </span>
     <Select
       pill label="Folder" title={starter.quick ? 'Quick chat' : shortPath(starter.folder)} value={starter.quick ? QUICK : starter.folder} options={[...(starter.quickable ? [{ value: QUICK, label: 'Quick chat', hint: 'In the background, no folder needed', icon: Zap }] : []), ...folders.map((path) => ({ value: path, label: slim ? nameOf(path) : shortPath(path), hint: slim ? shortPath(path).split('/').slice(0, -1).join('/') : undefined, icon: Folder }))]}
-      more={[{ label: 'Another folder…', icon: FolderSearch, run: () => (choosing = true) }]} onchange={(path) => { chosen = true; if (path === QUICK) starter.quick = true; else starter.use(path) }}
+      more={[{ label: 'Choose folder…', icon: FolderSearch, run: () => (choosing = true) }]} onchange={(path) => { chosen = true; if (path === QUICK) starter.quick = true; else starter.use(path) }}
     >{#snippet icon()}{#if starter.quick}<Zap />{:else}<Folder />{/if}{/snippet}</Select>
     {#if sessions.several}
       <Select
-        pill label="Computer" bind:value={starter.host} onchange={() => { chosen = true; starter.moved() }}
-        options={sessions.hosts.map((h) => ({ value: h.name, label: h.label, host: h.name, disabled: h.link !== 'live' && sessions.link === 'live', hint: h.link === 'live' ? undefined : 'Not connected' }))}
+        pill label="Host" bind:value={starter.host} onchange={() => { chosen = true; starter.moved() }}
+        options={sessions.hosts.map((h) => ({ value: h.name, label: h.label, host: h.name, disabled: h.link !== 'live' && sessions.link === 'live', hint: h.link === 'live' ? undefined : 'Offline' }))}
       >{#snippet icon()}<HostIcon host={starter.host} />{/snippet}</Select>
     {/if}
     <button class="primary icon" aria-label="Start" title="{starter.quick ? 'Start a quick chat' : `Start in ${nameOf(starter.folder)}`} (Enter)" disabled={!ready}><ArrowUp /></button>

@@ -96,7 +96,7 @@ export class Starter {
   #away = $state(false)
   /** It cannot start now, and will once its host is there. */
   waits = $derived(!this.#live || this.#away)
-  why = $derived(sessions.link === 'live' ? `${sessions.on(this.host)?.label || 'That computer'} is not connected. It starts once it is.` : 'No connection. It starts once there is one.')
+  why = $derived(sessions.link === 'live' ? `${sessions.on(this.host)?.label || 'Host'} is offline. Starts when it is back.` : 'No connection. Starts when back online.')
   ready = $derived(!this.busy && !!this.agent && (this.quick ? !!draft.text.trim() : this.found || this.waits))
 
   constructor(host: string, wanted = '') {
@@ -187,7 +187,7 @@ export class Starter {
       model: this.model || undefined, tmux: split(this.tmux)[1] || undefined, text, quick, stay,
     }, !this.waits && (quick || this.found))
     this.busy = false
-    if ('problem' in made) return void (this.problem = `Not started: ${made.problem}`)
+    if ('problem' in made) return void (this.problem = `Couldn't start: ${made.problem}`)
     localStorage.setItem('agent', agent.id)
     if (!quick) localStorage.setItem(this.#key, folder)
     // Not what was typed meanwhile

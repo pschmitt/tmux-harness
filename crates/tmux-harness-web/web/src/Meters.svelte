@@ -14,7 +14,7 @@
     <b>{m.percent}%</b>
     <div class="track" role="meter" aria-label="{m.label} used" aria-valuenow={m.percent} aria-valuemin="0" aria-valuemax="100">
       <i style:width="{Math.min(100, m.percent)}%"></i>
-      {#if m.expected !== undefined}<u style:left="{m.expected}%" title="An even week would be here"></u>{/if}
+      {#if m.expected !== undefined}<u style:left="{m.expected}%" title="Even pace"></u>{/if}
     </div>
     {#if m.reset && !slim}<small>Resets {m.reset}</small>{/if}
   </div>

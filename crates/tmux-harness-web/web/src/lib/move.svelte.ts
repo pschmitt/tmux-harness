@@ -28,7 +28,7 @@ class Moving {
     try {
       await call('POST', `${path(s.id)}/move`, request(s, drop))
     } catch (error) {
-      toast(`Not moved: ${reason(error)}`)
+      toast(`Couldn't move: ${reason(error)}`)
     }
     void windows.refresh()
   }

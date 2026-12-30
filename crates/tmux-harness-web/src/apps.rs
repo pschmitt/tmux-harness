@@ -333,7 +333,7 @@ pub async fn authenticate(config: &Config, token: &str) -> Result<App, Response>
         if token.starts_with(PREFIX) && !peer.agreed().await {
             let body = serde_json::json!({
                 "code": "not_known_yet",
-                "message": "This server cannot tell yet whether the app is connected. Try again in a moment.",
+                "message": "Can't check the app's connection yet. Try again in a moment.",
             });
             let wait = [(header::RETRY_AFTER, "5")];
             return Err((StatusCode::SERVICE_UNAVAILABLE, wait, Json(body)).into_response());
@@ -446,7 +446,7 @@ pub async fn pair(State(config): State<Arc<Config>>, Json(ask): Json<Pairing>) -
                 .into_response()
         }
         Ok(None) => {
-            let body = serde_json::json!({ "code": "code_invalid", "message": "The code was used already or is too old. Get a new one on the page." });
+            let body = serde_json::json!({ "code": "code_invalid", "message": "Code already used or expired. Get a new one." });
             (StatusCode::FORBIDDEN, Json(body)).into_response()
         }
         Err(error) => failed(error),

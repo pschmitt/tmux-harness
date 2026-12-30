@@ -83,7 +83,7 @@ fn list_sorts_sessions_that_need_you_first() {
     let text = String::from_utf8_lossy(&out.stdout);
     let rows: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect()).collect();
     assert_eq!(rows.len(), 2, "{text}");
-    assert_eq!((rows[0][0], rows[0][1]), ("needs you", "codex"));
+    assert_eq!((rows[0][0], rows[0][1]), ("needs input", "codex"));
     assert_eq!((rows[1][0], rows[1][1]), ("working", "claude"));
     assert_eq!(rows[0][5], "snip codex");
     let _ = std::fs::remove_dir_all(dir);

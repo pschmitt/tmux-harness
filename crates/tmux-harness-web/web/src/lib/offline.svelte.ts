@@ -124,10 +124,10 @@ class Offline {
   /** What to say of the connection while there is none. */
   get says() {
     const n = outbox.waiting + starts.waiting
-    const what = account.down ? 'The server does not answer.' : sessions.asOf ? 'No connection.' : 'Connection lost.'
+    const what = account.down ? 'Server not responding.' : sessions.asOf ? 'No connection.' : 'Connection lost.'
     return [
-      `${what} ${sessions.asOf ? `This is from ${clock(sessions.asOf)}.` : 'Trying again.'}`,
-      n ? `${n} ${n === 1 ? 'prompt goes' : 'prompts go'} out once it is back.` : navigator.onLine && !account.down ? 'If it stays away, reload to sign in.' : '',
+      `${what} ${sessions.asOf ? `Last update ${clock(sessions.asOf)}.` : 'Retrying.'}`,
+      n ? `${n} ${n === 1 ? 'prompt' : 'prompts'} will be sent when back online.` : navigator.onLine && !account.down ? 'If this continues, reload to sign in.' : '',
     ].filter(Boolean).join(' ')
   }
 }

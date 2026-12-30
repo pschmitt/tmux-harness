@@ -17,7 +17,7 @@ export class ApiError extends Error {
 
 /** No answer at all: offline, or a login proxy's session has run out (its redirect is blocked). */
 export class Unreachable extends Error {
-  constructor(message = 'No connection. If it does not come back, reload the page to sign in again.') {
+  constructor(message = 'No connection. If this continues, reload the page to sign in again.') {
     super(message)
   }
 }
@@ -25,7 +25,7 @@ export class Unreachable extends Error {
 /** A proxy answered in the server's place, with a page of its own: that one restarts, or is down. */
 export class Down extends Unreachable {
   constructor() {
-    super('The server does not answer.')
+    super('Server not responding.')
   }
 }
 
@@ -61,7 +61,7 @@ export async function call<T>(method: 'GET' | 'POST' | 'DELETE', path: string, b
   const message = json?.message ?? (json ? undefined : text.trim().slice(0, 300))
   throw new ApiError(
     response.status,
-    message || `The request failed (${response.status}).`,
+    message || `Request failed (${response.status}).`,
     json?.code ?? json?.error,
     json?.duplicateRisk === true,
     json?.replacedBy,

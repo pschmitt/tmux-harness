@@ -20,8 +20,8 @@ export interface Refusal { note: string; draft?: boolean }
 /** What a forced prompt erased in the terminal can still be had. */
 function erasure(text: string | undefined) {
   if (!text?.trim()) return
-  const copy = () => void navigator.clipboard.writeText(text).then(() => toast('Copied.'), () => toast('This browser did not let it be copied.'))
-  toast('The draft in the terminal was erased.', { label: 'Copy it', icon: Copy, run: copy })
+  const copy = () => void navigator.clipboard.writeText(text).then(() => toast('Copied'), () => toast("Couldn't copy"))
+  toast('Draft in the terminal replaced', { label: 'Copy draft', icon: Copy, run: copy })
 }
 
 class Outbox {
@@ -167,12 +167,12 @@ class Outbox {
       if ('sent' in result && !this.shown.includes(id)) this.views.get(entry.to)?.(entry, result.sent)
       this.#drop(id)
     }
-    this.#told(id, refused ? { note: `Not sent: ${refused}`, draft: 'code' in result && result.code === DRAFT } : undefined)
+    this.#told(id, refused ? { note: `Couldn't send: ${refused}`, draft: 'code' in result && result.code === DRAFT } : undefined)
     if ('later' in result && !refused) return false
     this.#failures = 0
     if (now && now.state !== 'waiting' && !this.views.has(now.to)) {
       const to = sessions.find(now.to)
-      toast(`${to?.title || to?.windowName || 'A conversation'}: a prompt ${now.state === 'unsure' ? 'may not have arrived' : 'was not sent'}.`, { label: 'Open', icon: ArrowRight, run: () => (location.hash = `#/s/${encodeURIComponent(now.to)}`) })
+      toast(`${to?.title || to?.windowName || 'Conversation'}: ${now.state === 'unsure' ? 'prompt may not have been sent' : 'prompt not sent'}`, { label: 'Open', icon: ArrowRight, run: () => (location.hash = `#/s/${encodeURIComponent(now.to)}`) })
     }
     return true
   }

@@ -10,8 +10,8 @@
 </script>
 
 {#if next}
-  <a href="#/s/{encodeURIComponent(next.id)}" title="Go to “{next.title || next.windowName}” (Alt J)" aria-label="{count} {count === 1 ? 'other needs' : 'others need'} you. Next: {next.title || next.windowName}">
-    <Bell /><b>{count}</b><span>{count === 1 ? 'needs' : 'need'} you</span><ChevronRight />
+  <a href="#/s/{encodeURIComponent(next.id)}" title="Go to “{next.title || next.windowName}” (Alt J)" aria-label="{count} {count === 1 ? 'other needs' : 'others need'} input. Next: {next.title || next.windowName}">
+    <Bell /><b>{count}</b><span>{count === 1 ? 'needs' : 'need'} input</span><ChevronRight />
   </a>
 {/if}
 

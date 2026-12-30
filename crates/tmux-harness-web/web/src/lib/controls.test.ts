@@ -125,7 +125,7 @@ describe('usage', () => {
     const u = { agentId: 'claude', primaryPercent: 40, weeklyPercent: 95, pace: -4.4 }
     expect(bars(u, 'session').map((b) => b.text)).toEqual(['40%'])
     expect(bars(u, 'both').map((b) => [b.percent, b.state])).toEqual([[40, 'done'], [95, 'error']])
-    expect(bars(u, 'pace')).toMatchObject([{ percent: 95, state: 'done', text: '−4', says: '95%, 4 points to spare this week' }])
+    expect(bars(u, 'pace')).toMatchObject([{ percent: 95, state: 'done', text: '−4', says: '95%, 4 points below weekly pace' }])
     expect(bars({ ...u, pace: 12 }, 'pace')).toMatchObject([{ state: 'error', text: '+12' }])
     expect(bars({ ...u, pace: null }, 'pace')).toMatchObject([{ percent: 95, text: '95%' }])
     const week = { agentId: 'x', weeklyPercent: 20 }
@@ -137,7 +137,7 @@ describe('usage', () => {
   it('reads resets and pace', () => {
     expect(resetText('7:53 PM')).toBe('7:53 PM')
     expect(resetText('2026-01-01T10:00:00Z', Date.parse('2026-01-01T09:00:00Z'))).toMatch(/\d\d/)
-    expect(paceText(-10.2)).toBe('10 points to spare this week')
+    expect(paceText(-10.2)).toBe('10 points below weekly pace')
     expect(paceText(null)).toBeUndefined()
     expect([level(10), level(75), level(95)]).toEqual(['done', 'working', 'error'])
   })

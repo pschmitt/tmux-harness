@@ -65,6 +65,6 @@ export function day(seconds: number, now = new Date()): string {
   const days = Math.round((midnight(now) - midnight(new Date(seconds * 1000))) / 86_400_000)
   if (days <= 0) return 'Today'
   if (days === 1) return 'Yesterday'
-  if (days < 7) return 'The last seven days'
-  return days < 31 ? 'The last month' : 'Older'
+  if (days < 7) return 'Last 7 days'
+  return days < 31 ? 'Last 30 days' : 'Older'
 }

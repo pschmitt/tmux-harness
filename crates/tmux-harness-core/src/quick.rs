@@ -193,7 +193,7 @@ pub fn place(prompt: &str) -> Result<Place, String> {
     let config = config::current();
     let quick = config.quick();
     if !quick.enable {
-        return Err("quick chats are switched off on this computer".into());
+        return Err("quick chats are turned off on this host".into());
     }
     let window_name = window_name(prompt);
     let cwd = scratch(&root(quick), &folder_name(&today(), &window_name))
@@ -223,7 +223,7 @@ pub fn with_prompt(kind: AgentKind, command: &str, prompt: &str) -> Result<Strin
         ));
     }
     let file = keep(&crate::resume::state_dir().join("first"), prompt)
-        .map_err(|e| format!("the prompt could not be handed over: {e}"))?;
+        .map_err(|e| format!("couldn't pass on the prompt: {e}"))?;
     Ok(line(kind, command, &file))
 }
 
@@ -308,7 +308,7 @@ pub fn settle(from: &str, window: &str) -> Result<(), MoveError> {
     let end = crate::tmux::Placement::Index(usize::MAX);
     match home().map_err(MoveError::Failed)? {
         Home::Session(to) => window_move::move_to_session(from, window, &to, &end),
-        Home::Any => Err(MoveError::Refused("it is not a quick chat any more".into())),
+        Home::Any => Err(MoveError::Refused("no longer a quick chat".into())),
         Home::New => {
             // tmux makes no session without a window: that one goes again
             let made = Tmux::write([

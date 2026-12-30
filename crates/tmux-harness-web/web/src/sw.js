@@ -79,7 +79,7 @@ async function sendWaiting() {
       const result = await deliver(entry, (e) => put('outbox', e))
       const now = await settle(entry, result)
       if ('later' in result || 'moved' in result) return true
-      if (now) await self.registration.showNotification('A prompt was not sent', { body: now.text, icon: '/icon-192.png', data: { id: now.to }, tag: now.id }).catch(() => {})
+      if (now) await self.registration.showNotification('Prompt not sent', { body: now.text, icon: '/icon-192.png', data: { id: now.to }, tag: now.id }).catch(() => {})
     }
   }, true)))
   // Then the browser tries again later

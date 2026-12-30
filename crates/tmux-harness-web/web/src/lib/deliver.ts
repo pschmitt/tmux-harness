@@ -82,7 +82,7 @@ const ok = (a: Answer) => a.status >= 200 && a.status < 300
 const words = (a: Answer) => {
   const said = a.json?.message || (a.text.trimStart().startsWith('<') ? '' : a.text.trim().slice(0, 200))
   // A proxy in place of a server that is down
-  return said || (a.status >= 500 ? LOST : `The request failed (${a.status}).`)
+  return said || (a.status >= 500 ? LOST : `Request failed (${a.status}).`)
 }
 /** From something in between, not from the daemon: its own failures of a send say how far they got. */
 const between = (a: Answer) => a.status === 401 || (a.status >= 500 && !a.json?.phase)
@@ -96,11 +96,11 @@ export async function deliver(entry: Entry, keep: (entry: Entry) => Promise<unkn
     if (ok(known)) {
       const { state, result, error } = known.json ?? {}
       if (state === 'sent') return { sent: result }
-      if (state === 'running') return { later: 'The agent has not taken it yet.' }
+      if (state === 'running') return { later: 'Waiting for the agent.' }
       if (error?.duplicateRisk) return { unsure: error.message }
     } else if (known.status !== 404) return { later: words(known) }
     // A daemon that knows no ids, or one that has forgotten this one by now
-    else if (entry.tried && (known.json?.code !== 'operation_unknown' || Date.now() - entry.tried > KNOWN)) return { unsure: 'The connection was lost while it was sent.' }
+    else if (entry.tried && (known.json?.code !== 'operation_unknown' || Date.now() - entry.tried > KNOWN)) return { unsure: 'Connection lost while sending.' }
     entry.tried = undefined
   }
 
@@ -130,7 +130,7 @@ export async function deliver(entry: Entry, keep: (entry: Entry) => Promise<unkn
   if (answer.json?.replacedBy) return { moved: answer.json.replacedBy }
   if (BUSY.includes(answer.json?.code)) return { later: words(answer), busy: true }
   const { code, erased } = answer.json ?? {}
-  return { failed: code === DRAFT ? 'There is an unsent draft in the terminal.' : words(answer), code, erased }
+  return { failed: code === DRAFT ? 'The terminal has an unsent draft.' : words(answer), code, erased }
 }
 
 /** Puts down what came of it; the entry as it is now, or nothing when it is through. */

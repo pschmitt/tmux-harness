@@ -467,7 +467,7 @@ async fn create_session(
             Some(session) => Json(session).into_response(),
             None => (
                 StatusCode::GONE,
-                Json(SendError::before_write("session_ended", "it has ended since").to_json()),
+                Json(SendError::before_write("session_ended", "the session has ended").to_json()),
             )
                 .into_response(),
         },
@@ -644,14 +644,14 @@ async fn label_session(
     if !crate::labels::nameable(&session.id) && !topic_only {
         return Err((
             StatusCode::CONFLICT,
-            "it is not known yet which conversation this is; send a first message".into(),
+            "conversation not identified yet. Send a message first".into(),
         ));
     }
     let hub = state.hub.clone();
     tokio::task::spawn_blocking(move || {
         hub.set_label(&session.id, &change, crate::resume::now_secs())
             .map_err(|e| {
-                let message = format!("not saved: {e}");
+                let message = format!("couldn't save: {e}");
                 (StatusCode::INTERNAL_SERVER_ERROR, message)
             })?;
         Ok(Json(hub.find(&session.id).unwrap_or(session)))
@@ -682,7 +682,7 @@ async fn branch_session(
         match error {
             BranchError::UnknownPrompt => (
                 StatusCode::NOT_FOUND,
-                "this prompt is not in the conversation any more".into(),
+                "this prompt is no longer in the conversation".into(),
             ),
             BranchError::MidTurn => (
                 StatusCode::CONFLICT,
@@ -704,7 +704,7 @@ async fn branch_session(
     }
     let conversation = exact_conversation(&session).await.ok_or((
         StatusCode::CONFLICT,
-        "it is not known for certain which conversation this is".to_string(),
+        "conversation not identified".to_string(),
     ))?;
     let model = resume_model(&session, Some(&conversation)).await;
     let opencode = if session.agent == AgentKind::Opencode {
@@ -941,7 +941,7 @@ async fn move_session(
             if other_session.tmux_session != into {
                 return Err((
                     StatusCode::CONFLICT,
-                    "the sessions live in different tmux sessions".into(),
+                    "the sessions are in different tmux sessions".into(),
                 ));
             }
             if other_session.window_id == session.window_id {
@@ -3219,7 +3219,7 @@ fn respond_error(
         Respond::Stale => Some((
             "dialog_changed",
             StatusCode::CONFLICT,
-            "another dialog is open by now; look at it before you answer".into(),
+            "the dialog has changed. Check it before you answer".into(),
         )),
         Respond::NoRequest => Some((
             "no_dialog",

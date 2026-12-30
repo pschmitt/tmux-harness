@@ -87,14 +87,14 @@ export function conversationMenu(s: Session, { phase = s.state as string | undef
     [
       // A tap on the thing opens it
       !coarse() && location.hash !== chat(s.id) && { label: 'Open', icon: MessageSquare, run: () => go(chat(s.id)) },
-      !coarse() && !native.on && { label: 'Open in a new tab', icon: ExternalLink, run: () => tab(chat(s.id)) },
+      !coarse() && !native.on && { label: 'Open in new tab', icon: ExternalLink, run: () => tab(chat(s.id)) },
       !!s.windowId && { label: 'Open terminal', icon: SquareTerminal, run: () => go(shell(s.windowId!)) },
-      location.hash === chat(s.id) && { label: 'Find in it', icon: Search, keys: 'Ctrl F', run: () => (finding.asked = { id: s.id, text: '' }) },
+      location.hash === chat(s.id) && { label: 'Find in conversation', icon: Search, keys: 'Ctrl F', run: () => (finding.asked = { id: s.id, text: '' }) },
     ],
     [
-      !!s.quick && { label: 'Keep this chat', icon: BookmarkCheck, run: () => void keep(s) },
+      !!s.quick && { label: 'Keep chat', icon: BookmarkCheck, run: () => void keep(s) },
       { label: s.pinned ? 'Unpin' : 'Pin', icon: s.pinned ? PinOff : Pin, run: () => void label(s, { pinned: !s.pinned }) },
-      s.rank !== undefined && { label: 'Sort all by time again', icon: ArrowDownUp, run: () => void unarrange() },
+      s.rank !== undefined && { label: 'Sort by time', icon: ArrowDownUp, run: () => void unarrange() },
       { label: 'Rename', icon: TextCursorInput, run: () => manage(s, 'name') },
       // All of this, move, and what there is to know about it
       { label: 'Manage', icon: SlidersHorizontal, keys: 'M', run: () => manage(s) },
@@ -109,7 +109,7 @@ export function conversationMenu(s: Session, { phase = s.state as string | undef
       copying('Copy working directory', () => s.cwd, Folder),
       copying('Copy link', () => linkTo(chat(s.id)), Link),
     ]),
-    [phase === 'working' && { label: 'Stop the agent', icon: Square, run: () => void stopAgent(s) }],
+    [phase === 'working' && { label: 'Stop agent', icon: Square, run: () => void stopAgent(s) }],
     [shelf.knows(s.host) && { label: 'Shelve', icon: ShelfIcon, run: () => shelve(s, phase) }, { label: 'Close conversation', icon: X, danger: true, run: () => (closing.asked = { id: s.id, phase }) }],
   )
 }
@@ -118,16 +118,16 @@ export function conversationMenu(s: Session, { phase = s.state as string | undef
 export function shelfMenu(s: Shelved): MenuItem[] {
   if (hops.moving(s)) {
     const hop = hops.of(s)
-    return join([{ heading: s.title }], hop && hop.phase !== 'closing' && [{ label: 'Cancel the move', icon: X, run: () => void hops.cancel(hop) }])
+    return join([{ heading: s.title }], hop && hop.phase !== 'closing' && [{ label: 'Cancel move', icon: X, run: () => void hops.cancel(hop) }])
   }
   return join(
     [{ heading: s.title, detail: s.lastWords }],
     [
       { label: 'Unshelve', icon: ArchiveRestore, run: () => void shelf.resume(s.id) },
-      sessions.several && { label: 'Move to another computer', icon: ArrowRightLeft, run: () => (managing.away = { id: s.id, host: s.host, title: s.title, shelved: true }) },
+      sessions.several && { label: 'Move to another host', icon: ArrowRightLeft, run: () => (managing.away = { id: s.id, host: s.host, title: s.title, shelved: true }) },
     ],
     copies(s.title, [copying('Copy title', () => s.title), copying('Copy working directory', () => s.cwd, Folder)]),
-    [{ label: 'Remove from the shelf', icon: Trash2, danger: true, run: () => void shelf.remove(s.id) }],
+    [{ label: 'Remove from shelf', icon: Trash2, danger: true, run: () => void shelf.remove(s.id) }],
   )
 }
 
@@ -138,7 +138,7 @@ export function terminalMenu(w: TmuxWindow): MenuItem[] {
     [{ heading: title }],
     !coarse() && [
       location.hash !== hash && { label: 'Open', icon: SquareTerminal, run: () => go(hash) },
-      !native.on && { label: 'Open in a new tab', icon: ExternalLink, run: () => tab(hash) },
+      !native.on && { label: 'Open in new tab', icon: ExternalLink, run: () => tab(hash) },
     ],
     copies(title, [copying('Copy working directory', () => w.cwd, Folder), copying('Copy link', () => linkTo(hash), Link)]),
     [{ label: 'New terminal', icon: Plus, run: () => app.newTerminal(w.host) }],
@@ -152,10 +152,10 @@ export function pageMenu(): MenuItem[] {
     [
       { label: 'New conversation', icon: Plus, keys: 'Alt N', run: () => app.start('new') },
       { label: 'New terminal', icon: SquareTerminal, run: () => app.newTerminal() },
-      { label: 'Resume a conversation', icon: History, keys: 'Alt H', run: () => app.start('history') },
+      { label: 'Resume conversation', icon: History, keys: 'Alt H', run: () => app.start('history') },
     ],
-    [{ label: prefs.bell ? 'Turn the bell off' : 'Turn the bell on', icon: prefs.bell ? BellOff : Bell, run: () => app.bell() }],
-    !phone.current && [{ label: folded() ? 'Expand the sidebar' : 'Collapse the sidebar', icon: PanelLeft, keys: 'Alt B', run: () => void setSlim(!prefs.slim) }],
+    [{ label: prefs.bell ? 'Turn off notifications' : 'Turn on notifications', icon: prefs.bell ? BellOff : Bell, run: () => app.bell() }],
+    !phone.current && [{ label: folded() ? 'Expand sidebar' : 'Collapse sidebar', icon: PanelLeft, keys: 'Alt B', run: () => void setSlim(!prefs.slim) }],
     [{ label: 'Settings', icon: Settings, run: () => app.start('settings') }],
   )
 }
@@ -171,9 +171,9 @@ export function agentMenu(host: string, agent: string, label: string): MenuItem[
     [{ heading: `${label}${where}` }],
     [
       { label: `New conversation with ${label}`, icon: Plus, disabled, run: () => app.start('new', host, agent) },
-      { label: 'Resume a conversation', icon: History, disabled, run: () => app.start('history', host) },
+      { label: 'Resume conversation', icon: History, disabled, run: () => app.start('history', host) },
     ],
-    [{ label: 'How usage is shown', icon: Palette, run: () => app.start('settings', undefined, '', 'usage') }],
+    [{ label: 'Usage display', icon: Palette, run: () => app.start('settings', undefined, '', 'usage') }],
   )
 }
 
@@ -184,7 +184,7 @@ export function hostMenu(host: string): MenuItem[] {
   return join([
     { label: `New conversation${where}`, icon: Plus, disabled, run: () => app.start('new', host) },
     { label: `New terminal${where}`, icon: SquareTerminal, disabled, run: () => app.newTerminal(host) },
-  ], [{ label: 'Resume a conversation', icon: History, run: () => app.start('history', host) }])
+  ], [{ label: 'Resume conversation', icon: History, run: () => app.start('history', host) }])
 }
 
 function linkItems(target: Element): MenuItem[] {
@@ -202,9 +202,9 @@ async function editInNewChat(s: Session, item: { id: string; text: string }) {
     const opened = sessions.put(s.host, await call<Session>('POST', `${path(s.id)}/branch`, { item: item.id }))
     localStorage.setItem(`draft:${opened.id}`, item.text)
     go(chat(opened.id))
-    toast('The first chat stays. Files are not changed back.')
+    toast('Opened in a new chat. File changes are not undone.')
   } catch (error) {
-    toast(`Not possible: ${reason(error)}`)
+    toast(`Couldn't open new chat: ${reason(error)}`)
   }
 }
 
@@ -227,8 +227,8 @@ export function messageMenu(item: Exclude<Item, ToolItem>, { target, selection }
     const said = words(item.text, item.images?.length)
     return join(
       [selected, quote],
-      [copying('Copy prompt', () => said), !!composer.put && { label: 'Put into the composer', icon: Pencil, run: () => composer.put?.(said) }],
-      !!session && [{ label: 'Edit in a new chat', icon: GitBranch, run: () => void editInNewChat(session, item) }],
+      [copying('Copy prompt', () => said), !!composer.put && { label: 'Insert into prompt', icon: Pencil, run: () => composer.put?.(said) }],
+      !!session && [{ label: 'Edit in new chat', icon: GitBranch, run: () => void editInNewChat(session, item) }],
     )
   }
   if (item.kind === 'system') return join([selected, quote], [copying('Copy message', () => item.text)])
@@ -250,7 +250,7 @@ export function messageMenu(item: Exclude<Item, ToolItem>, { target, selection }
 export function imageMenu(url: string, view?: () => void): MenuItem[] {
   return join(
     [!!view && { label: 'Open in viewer', icon: Maximize, run: view! }, // Browsers open no data: address in a tab, and the app has no tabs
-      !url.startsWith('data:') && !native.on && { label: 'Open in a new tab', icon: ExternalLink, run: () => void window.open(url, '_blank', 'noopener') }],
+      !url.startsWith('data:') && !native.on && { label: 'Open in new tab', icon: ExternalLink, run: () => void window.open(url, '_blank', 'noopener') }],
     [
       { label: 'Copy image', icon: Copy, run: () => void copyImage(url) },
       {
@@ -291,9 +291,9 @@ export function panelMenu(
     [{ label: shown ? 'Hide' : 'Open', icon: shown ? PanelBottomClose : PanelBottomOpen, run: toggle }],
     [panel.src !== undefined && copying('Copy path', () => panel.src!, Folder)],
     [
-      running && { label: 'Stop', icon: Square, danger: true, confirm: 'Stop it?', run: () => act('stop') },
+      running && { label: 'Stop', icon: Square, danger: true, confirm: 'Confirm stop', run: () => act('stop') },
       // The only way to end and remove at once: the drawer has Stop first, then Remove
-      { label: 'Remove', icon: Trash2, confirm: running ? 'Stop and remove it?' : undefined, run: () => act('close') },
+      { label: 'Remove', icon: Trash2, confirm: running ? 'Confirm stop and remove' : undefined, run: () => act('close') },
     ],
   )
 }
@@ -314,7 +314,7 @@ export function selectionMenu(selected: string, paste: (text: string) => void): 
     ...(navigator.clipboard?.readText
       ? [{
         label: 'Paste', icon: Clipboard, selection: true,
-        run: () => void navigator.clipboard.readText().then(paste, () => toast('This browser did not let the clipboard be read')),
+        run: () => void navigator.clipboard.readText().then(paste, () => toast('Clipboard access is blocked')),
       }]
       : []),
   ]

@@ -68,10 +68,10 @@ export function awayRows(hosts: Away[]): { text: string; problems: string[] }[] 
     const are = all.length > 1 ? 'are' : 'is'
     const text = {
       connecting: `Connecting to ${names}`,
-      lost: `Lost ${names}. Trying again.`,
-      refused: `${names} refused the login`,
+      lost: `${names} disconnected. Retrying.`,
+      refused: `Sign-in to ${names} failed`,
       offline: `${names} ${are} offline`,
-      other: `${names} ${are} not connected`,
+      other: `${names} ${are} disconnected`,
     }[reason]
     return { text, problems: all.flatMap((h) => h.problem ?? []) }
   })

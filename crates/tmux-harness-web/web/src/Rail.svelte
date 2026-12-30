@@ -44,7 +44,7 @@
 
 <div class="top">
   <a href="#/" aria-label="Overview" title="Overview"><img src="/logo.svg" alt="" width="36" height="36" /></a>
-  <button class="primary icon" aria-label="New" title="New conversation or terminal. Hold it for a terminal at once" onclick={onnew} {@attach longPress(() => app.newTerminal())}><Plus /></button>
+  <button class="primary icon" aria-label="New" title="New conversation. Hold for a terminal" onclick={onnew} {@attach longPress(() => app.newTerminal())}><Plus /></button>
   <button class="plain icon" aria-label="Search" title="Search" onclick={onpalette}><Search /></button>
 </div>
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -68,14 +68,14 @@
     <span class="away" role="img" aria-label={text} title={[text, ...problems].join('\n')}><Unplug /></span>
   {/each}
 </div>
-{#if sessions.link === 'lost'}<span class="away lost" role="status" title="Connection lost. Trying again. If it stays away, reload to sign in."><Unplug /><span>Connection lost</span></span>{/if}
+{#if sessions.link === 'lost'}<span class="away lost" role="status" title="Connection lost. Retrying. If this continues, reload the page."><Unplug /><span>Connection lost</span></span>{/if}
 <div class="bottom">
-  <button class="plain icon spare" aria-label="Resume" title="Resume a conversation (Alt H)" onclick={onhistory}><History /></button>
-  <button class="plain icon spare" aria-label="Bell" aria-pressed={prefs.bell} title={prefs.bell ? 'The bell is on' : 'The bell is off'} onclick={onbell}>
+  <button class="plain icon spare" aria-label="Resume" title="Resume conversation (Alt H)" onclick={onhistory}><History /></button>
+  <button class="plain icon spare" aria-label="Notifications" aria-pressed={prefs.bell} title={prefs.bell ? 'Notifications on' : 'Notifications off'} onclick={onbell}>
     {#if prefs.bell}<Bell />{:else}<BellOff />{/if}
   </button>
   <button class="plain icon" aria-label="Settings" title="Settings" onclick={() => app.start('settings')}><Settings /></button>
-  <button class="plain icon" data-fold aria-label="Expand the sidebar" title="Expand the sidebar (Alt B)" onclick={() => setSlim(false, true)}><PanelLeftOpen /></button>
+  <button class="plain icon" data-fold aria-label="Expand sidebar" title="Expand sidebar (Alt B)" onclick={() => setSlim(false, true)}><PanelLeftOpen /></button>
 </div>
 
 <style>

@@ -105,7 +105,7 @@ async fn run(at: &At, mut command: Command) -> Result<String, String> {
                 // The host may have left the network
                 tokio::spawn(remote.clone().doubt());
             }
-            "tmux does not answer".to_string()
+            "tmux is not responding".to_string()
         })?
         .map_err(|error| format!("tmux: {error}"))?;
     if !output.status.success() {

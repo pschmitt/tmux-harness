@@ -21,9 +21,9 @@
   let about = $derived(asked && sessions.find(asked.id))
   /** What closing it would cut off. */
   let still = $derived(
-    asked?.phase === 'working' ? 'It is still working.'
-    : asked?.phase === 'waiting' ? 'It is waiting for your answer.'
-    : about?.tasks?.some((t) => t.status === 'running') ? 'What it runs in the background ends too.' : '',
+    asked?.phase === 'working' ? 'The agent is still working.'
+    : asked?.phase === 'waiting' ? 'The agent is waiting for your answer.'
+    : about?.tasks?.some((t) => t.status === 'running') ? 'Background tasks will be stopped.' : '',
   )
 
   async function close(how: (id: string) => Promise<boolean>) {
@@ -38,7 +38,7 @@
   <header>
     {#if about}<AgentMark agent={about.agent} color={about.color} state={about.state} />{/if}
     <div>
-      <h2 id="sure-title">{asked?.shelve ? 'Shelve' : 'Close'} this conversation?</h2>
+      <h2 id="sure-title">{asked?.shelve ? 'Shelve' : 'Close'} conversation?</h2>
       <p>{about?.title || about?.windowName}</p>
     </div>
   </header>
@@ -46,17 +46,17 @@
   {#if asked?.shelve}
     <div class="ways two">
       <!-- svelte-ignore a11y_autofocus -->
-      <button autofocus onclick={() => box.close()}><Undo2 />Keep open</button>
+      <button autofocus onclick={() => box.close()}><Undo2 />Cancel</button>
       <button class="primary" disabled={busy} onclick={() => close((id) => shelf.put(id))}><ShelfIcon />Shelve</button>
     </div>
   {:else}
     <div class="ways">
       {#if asked && shelf.knows(hostOf(asked.id))}
-        <button class="way" disabled={busy} onclick={() => close((id) => shelf.put(id))}><ShelfIcon /><span><b>Shelve</b><small>Stays in the sidebar, to go on later</small></span></button>
+        <button class="way" disabled={busy} onclick={() => close((id) => shelf.put(id))}><ShelfIcon /><span><b>Shelve</b><small>Keep it in the sidebar for later</small></span></button>
       {/if}
-      <button class="way danger" disabled={busy} onclick={() => close(end)}><X /><span><b>Close conversation</b><small>You find it under Resume</small></span></button>
+      <button class="way danger" disabled={busy} onclick={() => close(end)}><X /><span><b>Close conversation</b><small>You can resume it later</small></span></button>
       <!-- svelte-ignore a11y_autofocus -->
-      <button class="plain" autofocus onclick={() => box.close()}><Undo2 />Keep open</button>
+      <button class="plain" autofocus onclick={() => box.close()}><Undo2 />Cancel</button>
     </div>
   {/if}
   <CloseButton />

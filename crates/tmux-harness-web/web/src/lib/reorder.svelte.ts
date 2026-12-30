@@ -42,10 +42,10 @@ async function rank(list: Session[], of: (s: Session) => number) {
   const problems = await Promise.all(list.map(async (s) => {
     try {
       const now = sessions.put(s.host, await call<Session>('POST', `${path(s.id)}/label`, { rank: of(s) }))
-      return (now.rank ?? 0) === of(s) ? '' : `${sessions.on(s.host)?.label || 'This computer'} needs a newer tmux-harness for that.`
+      return (now.rank ?? 0) === of(s) ? '' : `Update tmux-harness on ${sessions.on(s.host)?.label || 'this host'} to sort by hand.`
     } catch (error) {
       put(s.id, s.rank)
-      return `Not moved: ${reason(error)}`
+      return `Couldn't move: ${reason(error)}`
     }
   }))
   const problem = problems.find(Boolean)

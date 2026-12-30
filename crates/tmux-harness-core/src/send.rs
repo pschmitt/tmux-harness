@@ -807,10 +807,7 @@ fn takes_input(pane: &str, agent: AgentKind, screen: &Screen) -> bool {
 }
 
 fn foreign() -> SendError {
-    SendError::before_write(
-        "foreign_draft",
-        "the composer holds a draft that was not typed by the harness; it is left alone",
-    )
+    SendError::before_write("foreign_draft", "the terminal has an unsent draft")
 }
 
 /// Presses the agent's key that hands the queued prompts to the running turn (see
@@ -872,7 +869,7 @@ pub fn take_queued(
         if Instant::now() >= deadline {
             return Err(SendError::after_enter(
                 "outcome_unknown",
-                "the agent did not say whether it gave the prompts back: look into its terminal",
+                "the agent didn't confirm. Check the terminal",
             ));
         }
     };
@@ -891,7 +888,7 @@ pub fn take_queued(
             }
             Err(SendError::before_write(
                 "nothing_queued",
-                "the agent has just taken it up",
+                "the agent has already started on it",
             ))
         }
     }
@@ -928,7 +925,7 @@ fn queue_ready(pane: &str, waiting: bool) -> Result<(), SendError> {
     } else if composer.has_text() && !composer.placeholder {
         return Err(SendError::before_write(
             "foreign_draft",
-            "the composer holds a draft, which the key would take along: send or clear it first",
+            "the terminal has an unsent draft. Send or clear it first",
         ));
     }
     if !waiting && !screen.queued {
@@ -1055,7 +1052,7 @@ fn main_view(pane: &str, mut screen: Screen, timing: &Timing) -> Result<Screen, 
     if in_subagent_view(&agent_rows(&screen.plain)) {
         return Err(SendError::before_write(
             "subagent_view",
-            "the terminal shows a subagent, which would get the prompt: open `main` there",
+            "the terminal shows a subagent. Switch to `main` there first",
         ));
     }
     Ok(screen)

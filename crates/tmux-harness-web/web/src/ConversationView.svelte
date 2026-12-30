@@ -185,7 +185,7 @@
     /** Until it goes out, it can be another one. */
     const replacing = (old: Kept) => async (now: File) => {
       const other: Kept = { name: now.name, type: now.type, data: await now.arrayBuffer(), thumb: await thumbOf(now) }
-      if (!(await outbox.again(entry, files.map((f) => (f === old ? other : f))))) toast('It was sent already, as it was.')
+      if (!(await outbox.again(entry, files.map((f) => (f === old ? other : f))))) toast('Already sent without your changes')
     }
     try {
       const urls = await Promise.all(all.map((f) => dataUrl(new Blob([f.data], { type: f.type }))))
@@ -401,13 +401,13 @@
     taking = true
     const back = await talk.takeQueued(one)
     taking = false
-    if ('problem' in back) return toast(`Not taken back: ${back.problem}`)
+    if ('problem' in back) return toast(`Couldn't edit: ${back.problem}`)
     // Another conversation may be open by now: then its draft has it
     if (composer.put && here) {
       if (back.text) composer.put(back.text)
     } else if (back.text) addToDraft(id, back.text)
     tray(id).putBack(back.files)
-    if (back.lost) toast(`${back.lost > 1 ? `${back.lost} images were` : 'An image was'} pasted in the terminal. Attach ${back.lost > 1 ? 'them' : 'it'} again.`)
+    if (back.lost) toast(`${back.lost > 1 ? `${back.lost} images` : '1 image'} pasted in the terminal couldn't be restored. Attach again.`)
   }
   /** The last one that waits, in the agent's queue or still here. */
   function takeLast() {
@@ -428,7 +428,7 @@
     sending = true
     const problem = await talk.sendQueued(one)
     sending = false
-    if (problem) toast(`Not sent now: ${problem}`)
+    if (problem) toast(`Couldn't send: ${problem}`)
   }
   let leaving = $state(false)
   async function background() {
@@ -436,7 +436,7 @@
     try {
       await talk.respond('background')
     } catch (error) {
-      toast(`Not in the background: ${reason(error)}`)
+      toast(`Couldn't move to background: ${reason(error)}`)
     }
     leaving = false
   }
@@ -459,16 +459,16 @@
     {#if session}<AgentMark agent={session.agent} color={session.color} state={phase} />{/if}
     <div class="about">
       <div class="name">
-        <h2>{#if session}<button class="title" title="Manage this conversation" onclick={() => manage(session!)}>{session.title || session.windowName}</button>{:else}Conversation{/if}</h2>
+        <h2>{#if session}<button class="title" title="Manage conversation" onclick={() => manage(session!)}>{session.title || session.windowName}</button>{:else}Conversation{/if}</h2>
         {#if talk.pane?.compacting}<span class="state">Compacting</span>{/if}
       </div>
       <p>
-        {#if session?.quick}<button class="quick" title="A quick chat closes by itself some time after it is finished. Press to keep it" disabled={!!keeping.busy} onclick={() => void keep(session!)}><Zap />Keep</button>{/if}
+        {#if session?.quick}<button class="quick" title="Quick chats close automatically. Keep this one" disabled={!!keeping.busy} onclick={() => void keep(session!)}><Zap />Keep</button>{/if}
         {#if sessions.several}<span class="host"><HostIcon host={hostOf(id)} /><i>{host?.label}</i></span>{/if}
         {#if session}
-          <button class="window" title="{session.windowName}. Manage this conversation" onclick={() => manage(session!)}><SquareTerminal /><i>{windowPlace(session.tmuxSessionName || session.tmuxSession, session.windowIndex)}</i></button>
-          <span title={session.quick ? session.cwd : undefined}><Folder /><i>{session.quick ? 'Scratch folder' : shortPath(session.cwd)}</i></span>
-        {:else if ended}<span>No longer in tmux</span>{:else if host?.problem}<span>{host.problem}</span>{/if}
+          <button class="window" title="{session.windowName}. Manage conversation" onclick={() => manage(session!)}><SquareTerminal /><i>{windowPlace(session.tmuxSessionName || session.tmuxSession, session.windowIndex)}</i></button>
+          <span title={session.quick ? session.cwd : undefined}><Folder /><i>{session.quick ? 'Temporary folder' : shortPath(session.cwd)}</i></span>
+        {:else if ended}<span>Closed</span>{:else if host?.problem}<span>{host.problem}</span>{/if}
       </p>
     </div>
     {#if session}<BackgroundButton dock={panels} {session} />{/if}
@@ -482,7 +482,7 @@
   {#if pull}<span class={['pull', { ready: pull.ready }]} style:top="{pull.y}px" style:opacity={Math.min(1, pull.dx / READY)} aria-hidden="true"><TextQuote /></span>{/if}
   {#if upButton === 'top'}<div class="over">{@render toPrompts()}</div>{/if}
   {#snippet toPrompts()}
-    <button class="jump" title="Go to your prompt before this" onclick={toPrompt}><ArrowUp />Your prompt<small>{above.n} of {above.of}</small></button>
+    <button class="jump" title="Previous prompt" onclick={toPrompt}><ArrowUp />Your prompt<small>{above.n} of {above.of}</small></button>
   {/snippet}
   <div class="scroll" onscroll={lookAbove} {@attach sliding} bind:this={scroller} {@attach follow.attach}>
     <div class={['column', { waiting: talk.loading && !list.length, came: arrived }]}>
@@ -507,11 +507,11 @@
             {:else}
               <Message item={block.item} closing={closes(n)} {session} />
             {/if}
-            {#snippet failed()}<p class="problem">This message cannot be shown here. The terminal has it.</p>{/snippet}
+            {#snippet failed()}<p class="problem">Can't show this message. View it in the terminal.</p>{/snippet}
           </svelte:boundary>
         </div>
       {:else}
-        {#if !talk.problem}{#if !talk.loading}<p class="quiet">Nothing said yet. Write the first prompt below.</p>{:else if arrived && session}<p>{says(session).text}</p>{:else}<Skeleton label="Loading the conversation" />{/if}{/if}
+        {#if !talk.problem}{#if !talk.loading}<p class="quiet">No messages yet</p>{:else if arrived && session}<p>{says(session).text}</p>{:else}<Skeleton label="Loading conversation" />{/if}{/if}
       {/each}
       {#each talk.pending as { key, text, out, send, take }, n (key)}
         {const queued = $derived(!out || out.state === 'queued')}
@@ -528,23 +528,23 @@
           {:else if foreign?.files.length}
             <div class="sent-files">{#each foreign.files as name, n (n)}<SentFile {name} />{/each}</div>
           {/if}
-          {#if foreign ? foreign.text || !foreign.files.length : text}<p>{(foreign ? foreign.text : text) || 'An image'}</p>{/if}
+          {#if foreign ? foreign.text || !foreign.files.length : text}<p>{(foreign ? foreign.text : text) || 'Image'}</p>{/if}
           </div>
           <div class="fate">
-          <small class={{ problem: out?.state === 'unsure' || out?.state === 'failed' }} title={queued ? 'The agent gets to it when its turn ends' : undefined}>
+          <small class={{ problem: out?.state === 'unsure' || out?.state === 'failed' }} title={queued ? 'Sends after this turn' : undefined}>
             {#if queued}<Timer />Queued
             {:else if out?.state === 'sending'}Sending
-            {:else if out?.state === 'waiting'}<CloudOff />{host?.link === 'live' && moving ? `Goes out on ${moving.to}` : host?.link === 'live' && session?.dialog ? 'Goes out once the question is answered' : host?.link === 'live' && out.note && out.note !== LOST ? `Trying again. ${out.note}` : host && sessions.link === 'live' && host.link === 'lost' ? `Goes out once ${host.label} is back` : 'Goes out once there is a connection'}
-            {:else if out?.state === 'unsure'}It may have arrived. {sentence(out.note)}
+            {:else if out?.state === 'waiting'}<CloudOff />{host?.link === 'live' && moving ? `Sends on ${moving.to}` : host?.link === 'live' && session?.dialog ? 'Sends after you answer the question' : host?.link === 'live' && out.note && out.note !== LOST ? `Retrying. ${out.note}` : host && sessions.link === 'live' && host.link === 'lost' ? `Sends when ${host.label} is online` : 'Sends when back online'}
+            {:else if out?.state === 'unsure'}May not have been sent. {sentence(out.note)}
             {:else if out?.state === 'failed'}Not sent. {sentence(out.note)}
             {:else}Sent{/if}
           </small>
-          {#if send}<button class="plain" title="Send this one into the running turn" disabled={sending || !!moving} onclick={() => void sendNow(send)}><SendHorizontal />Send now</button>
+          {#if send}<button class="plain" title="Send without waiting" disabled={sending || !!moving} onclick={() => void sendNow(send)}><SendHorizontal />Send now</button>
           {:else if n === talk.lastQueued && talk.pane?.sendNow?.scope === 'all'}{@render sendAll()}{/if}
-          {#if take}<button class="plain" title="Take this one back into the prompt" disabled={taking || !!moving} onclick={() => void takeQueued(take)}><Pencil />Edit</button>
-          {:else if n === talk.lastQueued && talk.pane?.takeBack?.scope === 'all'}<button class="plain" title={n ? `Take all ${n + 1} back into the prompt, as one` : 'Take it back into the prompt'} disabled={taking || !!moving} onclick={() => void takeQueued()}><Pencil />{n ? 'Edit all' : 'Edit'}</button>{/if}
+          {#if take}<button class="plain" title="Edit in the prompt box" disabled={taking || !!moving} onclick={() => void takeQueued(take)}><Pencil />Edit</button>
+          {:else if n === talk.lastQueued && talk.pane?.takeBack?.scope === 'all'}<button class="plain" title={n ? `Edit all ${n + 1} as one prompt` : 'Edit in the prompt box'} disabled={taking || !!moving} onclick={() => void takeQueued()}><Pencil />{n ? 'Edit all' : 'Edit'}</button>{/if}
           {#if out?.state === 'unsure' || out?.state === 'failed'}<button class="plain" onclick={() => void outbox.again(out.id)}><RotateCw />Send again</button>{/if}
-          {#if out?.code === DRAFT && out.state === 'failed'}<button class="plain" title="Erases the draft in the terminal and sends this instead" onclick={() => void outbox.again(out.id, undefined, true)}><Eraser />Erase draft and send</button>{/if}
+          {#if out?.code === DRAFT && out.state === 'failed'}<button class="plain" title="Replace the draft in the terminal and send" onclick={() => void outbox.again(out.id, undefined, true)}><Eraser />Replace draft and send</button>{/if}
           {#if out?.state === 'unsure'}<button class="plain" onclick={() => void outbox.take(out.id)}><X />Dismiss</button>{/if}
           {#if out?.state === 'waiting' || out?.state === 'failed'}<button class="plain" onclick={() => void takeBack(out.id)}><Pencil />Edit</button>{/if}
           </div>
@@ -556,11 +556,11 @@
           <span>{talk.pane?.compacting ? 'Compacting' : 'Working'}{since ? ` for ${lasting(now - since)}` : ''}</span>
           {#if talk.pane?.queued}<span class="held">· {talk.pane.queued} queued</span>{/if}
           {#if talk.pane?.sendNow?.scope === 'all' && talk.lastQueued === undefined}{@render sendAll()}{/if}
-          {#if talk.pane?.canBackground}<button class="plain now" title="Send the running command to the background (Ctrl B)" disabled={leaving || !!moving} onclick={background}><SendToBack />Background</button>{/if}
+          {#if talk.pane?.canBackground}<button class="plain now" title="Move the running command to the background (Ctrl B)" disabled={leaving || !!moving} onclick={background}><SendToBack />Background</button>{/if}
         </div>
       {/if}
       {#snippet sendAll()}
-        <button class="plain now" title="Send the queued prompts into the running turn (Alt M in an empty prompt){interrupts ? '. May interrupt the answer being written' : ''}" disabled={sending || !!moving} onclick={() => void sendNow()}><SendHorizontal />Send now</button>
+        <button class="plain now" title="Send queued prompts now (Alt M){interrupts ? '. May interrupt the current answer' : ''}" disabled={sending || !!moving} onclick={() => void sendNow()}><SendHorizontal />Send now</button>
       {/snippet}
       {#if talk.pane?.paneError}<p class="problem boxed" role="alert"><TriangleAlert /><span>{talk.pane.paneError}</span></p>{/if}
       {#if talk.problem && !talk.away}<p class="problem boxed" role="alert"><TriangleAlert /><span>{talk.problem}</span></p>{/if}
@@ -584,7 +584,7 @@
       {#if upButton === 'bottom' || downButton !== 'off'}
         <div class="jumps">
           {#if upButton === 'bottom'}{@render toPrompts()}{/if}
-          {#if downButton !== 'off'}<button class={['latest icon', downButton]} aria-label={unseen ? `Go to latest, ${unseen} new` : 'Go to latest'} title="Go to latest" onclick={toEnd}><ArrowDown />{#if unseen}<small>{Math.min(unseen, 99)}</small>{/if}</button>{/if}
+          {#if downButton !== 'off'}<button class={['latest icon', downButton]} aria-label={unseen ? `Jump to latest, ${unseen} new` : 'Jump to latest'} title="Jump to latest" onclick={toEnd}><ArrowDown />{#if unseen}<small>{Math.min(unseen, 99)}</small>{/if}</button>{/if}
         </div>
       {/if}
       {#if dialog && (moving?.phase ?? 'waiting') === 'waiting'}
@@ -593,12 +593,12 @@
         {/key}
       {:else if talk.pane?.modal && !moving}
         <div class="modal">
-          <span>A menu is open in the terminal: {talk.pane.modal}</span>
-          <button onclick={() => respond('escape')}><X />Close the menu</button>
+          <span>Menu open in the terminal: {talk.pane.modal}</span>
+          <button onclick={() => respond('escape')}><X />Close menu</button>
         </div>
       {/if}
       {#if moving}
-        <p class="readonly">{moving.phase === 'waiting' ? 'No new prompts: it' : 'Read-only: it'} is being moved to {moving.to}. Your draft goes along.</p>
+        <p class="readonly">Moving to {moving.to}. {moving.phase === 'waiting' ? 'New prompts are paused' : 'Read-only until done'}. Your draft moves too.</p>
       {:else}
         <div class="compose">
           <Composer {talk} {session} {phase} working={phase === 'working'} blocked={!!dialog || !!talk.pane?.modal} {answered} onrespond={respond} onsend={toEnd} onback={takeLast} />

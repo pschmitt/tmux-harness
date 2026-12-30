@@ -22,7 +22,7 @@
 
 <div class={['skeleton', kind]} role="status">
   <span class="sr">{label}</span>
-  <div class="now"><span class="bar"><i></i></span><small>{long ? `${step}. The connection is slow` : step}</small></div>
+  <div class="now"><span class="bar"><i></i></span><small>{long ? `${step}. Slow connection` : step}</small></div>
   {#each shapes[kind] as { icon, lines }, n (n)}
     <div class="part" style:--n={n} aria-hidden="true">
       {#if icon}<i></i>{/if}

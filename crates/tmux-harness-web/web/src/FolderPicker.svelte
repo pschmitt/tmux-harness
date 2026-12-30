@@ -40,7 +40,7 @@
         at = filter && answer.entries.length ? 0 : -1
         if (!filter) list.scrollTop = 0
       } catch (error) {
-        if (current) problem = `Could not list the folders: ${reason(error)}`
+        if (current) problem = `Couldn't load folders: ${reason(error)}`
       }
     }, filter ? 120 : 0)
     return () => { current = false; clearTimeout(timer) }
@@ -74,10 +74,10 @@
 <div class="picker">
   <div class="top">
     <button type="button" class="plain icon" aria-label="Back" onclick={onback}><ArrowLeft /></button>
-    <h2 id="folder-title">Choose a folder</h2>
+    <h2 id="folder-title">Choose folder</h2>
   </div>
   <div class="where">
-    <button type="button" class="plain icon" aria-label="Up one folder" title="Up one folder (Backspace)" disabled={!up} onclick={() => go(up!)}><ArrowUp /></button>
+    <button type="button" class="plain icon" aria-label="Go up" title="Go up (Backspace)" disabled={!up} onclick={() => go(up!)}><ArrowUp /></button>
     <!-- The end of a long path is what counts -->
     <nav aria-label="Path" {@attach (node) => { void trail; node.scrollLeft = node.scrollWidth }}>
       {#each trail as crumb, i (crumb.path)}
@@ -86,7 +86,7 @@
       {/each}
     </nav>
   </div>
-  <label class="find"><Search /><input bind:this={finder} bind:value={filter} onkeydown={keys} placeholder="Filter, or type a path" aria-label="Filter folders" autocapitalize="off" autocomplete="off" spellcheck="false" enterkeyhint="go" /></label>
+  <label class="find"><Search /><input bind:this={finder} bind:value={filter} onkeydown={keys} placeholder="Filter or enter a path" aria-label="Filter folders" autocapitalize="off" autocomplete="off" spellcheck="false" enterkeyhint="go" /></label>
   <div class="entries" bind:this={list}>
     {#each rows as d, i (d.path)}
       <button type="button" class={['plain', { at: i === at }]} onclick={() => go(d.path)}>
@@ -98,7 +98,7 @@
     {/each}
     {#if problem}<p class="problem" role="alert">{problem}</p>
     {:else if !dirs}<Skeleton kind="rows" label="Loading folders" />
-    {:else if !dirs.entries.length}<p class="quiet">{filter ? 'No folder matches.' : 'No folders in here.'}</p>{/if}
+    {:else if !dirs.entries.length}<p class="quiet">{filter ? 'No matching folders' : 'No folders'}</p>{/if}
   </div>
   <button type="button" class="primary use" disabled={!dirs} title={dirs && shortPath(dirs.current)} onclick={() => onuse(dirs!.current)}><Check /><span>Use {dirs ? nameOf(dirs.current) : 'this folder'}</span></button>
 </div>

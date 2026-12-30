@@ -34,7 +34,6 @@
   const ROUNDS = 5
   const PAGE = 30
   const EVERY = '*'
-  const listed = new Intl.ListFormat('en')
 
   // Recorded messages come without their images
   setViewer(() => {})
@@ -277,7 +276,7 @@
       onopen(session.id)
     } catch (error) {
       if (error instanceof ApiError && error.code === 'open_elsewhere') elsewhere = keyOf(which)
-      else refused = `Not resumed: ${reason(error)}`
+      else refused = `Couldn't resume: ${reason(error)}`
     }
     opening = false
   }
@@ -287,15 +286,15 @@
 
 <dialog bind:this={box} {onclose} oncancel={cancel} tabindex="-1" aria-labelledby="resume-title" class={{ reading: phone.current && reading && item }}>
   <div class="top">
-    <h2 id="resume-title">Resume a conversation</h2>
+    <h2 id="resume-title">Resume conversation</h2>
   </div>
   <div class="find">
-    <label class="search"><Search /><input type="search" bind:this={search} bind:value={query} onkeydown={keys} oninput={() => (picked = '')} placeholder="Search titles, folders and messages" aria-label="Search recorded conversations" /></label>
+    <label class="search"><Search /><input type="search" bind:this={search} bind:value={query} onkeydown={keys} oninput={() => (picked = '')} placeholder="Search titles, folders and messages" aria-label="Search conversations" /></label>
     {#if sessions.several}
-      <div class="by"><Select label="Computer" bind:value={on} set={on !== EVERY} onchange={moved} options={[{ value: EVERY, label: 'Every computer' }, ...sessions.hosts.map((h) => ({ value: h.name, label: h.label, host: h.name, disabled: h.link !== 'live' }))]} /></div>
+      <div class="by"><Select label="Host" bind:value={on} set={on !== EVERY} onchange={moved} options={[{ value: EVERY, label: 'All hosts' }, ...sessions.hosts.map((h) => ({ value: h.name, label: h.label, host: h.name, disabled: h.link !== 'live' }))]} /></div>
     {/if}
-    <div class="by"><Select label="Agent" bind:value={agent} set={!!agent} options={[{ value: '', label: 'Every agent' }, ...agents.map((a) => ({ value: a.id, label: a.label, mark: a }))]} /></div>
-    <div class="by"><Select label="Folder" bind:value={folder} set={!!folder} options={[{ value: '', label: 'Every folder' }, ...folders.map((path) => ({ value: path, label: shortPath(path), icon: Folder }))]} /></div>
+    <div class="by"><Select label="Agent" bind:value={agent} set={!!agent} options={[{ value: '', label: 'All agents' }, ...agents.map((a) => ({ value: a.id, label: a.label, mark: a }))]} /></div>
+    <div class="by"><Select label="Folder" bind:value={folder} set={!!folder} options={[{ value: '', label: 'All folders' }, ...folders.map((path) => ({ value: path, label: shortPath(path), icon: Folder }))]} /></div>
   </div>
 
   <div class="panes">
@@ -313,17 +312,17 @@
           </button>
         {/each}
       {:else}
-        {#if !loading && !problems.size}<p class="none">{query || agent || folder || on !== EVERY ? 'No recorded conversation matches.' : 'No agent has recorded a conversation here yet.'}</p>{/if}
+        {#if !loading && !problems.size}<p class="none">{query || agent || folder || on !== EVERY ? 'No matching conversations' : 'No conversations yet'}</p>{/if}
       {/each}
-      {#if loading}<p class="none" role="status">{query && shown.length ? 'Searching the messages' : 'Looking'}</p>
-      {:else if next.size}<button class="more" onclick={more}><History />{query ? 'Search older ones' : 'Show older ones'}</button>{/if}
-      {#if without.length}<p class="none without">Without {listed.format(without)}, which {without.length > 1 ? 'are' : 'is'} offline.</p>{/if}
+      {#if loading}<p class="none" role="status">{query && shown.length ? 'Searching messages' : 'Loading'}</p>
+      {:else if next.size}<button class="more" onclick={more}><History />{query ? 'Search older' : 'Show older'}</button>{/if}
+      {#if without.length}<p class="none without">Offline, not included: {without.join(', ')}</p>{/if}
     </div>
 
     {#if item}
-      <section aria-label="The picked conversation">
+      <section aria-label="Selected conversation">
         <header>
-          {#if phone.current}<button class="plain icon" aria-label="Back to the list" onclick={() => (reading = false)}><ArrowLeft /></button>{/if}
+          {#if phone.current}<button class="plain icon" aria-label="Back" onclick={() => (reading = false)}><ArrowLeft /></button>{/if}
           <div>
             <h3>{item.title || 'Untitled'}</h3>
             <p><span style:--agent-ink={inkOf(item)}><ProgramIcon of={kindOf(item)} />{nameOf(item.agent)}</span>{#if sessions.several}<span><HostIcon {host} small />{sessions.on(host)?.label}</span>{/if}<span><Folder />{shortPath(item.cwd ?? '')}</span><span>{new Date(item.updatedAt * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span></p>
@@ -337,26 +336,26 @@
               {#if said!.problem}<p class="problem" role="alert">{said!.problem}</p>
               {:else}
                 {#each said!.messages as m, i (i)}<div class="block"><Message item={line(m, i)} /></div>
-                {:else}<p class="none">Nothing was said in it.</p>{/each}
+                {:else}<p class="none">No messages</p>{/each}
               {/if}
             </div>
           {/key}
         {:else}<div class="said" aria-busy="true"></div>{/if}
         <footer>
           {#if elsewhere === key}
-            <p class="warn" role="alert">It is open outside tmux. Two agents writing to one conversation can damage it.</p>
+            <p class="warn" role="alert">Already open outside tmux. Opening it twice can corrupt the conversation.</p>
           {:else if refused}<p class="problem" role="alert">{refused}</p>
-          {:else if item.missing}<p>Its folder is gone, so it can only be read.</p>
-          {:else if movedTo && !item.session}<p>It was moved to {movedTo} and is there now. This is the copy from before.</p>
-          {:else if item.remote}<p>Recorded on another machine. It is fetched first.</p>{/if}
+          {:else if item.missing}<p>Folder not found. Read-only.</p>
+          {:else if movedTo && !item.session}<p>Moved to {movedTo}. This is the old copy.</p>
+          {:else if item.remote}<p>From another host. Downloads before opening.</p>{/if}
           {#if sessions.several && !item.session && !item.missing && !item.remote && !movedTo && !moving}
             <button onclick={() => (managing.away = { ...movable!, title: item!.title || 'Untitled' })}><ArrowRightLeft />Move</button>
           {/if}
           {#if tmuxSessions.length > 1 && !item.session && !item.missing}
-            <div class="into">in <Select label="tmux session" bind:value={tmux} options={[{ value: '', label: 'any tmux session' }, ...tmuxSessions.map(([id, name]) => ({ value: id, label: name }))]} /></div>
+            <div class="into">in <Select label="tmux session" bind:value={tmux} options={[{ value: '', label: 'Any tmux session' }, ...tmuxSessions.map(([id, name]) => ({ value: id, label: name }))]} /></div>
           {/if}
-          {#if elsewhere === key}<button class="danger" disabled={opening} onclick={() => open(item!, true)}><TriangleAlert />Resume it anyway</button>
-          {:else if !item.missing}<button class="primary" disabled={opening || !!moving} onclick={() => open(item!)}>{#if item.session}<ArrowRight />{:else}<Play />{/if}{item.session ? 'Go to it' : opening ? 'Resuming' : 'Resume'}</button>{/if}
+          {#if elsewhere === key}<button class="danger" disabled={opening} onclick={() => open(item!, true)}><TriangleAlert />Resume anyway</button>
+          {:else if !item.missing}<button class="primary" disabled={opening || !!moving} onclick={() => open(item!)}>{#if item.session}<ArrowRight />{:else}<Play />{/if}{item.session ? 'Open' : opening ? 'Resuming' : 'Resume'}</button>{/if}
         </footer>
       </section>
     {/if}

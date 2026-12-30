@@ -43,7 +43,7 @@ test('gives it back when the agent asks something first', async () => {
   sessions.all = [{ ...one, dialog: { question: 'Trust this folder?', options: [] } }]
   await sendFirst(one, 'fix it')
   expect(bodies).toHaveLength(0)
-  expect(firstOf('%1')).toEqual({ text: 'fix it', waiting: false, note: 'Not sent yet: the agent asks something first.' })
+  expect(firstOf('%1')).toEqual({ text: 'fix it', waiting: false, note: 'Not sent yet: answer the question first.' })
 })
 
 test('gives it back when it takes too long, has ended, or one wants it back', async () => {
@@ -51,7 +51,7 @@ test('gives it back when it takes too long, has ended, or one wants it back', as
   let run = sendFirst(one, 'a', 3000)
   await vi.advanceTimersByTimeAsync(5000)
   await run
-  expect(firstOf('%1')).toMatchObject({ waiting: false, note: 'Not sent: the agent did not get ready in time.' })
+  expect(firstOf('%1')).toMatchObject({ waiting: false, note: "Couldn't send: the agent wasn't ready in time." })
   run = sendFirst(one, 'b')
   callOff('%1')
   await vi.advanceTimersByTimeAsync(2000)
@@ -61,13 +61,13 @@ test('gives it back when it takes too long, has ended, or one wants it back', as
   run = sendFirst(one, 'c')
   await vi.advanceTimersByTimeAsync(20_000)
   await run
-  expect(firstOf('%1')).toMatchObject({ waiting: false, note: 'Not sent: the agent has ended.' })
+  expect(firstOf('%1')).toMatchObject({ waiting: false, note: "Couldn't send: the agent has ended." })
 })
 
 test('never sends again what may have arrived', () => {
-  expect(afterFailure(new ApiError(502, 'lost', 'delivery_unconfirmed', true))).toEqual({ sent: false, note: 'It may have arrived already: lost' })
+  expect(afterFailure(new ApiError(502, 'lost', 'delivery_unconfirmed', true))).toEqual({ sent: false, note: 'May already have been sent: lost' })
   expect(afterFailure(new ApiError(409, '', 'modal_open'))).toMatchObject({ sent: false })
-  expect(afterFailure(new ApiError(400, 'bad', 'invalid_prompt'))).toEqual({ sent: false, note: 'Not sent: bad' })
+  expect(afterFailure(new ApiError(400, 'bad', 'invalid_prompt'))).toEqual({ sent: false, note: "Couldn't send: bad" })
   expect(afterFailure(new Unreachable())).toMatchObject({ sent: false })
   expect(afterFailure(new ApiError(409, '', 'not_ready'))).toEqual({ again: true })
 })

@@ -36,12 +36,12 @@ export function left({ phase, bytes, total, rate }: Moving) {
 
 export function step({ phase, to }: Moving) {
   switch (phase) {
-    case 'waiting': return 'Waiting for the agent to finish its turn'
+    case 'waiting': return 'Waiting for this turn to finish'
     case 'copying': return 'Copying'
     case 'cloning': return `Cloning the project on ${to}`
     case 'starting': return `Starting on ${to}`
     case 'asking': return `Waiting for your answer on ${to}`
-    case 'closing': return 'Closing the old one'
+    case 'closing': return 'Closing the original'
   }
 }
 
@@ -55,5 +55,5 @@ export function details(moving: Moving) {
 /** What can still be done with it here. */
 /** `closed`: it has no window. */
 export const rule = ({ phase, to }: Moving, closed = false) =>
-  closed ? `It stays closed here until it is on ${to}.`
-  : phase === 'waiting' ? 'It takes no new prompts. What it asks can still be answered.' : `Read-only here until it runs on ${to}.`
+  closed ? 'Closed until the move is done.'
+  : phase === 'waiting' ? 'New prompts are paused. You can still answer questions.' : 'Read-only until the move is done.'

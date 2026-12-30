@@ -22,6 +22,6 @@ test('what is not known is not made up', () => {
 })
 
 test('why nothing can be done with it meanwhile', () => {
-  expect(rule(copying)).toContain('Read-only here until it runs on build')
-  expect(rule(copying, true)).toBe('It stays closed here until it is on build.')
+  expect(rule(copying)).toContain('Read-only until the move is done')
+  expect(rule(copying, true)).toBe('Closed until the move is done.')
 })

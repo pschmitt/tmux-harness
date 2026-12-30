@@ -409,7 +409,7 @@ fn commits(
         piped(root, how, &list, Some(&pack))?;
         Some(Some(pack))
     };
-    work().ok_or_else(|| io::Error::other("its commits could not be packed up"))
+    work().ok_or_else(|| io::Error::other("couldn't pack the commits"))
 }
 
 /// Gets it ready to go: with `clone`, the remote it is cloned from there.
@@ -421,7 +421,7 @@ pub fn leave(
     dir: &Path,
 ) -> io::Result<(Tree, Option<PathBuf>)> {
     let at = Path::new(root);
-    let gone = || io::Error::other("its git repository cannot be read");
+    let gone = || io::Error::other("can't read the git repository");
     let it = here(root).ok_or_else(gone)?;
     if let Some(stuck) = it.stuck {
         return Err(io::Error::other(stuck));
@@ -479,7 +479,7 @@ struct Fit {
     returning: BTreeMap<String, Option<Stat>>,
 }
 
-const NO_REPOSITORY: &str = "it is not a git repository";
+const NO_REPOSITORY: &str = "not a git repository";
 
 fn is_root(at: &Path) -> bool {
     git(at, &["rev-parse", "--show-toplevel"]).is_some_and(|root| Path::new(&root) == at)
@@ -493,12 +493,12 @@ fn fit(
     contains: &[String],
     recent: &[String],
 ) -> Result<Fit, &'static str> {
-    const UNREADABLE: &str = "it cannot be read";
+    const UNREADABLE: &str = "can't be read";
     let at = Path::new(root);
     if !is_root(at) {
         return Err(NO_REPOSITORY);
     }
-    let own = git(at, &["rev-parse", "-q", "--verify", "HEAD"]).ok_or("it has no commits")?;
+    let own = git(at, &["rev-parse", "-q", "--verify", "HEAD"]).ok_or("no commits")?;
     let all = status(at).ok_or(UNREADABLE)?;
     if all.iter().any(|e| e.unmerged) || is_stuck(at) {
         return Err("a merge or rebase is under way there");
@@ -506,17 +506,17 @@ fn fit(
     let returning = Record::load(root).returning(at, contains);
     let mut others = all.iter().filter(|e| !e.untracked && !e.nested);
     if others.any(|e| !returning.contains_key(&e.path)) {
-        return Err("it has changes of its own that are not committed");
+        return Err("it has uncommitted changes");
     }
     let is_before = |a: &str, b: &str| git(at, &["merge-base", "--is-ancestor", a, b]).is_some();
     let lacks = own != head && (recent.contains(&own) || is_before(&own, head));
     if lacks {
         if git(at, &["symbolic-ref", "-q", "--short", "HEAD"]).as_deref() != branch {
-            return Err("another branch is checked out there");
+            return Err("another branch is checked out");
         }
     } else if own != head {
         if !is_before(head, &own) {
-            return Err("it has commits that are not here");
+            return Err("it has commits missing here");
         }
         let newer = raw(
             at,
@@ -589,14 +589,14 @@ pub fn arrive(
 ) -> io::Result<()> {
     let at = Path::new(&tree.root);
     let head = tree.head.as_str();
-    let stays = |why| io::Error::other(format!("the project there stays as it is: {why}"));
+    let stays = |why| io::Error::other(format!("the project there was not changed: {why}"));
     if !is_root(at) {
         return Err(stays(NO_REPOSITORY));
     }
     if let Some(pack) = contents.pack {
         // Nothing points to them yet, so this changes nothing
         piped(at, "index-pack --fix-thin --stdin", pack, None)
-            .ok_or_else(|| io::Error::other("the commits do not fit the ones there"))?;
+            .ok_or_else(|| io::Error::other("the commits don't match"))?;
     }
     let whole = ["rev-list", "--objects", "--quiet", head, "--not", "--all"];
     raw(at, &whole).ok_or_else(|| io::Error::other("commits before these are missing there"))?;
@@ -626,7 +626,7 @@ pub fn arrive(
             let there = fs::symlink_metadata(at.join(&*path)).is_ok_and(|m| !m.is_dir());
             if there && !fit.returning.contains_key(&*path) {
                 return Err(io::Error::other(format!(
-                    "the project there stays as it is: {path} is in the way"
+                    "the project there was not changed: {path} already exists"
                 )));
             }
         }

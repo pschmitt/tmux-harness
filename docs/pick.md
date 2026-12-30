@@ -21,11 +21,11 @@ A compact header (count, sessions that need you), the session list on the left
 and the live pane on the right (below the list in a narrow terminal), the
 filter line (always there, with a cursor) and a key bar. Both panels have rounded borders; the selected row has a coloured bar.
 
-Each row shows a state glyph in colour (bell `needs you`, cross `error`,
+Each row shows a state glyph in colour (bell `needs input`, cross `error`,
 check `done`, spinner `working`, circle `idle`), the agent's icon in its
 colour, the window name (prefixed with its tmux session, in its own colour, when that is not `main`), the title (else the last two parts of the working
 directory) and the time since the last state change. Sessions that need you
-come first (`needs you`, `error`, `done`, `working`, `idle`), the most recently
+come first (`needs input`, `error`, `done`, `working`, `idle`), the most recently
 changed first within a state. The list follows the daemon's event stream, and
 the selection stays on its session when the order changes.
 

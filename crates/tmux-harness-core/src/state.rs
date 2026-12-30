@@ -61,7 +61,7 @@ impl State {
             Self::Idle => "idle",
             Self::Done => "done",
             Self::Working => "working",
-            Self::Waiting => "needs you",
+            Self::Waiting => "needs input",
             Self::Error => "error",
         }
     }

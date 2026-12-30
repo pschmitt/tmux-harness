@@ -19,7 +19,7 @@
     try {
       await navigator.clipboard.writeText(item.kind === 'assistant' ? item.markdown : '')
     } catch {
-      return toast('This browser did not let the answer be copied')
+      return toast("Couldn't copy")
     }
     copied = true
     setTimeout(() => (copied = false), 1600)
@@ -69,13 +69,13 @@
     <i></i><span>{task.title}</span>{#if task.how}<small>{task.how}</small>{/if}
   </button>
 {:else if folded}
-  <p class="compacted" data-item={item.id} title="What was said before is summed up for the agent from here on" {@attach menu}><FoldVertical /><span>{folded.title}</span>{#if folded.how}<small>{folded.how}</small>{/if}</p>
+  <p class="compacted" data-item={item.id} title="Earlier messages were summarized for the agent" {@attach menu}><FoldVertical /><span>{folded.title}</span>{#if folded.how}<small>{folded.how}</small>{/if}</p>
 {:else}
   {#if item.kind === 'system' && peer}
     <div class="peer" data-item={item.id} {@attach menu}><b><MessagesSquare />{peer.name}</b><div class={['text', { all }]} data-text {@attach fits}>{peer.text}</div></div>
     {#if long}<button class="plain more" aria-expanded={all} onclick={() => (all = !all)}>{#if all}<ChevronUp />{:else}<ChevronDown />{/if}{all ? 'Show less' : 'Show more'}</button>{/if}
   {:else}
-  <p class={["system", { problem: failed(item) }]} data-item={item.id} data-text {@attach menu}>{item.text}{item.status === 'retrying' ? ' (trying again)' : ''}</p>
+  <p class={["system", { problem: failed(item) }]} data-item={item.id} data-text {@attach menu}>{item.text}{item.status === 'retrying' ? ' (retrying)' : ''}</p>
   {/if}
 {/if}
 {#if item.kind === 'assistant'}{@render pictures(item.images)}{/if}

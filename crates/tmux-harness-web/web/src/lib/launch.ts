@@ -46,7 +46,7 @@ export type Launched =
   | { failed: string }
   | { unsure: string }
 
-const LOST = 'The connection was lost while it was started.'
+const LOST = 'Connection lost while starting.'
 const passes = (error: unknown) => away(error) || (error instanceof ApiError && error.status === 401)
 
 /** `seen`: its host has just said that there is such a folder. `keep` stores what `start` says before it goes out. */
@@ -55,7 +55,7 @@ export async function launch(start: Start, keep: (start: Start) => void, seen = 
   if (start.tried) {
     try {
       const known = await call<any>('GET', daemon(host, `starts/${id}`))
-      if (known.state === 'running') return { later: 'It is starting.' }
+      if (known.state === 'running') return { later: 'Starting.' }
       if (known.error?.duplicateRisk) return { unsure: known.error.message }
     } catch (error) {
       if (passes(error)) return { later: reason(error) }
@@ -66,7 +66,7 @@ export async function launch(start: Start, keep: (start: Start) => void, seen = 
     // The daemon answers with the home for one that is gone, and would start there
     try {
       const { current, displayPath } = await call<Dirs>('GET', daemon(host, `dirs?${new URLSearchParams({ path: cwd, q: '\n' })}`))
-      if (displayPath === '~' && cwd !== '~' && cwd !== current) return { failed: `There is no folder ${cwd} any more.` }
+      if (displayPath === '~' && cwd !== '~' && cwd !== current) return { failed: `Folder not found: ${cwd}` }
     } catch (error) {
       return passes(error) ? { later: reason(error) } : { failed: reason(error) }
     }

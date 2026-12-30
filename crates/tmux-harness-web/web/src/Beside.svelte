@@ -64,7 +64,7 @@
         {#if s.quick}<span class="quick"><Zap />Keep</span>{/if}
         {#if sessions.several}<span class="host"><HostIcon host={s.host} /><i>{sessions.on(s.host)?.label}</i></span>{/if}
         <span class="window"><SquareTerminal /><i>{windowPlace(s.tmuxSessionName || s.tmuxSession, s.windowIndex)}</i></span>
-        {#if !phone.current}<span><Folder /><i>{s.quick ? 'Scratch folder' : shortPath(s.cwd)}</i></span>{/if}
+        {#if !phone.current}<span><Folder /><i>{s.quick ? 'Temporary folder' : shortPath(s.cwd)}</i></span>{/if}
       </p>
     </div>
     <BackgroundButton {dock} session={s} />

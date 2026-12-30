@@ -143,8 +143,8 @@ class Hops {
       } else if (hop.phase === 'failed' && this.#seen.delete(hop.id)) {
         const id = at(hop.from, hop.session)
         // The conversation itself says why, to whom looks at it
-        if (!sessions.find(id)) toast(`“${hop.title}” was not moved. ${hop.message}`, { label: 'Try again', icon: RotateCw, run: () => void this.again(hop) })
-        else if (location.hash !== `#/s/${encodeURIComponent(id)}`) toast(`“${hop.title}” was not moved.`, { label: 'Open', icon: ArrowRight, run: () => (location.hash = `#/s/${encodeURIComponent(id)}`) })
+        if (!sessions.find(id)) toast(`Couldn't move “${hop.title}”. ${hop.message}`, { label: 'Retry', icon: RotateCw, run: () => void this.again(hop) })
+        else if (location.hash !== `#/s/${encodeURIComponent(id)}`) toast(`Couldn't move “${hop.title}”.`, { label: 'Open', icon: ArrowRight, run: () => (location.hash = `#/s/${encodeURIComponent(id)}`) })
       }
     }
   }

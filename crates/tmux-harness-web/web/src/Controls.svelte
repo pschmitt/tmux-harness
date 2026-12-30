@@ -39,17 +39,17 @@
 
 <div class={["controls", { inside }]} role="group" aria-label="Agent settings">
   {#if session.model || can.model}
-    <button class="plain chip model" disabled={!can.model} title={can.model ? `Model: ${session.model ?? 'not reported'}. Switch` : `Model: ${session.model}. This agent cannot switch it from here`} onclick={() => open('model')}>
+    <button class="plain chip model" disabled={!can.model} title={can.model ? `Model: ${session.model ?? 'unknown'}` : `Model: ${session.model}. Can't be changed here`} onclick={() => open('model')}>
       {#if model?.state === 'sending'}<LoaderCircle class="spin" />{:else}<Cpu />{/if}
       <span>{session.model ? modelName(session.model, session.effort) : 'Model'}</span>
-      {#if next}<em title="Requested; shows with the next answer">next: {modelName(next)}</em>{/if}
+      {#if next}<em title="Applies from the next answer">next: {modelName(next)}</em>{/if}
     </button>
   {/if}
   {#if levels.length}
-    <button class="plain chip effort" title="Reasoning effort. Switch" onclick={() => open('effort')}>
+    <button class="plain chip effort" title="Reasoning effort" onclick={() => open('effort')}>
       {#if effort?.state === 'sending'}<LoaderCircle class="spin" />{:else}<Brain />{/if}
       <span>{session.effort ? effortName(session.effort) : 'Effort'}</span>
-      {#if nextEffort}<em title="Requested; shows when the agent reports it">next: {effortName(nextEffort)}</em>{/if}
+      {#if nextEffort}<em title="Applies from the next turn">next: {effortName(nextEffort)}</em>{/if}
     </button>
   {:else if session.effort}
     <span class="chip effort" title="Reasoning effort">{effortName(session.effort)}</span>
@@ -59,7 +59,7 @@
   {/if}
   {#if !inside}<LimitHit {session} />{/if}
   {#if percent !== undefined || shown.length || session.tokens}
-    <button class="plain chip numbers" title={percent === undefined ? 'Context and usage limits' : `${percent}% of the context is in use. Context and usage limits`} aria-label="Context and usage limits" onclick={() => open('usage')}>
+    <button class="plain chip numbers" title={percent === undefined ? 'Context and usage limits' : `Context ${percent}% used`} aria-label="Context and usage limits" onclick={() => open('usage')}>
       {#if percent !== undefined}
         <span class={["context", level(percent)]}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7" /><circle class="used" cx="10" cy="10" r="7" pathLength="100" stroke-dasharray="{percent} 100" /></svg>

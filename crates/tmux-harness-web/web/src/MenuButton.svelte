@@ -11,7 +11,7 @@
   let asking = $derived(current === undefined ? 0 : othersAsking(sessions.all, current).length)
   /** Answers not read yet, which only the sidebar lists. */
   let news = $derived(sessions.all.some((s) => s.id !== current && s.state === 'done' && seen.isNew(s)))
-  let says = $derived(asking ? `: ${asking} need you` : news ? ': new answers' : '')
+  let says = $derived(asking ? `: ${asking} need input` : news ? ': new answers' : '')
 </script>
 
 {#if phone.current}

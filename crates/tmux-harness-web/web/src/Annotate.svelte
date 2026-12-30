@@ -42,7 +42,7 @@
       picture = loaded
       now = { marks: [], crop: { x: 0, y: 0, w: loaded.naturalWidth, h: loaded.naturalHeight } }
     }
-    loaded.onerror = () => { toast('This image cannot be edited.'); onclose() }
+    loaded.onerror = () => { toast("Can't edit this image."); onclose() }
     loaded.src = image.url
     return () => resized.disconnect()
   })
@@ -143,7 +143,7 @@
     </div>
   </div>
   <footer>
-    <div class="colours" role="radiogroup" aria-label="Colour" inert={tool === 'crop'}>
+    <div class="colours" role="radiogroup" aria-label="Color" inert={tool === 'crop'}>
       {#each Object.entries(colours) as [name, value] (name)}
         <button class="plain" role="radio" aria-checked={colour === value} aria-label={name} title={name} style:--ink={value} onclick={() => (colour = value)}><i></i></button>
       {/each}

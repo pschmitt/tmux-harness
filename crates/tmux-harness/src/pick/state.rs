@@ -90,7 +90,7 @@ fn attention_rank(state: Option<&str>) -> u8 {
 
 pub fn state_label(state: Option<&str>) -> &'static str {
     match state {
-        Some("waiting") => "needs you",
+        Some("waiting") => "needs input",
         Some("error") => "error",
         Some("done") => "done",
         Some("working") => "working",
@@ -882,7 +882,7 @@ mod tests {
         assert_eq!(
             cells,
             [
-                "needs you",
+                "needs input",
                 "claude",
                 "work",
                 "src/proj",

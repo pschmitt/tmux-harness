@@ -10,7 +10,7 @@ test('an agent at work says its step as the conversation does', () => {
   expect(says(session({ step: { name: 'Read', summary: 'Read: /home/me/app/src/main.rs' } }))).toMatchObject({ lead: 'Read main.rs', text: '~/app/src' })
   expect(says(session({ step: { name: 'exec_command', summary: 'cargo test' } }))).toMatchObject({ lead: 'cargo test', text: undefined })
   // Between two steps, and from a daemon that sends none
-  expect(says(session({ lastSnippet: 'You: Fix it' }))).toEqual({ text: 'On it: Fix it' })
+  expect(says(session({ lastSnippet: 'You: Fix it' }))).toEqual({ text: 'Working on: Fix it' })
   expect(says(session({ lastSnippet: 'Looking now.' }))).toEqual({ text: 'Looking now.' })
 })
 

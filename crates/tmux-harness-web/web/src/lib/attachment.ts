@@ -21,7 +21,7 @@ export const headerName = (name: string) => name.replace(/[^\x20-\x7e]/g, '_')
 /** Why a file cannot be sent at all. */
 export function refusal(bytes: number): string | undefined {
   if (!bytes) return 'The file is empty.'
-  if (bytes > MAX_UPLOAD) return `${size(bytes)} is over the limit of ${size(MAX_UPLOAD)}.`
+  if (bytes > MAX_UPLOAD) return `${size(bytes)} exceeds the ${size(MAX_UPLOAD)} limit.`
 }
 
 /** Whether the daemon, or a proxy in front of it, will not have this file. Any other failure passes: the file goes with the prompt. */
@@ -37,9 +37,9 @@ export function failure(status: number, body: string): string {
   }
   // A proxy in front may have a lower limit, and answers with a page
   if (message.startsWith('<')) message = ''
-  if (status === 413) return message || 'The file is too large for the server or the proxy in front of it.'
-  if (!status) return 'The connection was lost.'
-  return message.slice(0, 200) || `The upload failed (${status}).`
+  if (status === 413) return message || 'File too large for the server or its proxy.'
+  if (!status) return 'Connection lost.'
+  return message.slice(0, 200) || `Upload failed (${status}).`
 }
 
 /**

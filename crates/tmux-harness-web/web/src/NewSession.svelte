@@ -81,7 +81,7 @@
   {#if choosing}<FolderPicker host={starter.host} folder={starter.folder} onuse={use} onback={leave} />{:else}
   <div class="top">
     <h2 id="new-title" class="sr">New {kind}</h2>
-    <div class="which" role="radiogroup" aria-label="What to open">
+    <div class="which" role="radiogroup" aria-label="Type">
       <label><input type="radio" name="kind" value="conversation" bind:group={kind} /><MessageSquare />Conversation</label>
       <label><input type="radio" name="kind" value="terminal" bind:group={kind} /><SquareTerminal />Terminal</label>
     </div>
@@ -89,7 +89,7 @@
   <form bind:this={form} onsubmit={start}>
     <div class="fields">
       {#if kind === 'conversation'}
-        <textarea bind:this={words} bind:value={draft.text} rows="3" aria-label="Prompt" placeholder={quick ? 'What do you want to know?' : 'What should it do? You can leave this empty.'} autocapitalize="sentences"></textarea>
+        <textarea bind:this={words} bind:value={draft.text} rows="3" aria-label="Prompt" placeholder={quick ? 'Ask anything' : 'What should the agent do? (optional)'} autocapitalize="sentences"></textarea>
         <fieldset>
           <legend class="sr">Agent</legend>
           {#each starter.agents as a (a.id)}
@@ -103,23 +103,23 @@
       {/if}
       <div class="folder">
         <span aria-hidden="true">Folder</span>
-        <button type="button" class="where" bind:this={changer} aria-label="Folder, {quick ? 'none, a quick chat' : shortPath(starter.folder)}" title={quick ? 'Choose a folder instead' : shortPath(starter.folder)} onclick={() => (choosing = true)}>
+        <button type="button" class="where" bind:this={changer} aria-label="Folder, {quick ? 'quick chat' : shortPath(starter.folder)}" title={quick ? 'Choose folder' : shortPath(starter.folder)} onclick={() => (choosing = true)}>
           {#if quick}<Zap /><b>Quick chat</b><small>In the background, no folder needed</small>{:else}<Folder /><b>{nameOf(starter.folder)}</b><small>{inside(starter.folder)}</small>{/if}<ChevronRight />
         </button>
         {const offered = $derived(kind === 'conversation' && starter.quickable)}
         {#if offered || starter.recent.length > 1 || (starter.recent[0] && starter.recent[0] !== starter.folder)}
-          <div class="recent" role="group" aria-label="Folders in use">
-            {#if offered}<button type="button" title="In the background, in a scratch folder of its own" aria-pressed={quick} onclick={() => (starter.quick = !quick)}><Zap />Quick chat</button>{/if}
+          <div class="recent" role="group" aria-label="Recent folders">
+            {#if offered}<button type="button" title="Runs in the background, in a temporary folder" aria-pressed={quick} onclick={() => (starter.quick = !quick)}><Zap />Quick chat</button>{/if}
             {#each starter.recent as path (path)}<button type="button" title={shortPath(path)} aria-pressed={!quick && path === starter.folder} onclick={() => { starter.quick = false; starter.folder = path }}><Folder />{nameOf(path)}</button>{/each}
           </div>
         {/if}
       </div>
       <div class="more">
         {#if sessions.several}
-          <div class="field"><span aria-hidden="true">Computer</span>
+          <div class="field"><span aria-hidden="true">Host</span>
             <Select
-              label="Computer" bind:value={starter.host} onchange={() => starter.moved()}
-              options={sessions.hosts.map((h) => ({ value: h.name, label: h.label, host: h.name, disabled: h.link !== 'live' && sessions.link === 'live', hint: h.link === 'live' ? undefined : 'Not connected' }))}
+              label="Host" bind:value={starter.host} onchange={() => starter.moved()}
+              options={sessions.hosts.map((h) => ({ value: h.name, label: h.label, host: h.name, disabled: h.link !== 'live' && sessions.link === 'live', hint: h.link === 'live' ? undefined : 'Offline' }))}
             >{#snippet icon()}<HostIcon host={starter.host} />{/snippet}</Select>
           </div>
         {/if}
@@ -135,13 +135,13 @@
         {/if}
       </div>
       {#if kind === 'conversation' && !quick}
-        <label class="show"><input type="checkbox" role="switch" checked={prefs.openNew} onchange={(e) => setOpenNew(e.currentTarget.checked)} />Open it when it starts</label>
+        <label class="show"><input type="checkbox" role="switch" checked={prefs.openNew} onchange={(e) => setOpenNew(e.currentTarget.checked)} />Open automatically</label>
       {/if}
     </div>
     {#if starter.problem}<p class="problem" role="alert">{starter.problem}</p>{/if}
     {#if kind === 'conversation' && starter.waits && !starter.problem && sessions.on(starter.host)?.link !== 'connecting'}<p class="waits" role="status"><CloudOff />{starter.why}</p>{/if}
     <div class="actions">
-      {#if kind === 'conversation'}<button type="button" class="plain resume" title="Go on with an earlier conversation" onclick={onresume}><History />Resume</button>{/if}
+      {#if kind === 'conversation'}<button type="button" class="plain resume" title="Resume an earlier conversation" onclick={onresume}><History />Resume</button>{/if}
       {#if kind === 'terminal'}<button class="primary" disabled={opening || !live || !starter.found}><SquareTerminal />{opening ? 'Opening' : 'Open'}</button>
       {:else}<button class="primary" disabled={!starter.ready}><Play />{starter.busy ? 'Starting' : 'Start'}</button>{/if}
     </div>

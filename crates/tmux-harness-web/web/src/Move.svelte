@@ -37,16 +37,16 @@
   {#if !away}
   <h3>To another tmux session</h3>
   {#if !others.length}
-    <p class="quiet">There is no other tmux session on this host.</p>
+    <p class="quiet">No other tmux sessions on this host</p>
   {:else}
-    {#if alone}<p class="quiet">It is the last window of {own?.name}, which tmux would close.</p>{/if}
+    {#if alone}<p class="quiet">The last window of {own?.name} can't be moved.</p>{/if}
     <div class="list">
       {#each others as t (t.id)}
         <button disabled={alone} onclick={() => move({ tmuxSession: t.id })}><SquareTerminal />{t.name}<small>{t.windows.length} {t.windows.length === 1 ? 'window' : 'windows'}</small></button>
       {/each}
     </div>
   {/if}
-  <h3>Within {own?.name}</h3>
+  <h3>Position in {own?.name}</h3>
   <div class="places">
     {#each places as p (p.name)}
       <button disabled={p.off} onclick={() => move({ tmuxSession: own!.id, index: p.index })}><p.icon />{p.name}</button>

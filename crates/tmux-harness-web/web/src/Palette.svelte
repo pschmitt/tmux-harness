@@ -77,7 +77,7 @@
     bind:value={typed} {onkeydown} oninput={() => { at = 0; search.look(typed) }} placeholder="Search"
     role="combobox" aria-expanded="true" aria-controls="entries" aria-activedescendant="entry-{at}" aria-label="Search"
   />
-  <div id="entries" role="listbox" aria-label="Matches">
+  <div id="entries" role="listbox" aria-label="Results">
     {#each found as entry, i (entry.key)}
       <button id="entry-{i}" type="button" tabindex="-1" role="option" aria-selected={i === at} class={["plain", entry.session?.state]} onpointermove={() => (at = i)} onclick={() => run(i)}>
         {#if entry.session}
@@ -89,7 +89,7 @@
         {#if entry.session}<StateIcon state={entry.session.state} />{:else if entry.keys}<kbd>{entry.keys}</kbd>{/if}
       </button>
     {:else}
-      {#if !search.found.length && !search.busy}<p class="quiet">Nothing matches “{typed}”.</p>{/if}
+      {#if !search.found.length && !search.busy}<p class="quiet">No results for “{typed}”</p>{/if}
     {/each}
     {#if search.found.length || search.busy || search.silent.length}
       <div class="group" role="presentation">In messages{#if search.busy}<LoaderCircle class="spin" /><span role="status">Searching</span>{/if}</div>
@@ -104,7 +104,7 @@
         </span>
       </button>
     {/each}
-    {#if search.silent.length}<p class="quiet">No answer from {search.silent.join(', ')}.</p>{/if}
+    {#if search.silent.length}<p class="quiet">Not responding: {search.silent.join(', ')}</p>{/if}
   </div>
   <CloseButton />
 </dialog>

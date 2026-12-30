@@ -192,9 +192,9 @@ export class Conversation {
           if (!missing) await this.#recall()
           this.away = away(error)
           const what = error instanceof Down ? error.message : 'No connection.'
-          if (this.away && this.asOf) this.problem = `${what} This is from ${clock(this.asOf)}. What you send goes out once it is back.`
+          if (this.away && this.asOf) this.problem = `${what} Last update ${clock(this.asOf)}. Prompts will be sent when back online.`
           // A restart is over in a moment, and what is shown stays good
-          else if (!this.away || !this.items.length || failures > 2) this.problem = this.away && !(error instanceof Down) ? reason(error) : `${reason(error)}${this.away ? `${/[.!?]$/.test(reason(error)) ? '' : '.'} Trying again.` : ''}`
+          else if (!this.away || !this.items.length || failures > 2) this.problem = this.away && !(error instanceof Down) ? reason(error) : `${reason(error)}${this.away ? `${/[.!?]$/.test(reason(error)) ? '' : '.'} Retrying.` : ''}`
           this.loading = false
           if (missing) {
             this.#gone = true
@@ -350,7 +350,7 @@ export class Conversation {
     for (const { name, file, thumb, id, path } of files) {
       const out = await toSend(file)
       const data = await out.arrayBuffer().catch(() => undefined)
-      if (!data) return { note: `Not sent: ${name} cannot be read any more. Attach it again.` }
+      if (!data) return { note: `Couldn't send: ${name} is no longer readable. Attach it again.` }
       kept.push({ name: out === file ? name : out.name, type: out.type, data, thumb, id, path, up: id ? Date.now() : undefined })
     }
     return outbox.add(this.id, text, replaces, kept, now, force)

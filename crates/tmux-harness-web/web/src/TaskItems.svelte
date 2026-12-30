@@ -67,11 +67,11 @@
   /** The daemon of another host may be older than the stream. */
   async function once() {
     const transcript = untrack(() => task?.transcript)
-    if (!transcript) return 'The harness on that host is too old to show this'
+    if (!transcript) return 'Update tmux-harness on that host to view this'
     const page = await call<{ items: Item[]; nextCursor?: number }>('GET', `${taskPath(conversation, transcript, 'items')}?limit=${last}`)
     earlier = page.nextCursor ?? 0
     void show(take(page.items))
-    return page.items.length ? '' : 'It has not said anything'
+    return page.items.length ? '' : 'No output'
   }
 
   $effect(() => {
@@ -89,12 +89,12 @@
           onlink('')
           if (frame.reset) earlier = frame.earlier ?? 0
           void show(frame.reset ? take(frame.items) : merge(items, take(frame.items)))
-          note = items.length ? '' : 'It has not said anything yet'
+          note = items.length ? '' : 'No output yet'
         }, stop.signal, () => (open = true))
         open = false
         if (stop.signal.aborted) return
-        if (gone && untrack(() => task?.status) !== 'running') return void (note = items.length ? '' : 'Nothing is left of what it did')
-        if (gone && !came) note = 'It is starting'
+        if (gone && untrack(() => task?.status) !== 'running') return void (note = items.length ? '' : 'No longer available')
+        if (gone && !came) note = 'Starting…'
         else if (!opened && !came && failures === 1) {
           try {
             return void (note = await once())
@@ -112,7 +112,7 @@
 
 <div class="wrap">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <div class="talk" bind:this={scroller} {@attach follow.attach} tabindex="0" role="log" aria-label="What the subagent does" aria-live="off">
+  <div class="talk" bind:this={scroller} {@attach follow.attach} tabindex="0" role="log" aria-label="Subagent activity" aria-live="off">
     <div class="all">
       {#if earlier}<button class="plain older" onclick={() => { follow.atEnd = false; last += 1000 }}><ChevronUp />Show earlier messages</button>{/if}
       {#each list as block, n (block.id)}
@@ -122,7 +122,7 @@
           {:else}<Message item={block.item} closing={n === list.length - 1 && task?.status !== 'running'} />{/if}
         </div>
       {/each}
-      {#if note}<p class="quiet">{note}</p>{:else if !list.length}<Skeleton label="Loading what it did" step={open ? 'Loading' : 'Connecting'} />{/if}
+      {#if note}<p class="quiet">{note}</p>{:else if !list.length}<Skeleton label="Loading activity" step={open ? 'Loading' : 'Connecting'} />{/if}
     </div>
   </div>
   {#if !follow.atEnd}<button class="follow" onclick={follow.toEnd}><ArrowDown />Follow</button>{/if}

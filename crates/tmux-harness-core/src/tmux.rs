@@ -1119,7 +1119,7 @@ impl std::fmt::Display for ResponseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::NoDialog => "no dialog is open in the terminal",
-            Self::Stale => "another dialog is open by now",
+            Self::Stale => "the dialog has changed",
             Self::Failed(e) => e,
         })
     }

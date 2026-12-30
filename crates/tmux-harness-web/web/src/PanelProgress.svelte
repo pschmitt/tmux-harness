@@ -33,9 +33,9 @@
       {:else if progress.current !== null}Step {progress.current + 1} of {progress.steps.length}{/if}
     </b>
     <span>
-      {#if started != null}{lasting((ended || now) - started)}{ended ? ' in all' : ' so far'}{/if}
+      {#if started != null}{lasting((ended || now) - started)}{ended ? ' total' : ' elapsed'}{/if}
       {#if left !== undefined}<em>about {lasting(left)} left</em>{/if}
-      {#if phase === 'failed'}<em>the panel stopped</em>{/if}
+      {#if phase === 'failed'}<em>stopped</em>{/if}
     </span>
   </div>
   <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={percent} aria-label="Finished steps">
@@ -53,8 +53,8 @@
           <span class="label">{step.label}</span>
           <small>
             {#if is === 'past' && step.endedAt != null}finished {clock(step.endedAt)}
-            {:else if is === 'now' && step.startedAt != null}{phase === 'failed' ? 'stopped, started' : 'running since'} {clock(step.startedAt)}
-            {:else}waiting{/if}
+            {:else if is === 'now' && step.startedAt != null}{phase === 'failed' ? 'stopped, started' : 'started'} {clock(step.startedAt)}
+            {:else}pending{/if}
           </small>
         </div>
         {#if step.startedAt != null && (step.endedAt != null || (current && phase === 'running'))}

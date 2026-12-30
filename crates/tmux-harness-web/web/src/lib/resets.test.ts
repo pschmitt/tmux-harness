@@ -15,8 +15,8 @@ const codex: SavedResets = {
 describe('saved resets', () => {
   it('says how many and until when, as far as it is known', () => {
     expect(savedText({ available: 2 })).toBe('2 saved resets')
-    expect(savedText(codex)).toMatch(/^3 saved resets, the first until .*10/)
-    expect(savedText({ available: 1, list: codex.list!.slice(0, 1) })).toMatch(/^1 saved reset, until /)
+    expect(savedText(codex)).toMatch(/^3 saved resets, first expires .*10/)
+    expect(savedText({ available: 1, list: codex.list!.slice(0, 1) })).toMatch(/^1 saved reset, expires /)
   })
   it('puts those together that differ only in their end', () => {
     expect(kinds(codex).map((k) => [k.id, k.left])).toEqual([['a', 2], ['c', 1]])
@@ -24,12 +24,12 @@ describe('saved resets', () => {
   })
   it('does not guess what one refills', () => {
     const of = (what: string, ...given: Parameters<typeof facts>) => facts(...given).find((f) => f.what === what)?.value
-    expect(of('Refills', { available: 1 }, undefined)).toContain('does not say')
-    expect(of('Left after it', { available: 1 }, undefined)).toBe('None')
+    expect(of('Resets', { available: 1 }, undefined)).toBe('Not specified by the agent')
+    expect(of('Remaining', { available: 1 }, undefined)).toBe('None')
     const kind = { id: 'x', left: 1, refills: ['5 hours'], keeps: ['week'] }
-    expect(of('Refills', codex, kind)).toBe('5 hours')
-    expect(of('Stays as it is', codex, kind)).toBe('week')
-    expect(of('Left after it', codex, kind)).toBe('2')
+    expect(of('Resets', codex, kind)).toBe('5 hours')
+    expect(of('Not affected', codex, kind)).toBe('week')
+    expect(of('Remaining', codex, kind)).toBe('2')
   })
   it('warns while there is room', () => {
     expect(room({ agentId: 'codex', primaryPercent: 40, weeklyPercent: 61 })).toContain('61%')
@@ -37,8 +37,8 @@ describe('saved resets', () => {
     expect(room({ agentId: 'codex' })).toBeUndefined()
   })
   it('says what became of it', () => {
-    expect(outcomeText('reset', 'Codex', 1)).toBe('Codex’s limits were reset, 1 saved reset left')
-    expect(outcomeText('reset', 'Codex', 0)).toContain('the last saved reset')
+    expect(outcomeText('reset', 'Codex', 1)).toBe('Codex: limits reset, 1 saved reset left')
+    expect(outcomeText('reset', 'Codex', 0)).toContain('no saved reset')
     expect(outcomeText('nothingToReset', 'Codex')).toContain('No reset was used')
   })
 

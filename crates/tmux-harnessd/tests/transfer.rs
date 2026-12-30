@@ -704,7 +704,7 @@ async fn what_moves_is_read_only_and_says_so() {
     here.moves(&pane, json!("waiting")).await;
     let line = border(&here, &pane);
     assert!(
-        line.contains("Moves to build once the agent is done"),
+        line.contains("Moving to build when the agent is done"),
         "{line}"
     );
     // Only above this one, and it can still be answered
@@ -1227,11 +1227,11 @@ async fn a_checkout_with_work_in_it_stays_as_it_is() {
     assert!(answer["why"].is_null(), "{answer}");
 
     let cases: [(&str, &dyn Fn()); 4] = [
-        ("changes of its own", &|| two.write("run.sh", "theirs\n")),
+        ("uncommitted changes", &|| two.write("run.sh", "theirs\n")),
         ("same files", &|| {
             two.commit("a.txt", "newer\n");
         }),
-        ("not here", &|| {
+        ("missing here", &|| {
             two.git(&["commit", "-q", "--amend", "-m", "other"]);
         }),
         ("not a git repository", &|| {

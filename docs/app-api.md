@@ -148,7 +148,7 @@ the next news; when it stops, forget them, since their changes are not told
 any more.
 
 An app on the screen takes the defaults. In the background, a long `pace` and
-`ping` let the radio sleep, and "needs you" and "done" still arrive at once.
+`ping` let the radio sleep, and "needs input" and "done" still arrive at once.
 
 ### Channels
 

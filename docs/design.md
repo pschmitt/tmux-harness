@@ -1317,7 +1317,7 @@ there, and the server has no say until it is answered. All speak Connect-JSON on
 
 ## State
 
-States as today: `working`, `waiting` (needs you: a permission request or a
+States as today: `working`, `waiting` (needs input: a permission request or a
 question), `done` (finished while you looked elsewhere), `idle`, `error`, plus
 `unknown` for an agent with no signal yet.
 

@@ -92,7 +92,7 @@ impl At {
             return Ok(None);
         };
         remote.ready().await.map(Some).map_err(|why| {
-            let message = format!("{} does not answer: {why}", remote.name);
+            let message = format!("{} is not responding: {why}", remote.name);
             let body = serde_json::json!({ "code": "host_unreachable", "message": message });
             (StatusCode::BAD_GATEWAY, Json(body)).into_response()
         })

@@ -32,7 +32,7 @@
     what === 'mode'
       ? can.modes.map((m) => ({ ...m, current: session.permissionMode === m.id, risky: 'risky' in m }))
       : what === 'effort'
-      ? efforts(list ?? [], session.model).map((id) => ({ id, label: effortName(id), hint: id === 'default' ? 'As the model decides' : '', current: effortNow(session) === id, risky: false }))
+      ? efforts(list ?? [], session.model).map((id) => ({ id, label: effortName(id), hint: id === 'default' ? 'Chosen by the model' : '', current: effortNow(session) === id, risky: false }))
       : (list ?? []).map((m) => ({ id: m.id, label: modelOption(m), hint: m.label.toLowerCase() === m.id.toLowerCase() ? '' : m.id, current: m === inUse, risky: false })),
   )
 
@@ -74,7 +74,7 @@
     </header>
     {#if what === 'usage'}
       {#if percent !== undefined}
-        <p><b>{percent}%</b> of the context window is in use.</p>
+        <p><b>{percent}%</b> of the context window used</p>
       {/if}
       <dl>{#each tokenLines(session.tokens) as [name, value] (name)}<dt>{name}</dt><dd>{value}</dd>{/each}</dl>
       {#if limits}<div class="limits"><Meters usage={limits} host={session.host} /></div>{/if}
@@ -83,7 +83,7 @@
       {#if change?.state === 'failed'}<p class="problem" role="alert">{change.problem}</p>{:else if problem}<p class="problem" role="alert">{problem}</p>{/if}
       {#if level}
         <form class="levels" onsubmit={(e) => { e.preventDefault(); if (!held && !level.current) void pick(level.id) }}>
-          <p aria-hidden="true"><b>{level.label}</b>{#if level.current}<small>now</small>{:else if level.hint}<small>{level.hint}</small>{/if}</p>
+          <p aria-hidden="true"><b>{level.label}</b>{#if level.current}<small>current</small>{:else if level.hint}<small>{level.hint}</small>{/if}</p>
           <div class="slider" style:--at={rows.length > 1 ? at / (rows.length - 1) : 0}>
             <span class="stops" aria-hidden="true">{#each rows as row, n (row.id)}<i class={{ past: n <= at }}></i>{/each}</span>
             <input type="range" min="0" max={rows.length - 1} step="1" value={at} aria-label={title[what]} aria-valuetext={level.label} disabled={rows.length < 2 || change?.state === 'sending'} oninput={(e) => (slid = e.currentTarget.valueAsNumber)} />
@@ -99,20 +99,20 @@
             {#if change?.state === 'sending' && change.target === row.id}<LoaderCircle class="spin" />{:else if row.current}<Check />{/if}
           </button>
         {:else}
-          <p class="quiet">{!list ? 'Loading the models.' : what === 'effort' ? 'This model has no effort levels to choose.' : 'The host lists no models for this agent.'}</p>
+          <p class="quiet">{!list ? 'Loading models…' : what === 'effort' ? 'No effort levels for this model' : 'No models found'}</p>
         {/each}
       </div>
       {/if}
       {#if what === 'model'}
         <form onsubmit={(e) => { e.preventDefault(); if (other.trim() && !held) void pick(other.trim()) }}>
-          <input bind:value={other} aria-label="Other model" placeholder={session.agent === 'opencode' ? 'provider/model#variant' : 'Another model by name'} autocapitalize="off" autocomplete="off" spellcheck="false" />
+          <input bind:value={other} aria-label="Model name" placeholder={session.agent === 'opencode' ? 'provider/model#variant' : 'Enter a model name'} autocapitalize="off" autocomplete="off" spellcheck="false" />
           <button class="primary" disabled={!other.trim() || !!held || change?.state === 'sending'}><Check />Switch</button>
         </form>
-        <p class="quiet note">The new name shows with the agent's next answer.</p>
+        <p class="quiet note">Applies from the next answer.</p>
       {:else if what === 'effort' && session.agent === 'claude'}
-        <p class="quiet note">Claude also saves it as the default for new sessions.</p>
+        <p class="quiet note">Also becomes Claude's default for new sessions.</p>
       {:else if what === 'effort' && session.agent === 'agy'}
-        <p class="quiet note">The new effort shows with the agent's next answer.</p>
+        <p class="quiet note">Applies from the next answer.</p>
       {/if}
     {/if}
   </div>

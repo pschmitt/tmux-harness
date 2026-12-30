@@ -97,9 +97,9 @@ fn size(bytes: u64) -> String {
 fn line(moving: &Moving) -> String {
     let to = &moving.to;
     match moving.phase {
-        MovePhase::Waiting => format!("Moves to {to} once the agent is done"),
+        MovePhase::Waiting => format!("Moving to {to} when the agent is done"),
         MovePhase::Copying => {
-            let mut line = format!("Moving to {to}, read-only here: ");
+            let mut line = format!("Moving to {to} (read-only): ");
             match moving.total.filter(|t| *t > 0) {
                 Some(total) => {
                     let done = (moving.bytes.min(total) * 20 / total) as usize;
@@ -116,12 +116,12 @@ fn line(moving: &Moving) -> String {
             }
             line
         }
-        MovePhase::Cloning => format!("Moving to {to}, read-only here: cloning the project there"),
-        MovePhase::Starting => format!("Moving to {to}, read-only here: starting there"),
+        MovePhase::Cloning => format!("Moving to {to} (read-only): cloning project"),
+        MovePhase::Starting => format!("Moving to {to} (read-only): starting"),
         MovePhase::Asking => {
-            format!("Moving to {to}, read-only here: a question waits for your answer there")
+            format!("Moving to {to} (read-only): answer needed there")
         }
-        MovePhase::Closing => format!("Moved to {to}: closing here"),
+        MovePhase::Closing => format!("Moved to {to}, closing"),
     }
 }
 
@@ -331,14 +331,14 @@ mod tests {
     #[test]
     fn the_line_says_how_far_it_is() {
         let mut moving = Moving::new("build", MovePhase::Copying);
-        assert!(line(&moving).ends_with("read-only here: copying"));
+        assert!(line(&moving).ends_with("(read-only): copying"));
         (moving.bytes, moving.total) = (300 << 20, Some(1200 << 20));
         assert_eq!(
             line(&moving),
-            "Moving to build, read-only here: █████░░░░░░░░░░░░░░░ 25%  300 MB of 1.2 GB"
+            "Moving to build (read-only): █████░░░░░░░░░░░░░░░ 25%  300 MB of 1.2 GB"
         );
         let waiting = Moving::new("build", MovePhase::Waiting);
-        assert_eq!(line(&waiting), "Moves to build once the agent is done");
+        assert_eq!(line(&waiting), "Moving to build when the agent is done");
         assert!(
             !locks(MovePhase::Waiting) && locks(MovePhase::Copying) && locks(MovePhase::Asking)
         );

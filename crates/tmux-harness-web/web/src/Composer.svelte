@@ -234,13 +234,13 @@
 
 {#if talk.terminalDraft && !text && taken === undefined}
   <div class="draft">
-    <span>Unsent in the terminal: {talk.terminalDraft}</span>
+    <span>Draft in the terminal: {talk.terminalDraft}</span>
     <button class="plain" onclick={edit}><Pencil />Edit here</button>
   </div>
 {/if}
 {#if first?.waiting}
   <div class="draft" role="status">
-    <span>{first.note ? 'Taking it back' : `Sent once ${session.label ?? 'the agent'} is ready`}: {first.text}</span>
+    <span>{first.note ? 'Canceling' : `Sends when ${session.label ?? 'the agent'} is ready`}: {first.text}</span>
     {#if !first.note}<button class="plain" onclick={() => callOff(session.paneId)}><Pencil />Edit</button>{/if}
   </div>
 {/if}
@@ -252,7 +252,7 @@
 {#if problem}
   <div class="refused">
     <p class="problem" role="alert">{problem}{#if hindered?.note === problem && talk.terminalDraft}<q>{talk.terminalDraft}</q>{/if}</p>
-    {#if hindered?.note === problem}<button disabled={!ready} title="Erases the draft in the terminal and sends this instead" onclick={() => void send(text, hindered?.now, true)}><Eraser />Erase it and send</button>{/if}
+    {#if hindered?.note === problem}<button disabled={!ready} title="Replace the draft in the terminal and send" onclick={() => void send(text, hindered?.now, true)}><Eraser />Replace draft and send</button>{/if}
   </div>
 {/if}
 <!-- A press on a button leaves the focus, and with it a phone's keyboard, where it is -->
@@ -267,9 +267,9 @@
     <button type="button" class={['icon', 'mic', { hearing: voice.on }]} aria-label={voice.on ? 'Stop listening' : 'Voice input'} title={voice.on ? 'Stop listening' : 'Voice input'} aria-pressed={voice.on} disabled={blocked} onclick={dictate}><Mic /></button>
   {/if}
   {#if working && !filled}
-    <button type="button" class={['icon', 'stop', { armed, stopping }]} aria-label={stopping ? 'Stopping' : armed ? 'Stop: press again' : 'Stop'} title={armed ? 'Press again to stop the agent' : 'Stop the agent'} disabled={stopping} onclick={press}><Square fill="currentColor" />{#if stopping}Stopping{:else if armed}Stop{/if}</button>
+    <button type="button" class={['icon', 'stop', { armed, stopping }]} aria-label={stopping ? 'Stopping' : armed ? 'Press again to stop' : 'Stop'} title={armed ? 'Press again to stop' : 'Stop agent'} disabled={stopping} onclick={press}><Square fill="currentColor" />{#if stopping}Stopping{:else if armed}Stop{/if}</button>
   {:else}
-    <button class="icon send" aria-label={working ? 'Queue' : 'Send'} title={tray.failed ? 'Remove or retry the failed upload first' : working ? 'Send once this turn is over (Alt M: now)' : 'Send'} disabled={!ready}><ArrowUp /></button>
+    <button class="icon send" aria-label={working ? 'Queue' : 'Send'} title={tray.failed ? 'Remove or retry the failed upload first' : working ? 'Send after this turn (Alt M: now)' : 'Send'} disabled={!ready}><ArrowUp /></button>
   {/if}
   {#snippet row()}<Controls {session} {phase} inside />{/snippet}
 </PromptBox>

@@ -78,7 +78,7 @@ test('a refusal says whether it can be tried again', async () => {
   expect(await deliver(e, keep, true)).toEqual({ later: 'It asks.', busy: true })
   expect(e.tried).toBeUndefined()
   net(reply(409, { code: 'foreign_draft', message: 'Other text.' }))
-  expect(await deliver(entry(), keep, true)).toEqual({ failed: 'There is an unsent draft in the terminal.', code: 'foreign_draft' })
+  expect(await deliver(entry(), keep, true)).toEqual({ failed: 'The terminal has an unsent draft.', code: 'foreign_draft' })
   net(reply(409, { code: 'clear_failed', message: 'It stays.', erased: 'Half a' }))
   expect(await deliver(entry({ force: true }), keep, true)).toEqual({ failed: 'It stays.', code: 'clear_failed', erased: 'Half a' })
   net(reply(410, { replacedBy: 'claude:2' }))

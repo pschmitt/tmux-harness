@@ -72,7 +72,7 @@ fn plan(
     let (source, target) = (of(from), of(to));
     let refused = |why: &str| Err(MoveError::Refused(why.into()));
     let Some(here) = source.iter().find(|l| l.window == window) else {
-        return refused("the window is not in that tmux session anymore");
+        return refused("the window is no longer in that tmux session");
     };
     let Some(there) = target.first().filter(|l| !l.viewer) else {
         return Err(MoveError::NoTarget(format!("no tmux session {to}")));
@@ -87,7 +87,7 @@ fn plan(
     // tmux ends a session with its last window, and detaches who looks at it. That of the
     // quick chats is only there for them.
     if last_one && !may_end {
-        return refused("it is the last window of its tmux session, which tmux would close");
+        return refused("the last window of a tmux session can't be moved");
     }
     let last = target.last().map_or(0, |l| l.index);
     let mut order: Vec<String> = target.iter().map(|l| l.window.clone()).collect();

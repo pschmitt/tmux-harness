@@ -37,7 +37,7 @@
         <div class={{ chip: true, over: drag.drop?.tmuxSession === t.id }} data-tmux={t.id}>{t.name}</div>
       {/each}
     {:else}
-      <span>No other tmux session on this host</span>
+      <span>No other tmux sessions on this host</span>
     {/if}
   </div>
   {#if !reorder.inside}<div class={["ghost", drag.session.state]} style:translate="{left}px {drag.y}px" bind:offsetWidth={width} aria-hidden="true">

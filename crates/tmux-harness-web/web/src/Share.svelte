@@ -43,12 +43,12 @@
 </script>
 
 <dialog class="window" bind:this={box} {@attach (node) => (node as HTMLDialogElement).showModal()} onclose={() => shared.drop()} aria-labelledby="share-title">
-  <div class="head"><h2 id="share-title">Add to which conversation?</h2></div>
+  <div class="head"><h2 id="share-title">Add to conversation</h2></div>
   <ul class="what" aria-label="Shared">
     {#each shared.files as file, i (i)}<li><FileIcon /><span>{file.name}</span></li>{/each}
     {#if part.text}<li><Text /><span>{part.text}</span></li>{/if}
   </ul>
-  {#if part.text}<label><input type="checkbox" bind:checked={quote} />As a quote</label>{/if}
+  {#if part.text}<label><input type="checkbox" bind:checked={quote} />Add as quote</label>{/if}
   <div class="talks">
     {#each all as s (s.id)}
       <button type="button" class={['plain', s.state]} onclick={() => take(s.id)}>
@@ -56,7 +56,7 @@
         <span class="name"><span>{s.title || s.windowName}</span> <small>{shortPath(s.cwd)}{sessions.several ? ` on ${sessions.on(s.host)?.label}` : ''}</small></span>
         <StateIcon state={s.state} />
       </button>
-    {:else}<p class="quiet">No conversation is open.</p>{/each}
+    {:else}<p class="quiet">No open conversations</p>{/each}
   </div>
   <CloseButton />
 </dialog>

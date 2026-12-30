@@ -31,7 +31,7 @@ test('one whose folder is there is started with its id, and noted as tried befor
 
 test('not in another folder than the one that was chosen', async () => {
   net(reply(200, { current: '/home/me', displayPath: '~' }))
-  expect(await launch(start(), keep)).toEqual({ failed: 'There is no folder /src/app any more.' })
+  expect(await launch(start(), keep)).toEqual({ failed: 'Folder not found: /src/app' })
   expect(calls).toEqual(['GET dirs'])
 })
 

@@ -313,7 +313,7 @@ impl Moves {
         if off == Some(true) {
             Ok(())
         } else {
-            Err("It has moved already.".into())
+            Err("Already moved.".into())
         }
     }
 
@@ -394,12 +394,12 @@ impl Daemon {
     async fn of(config: &Config, name: &str) -> Result<Self, Refusal> {
         let at = config
             .at(name)
-            .ok_or_else(|| Refusal::last("there is no such computer"))?;
+            .ok_or_else(|| Refusal::last("host not found"))?;
         let lease = match &at.0 {
             Some(remote) => {
                 let ready = remote.ready().await;
                 let called = &remote.name;
-                Some(ready.map_err(|why| format!("{called} does not answer: {why}"))?)
+                Some(ready.map_err(|why| format!("{called} is not responding: {why}"))?)
             }
             None => None,
         };
@@ -418,7 +418,7 @@ impl Daemon {
             .map_err(|e| e.to_string())?;
         pass_on(&self.socket, self.lease.clone(), request)
             .await
-            .map_err(|e| format!("tmux-harnessd does not answer: {e}"))
+            .map_err(|e| format!("tmux-harnessd is not responding: {e}"))
     }
 
     async fn ask(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
@@ -477,7 +477,7 @@ async fn read(response: Response) -> Result<Value, Refusal> {
         let text = String::from_utf8_lossy(&bytes);
         let text: String = text.trim().chars().take(300).collect();
         if text.is_empty() {
-            format!("it answered {status}")
+            format!("error {status}")
         } else {
             text
         }
@@ -594,7 +594,7 @@ impl Wanted {
 
 async fn look(config: &Config, wanted: &Wanted) -> Result<Plan, Refusal> {
     if wanted.from == wanted.to {
-        return Err(Refusal::last("it is on that computer already"));
+        return Err(Refusal::last("already on that host"));
     }
     let (from, to) = tokio::join!(
         Daemon::of(config, &wanted.from),
@@ -602,10 +602,8 @@ async fn look(config: &Config, wanted: &Wanted) -> Result<Plan, Refusal> {
     );
     let (from, to) = (from?, to?);
     let old = |name: &str| {
-        let name = label(config, name, "This computer");
-        Refusal::last(format!(
-            "{name} runs an older tmux-harness, which cannot do this yet"
-        ))
+        let name = label(config, name, "This host");
+        Refusal::last(format!("Update tmux-harness on {name} to do this"))
     };
     let outdated = |r: Refusal, name: &str| match (r.status, r.code.as_str()) {
         // A route it does not know yet
@@ -692,7 +690,7 @@ fn tree(source: &Value, target: &Value, there: &str, clone: bool) -> Option<Tree
         if differs {
             note(
                 "tree_left",
-                format!("The project on {there} stays as it is: {why}."),
+                format!("The project on {there} won't be changed: {why}."),
                 vec![],
             );
         }
@@ -700,36 +698,35 @@ fn tree(source: &Value, target: &Value, there: &str, clone: bool) -> Option<Tree
     }
     let commits = match unpushed {
         _ if !lacks => None,
-        0 => Some(format!("the commits that {there} lacks")),
-        1 => Some("1 commit that is not pushed".to_string()),
-        n => Some(format!("{n} commits that are not pushed")),
+        0 => Some(format!("commits missing on {there}")),
+        1 => Some("1 unpushed commit".to_string()),
+        n => Some(format!("{n} unpushed commits")),
     };
     let changed = match files.len() {
         0 => None,
-        1 => Some("1 file that is not committed".to_string()),
-        n => Some(format!("{n} files that are not committed")),
+        1 => Some("1 uncommitted file".to_string()),
+        n => Some(format!("{n} uncommitted files")),
     };
-    let one = usize::from(lacks) * if unpushed == 1 { 1 } else { 2 } + files.len() == 1;
     let goes = lacks || !files.is_empty();
     if goes {
         let what: Vec<String> = commits.into_iter().chain(changed).collect();
         let bytes = here["bytes"].as_u64().unwrap_or(0);
         let large = if bytes > LARGE {
-            format!(" The files have {}.", size(bytes))
+            format!(" Size: {}.", size(bytes))
         } else {
             String::new()
         };
-        let verb = if one { "goes" } else { "go" };
-        let text = format!("{} {verb} along.{large}", sentence(&what.join(" and ")));
+        let text = format!("{} will be included.{large}", sentence(&what.join(" and ")));
         note("tree", text, some(&files));
     }
     if !clashes.is_empty() {
-        let text = format!("{there} has files of its own by these names, which stay as they are.");
+        let text = format!("These files already exist on {there} and won't be replaced.");
         note("clashes", sentence(&text) + ".", some(&clashes));
     }
     let stays = strings(&here["stays"]);
     if !stays.is_empty() {
-        let text = "Changes in submodules, in repositories within this one and in files that cannot be read stay here.";
+        let text =
+            "Changes in submodules, nested repositories and unreadable files won't be included.";
         note("stays", text.into(), some(&stays));
     }
     Some(Tree { goes, notes })
@@ -747,26 +744,26 @@ fn judge(
     let repo = &source["repo"];
     if target["agent"] != true {
         return Err(format!(
-            "{there} has no agent “{}”.",
+            "Agent “{}” is not available on {there}.",
             text(&source["agent"])
         ));
     }
     if target["open"] == true {
-        return Err(format!("It is open on {there} already."));
+        return Err(format!("Already open on {there}."));
     }
     let clone = (target["directory"] != true).then(|| text(&repo["root"]));
     if clone.is_some() {
         let why = if repo.is_null() {
-            "It is not a git repository, so it cannot be cloned there either."
+            "It is not a git repository, so it can't be cloned."
         } else if repo["remote"].is_null() {
-            "Its git repository has no remote to clone it from."
+            "The git repository has no remote to clone from."
         } else if target["vacant"] != true {
-            "The project is there, but not this folder in it."
+            "The project is there, but not this folder."
         } else {
             ""
         };
         if !why.is_empty() {
-            return Err(format!("{there} does not have {cwd}. {why}"));
+            return Err(format!("{cwd} not found on {there}. {why}"));
         }
     }
     let mut notes = Vec::new();
@@ -775,7 +772,7 @@ fn judge(
         let from = text(&repo["remote"]);
         note(
             "clone",
-            format!("{there} does not have {root}. It is cloned from {from} first."),
+            format!("{root} not found on {there}. It will be cloned from {from}."),
             vec![],
         );
     }
@@ -799,23 +796,19 @@ fn judge(
         if dirty > items.len() as u64 {
             items.push(format!("and {} more", dirty - items.len() as u64));
         }
-        let files = if dirty == 1 { "file is" } else { "files are" };
+        let files = if dirty == 1 { "file" } else { "files" };
         note(
             "dirty",
-            format!("{dirty} changed {files} not committed and will stay here."),
+            format!("{dirty} uncommitted {files} will stay here."),
             items,
         );
     }
     let unpushed = repo["unpushed"].as_u64().unwrap_or(0);
     if unpushed > 0 && !goes {
-        let commits = if unpushed == 1 {
-            "commit is"
-        } else {
-            "commits are"
-        };
+        let commits = if unpushed == 1 { "commit" } else { "commits" };
         note(
             "unpushed",
-            format!("{unpushed} {commits} not pushed and will stay here."),
+            format!("{unpushed} unpushed {commits} will stay here."),
             vec![],
         );
     }
@@ -823,7 +816,7 @@ fn judge(
     if commit == Some("other") && unpushed == 0 && !goes {
         note(
             "commit",
-            format!("The project on {there} does not have the latest commit of this one."),
+            format!("The project on {there} is missing the latest commit."),
             vec![],
         );
     } else if commit == Some("none") {
@@ -835,7 +828,7 @@ fn judge(
     }
     let tasks = strings(&source["tasks"]);
     if !tasks.is_empty() {
-        note("tasks", "What runs in the background ends.".into(), tasks);
+        note("tasks", "Background tasks will be stopped.".into(), tasks);
     }
     let folders = source["folders"].as_array().into_iter().flatten();
     let folders: Vec<(String, u64)> = folders
@@ -846,7 +839,7 @@ fn judge(
         .map(|(path, bytes)| format!("{path}, {}", size(*bytes)))
         .collect();
     if !large.is_empty() {
-        let text = "Large folders go along, which can take a while.";
+        let text = "Large folders are included. This can take a while.";
         note("folders", text.into(), large);
     }
     Ok(Plan {
@@ -880,7 +873,7 @@ fn refused(message: impl Into<String>) -> Response {
 pub async fn plan(State(config): State<Arc<Config>>, Json(wanted): Json<Wanted>) -> Response {
     let wanted = wanted.named(&config);
     match look(&config, &wanted).await {
-        Ok(plan) if plan.moving => refused("It is being moved already."),
+        Ok(plan) if plan.moving => refused("Already being moved."),
         Ok(plan) => Json(plan).into_response(),
         Err(r) => refused(full(&r.message)),
     }
@@ -932,7 +925,7 @@ pub async fn dismiss(Extension(moves): Extension<Moves>, Path(id): Path<u64>) ->
         (None, _) => !moves.read(id),
     };
     if still {
-        return refused("It is still being moved.");
+        return refused("Still being moved.");
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -954,8 +947,8 @@ pub async fn again(
     // One of the other gateway may as well go on here
     match moves.get(id).or_else(|| moves.their(id)) {
         Some(it) if it.phase.over() => begin(config, moves, it.wanted()).await,
-        Some(_) => refused("It is being moved already."),
-        None => refused("This was too long ago. Move it as before."),
+        Some(_) => refused("Already being moved."),
+        None => refused("This move has expired. Start a new one."),
     }
 }
 
@@ -991,10 +984,10 @@ async fn begin(config: Arc<Config>, moves: Moves, wanted: Wanted) -> Response {
     // Whether one that is away still moves it, the conversation's daemon knows
     let around = moves.peer.as_ref().is_some_and(|peer| peer.around());
     if on(&moves.all()) || around && on(&moves.theirs()) {
-        return refused("It is being moved already.");
+        return refused("Already being moved.");
     }
     let plan = match look(&config, &wanted).await {
-        Ok(plan) if plan.moving => return refused("It is being moved already."),
+        Ok(plan) if plan.moving => return refused("Already being moved."),
         Ok(plan) => plan,
         Err(r) => return refused(full(&r.message)),
     };
@@ -1004,14 +997,14 @@ async fn begin(config: Arc<Config>, moves: Moves, wanted: Wanted) -> Response {
     let it = {
         let mut all = moves.all();
         if all.iter().any(|m| same(m) && !m.phase.over()) {
-            return refused("It is being moved already.");
+            return refused("Already being moved.");
         }
         let last = |m: &Move| same(m) && m.to == wanted.to && m.own.litter;
         if let Some(left) = all.iter().find(|m| last(m)) {
             // Whoever tried may have given up on a host that was away
             tokio::spawn(clean(config.clone(), moves.clone(), left.clone()));
             return refused(format!(
-                "What the last try left on {} is still being removed. Try again in a moment.",
+                "Still cleaning up the last attempt on {}. Try again in a moment.",
                 plan.label
             ));
         }
@@ -1141,7 +1134,7 @@ fn run(config: Arc<Config>, moves: Moves, id: u64) {
         let own = teller.clone();
         let telling = tokio::spawn(async move { own.keep_telling().await });
         let end = tokio::select! {
-            end = work => end.unwrap_or_else(|_| Err(failed("it broke off"))),
+            end = work => end.unwrap_or_else(|_| Err(failed("interrupted"))),
             () = moves.called_off(id) => {
                 stop.abort();
                 Err(Stop::Off)
@@ -1168,12 +1161,12 @@ fn run(config: Arc<Config>, moves: Moves, id: u64) {
                 let (why, said) = match stop {
                     Stop::Failed(why, said) => (why, said),
                     Stop::Broken(why) | Stop::Lost(why) => (why, Vec::new()),
-                    Stop::WentOn => ("the conversation kept going on here".into(), Vec::new()),
+                    Stop::WentOn => ("the conversation continued here".into(), Vec::new()),
                     Stop::Unknown => {
-                        let why = "the conversation is not open here any more";
+                        let why = "the conversation is no longer open here";
                         (why.into(), Vec::new())
                     }
-                    Stop::Off => ("it was called off".into(), Vec::new()),
+                    Stop::Off => ("canceled".into(), Vec::new()),
                 };
                 tracing::warn!(why, said = said.join(" | "), "a conversation was not moved");
                 m.phase = Phase::Failed;
@@ -1372,7 +1365,7 @@ async fn wait(config: &Config, moves: &Moves, it: &Move) -> Result<(), Stop> {
     while calm < CALM {
         sleep(LOOK).await;
         if Instant::now() > until {
-            return Err(failed("the agent did not finish"));
+            return Err(failed("the agent didn't finish in time"));
         }
         let now = async {
             let from = Daemon::of(config, &it.from).await?;
@@ -1422,7 +1415,7 @@ async fn copy(teller: &Teller, it: &Move) -> Result<(), Stop> {
         return Err(match refusal {
             Some(r) if r.code == "busy" => Stop::WentOn,
             Some(r) => r.into(),
-            None => failed("it could not be packed up"),
+            None => failed("couldn't pack the conversation"),
         });
     }
     let length = archive.headers().get(LENGTH);
@@ -1483,7 +1476,7 @@ async fn copy(teller: &Teller, it: &Move) -> Result<(), Stop> {
     let copied = moves.get(id).is_some_and(|m| m.phase != Phase::Copying);
     match answer {
         Ok(_) if copied => Ok(()),
-        Ok(_) => Err(Stop::Lost("it answered before it had all of it".into())),
+        Ok(_) => Err(Stop::Lost("the transfer ended early".into())),
         Err(r) if cut.load(Ordering::Relaxed) => Err(Stop::Lost(r.message)),
         Err(r) if !r.passing() => Err(r.into()),
         // It may have opened it all the same, which the next step finds out
@@ -1515,7 +1508,7 @@ async fn watched(
             ARRIVE
         };
         if last.2.elapsed() > limit {
-            return Err("nothing arrives over there any more".to_string().into());
+            return Err("the transfer stalled".to_string().into());
         }
     }
 }
@@ -1540,9 +1533,7 @@ async fn settle(config: &Config, moves: &Moves, it: &Move) -> Result<(), Stop> {
             "arriving" => pause = LOOK,
             "asking" => {
                 quiet = None;
-                asks(full(
-                    now["question"].as_str().unwrap_or("it asks something"),
-                ))?;
+                asks(full(now["question"].as_str().unwrap_or("Agent question")))?;
                 pause = LOOK;
             }
             "starting" => {
@@ -1555,10 +1546,7 @@ async fn settle(config: &Config, moves: &Moves, it: &Move) -> Result<(), Stop> {
                     // Its windows never say which conversation they show
                     return arrived(moves, it.id, session);
                 } else {
-                    asks(
-                        "It has not opened the conversation yet. Have a look at its terminal."
-                            .into(),
-                    )?;
+                    asks("The conversation hasn't opened yet. Check the terminal.".into())?;
                     pause = LOOK;
                 }
             }
@@ -1567,14 +1555,14 @@ async fn settle(config: &Config, moves: &Moves, it: &Move) -> Result<(), Stop> {
                 let status = status.map_or_else(String::new, |s| format!(" (exit status {s})"));
                 let said = strings(&now["said"]);
                 let early = quiet.is_none_or(|at| at.elapsed() < START);
-                let when = if early { " right after its start" } else { "" };
-                let why = format!("the agent ended{when} over there{status}");
+                let when = if early { " right after starting" } else { "" };
+                let why = format!("the agent ended{when} on the other host{status}");
                 return Err(Stop::Failed(why, said));
             }
-            _ => return Err(Stop::Lost("the other host has nothing of it".into())),
+            _ => return Err(Stop::Lost("nothing found on the other host".into())),
         }
         if Instant::now() > until {
-            return Err(failed("nobody answered the agent over there"));
+            return Err(failed("the agent's question was not answered"));
         }
         sleep(pause).await;
     }
@@ -1595,7 +1583,7 @@ async fn close(config: &Config, it: &Move) -> Result<Option<String>, Stop> {
             // The one here is ahead, so the copy goes
             there(config, it, "abandon").await.map_err(|r| {
                 failed(format!(
-                    "it went on here, and the copy over there is still open: {}",
+                    "it continued here, and the other copy is still open: {}",
                     r.message
                 ))
             })?;
@@ -1607,7 +1595,7 @@ async fn close(config: &Config, it: &Move) -> Result<Option<String>, Stop> {
         // Closed by hand, or before the gateway ended
         Err(r) if r.code == "unknown_session" => None,
         Err(r) => Some(format!(
-            "The old one is still open, close it by hand: {}.",
+            "Couldn't close the original. Close it yourself: {}.",
             r.message
         )),
     };
@@ -1792,7 +1780,7 @@ mod tests {
         t["tree"] = json!({"lacks": true, "have": ["abc"], "clashes": []});
         let plan = |s: &Value, t: &Value, leave| judge(s, t, "build", "x".into(), leave).unwrap();
         let all = plan(&s, &t, false);
-        let text = "1 commit that is not pushed and 2 files that are not committed go along.";
+        let text = "1 unpushed commit and 2 uncommitted files will be included.";
         assert_eq!((all.notes.len(), all.notes[0].text.as_str()), (1, text));
         assert_eq!(
             (all.tree, &all.have),
@@ -1817,7 +1805,7 @@ mod tests {
             ["clashes"]
         );
         // In the way
-        t["tree"] = json!({"why": "it has changes"});
+        t["tree"] = json!({"why": "it has uncommitted changes"});
         assert_eq!(codes(&s, &t), ["tree_left", "dirty", "unpushed"]);
         assert_eq!(plan(&s, &t, false).tree, None);
         let mut clean = source();
@@ -1828,7 +1816,7 @@ mod tests {
         t["tree"] = json!({"lacks": true});
         assert_eq!(
             plan(&clean, &t, false).notes[0].text,
-            "The commits that build lacks go along."
+            "Commits missing on build will be included."
         );
     }
 
@@ -1841,8 +1829,8 @@ mod tests {
         assert!(why(&with(source(), "/repo", Value::Null), &t).contains("not a git repository"));
         assert!(why(&with(source(), "/repo/remote", Value::Null), &empty).contains("no remote"));
         assert!(why(&source(), &t).contains("not this folder"));
-        assert!(why(&source(), &with(target(), "/agent", json!(false))).contains("no agent"));
-        assert!(why(&source(), &with(target(), "/open", json!(true))).contains("already"));
+        assert!(why(&source(), &with(target(), "/agent", json!(false))).contains("not available"));
+        assert!(why(&source(), &with(target(), "/open", json!(true))).contains("Already"));
     }
 
     #[test]

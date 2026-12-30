@@ -19,9 +19,9 @@
 
 {#if session.windowId}
   {#if view === 'chat'}
-    <a href="#/t/{windowKey(session.windowId)}" aria-label="Terminal" title="Show its terminal (Alt T)" onclick={swap}><SquareTerminal /></a>
+    <a href="#/t/{windowKey(session.windowId)}" aria-label="Terminal" title="Show terminal (Alt T)" onclick={swap}><SquareTerminal /></a>
   {:else}
-    <a href="#/s/{encodeURIComponent(session.id)}" aria-label="Chat" title="Show the chat (Alt T)" onclick={swap}><MessagesSquare /></a>
+    <a href="#/s/{encodeURIComponent(session.id)}" aria-label="Chat" title="Show chat (Alt T)" onclick={swap}><MessagesSquare /></a>
   {/if}
 {/if}
 

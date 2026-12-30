@@ -249,13 +249,13 @@ Svelte and TypeScript in `crates/tmux-harness-web/web`, built by Vite and
 embedded in the binary (`build.rs`). `cargo build` works without Node and then
 embeds a note instead of the page; the Nix package builds both.
 
-- The list is sorted by state: needs you, failed, working, done, idle, with the
+- The list is sorted by state: needs input, failed, working, done, idle, with the
   symbols and colours of TermuxPP. While a
   conversation is open, Allow and Deny stand in the list, only for a plain yes
   or no whose command is there in full (`verdicts` in
   `lib/sessions.svelte.ts`). On the start page they are on its cards.
 - The list folds to a rail of icons (`Alt B`), which still says by symbol who
-  needs the user, with resume, the bell, settings and unfolding at its bottom, as in
+  needs the user, with resume, notifications, settings and unfolding at its bottom, as in
   the list. On a tablet (50 to 64 rem) the rail is the default until one
   chooses otherwise.
 - The state of a conversation is a badge on its agent's logo (`AgentMark.svelte`),
@@ -325,7 +325,7 @@ embeds a note instead of the page; the Nix package builds both.
   in the empty prompt does the same for the last one, also for one that is not
   sent yet. In the prompt, Alt M sends the text into the running turn, and
   with an empty prompt what is queued.
-- Alt J goes to the next conversation that needs you, and when there is none to
+- Alt J goes to the next conversation that needs input, and when there is none to
   the question or approval open in this one (a subagent's asks there too).
 - *Overview* goes back in the history when the start page is the entry before,
   and else takes the conversation's place.
@@ -408,7 +408,7 @@ alone:
   folder and computer. The rest scrolls above it. `/` goes to it, `Enter` starts.
   The text is the same as in the New conversation sheet, which has the model and
   tmux session as well (`lib/start.svelte.ts`).
-- **What needs you** (`Ask.svelte`), the longest waiting first, with its answers:
+- **What needs input** (`Ask.svelte`), the longest waiting first, with its answers:
   Allow and Deny as in the list, or the choices of a single question with one
   choice (`answers` in `lib/sessions.svelte.ts`). Whatever cannot be read there
   in full, has a warning, or takes several answers is opened to answer. An answer
@@ -428,7 +428,7 @@ daemon shows the last thing said instead.
 
 | Key | |
 | --- | --- |
-| `Ctrl`/`⌘` `K` | the palette: go to a conversation (what needs you first), stop or close the open one, change the theme, turn the bell on |
+| `Ctrl`/`⌘` `K` | the palette: go to a conversation (what needs input first), stop or close the open one, change the theme, turn on notifications |
 | `Alt` `↑` / `↓` | the conversation above or below |
 | `Alt` `J` | the next conversation that waits for an answer, else the question in this one |
 | `Ctrl`/`⌘` `F` | find in the open conversation; again in its field, the browser's own search |
@@ -445,9 +445,9 @@ daemon shows the last thing said instead.
 | `?` | these shortcuts |
 | `Ctrl` `Enter` | start, in the new conversation sheet |
 
-The bell rings when an agent needs an answer or is done, with a notification
+Notifications come when an agent needs input or is done, with a notification
 while the page is hidden or closed (see [Notifications](#notifications)).
-Theme, light or dark, and the bell are kept per browser. Nothing moves for those who ask their system for less motion.
+Theme, color scheme and notifications are kept per browser. Nothing moves for those who ask their system for less motion.
 
 Agents and the programs in terminals have the icons TermuxPP gives them
 (`lib/programs.ts`), an agent's in its colour from the daemon's configuration.
@@ -490,7 +490,7 @@ files, and a size for their text; without one it goes with the text of the page.
 **Conversation** (*Settings* > *Appearance*):
 
 - *Start at the top of long answers* (off at first): while you are at the end, an answer that does not fit is not
-  scrolled past its beginning (`lib/follow.svelte.ts`). *Go to latest* goes on to its end.
+  scrolled past its beginning (`lib/follow.svelte.ts`). *Jump to latest* goes on to its end.
 - *Jump to latest button*: right, center, left or hidden. It counts what came since you scrolled up.
 - *Previous prompt button* (off at first), at the top or above the prompt box: *Your prompt · 3 of 7*. Each press goes one
   prompt further up, among those that are loaded. For a few seconds after it there are ticks at the right edge, one for
@@ -567,7 +567,7 @@ shows a subagent as it was when it was opened, once it has ended.
 Codex and Antigravity accounts can have resets of their usage limits saved up.
 Wherever the limits are shown (sidebar, start page, a conversation's
 dialog, a new conversation, and beside *Limit reached*) it then says how many
-there are and until when, with *Use one*. That always asks first. The question
+there are and until when, with *Use reset*. That always asks first. The question
 says which limits are refilled and which are not, as far as the agent tells, how
 many are left afterwards, and it warns while no limit is reached yet. If the answer gets
 lost, the page asks again for the same use; a second reset is never used for it.
@@ -607,7 +607,7 @@ among themselves (`lib/reorder.svelte.ts`, `lib/order.ts`).
   daemon cannot keep it, and a note says so.
 - **Terminals** are in an order of their own in each browser; tmux does not know.
 - While a row is held the list stands still: what changed shows when it is let go.
-- *Sort all by time again* in the menu of a conversation undoes it.
+- *Sort by time* in the menu of a conversation undoes it.
 
 ## Moving conversations
 
@@ -662,11 +662,11 @@ stay behind. Queued prompts and the draft of this page go along.
 
 An agent that asks over there whether to trust the project's folder gets a yes from
 the move, as the conversation ran in it here. Anything else it asks first is the
-user's: *Answer there* leads to it, and the old conversation stays until it has its
+user's: *Answer* leads to it, and the old conversation stays until it has its
 answer.
 
 A move that fails says why at the conversation, with the last lines of an agent
-that ended, and has *Try again*. What it had put over there is taken away, also from the project.
+that ended, and has *Retry*. What it had put over there is taken away, also from the project.
 
 Back from the other computer, a conversation finds the changes that it had taken
 along still lying here. They make way for the newer ones, unless somebody went on
@@ -683,11 +683,11 @@ The *Resume* dialog says of the copy that stays that the conversation was moved.
 Conversations without a window move too (`SendAway.svelte`), and nothing is
 started for it on either side:
 
-- one on the shelf: *Move to another computer* in its menu. It
+- one on the shelf: *Move to another host* in its menu. It
   lands on the shelf there with its name, pin and last words, and leaves the one
   here once it is safely there.
 - one in the *Resume* dialog: *Move* beside *Resume*. It is in the *Resume* dialog
-  there afterwards, or opens there with *Open it there*.
+  there afterwards, or opens there with *Open after moving*.
 
 Their progress is on their entry, with *Cancel* in its menu or its banner. They
 cannot be opened here meanwhile. Both hosts need a daemon that knows this.
@@ -706,7 +706,7 @@ Right click, the Menu key or `Shift` `F10`, or a long press on a touch screen
 | --- | --- |
 | a conversation: its row, card or header | open (also in a new tab, or its terminal), pin, rename, [manage](#managing-a-conversation), model, permission mode, copy title, directory or link, stop while it works, close; *Allow* and *Deny* with the command, where the list offers them |
 | a terminal's row | open, copy directory or link, a new terminal, close |
-| the room around them, a host's connector | new conversation or terminal, resume one; bell, settings |
+| the room around them, a host's connector | new conversation or terminal, resume; notifications, settings |
 | a message, a code block, a tool step, a link | copy it (an answer as Markdown or plain text), put a prompt into the composer again, expand or collapse |
 | an account's usage limits | new conversation with that agent, resume one, how usage is shown |
 | an image, a panel, an attachment | viewer, copy, download; open, stop, remove (asked twice while it runs); remove, retry |
@@ -766,10 +766,10 @@ accounts. They are asked once when a host's events connect and then follow
 
 ## Notifications
 
-With the bell on, a browser is told when an agent asks, fails or is done, also
-while the page is closed or the system has put the app to sleep. Turning the
-bell on subscribes the browser at its maker's push service (Google, Mozilla,
-Apple or Microsoft) and tells the gateway; turning it off ends both. *Settings*
+With notifications on, a browser is told when an agent asks, fails or is done, also
+while the page is closed or the system has put the app to sleep. Turning them
+on subscribes the browser at its maker's push service (Google, Mozilla,
+Apple or Microsoft) and tells the gateway; turning them off ends both. *Settings*
 says whether that works here and sends a test. On an iPhone or iPad the page
 has to be on the home screen first.
 
@@ -777,7 +777,7 @@ has to be on the home screen first.
   8291), so the push service sees that and when one is sent, and about how long
   it is. The notice names the conversation and says what it asks or said last;
   a system may show that on a locked screen.
-- **When.** The rules are the bell's. A state that is over within a moment is
+- **When.** The rules are those of the sound. A state that is over within a moment is
   not told, nor what happened before the gateway started to listen or more than
   an hour ago. A newer notice of a conversation replaces an older one, also one
   the push service still holds, for up to a day. A page that is looked at rings
@@ -793,7 +793,7 @@ has to be on the home screen first.
 While a browser is subscribed the gateway follows all hosts, as it does for an
 open page; with none it does nothing. The key that signs the notices and the
 subscriptions are in `push.json` in the state directory (0600). Without a state
-directory there is no push, and the bell works only while the page runs. The
+directory there is no push, and notifications work only while the page runs. The
 gateway calls no address but those of the four push services, over HTTPS.
 
 ## Installing
@@ -812,12 +812,12 @@ an app* in the palette where the browser offers it. It needs HTTPS (or
   anew by itself, unless something unfinished is open; then it offers a
   *Reload*.
 - **Notifications** go through the service worker, the only way on Android, and
-  a click opens the conversation. They need the bell on, and also come while
+  a click opens the conversation. They need notifications on, and also come while
   the page is closed: see [Notifications](#notifications).
 - **From other apps**: on Android the installed app is in the share menu, for
   files (a screenshot, say) and text. The page asks for the conversation and
   puts it into its prompt; nothing is sent. Text goes in as a quote, a link as it is;
-  *As a quote* switches that. The service worker keeps it until then. An app installed before this gets the entry when Chrome updates it,
+  *Add as quote* switches that. The service worker keeps it until then. An app installed before this gets the entry when Chrome updates it,
   which can take a day, or when it is installed anew.
 - **The icon** carries the number of conversations that need the user, where
   the system shows badges, and has shortcuts to a new conversation and the
@@ -833,7 +833,7 @@ the like) counts as no answer, and is never shown.
 
 - **Prompts wait in the browser.** Each prompt is stored (IndexedDB, with its
   files) before it is sent, and removed once the daemon has it. Without a
-  connection it says *Goes out once there is a connection* and can be edited;
+  connection it says *Sends when back online* and can be edited;
   the prompts of a conversation go out in order, also after a reload. While the
   agent asks something they wait for the answer. With the page closed the
   service worker sends them where the browser has Background Sync (Chromium,
@@ -842,7 +842,7 @@ the like) counts as no answer, and is never shown.
   can be sent before that is done or when it did not work: the outbox takes them
   along. Only a file that the server refuses (too large) has to be removed first.
 - **New conversations wait too** (`lib/starts.svelte.ts`, `lib/launch.ts`). Without
-  a connection *Start* puts them on the start page under *Not started yet*, where
+  a connection *Start* puts them on the start page under *Waiting to start*, where
   they can be edited or discarded, and they start with their prompt once their
   computer answers, one after the other, while the page is open. The agents to
   choose from are those the computer had last. Each has an `operationId`, so a
@@ -882,7 +882,7 @@ insert what the daemon says the agent understands, `Esc` closes. `Enter` sends
 when no list is open, and when the word is complete already.
 
 **A draft in the terminal** that somebody has typed there and not sent holds a
-prompt up: it is shown, and *Erase it and send* sends the prompt over it. What
+prompt up: it is shown, and *Replace draft and send* sends the prompt over it. What
 was erased can be copied from the notice that follows. A prompt that had waited in
 the browser says so under itself, with the same choice.
 

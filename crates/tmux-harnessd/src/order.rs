@@ -61,13 +61,11 @@ impl Refusal {
 
     pub fn message(self) -> &'static str {
         match self {
-            Self::Busy => "the session is still busy with an earlier action",
+            Self::Busy => "the session is busy with another action",
             Self::Gone => "the agent has ended",
-            Self::Changed => "another conversation is open there by now",
-            Self::Unknown => "tmux does not answer",
-            Self::Moving => {
-                "the conversation is being moved to another host and is read-only until then"
-            }
+            Self::Changed => "the conversation in this window has changed",
+            Self::Unknown => "tmux is not responding",
+            Self::Moving => "the conversation is being moved to another host. Read-only until done",
         }
     }
 }

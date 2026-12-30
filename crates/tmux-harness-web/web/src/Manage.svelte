@@ -59,11 +59,11 @@
   let facts = $derived.by(() => {
     const all: { what: string; value: string; title?: string; state?: string }[] = []
     const { total, cost, context } = s?.tokens ?? {}
-    if (limits && percent !== undefined) all.push({ what: 'Context', value: `${percent}%`, state: level(percent), title: context !== undefined && s?.tokens?.window ? `${count(context)} of ${count(s.tokens.window)} tokens` : 'In use' })
+    if (limits && percent !== undefined) all.push({ what: 'Context', value: `${percent}%`, state: level(percent), title: context !== undefined && s?.tokens?.window ? `${count(context)} of ${count(s.tokens.window)} tokens` : 'Used' })
     if (cost !== undefined) all.push({ what: 'Cost', value: `$${cost.toFixed(2)}` })
-    if (total) all.push({ what: 'Tokens', value: count(total), title: 'Used by the whole conversation' })
+    if (total) all.push({ what: 'Tokens', value: count(total), title: 'Total for this conversation' })
     else if (percent === undefined && context !== undefined) all.push({ what: 'Context', value: count(context), title: 'Tokens' })
-    if (begun.entries) all.push({ what: 'Steps', value: begun.entries.toLocaleString(), title: 'Messages, and what the agent did' })
+    if (begun.entries) all.push({ what: 'Steps', value: begun.entries.toLocaleString(), title: 'Messages and agent actions' })
     if (begun.at) {
       const at = new Date(begun.at)
       const today = at.toDateString() === new Date().toDateString()
@@ -111,7 +111,7 @@
       {#if typed !== undefined}
         <form id="rename" onsubmit={(e) => { e.preventDefault(); if (typed?.trim()) void save(typed.trim()) }}>
           <div>
-            {#if s.renamed}<button type="button" class="plain own" disabled={busy} onclick={() => save('')}><Undo2 />Use the agent's title</button>{/if}
+            {#if s.renamed}<button type="button" class="plain own" disabled={busy} onclick={() => save('')}><Undo2 />Use agent's title</button>{/if}
             <button type="button" onclick={() => (typed = undefined)}><X />Cancel</button>
             <button class="primary" disabled={busy || !typed.trim()}><Check />Save</button>
           </div>
@@ -125,7 +125,7 @@
           {:else if percent !== undefined}
             <div class={['context', level(percent)]}>
               <span>Context{#if s.tokens?.context !== undefined && s.tokens.window}<small>{count(s.tokens.context)} of {count(s.tokens.window)} tokens</small>{/if}</span><b>{percent}%</b>
-              <div class="track" role="meter" aria-label="Context in use" aria-valuenow={percent} aria-valuemin="0" aria-valuemax="100"><i style:width="{percent}%"></i></div>
+              <div class="track" role="meter" aria-label="Context used" aria-valuenow={percent} aria-valuemin="0" aria-valuemax="100"><i style:width="{percent}%"></i></div>
             </div>
           {/if}
           {#if facts.length}<dl>{#each facts as f (f.what)}<div title={f.title}><dt>{f.what}</dt><dd class={f.state}>{f.value}</dd></div>{/each}</dl>{/if}
@@ -134,27 +134,27 @@
 
       <div class="picks">
         {#if s.model || can.model}
-          <button disabled={!can.model} onclick={() => (controls.picking = { id, what: 'model' })}><span><small>Model</small>{s.model ? modelName(s.model, s.effort) : 'Not reported'}</span>{#if can.model}<ChevronDown />{/if}</button>
+          <button disabled={!can.model} onclick={() => (controls.picking = { id, what: 'model' })}><span><small>Model</small>{s.model ? modelName(s.model, s.effort) : 'Unknown'}</span>{#if can.model}<ChevronDown />{/if}</button>
         {/if}
         {#if s.effort || can.effort}
-          <button disabled={!can.effort} onclick={() => (controls.picking = { id, what: 'effort' })}><span><small>Effort</small>{s.effort ? effortName(s.effort) : 'Not reported'}</span>{#if can.effort}<ChevronDown />{/if}</button>
+          <button disabled={!can.effort} onclick={() => (controls.picking = { id, what: 'effort' })}><span><small>Effort</small>{s.effort ? effortName(s.effort) : 'Unknown'}</span>{#if can.effort}<ChevronDown />{/if}</button>
         {/if}
         {#if s.permissionMode || can.modes.length}
-          <button disabled={!can.modes.length} onclick={() => (controls.picking = { id, what: 'mode' })}><span class={{ risky: s.permissionMode === 'bypassPermissions' }}><small>Mode</small>{s.permissionMode ? modeLabel(s.permissionMode) : 'Not reported'}</span>{#if can.modes.length}<ChevronDown />{/if}</button>
+          <button disabled={!can.modes.length} onclick={() => (controls.picking = { id, what: 'mode' })}><span class={{ risky: s.permissionMode === 'bypassPermissions' }}><small>Mode</small>{s.permissionMode ? modeLabel(s.permissionMode) : 'Unknown'}</span>{#if can.modes.length}<ChevronDown />{/if}</button>
         {/if}
       </div>
 
       <div class="place">
         {#if s.windowId}<button class="plain" onclick={() => (moving = true)}><AppWindow /><span>Window {windowPlace(s.tmuxSessionName || s.tmuxSession, s.windowIndex)}{sessions.several ? ` on ${sessions.on(s.host)?.label}` : ''}</span><b>Move</b></button>{/if}
-        <button class="plain" title="Copy the folder" onclick={() => void copyText(s!.cwd)}><Folder /><span>{shortPath(s.cwd)}</span><b>Copy</b></button>
+        <button class="plain" title="Copy path" onclick={() => void copyText(s!.cwd)}><Folder /><span>{shortPath(s.cwd)}</span><b>Copy</b></button>
       </div>
 
       <div class="acts">
-        {#if s.quick}<button title="It moves to your other conversations and no longer closes by itself" disabled={!!keeping.busy} onclick={() => void keep(s!)}><BookmarkCheck />Keep</button>{/if}
+        {#if s.quick}<button title="Keep as a regular conversation" disabled={!!keeping.busy} onclick={() => void keep(s!)}><BookmarkCheck />Keep</button>{/if}
         <button aria-pressed={!!s.pinned} onclick={() => void label(s!, { pinned: !s!.pinned })}>{#if s.pinned}<PinOff />Unpin{:else}<Pin />Pin{/if}</button>
         {#if s.windowId}<button onclick={terminal}><SquareTerminal />Terminal</button>{/if}
         {#if s.state === 'working'}<button onclick={() => void stopAgent(s!)}><Square />Stop</button>{/if}
-        {#if shelf.knows(s.host)}<button title="Close its window and keep it for later" onclick={() => shelve(s!)}><ShelfIcon />Shelve</button>{/if}
+        {#if shelf.knows(s.host)}<button title="Close the window, keep it for later" onclick={() => shelve(s!)}><ShelfIcon />Shelve</button>{/if}
         <button class="danger" aria-label="Close conversation" onclick={() => (closing.asked = { id, phase: s!.state })}><X />Close</button>
       </div>
     {/if}

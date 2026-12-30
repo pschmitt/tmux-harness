@@ -50,7 +50,7 @@
   let news = $derived(done.filter((s) => seen.isNew(s)))
   /** All those not read yet, then a few others: fewer while there is something else to look at. */
   let answers = $derived([...news, ...done.filter((s) => !news.includes(s))].slice(0, Math.max(news.length, quiet ? 6 : 4)))
-  let empty = $derived(sessions.link !== 'live' && !sessions.all.length ? 'Connecting to tmux.' : !sessions.all.length ? 'No agent is running in tmux.' : quiet ? 'All quiet. Nothing needs you.' : '')
+  let empty = $derived(sessions.link !== 'live' && !sessions.all.length ? 'Connecting…' : !sessions.all.length ? 'No agents running' : quiet ? 'All caught up' : '')
   /** The box is there once it is known whether there is a connection; without one, what it starts waits. */
   let live = $state(false)
   $effect(() => { if (sessions.link !== 'connecting') live = true })
@@ -70,7 +70,7 @@
   let top = $state(0)
   const away = (h: Host) => h.link !== 'live' && (!!h.name || sessions.link === 'live')
   function runs(h: Host) {
-    if (away(h)) return h.link === 'connecting' ? 'Connecting' : 'No answer'
+    if (away(h)) return h.link === 'connecting' ? 'Connecting' : 'Offline'
     const n = sessions.all.filter((s) => s.host === h.name).length
     return n ? `${n} open` : 'None open'
   }
@@ -135,8 +135,8 @@
                 <a class="answer" href="#/s/{encodeURIComponent(s.id)}" animate:flip={{ duration: motion(350) }} in:fade={{ duration: motion(250) }} {@attach context(() => conversationMenu(s))}>
                   <AgentMark agent={s.agent} color={s.color} />
                   <b>{s.title || s.windowName}</b>
-                  <span>{#if seen.isNew(s)}<i role="img" aria-label="New" title="New since you looked"></i>{/if}{#if s.since}<time>{ago(s.since, now / 1000)}</time>{/if}</span>
-                  {#if hops.moving(s)}<div class="way"><MoveBar {s} /></div>{:else}<p>{says(s).text || 'Nothing said'}</p>{/if}
+                  <span>{#if seen.isNew(s)}<i role="img" aria-label="Unread" title="Unread"></i>{/if}{#if s.since}<time>{ago(s.since, now / 1000)}</time>{/if}</span>
+                  {#if hops.moving(s)}<div class="way"><MoveBar {s} /></div>{:else}<p>{says(s).text || 'No messages'}</p>{/if}
                 </a>
               {/each}
             </div>
@@ -145,14 +145,14 @@
         <div class="shelf"><Shelf now={now / 1000} /></div>
         <section class="usage" aria-label="Usage"><h2><Gauge />Usage</h2><Usage strip /></section>
         {#if sessions.several}
-          <section aria-label="Computers">
-            <h2><Server />Computers</h2>
+          <section aria-label="Hosts">
+            <h2><Server />Hosts</h2>
             <div class="hosts">
               {#each sessions.hosts as h (h.name)}
                 {const off = $derived(away(h))}
                 <div class={{ host: true, off }} title={h.problem} {@attach context(() => hostMenu(h.name))}>
-                  <HostIcon host={h.name} /><b>{h.label || 'This computer'}</b><span>{runs(h)}</span>
-                  <button class="plain icon" disabled={off} aria-label="Start a conversation on {h.label}" title="Start a conversation on {h.label}" onclick={() => onnew(h.name)}><Plus /></button>
+                  <HostIcon host={h.name} /><b>{h.label || 'This host'}</b><span>{runs(h)}</span>
+                  <button class="plain icon" disabled={off} aria-label="New conversation on {h.label}" title="New conversation on {h.label}" onclick={() => onnew(h.name)}><Plus /></button>
                 </div>
               {/each}
             </div>

@@ -233,7 +233,7 @@ def finding(b, url, errs):
         g.goto(url)
         first_talk(g).click()
         expect(g.locator(".answer").last).to_be_visible()
-        bar = g.get_by_role("search", name="In this conversation")
+        bar = g.get_by_role("search", name="Find in conversation")
         field = bar.get_by_role("searchbox")
         count = bar.locator(".count")
         # Whether the match that is looked at is on the screen
@@ -252,7 +252,7 @@ def finding(b, url, errs):
 
         if touch:
             g.locator("article header .about").click(button="right")
-            g.get_by_role("menuitem", name="Find in it").tap()
+            g.get_by_role("menuitem", name="Find in conversation").tap()
         else:
             g.keyboard.press("Control+f")
         expect(field).to_be_focused()
@@ -273,12 +273,12 @@ def finding(b, url, errs):
         assert first == "Older question 69", first
         field.press("Enter")
         expect(count).to_contain_text(re.compile(r"\b2 of \d\d"))
-        bar.get_by_role("button", name="Later match").click()
+        bar.get_by_role("button", name="Next match").click()
         expect(count).to_contain_text(re.compile(r"\b1 of \d\d"))
         g.wait_for_timeout(400)
         g.screenshot(path=f"find-{width}.png")
         field.fill("no such text at all")
-        expect(count).to_have_text("Not found")
+        expect(count).to_have_text("No results")
         assert g.evaluate("document.documentElement.scrollWidth<=innerWidth")
         # The second time it is the browser's
         assert g.evaluate("""() => document.querySelector('.findbar input').dispatchEvent(
@@ -298,7 +298,7 @@ def finding(b, url, errs):
         at = lambda: g.evaluate("decodeURIComponent(location.hash)")
         g.goto(url + "#/s/x%3A0")
         more = g.locator("footer .under > a")
-        expect(more).to_have_accessible_name("2 others need you. Next: Conversation number 3")
+        expect(more).to_have_accessible_name("2 others need input. Next: Conversation number 3")
         g.wait_for_timeout(500)
         g.screenshot(path=f"next-{width}.png")
         box, pill = more.bounding_box(), g.locator("footer .pill").bounding_box()
@@ -306,7 +306,7 @@ def finding(b, url, errs):
         more.click()
         expect(g.locator("article h2")).to_have_text("Conversation number 3")
         # It asks itself, and one other does
-        expect(more).to_have_accessible_name("1 other needs you. Next: Conversation number 1")
+        expect(more).to_have_accessible_name("1 other needs input. Next: Conversation number 1")
         if touch:
             more.tap()
         else:
@@ -351,7 +351,7 @@ def layouts(b, url, errs):
             assert g.evaluate("document.documentElement.scrollWidth<=innerWidth")
             # All are there, what needs the user first, and the last one comes clear of the box
             expect(g.locator("nav.phone a[href^='#/s/']")).to_have_count(11)
-            assert g.locator("nav.phone section h2").all_inner_texts() == ["Needs you", "Failed", "Working", "Done", "Idle"]
+            assert g.locator("nav.phone section h2").all_inner_texts() == ["Needs input", "Failed", "Working", "Done", "Idle"]
             g.locator("nav.phone .scroll").evaluate("e=>e.scrollTop=e.scrollHeight")
             assert boxes(g, "nav.phone .item")[-1]["bottom"] <= below + 1
             side = sidebar(g)
@@ -367,12 +367,12 @@ def layouts(b, url, errs):
 
     g = page(390, 844, True)
     side = sidebar(g)
-    for name in ["New", "Resume", "Bell", "Settings"]:
+    for name in ["New", "Resume", "Notifications", "Settings"]:
         expect(side.get_by_role("button", name=name, exact=True)).to_have_count(1)
     side.get_by_role("button", name="Search", exact=True).tap()
     options = g.get_by_role("option")
     expect(options.first).to_contain_text("Conversation number")
-    expect(g.get_by_role("option", name=re.compile("Next conversation|the sidebar"))).to_have_count(0)
+    expect(g.get_by_role("option", name=re.compile("Next conversation(?! that)|sidebar"))).to_have_count(0)
     # Measured once the sheet has grown to its size
     shot(g, "palette-390.png")
     assert 40 <= options.first.bounding_box()["height"] <= 46, options.first.bounding_box()
@@ -394,7 +394,7 @@ def layouts(b, url, errs):
         g.wait_for_timeout(300)
         shot(g, f"folder-{width}.png")
         assert use.bounding_box()["y"] + use.bounding_box()["height"] <= height
-        assert g.get_by_role("button", name="Up one folder").bounding_box()["height"] >= 40
+        assert g.get_by_role("button", name="Go up").bounding_box()["height"] >= 40
         assert g.locator(".entries").bounding_box()["height"] > height * 0.5
         assert g.evaluate("document.activeElement.tagName") != "INPUT", "the keyboard came up"
         # What the back gesture sends
@@ -414,12 +414,12 @@ def layouts(b, url, errs):
     shot(g, "list-1280.png")
     assert g.evaluate("getComputedStyle(document.documentElement).fontSize") == "15px"
     # The name of the computer has room beside the buttons
-    host = g.get_by_title("The computer that serves this page")
+    host = g.get_by_title("Current server")
     host.evaluate("e => (e.lastChild.textContent = 'build-server-01')")
     assert host.evaluate("e => e.scrollWidth <= e.clientWidth"), host.bounding_box()
-    expect(g.get_by_role("button", name="Bell", exact=True)).to_be_visible()
+    expect(g.get_by_role("button", name="Notifications", exact=True)).to_be_visible()
     assert g.locator("nav .slot.idle a.row").first.bounding_box()["height"] < 44
-    assert g.locator("main section h2").all_inner_texts()[:4] == ["Needs you", "Failed", "Working", "Latest answers"]
+    assert g.locator("main section h2").all_inner_texts()[:4] == ["Needs input", "Failed", "Working", "Latest answers"]
     rows.first.focus()
     g.keyboard.press("ArrowDown")
     expect(rows.nth(1)).to_be_focused()
@@ -443,7 +443,7 @@ def layouts(b, url, errs):
     shot(g, "new-1280.png")
     before = where.inner_text()
     where.press("Enter")
-    chooser = g.get_by_role("dialog", name="Choose a folder")
+    chooser = g.get_by_role("dialog", name="Choose folder")
     finder = chooser.get_by_role("textbox", name="Filter folders")
     expect(finder).to_be_focused()
     # A typed path is one; its last part filters
@@ -459,7 +459,7 @@ def layouts(b, url, errs):
     expect(chooser.locator(".entries button", has_text="class")).to_have_class(re.compile(r"\bat\b"))
     finder.press("Enter")
     expect(chooser.locator("nav [aria-current]")).to_have_text("class")
-    up, entries = chooser.get_by_role("button", name="Up one folder"), chooser.locator(".entries")
+    up, entries = chooser.get_by_role("button", name="Go up"), chooser.locator(".entries")
     expect(entries.locator("button").nth(12)).to_be_attached()
     top = up.bounding_box()["y"]
     assert entries.evaluate("e => { e.scrollTop = 200; return e.scrollTop }") == 200
@@ -483,7 +483,7 @@ def layouts(b, url, errs):
     expect(chooser.get_by_role("button", name="Use usr")).to_be_visible()
     finder.press("Control+Enter")
     expect(where).to_have_accessible_name("Folder, /usr")
-    expect(g.get_by_role("group", name="Folders in use").get_by_role("button", name="usr", exact=True)).to_have_attribute("aria-pressed", "true")
+    expect(g.get_by_role("group", name="Recent folders").get_by_role("button", name="usr", exact=True)).to_have_attribute("aria-pressed", "true")
     g.keyboard.press("Escape")
     expect(g.locator("dialog[open]")).to_have_count(0)
     done(g)
@@ -498,7 +498,7 @@ def layouts(b, url, errs):
     expect(g.locator("nav .mini").first).to_be_visible()
     assert g.locator("nav .mini").first.bounding_box()["height"] <= 40
     shot(g, "tablet.png")
-    g.get_by_role("button", name="Expand the sidebar").click()
+    g.get_by_role("button", name="Expand sidebar").click()
     g.reload()
     expect(g.locator("nav a.row").first).to_be_visible()
     done(g)
@@ -563,7 +563,7 @@ def test(url):
         end = time.monotonic() + 2
         while (left := short()) >= 5 and time.monotonic() < end:
             time.sleep(0.1)
-        gone = g.get_by_role("button", name="Go to latest").count()
+        gone = g.get_by_role("button", name="Jump to latest").count()
         assert left < 5, (when, left, "left the end" if gone else "follows")
 
     with sync_playwright() as p:
@@ -671,7 +671,7 @@ def test(url):
         step("older page keeps place")
         g.locator(".rail button").first.hover()
         expect(g.locator(".rail button").first.locator("span")).to_be_visible()
-        g.get_by_role("button", name="Go to latest").click()
+        g.get_by_role("button", name="Jump to latest").click()
         gap("latest")
         box = g.get_by_label("Prompt", exact=True)
         box.fill("hello web")
@@ -684,9 +684,9 @@ def test(url):
         step("send")
         box.fill("ask")
         box.press("Enter")
-        card = g.get_by_role("region", name="The agent asks")
+        card = g.get_by_role("region", name="Agent question")
         expect(card).to_contain_text("Do you want to proceed?")
-        expect(g.locator("nav .waiting h2")).to_have_text(re.compile("Needs you"))
+        expect(g.locator("nav .waiting h2")).to_have_text(re.compile("Needs input"))
         expect(g.locator("nav .waiting code")).to_have_text("touch hello.txt")
         expect(g).to_have_title(re.compile(r"^\(1\)"))
         gap("ask")
@@ -715,12 +715,12 @@ def test(url):
         g.get_by_role("button", name="Resume", exact=True).click()
         expect(g.locator("dialog .list .row").first).to_be_visible()
         shot("history.png")
-        g.get_by_role("dialog", name="Resume a conversation").get_by_role("button", name="Close", exact=True).click()
+        g.get_by_role("dialog", name="Resume conversation").get_by_role("button", name="Close", exact=True).click()
         g.locator("article header .window").click()
         manage = g.get_by_role("dialog", name="Manage conversation")
         manage.get_by_role("button", name="Close conversation").click()
-        sure = g.get_by_role("dialog", name="Close this conversation?")
-        expect(sure.get_by_role("button", name="Keep open")).to_be_focused()
+        sure = g.get_by_role("dialog", name="Close conversation?")
+        expect(sure.get_by_role("button", name="Cancel")).to_be_focused()
         g.wait_for_timeout(500)
         shot("close.png")
         sure.get_by_role("button", name="Close conversation").click()
@@ -760,10 +760,10 @@ def test(url):
         # Taken off the shelf it is only among the recorded ones
         shelve()
         kept.click(button="right")
-        g.get_by_role("menuitem", name="Remove from the shelf").click()
+        g.get_by_role("menuitem", name="Remove from shelf").click()
         expect(kept).to_have_count(0)
         g.get_by_role("button", name="Resume", exact=True).click()
-        again = g.get_by_role("dialog", name="Resume a conversation")
+        again = g.get_by_role("dialog", name="Resume conversation")
         again.locator(".list .row").first.click()
         again.get_by_role("button", name="Resume", exact=True).click()
         # The row may be there first, and the keys further down do nothing under a dialog
@@ -947,8 +947,8 @@ def test(url):
         time.sleep(6)
         expect(g.locator("nav .row")).to_have_count(2)
         step("a terminal is no second conversation")
-        g.get_by_role("button", name="Collapse the sidebar").click()
-        expect(g.get_by_role("button", name="Expand the sidebar")).to_be_focused()
+        g.get_by_role("button", name="Collapse sidebar").click()
+        expect(g.get_by_role("button", name="Expand sidebar")).to_be_focused()
         expect(g.locator("nav .mini")).to_have_count(2)
         assert g.locator("nav").bounding_box()["width"] < 80
         time.sleep(1)
@@ -961,7 +961,7 @@ def test(url):
         shot("rail-chat.png")
         g.set_viewport_size({"width": 390, "height": 780})
         expect(sidebar(g).locator("a.row")).to_have_count(2)
-        expect(g.get_by_role("button", name="Collapse the sidebar")).to_have_count(0)
+        expect(g.get_by_role("button", name="Collapse sidebar")).to_have_count(0)
         g.keyboard.press("Escape")
         expect(g.locator("dialog[open]")).to_have_count(0)
         g.set_viewport_size({"width": 1280, "height": 860})
@@ -995,13 +995,13 @@ def test(url):
         doomed = "@" + g.url.rsplit("/", 1)[1]
         g.get_by_role("button", name="Close terminal").click()
         ask = g.get_by_role("dialog")
-        expect(ask).to_contain_text("Close this terminal?")
+        expect(ask).to_contain_text("Close terminal?")
         subprocess.run(["tmux", "-S", f"{sys.argv[3]}/tmux.sock", "send-keys", "-t", doomed, "sleep 99", "Enter"], check=True)
         running = ["tmux", "-S", f"{sys.argv[3]}/tmux.sock", "display-message", "-p", "-t", doomed, "#{pane_current_command}"]
         while subprocess.run(running, capture_output=True, text=True, check=True).stdout.strip() != "sleep":
             time.sleep(0.1)
         ask.get_by_role("button", name="Close terminal").click()
-        expect(ask).to_contain_text("Something else runs in it by now. sleep ends")
+        expect(ask).to_contain_text("Another command is running now. sleep will be stopped")
         shot("close-terminal.png")
         expect(g.locator("nav a.row")).to_have_count(4)
         ask.get_by_role("button", name="Close terminal").click()
@@ -1011,7 +1011,7 @@ def test(url):
         assert "#/t/" not in g.url, g.url
         g.locator("nav a.row", has_text="shell").first.click(button="right")
         g.get_by_role("menuitem", name="Close terminal").click()
-        ask.get_by_role("button", name="Keep open").click()
+        ask.get_by_role("button", name="Cancel").click()
         expect(ask).to_have_count(0)
         expect(g.locator("nav a.row")).to_have_count(3)
         # The first try was refused on purpose
@@ -1150,13 +1150,13 @@ def test(url):
         phone.evaluate("() => { navigator.clipboard.readText = () => Promise.reject(new Error('no')) }")
         key("Paste").tap()
         note = phone.locator(".toast")
-        expect(note).to_contain_text("did not let the clipboard be read")
+        expect(note).to_contain_text("Clipboard access is blocked")
         phone.wait_for_timeout(400)
         low = note.bounding_box()
         assert low["y"] + low["height"] <= phone.locator(".keys[role=toolbar]").bounding_box()["y"], "a note covers the keys"
         step("paste, held keys, prefix")
         tmux("copy-mode", "-t", "main:1")
-        down = phone.get_by_role("button", name="To the bottom")
+        down = phone.get_by_role("button", name="Scroll to bottom")
         expect(down).to_be_visible()
         phone.screenshot(path="phone-terminal-history.png")
         down.tap()
@@ -1216,7 +1216,7 @@ def test(url):
         crowd.goto(url)
         expect(crowd.locator("main :is(.ask, .item, .answer)")).to_have_count(8)
         expect(crowd.locator("nav a.row[href^='#/s/']")).to_have_count(11)
-        assert crowd.locator("nav .slot h2").all_inner_texts() == ["Needs you\n1", "Failed\n1", "Working\n3", "Done\n3", "Idle\n3"]
+        assert crowd.locator("nav .slot h2").all_inner_texts() == ["Needs input\n1", "Failed\n1", "Working\n3", "Done\n3", "Idle\n3"]
         first = b.new_page_as_is(viewport={"width": 1440, "height": 900})
         first.goto(url)
         shells = first.locator("nav").get_by_role("button", name=re.compile("^Terminals"))
@@ -1356,7 +1356,7 @@ def terminal_keys(phone, touch, tmux, soon, pane, docs):
     }""")
     drag("Esc", 0, 40)
     expect(phone.get_by_role("toolbar", name="Keys")).to_have_count(0)
-    show = phone.get_by_role("button", name="Show the keys")
+    show = phone.get_by_role("button", name="Show keys")
     phone.wait_for_timeout(400)
     show.tap()
     try:
@@ -1373,7 +1373,7 @@ def terminal_keys(phone, touch, tmux, soon, pane, docs):
     expect(phone).to_have_url(here)
     # Their editor
     phone.get_by_role("button", name="Terminal options").tap()
-    phone.get_by_role("button", name="Change the keys").tap()
+    phone.get_by_role("button", name="Edit keys").tap()
     sheet = phone.get_by_role("dialog", name="Settings")
     row = sheet.get_by_role("group", name="Row 1")
     row.scroll_into_view_if_needed()
@@ -1395,7 +1395,7 @@ def terminal_keys(phone, touch, tmux, soon, pane, docs):
     sheet.get_by_role("button", name="Close", exact=True).tap()
     expect(key("Run")).to_be_visible()
     phone.get_by_role("button", name="Terminal options").tap()
-    phone.get_by_role("button", name="Change the keys").tap()
+    phone.get_by_role("button", name="Edit keys").tap()
     sheet.get_by_role("button", name="Reset to default").tap()
     sheet.get_by_role("button", name="Close", exact=True).tap()
     expect(key("Run")).to_have_count(0)
@@ -1485,8 +1485,8 @@ def phone_settings(b, url, errs):
             look.get_by_role("button", name="All settings").tap()
         settings_part(look, "Gestures")
         time.sleep(0.6)
-        choose(look.get_by_role("button", name=re.compile("^Swipe left")), "Go to latest")
-        again = look.get_by_role("button", name=re.compile("^Preview: Go to latest"))
+        choose(look.get_by_role("button", name=re.compile("^Swipe left")), "Jump to latest")
+        again = look.get_by_role("button", name=re.compile("^Preview: Jump to latest"))
         expect(again).to_be_visible()
         time.sleep(0.75)
         g.screenshot(path=f"settings-{scheme}-swipe.png")
@@ -1924,7 +1924,7 @@ def talk(b, url, errs):
             g.locator("article .scroll").evaluate("e=>e.scrollTop=e.scrollHeight")
             shot("talk")
             g.locator("article .scroll").evaluate("e=>e.scrollTop=0")
-            latest = g.get_by_role("button", name="Go to latest")
+            latest = g.get_by_role("button", name="Jump to latest")
             box = latest.bounding_box()
             # 2.5rem, of a mouse's 15px
             side = 40 if touch else 37.5
@@ -1933,7 +1933,7 @@ def talk(b, url, errs):
             latest.click()
 
             state("waiting", question)
-            card = g.get_by_role("region", name="The agent asks")
+            card = g.get_by_role("region", name="Agent question")
             send = card.get_by_role("button", name="Answer", exact=True)
             expect(card.locator("input[type=radio]").first).to_be_enabled()
             expect(send).to_be_in_viewport()
@@ -1986,7 +1986,7 @@ def talk(b, url, errs):
             field.fill("")
             count = len(answered)
             stop.click()
-            again = g.get_by_role("button", name="Stop: press again")
+            again = g.get_by_role("button", name="Press again to stop")
             expect(again).to_be_visible()
             time.sleep(0.3)
             shot("stop")
@@ -2053,7 +2053,7 @@ def reading(b, url, errs):
         g.keyboard.press("Escape")
     first_talk(g).click()
     scroll = g.locator("article .scroll")
-    latest = g.get_by_role("button", name=re.compile("^Go to latest"))
+    latest = g.get_by_role("button", name=re.compile("^Jump to latest"))
     prompt = g.get_by_role("button", name=re.compile("^Your prompt"))
     expect(g.locator(".answer")).to_have_count(6)
     # The whole of the last answer does not fit: its beginning is what is read first
@@ -2098,7 +2098,7 @@ def reading(b, url, errs):
     font = next((pathlib.Path(__file__).parents[2] / "crates/tmux-harness-web/web/dist/assets").glob("*mono*.woff2"))
     field = look.get_by_label("Font file")
     field.set_input_files({"name": "not.ttf", "mimeType": "font/ttf", "buffer": b"no font at all"})
-    expect(g.get_by_text(re.compile("not.ttf is not used"))).to_be_visible()
+    expect(g.get_by_text(re.compile("Couldn't use not.ttf"))).to_be_visible()
     assert "Noto Serif" in face("body")
     field.set_input_files({"name": "Mine.woff2", "mimeType": "font/woff2", "buffer": font.read_bytes()})
     expect(look.get_by_role("button", name="Font of conversations")).to_contain_text("Your own")
@@ -2156,7 +2156,7 @@ def reading(b, url, errs):
         way = 1
         was = swipe(way)
     assert was is not None and was > 0 and abs(was - y(real)) <= 2, (was, y(real))
-    g.get_by_role("button", name="Go to latest").click()
+    g.get_by_role("button", name="Jump to latest").click()
     time.sleep(0.6)
     ended = y(real)
     assert ended < 0, ended
@@ -2296,7 +2296,7 @@ def composer(url):
         expect(send).to_be_disabled()
         g.screenshot(path="composer-failed.png")
         g.unroute("**/upload")
-        chips.first.get_by_role("button", name="Try screen shot.png again").click()
+        chips.first.get_by_role("button", name="Retry screen shot.png").click()
         expect(chips.first).to_have_class(re.compile("done"))
         g.locator("footer input[type=file]").set_input_files([log, {"name": "empty.txt", "mimeType": "text/plain", "buffer": b""}])
         expect(chips).to_have_count(3)
@@ -2493,7 +2493,7 @@ def composer(url):
         phone.evaluate("navigator.clipboard.writeText('words')")
         phone.get_by_role("button", name="Attach files").tap()
         phone.get_by_role("menuitem", name="Paste image").tap()
-        expect(phone.get_by_text("There is no image in the clipboard")).to_be_visible()
+        expect(phone.get_by_text("No image in the clipboard")).to_be_visible()
         expect(phone.locator("li.done")).to_have_count(0)
         apple.close()
         g.emulate_media(color_scheme="light")
@@ -2558,9 +2558,9 @@ def hosts(url):
         expect(g.locator("nav .away")).to_have_text("asleep is offline")
         expect(g.locator("nav .away")).to_have_attribute("title", re.compile("No route to host"))
         expect(g.locator("nav a.row[href^='#/t/']")).to_have_count(3)
-        computers = g.get_by_role("region", name="Computers").locator(".host")
+        computers = g.get_by_role("region", name="Hosts").locator(".host")
         expect(computers).to_have_count(4)
-        expect(computers.last).to_contain_text("No answer")
+        expect(computers.last).to_contain_text("Offline")
         # Each has its icon in its colour, and only that is coloured
         colour = lambda what: what.evaluate("e => { const c = document.createElement('canvas').getContext('2d'); c.fillStyle = getComputedStyle(e).color; c.fillRect(0, 0, 1, 1); return [...c.getImageData(0, 0, 1, 1).data].slice(0, 3) }")
         look = lambda n: computers.nth(n).locator(".host-icon")
@@ -2572,14 +2572,14 @@ def hosts(url):
         expect(computers.nth(2).locator("svg.lucide-server")).to_be_visible()
         expect(computers.last.locator("span.glyph")).to_have_text("\uf0a0")
         expect(g.locator("nav a.row .when b svg.lucide-laptop").first).to_be_visible()
-        g.locator("main form.start").get_by_role("button", name="Computer").click()
+        g.locator("main form.start").get_by_role("button", name="Host").click()
         expect(g.get_by_role("menuitemradio", name="far", exact=True).locator("svg.lucide-laptop")).to_be_visible()
         g.wait_for_timeout(400)
         g.screenshot(path="hosts-looks.png")
         g.keyboard.press("Escape")
         computers.nth(1).click(button="right")
         g.get_by_role("menuitem", name="New conversation on far").click()
-        expect(g.get_by_role("dialog", name="New conversation").get_by_role("button", name="Computer, far", exact=True)).to_be_visible()
+        expect(g.get_by_role("dialog", name="New conversation").get_by_role("button", name="Host, far", exact=True)).to_be_visible()
         g.get_by_role("dialog", name="New conversation").get_by_role("button", name="Close", exact=True).click()
         time.sleep(0.8)
         g.screenshot(path="hosts-board.png")
@@ -2622,7 +2622,7 @@ def hosts(url):
         d.route_web_socket(re.compile("/h/far/v1/events"), stream)
         d.goto(url)
         rows = d.locator("nav a.row[href^='#/s/far%2F']")
-        lost = d.locator("nav .away", has_text=re.compile(r"Lost far\."))
+        lost = d.locator("nav .away", has_text=re.compile(r"far disconnected\."))
         expect(rows).to_have_count(1)
         expect(d.locator("nav .away")).to_have_count(1)
         streams[-1].close()
@@ -2743,14 +2743,14 @@ def hosts(url):
         sheet = g.get_by_role("dialog", name="New conversation")
         expect(sheet.get_by_role("button", name="Start", exact=True)).to_be_enabled()
         g.screenshot(path="hosts-new.png")
-        sheet.get_by_role("button", name="Computer, far", exact=True).click()
+        sheet.get_by_role("button", name="Host, far", exact=True).click()
         expect(g.get_by_role("menuitemradio", name="asleep")).to_be_disabled()
         expect(g.get_by_role("menuitemradio", name="far", exact=True)).to_be_checked()
         g.keyboard.press("Escape")
         expect(sheet).to_be_visible()
         sheet.get_by_role("button", name="Close", exact=True).click()
         g.get_by_role("button", name="Resume", exact=True).click()
-        sheet = g.get_by_role("dialog", name="Resume a conversation")
+        sheet = g.get_by_role("dialog", name="Resume conversation")
         rows = sheet.locator(".row")
         # Of all hosts, each with its name
         expect(rows.filter(has=g.locator(".on", has_text=re.compile("^far$")))).not_to_have_count(0)
@@ -2759,11 +2759,11 @@ def hosts(url):
         every = rows.count()
         time.sleep(0.4)
         g.screenshot(path="hosts-resume.png")
-        choose(sheet.get_by_role("button", name=re.compile("^Computer, ")), "far")
+        choose(sheet.get_by_role("button", name=re.compile("^Host, ")), "far")
         expect(sheet.locator(".row .on")).to_have_count(0)
         expect(rows).not_to_have_count(every)
         expect(rows).not_to_have_count(0)
-        choose(sheet.get_by_role("button", name=re.compile("^Computer, ")), "Every computer")
+        choose(sheet.get_by_role("button", name=re.compile("^Host, ")), "All hosts")
         expect(rows).to_have_count(every)
         g.set_viewport_size({"width": 390, "height": 780})
         expect(rows.first).to_be_visible()
@@ -2967,7 +2967,7 @@ def resume(b, url, watch, step):
     m.goto(url)
     new_conversation(m)
     m.get_by_role("dialog", name="New conversation").get_by_role("button", name="Resume", exact=True).tap()
-    sheet = m.get_by_role("dialog", name="Resume a conversation")
+    sheet = m.get_by_role("dialog", name="Resume conversation")
     rows = sheet.locator(".row")
     expect(rows).to_have_count(7)
     time.sleep(0.6)
@@ -2975,7 +2975,7 @@ def resume(b, url, watch, step):
     assert m.evaluate("document.activeElement.tagName") == "DIALOG"
     rows.filter(has_text="lost").tap()
     expect(sheet.locator(".said")).to_contain_text("Looking into lost")
-    expect(sheet).to_contain_text("can only be read")
+    expect(sheet).to_contain_text("Folder not found. Read-only.")
     expect(sheet.get_by_role("button", name="Resume", exact=True)).to_have_count(0)
     # Escape is what the back gesture sends: to the list first
     m.keyboard.press("Escape")
@@ -2987,7 +2987,7 @@ def resume(b, url, watch, step):
     go = sheet.get_by_role("button", name="Resume", exact=True).bounding_box()
     assert go["height"] >= 44 and go["y"] + go["height"] <= 780, go
     assert m.evaluate("document.documentElement.scrollWidth<=innerWidth")
-    sheet.get_by_role("button", name="Back to the list").tap()
+    sheet.get_by_role("button", name="Back").tap()
     expect(rows.first).to_be_visible()
     phone.close()
     step("phone: recorded conversations are read before they are resumed")
@@ -2997,7 +2997,7 @@ def resume(b, url, watch, step):
     g.goto(url)
     expect(g.locator("nav a.row").first).to_be_visible()
     g.keyboard.press("Alt+h")
-    sheet = g.get_by_role("dialog", name="Resume a conversation")
+    sheet = g.get_by_role("dialog", name="Resume conversation")
     rows = sheet.locator(".row")
     expect(rows).to_have_count(7)
     expect(sheet.locator(".said")).to_contain_text("Looking into")
@@ -3007,7 +3007,7 @@ def resume(b, url, watch, step):
     # One that is open is gone to
     search.fill("work on beta")
     expect(rows).to_have_count(1)
-    expect(sheet.get_by_role("button", name="Go to it")).to_be_visible()
+    expect(sheet.get_by_role("button", name="Open", exact=True)).to_be_visible()
     # What does not match is gone before the daemon has answered
     search.fill("")
     expect(rows).to_have_count(7)
@@ -3033,17 +3033,17 @@ def resume(b, url, watch, step):
     time.sleep(0.6)
     g.screenshot(path="resume-search.png")
     search.fill("no such thing")
-    expect(sheet).to_contain_text("No recorded conversation matches")
+    expect(sheet).to_contain_text("No matching conversations")
     search.fill("")
     expect(rows).to_have_count(7)
     folder = sheet.get_by_role("button", name=re.compile("^Folder, "))
     folder.click()
     offered = g.get_by_role("menu").get_by_role("menuitemradio")
-    expect(offered.first).to_have_text(re.compile("Every folder"))
+    expect(offered.first).to_have_text(re.compile("All folders"))
     offered.filter(has_text="gone").click()
     expect(rows).to_have_count(1)
     expect(rows).to_contain_text("lost")
-    choose(folder, "Every folder")
+    choose(folder, "All folders")
     expect(rows).to_have_count(7)
     first = sheet.locator(".row.picked").inner_text()
     search.press("ArrowDown")
@@ -3089,7 +3089,7 @@ def resume(b, url, watch, step):
     f.screenshot(path="palette-messages.png")
     box.press("Enter")
     expect(f).to_have_url(re.compile("00000006"))
-    bar = f.get_by_role("search", name="In this conversation")
+    bar = f.get_by_role("search", name="Find in conversation")
     expect(bar.get_by_role("searchbox")).to_have_value("marmalade")
     expect(bar.locator(".count")).to_contain_text("1 of 1")
     # One that is closed is picked in Resume, with the search that found it
@@ -3097,7 +3097,7 @@ def resume(b, url, watch, step):
     box.fill("looking into lost")
     expect(said).to_have_text("Looking into lost")
     box.press("Enter")
-    sheet = f.get_by_role("dialog", name="Resume a conversation")
+    sheet = f.get_by_role("dialog", name="Resume conversation")
     expect(sheet.locator(".row.picked")).to_contain_text("lost")
     expect(sheet.locator(".said")).to_contain_text("Looking into lost")
     expect(sheet.get_by_role("searchbox")).to_have_value("looking into lost")
@@ -3197,7 +3197,7 @@ def resume(b, url, watch, step):
     prompt.fill("Which jam is that?")
     prompt.press("Enter")
     ours = sends.locator(".outgoing", has_text="Which jam is that?")
-    expect(ours).to_contain_text("It may have arrived. The prompt left the composer")
+    expect(ours).to_contain_text("May not have been sent. The prompt left the composer")
     record(type="queue-operation", operation="enqueue", content=f"{clip}\nWhich jam is that?")
     expect(ours).to_contain_text("Queued")
     expect(ours).to_have_count(1)
@@ -3454,7 +3454,7 @@ def resume(b, url, watch, step):
     m = tablet.new_page()
     watch(m)
     m.goto(url)
-    m.get_by_role("button", name="Expand the sidebar").tap()
+    m.get_by_role("button", name="Expand sidebar").tap()
     card = m.locator(f'nav a.row[href="#/s/claude%3A{conversation("archive")}"]')
     expect(card).to_be_visible()
     time.sleep(1.5)
@@ -3559,7 +3559,7 @@ def hop(url):
         expect(m.locator(".answer").last).to_contain_text("Looking into alpha")
         move = sheet(m)
         move.get_by_role("button", name="there").tap()
-        expect(move).to_contain_text("1 changed file is not committed")
+        expect(move).to_contain_text("1 uncommitted file will stay here")
         move.locator("summary").tap()
         expect(move).to_contain_text("draft.txt")
         time.sleep(0.4)
@@ -3574,20 +3574,20 @@ def hop(url):
         box = m.get_by_label("Prompt", exact=True)
         box.fill("ask")
         m.get_by_role("button", name="Send", exact=True).tap()
-        expect(m.get_by_role("region", name="The agent asks")).to_be_visible()
+        expect(m.get_by_role("region", name="Agent question")).to_be_visible()
         sheet(m)
         move.get_by_role("button", name="there").tap()
-        expect(move).to_contain_text("finishes its turn first")
+        expect(move).to_contain_text("Moves after this turn")
         move.get_by_role("button", name="Move", exact=True).tap()
-        note = m.get_by_role("region", name="Moving to another computer")
-        expect(note).to_contain_text("Waiting for the agent to finish its turn")
+        note = m.get_by_role("region", name="Moving to another host")
+        expect(note).to_contain_text("Waiting for this turn to finish")
         # It can still be answered, and takes nothing else
-        expect(m.get_by_role("region", name="The agent asks")).to_be_visible()
-        expect(m.locator("footer .readonly")).to_contain_text("No new prompts")
+        expect(m.get_by_role("region", name="Agent question")).to_be_visible()
+        expect(m.locator("footer .readonly")).to_contain_text("New prompts are paused")
         time.sleep(0.4)
         m.screenshot(path="hop-waits.png")
         # It must not hide what the agent waits for
-        low, asks = note.bounding_box(), m.get_by_role("region", name="The agent asks").bounding_box()
+        low, asks = note.bounding_box(), m.get_by_role("region", name="Agent question").bounding_box()
         assert low["y"] + low["height"] <= asks["y"], (low, asks)
         note.get_by_role("button", name="Cancel").tap()
         expect(note).to_have_count(0)
@@ -3595,7 +3595,7 @@ def hop(url):
         sheet(m)
         move.get_by_role("button", name="there").tap()
         move.get_by_role("button", name="Move", exact=True).tap()
-        expect(note).to_contain_text("Waiting for the agent to finish its turn")
+        expect(note).to_contain_text("Waiting for this turn to finish")
         # The page is not needed for it
         phone.close()
         subprocess.run(["tmux", "-S", str(base / "here/tmux.sock"), "send-keys", "-t", "main:alpha", "1"], check=True)
@@ -3752,7 +3752,7 @@ def move(url):
         step("a row of the sidebar onto a tmux session")
 
         drag(g, row(g, "echo"), lambda: chip(g, "main"))
-        expect(g.locator(".toast")).to_contain_text("Not moved: it is the last window")
+        expect(g.locator(".toast")).to_contain_text("Couldn't move: the last window")
         real(solo="echo", main="shell alpha beta")
         step("a refused move goes back and says why")
 
@@ -3819,7 +3819,7 @@ def move(url):
         }""", dropped)
         assert effect == "copy", effect
         expect(row(g, "delta")).to_have_attribute("data-receiving", "")
-        expect(g.get_by_text("Drop to attach to the prompt")).to_have_count(0)
+        expect(g.get_by_text("Drop to attach")).to_have_count(0)
         # The view still changes to the conversation
         time.sleep(0.6)
         g.screenshot(path="move-drop-row.png")
@@ -3856,7 +3856,7 @@ def move(url):
         t = tablet.new_page()
         watch(t)
         t.goto(url)
-        t.get_by_role("button", name="Expand the sidebar").tap()
+        t.get_by_role("button", name="Expand sidebar").tap()
         order(t, now)
         touch = tablet.new_cdp_session(t)
 
@@ -4076,16 +4076,16 @@ def saved_resets(b, url, errs):
         else:
             place = m.locator("nav .limits")
             press(place.locator("summary", has_text="Codex"))
-        expect(place.locator("details", has_text="Claude").get_by_role("button", name="Use one")).to_have_count(0)
+        expect(place.locator("details", has_text="Claude").get_by_role("button", name="Use reset")).to_have_count(0)
         codex = place.locator("details", has_text="Codex")
-        expect(codex).to_contain_text("2 saved resets, the first until")
+        expect(codex).to_contain_text("2 saved resets, first expires")
         codex.scroll_into_view_if_needed()
         time.sleep(0.4)
         m.screenshot(path=f"resets-list-{name}.png")
         # The longest name with a count beside it keeps its number inside the line
         spills = place.locator("summary").evaluate_all("all => all.filter(s => [...s.querySelectorAll('*')].some(e => e.getBoundingClientRect().right > s.getBoundingClientRect().right - 4)).map(s => s.textContent)")
         assert not spills, spills
-        press(codex.get_by_role("button", name="Use one"))
+        press(codex.get_by_role("button", name="Use reset"))
         ask = m.get_by_role("dialog", name="Use a saved reset?")
         expect(ask).to_contain_text("Resets your Codex usage limits")
         expect(ask.get_by_role("radio")).to_have_count(0)
@@ -4101,31 +4101,31 @@ def saved_resets(b, url, errs):
         else:
             m.touchscreen.tap(200, 20)
             expect(ask).to_be_hidden()
-        press(place.locator("details", has_text="Antigravity").get_by_role("button", name="Use one"))
-        expect(ask).to_contain_text("Stays as it is")
-        expect(ask).to_contain_text("No limit is reached yet")
+        press(place.locator("details", has_text="Antigravity").get_by_role("button", name="Use reset"))
+        expect(ask).to_contain_text("Not affected")
+        expect(ask).to_contain_text("No limit reached yet")
         expect(ask.get_by_role("radio", name="Weekly reset")).to_be_disabled()
         expect(ask).to_contain_text("Not enough of the limit is used up yet")
         time.sleep(0.4)
         m.screenshot(path=f"resets-kinds-{name}.png")
-        press(ask.get_by_role("button", name="Keep it"))
+        press(ask.get_by_role("button", name="Cancel"))
         assert not asked
         ctx.close()
     print("ok controls: saved resets, shown and asked about on four screens", flush=True)
 
     ctx, m = page(1440, 900, "dark")
     m.locator("nav .limits summary", has_text="Codex").click()
-    use_one = m.locator("nav .limits details", has_text="Codex").get_by_role("button", name="Use one")
+    use_one = m.locator("nav .limits details", has_text="Codex").get_by_role("button", name="Use reset")
     ask = m.get_by_role("dialog", name="Use a saved reset?")
     go = ask.get_by_role("button", name="Use reset")
     said = lambda text: expect(m.get_by_text(text)).to_be_visible()
 
     # The answer gets lost, twice: the same use is asked for again
-    unknown = {"code": "outcome_unknown", "message": "whether the reset was used is not known", "duplicateRisk": True}
+    unknown = {"code": "outcome_unknown", "message": "the reset may have been used", "duplicateRisk": True}
     answers += [(None, None), (502, unknown), (200, {"outcome": "reset", "resets": {"available": 1}})]
     use_one.click()
     go.click()
-    said("limits were reset, 1 saved reset left")
+    said("limits reset, 1 saved reset left")
     expect(ask).to_be_hidden()
     assert [a[0] for a in asked] == ["usage/codex/reset"] * 3, asked
     assert len({a[1]["operationId"] for a in asked}) == 1, asked
@@ -4134,7 +4134,7 @@ def saved_resets(b, url, errs):
     # Another use has another name
     first = asked[0][1]["operationId"]
     asked.clear()
-    for outcome, text in (("nothingToReset", "No reset was used"), ("noneLeft", "no saved reset left")):
+    for outcome, text in (("nothingToReset", "No reset was used"), ("noneLeft", "no saved resets left")):
         answers.append((200, {"outcome": outcome}))
         use_one.click()
         go.click()
@@ -4157,13 +4157,13 @@ def saved_resets(b, url, errs):
     asked.clear()
     answers += [(502, unknown), (409, {"code": "resets_changed", "message": "changed", "duplicateRisk": False})]
     go.click()
-    expect(ask.get_by_role("alert")).to_contain_text("the first try may have used one")
+    expect(ask.get_by_role("alert")).to_contain_text("one may already have been used")
     # Refused after one: it stays the same use
     answers += [(502, unknown), (409, {"code": "reset_refused", "message": "no Codex app-server is connected", "duplicateRisk": False})]
     go.click()
     expect(ask.get_by_role("alert")).to_contain_text("No Codex app-server")
     answers.append((200, {"outcome": "nothingToReset"}))
-    ask.get_by_role("button", name="Ask again").click()
+    ask.get_by_role("button", name="Retry").click()
     expect(ask).to_be_hidden()
     ids = [a[1]["operationId"] for a in asked]
     assert ids[0] == ids[1] != ids[2] and ids[2] == ids[3] == ids[4] and len(ids) == 5, ids
@@ -4173,13 +4173,13 @@ def saved_resets(b, url, errs):
     asked.clear()
     answers += [(502, unknown)] * 6
     go.click()
-    again = ask.get_by_role("button", name="Ask again")
+    again = ask.get_by_role("button", name="Retry")
     expect(again).to_be_visible(timeout=60000)
-    expect(ask).to_contain_text("never uses a second one")
+    expect(ask).to_contain_text("never uses a second reset")
     m.screenshot(path="resets-unknown.png")
     answers.append((200, {"outcome": "reset", "resets": {"available": 0}}))
     again.click()
-    said("That was the last saved reset")
+    said("no saved resets left")
     assert len(asked) == 7 and len({a[1]["operationId"] for a in asked}) == 1, asked
     ctx.close()
     print("ok controls: a saved reset is used once, whatever happens to the answer", flush=True)
@@ -4286,7 +4286,7 @@ def controls(url):
         assert topic() == "Something else"
         expect(name).to_contain_text("Mine")
         rename()
-        manage.get_by_role("button", name="Use the agent's title").click()
+        manage.get_by_role("button", name="Use agent's title").click()
         expect(name).to_contain_text("Something else")
         manage.get_by_role("button", name="Close", exact=True).click()
         topic("--clear")
@@ -4364,7 +4364,7 @@ def controls(url):
         sheet = g.get_by_role("dialog", name="Model")
         expect(sheet.locator(".rows button").first).to_be_visible()
         shot("controls-model.png")
-        sheet.get_by_label("Other model").fill("opus")
+        sheet.get_by_label("Model name").fill("opus")
         sheet.get_by_role("button", name="Switch", exact=True).click()
         expect(sheet).to_have_count(0)
         expect(model).to_contain_text("next: opus", ignore_case=True)
@@ -4399,14 +4399,14 @@ def controls(url):
         about = w.get_by_role("dialog", name="Manage conversation")
         about.locator(".picks button", has_text=re.compile("Mode(?!l)")).click()
         sheet = w.get_by_role("dialog", name="Permission mode")
-        expect(sheet).to_contain_text("Claude is working")
+        expect(sheet).to_contain_text("Available when Claude has finished")
         expect(sheet.get_by_role("button", name="Plan")).to_be_disabled()
         sheet.get_by_role("button", name="Close").click()
         about.get_by_role("button", name="Close", exact=True).click()
         during.locator(".model").click()
         sheet = w.get_by_role("dialog", name="Model")
-        expect(sheet).not_to_contain_text("Claude is working")
-        sheet.get_by_label("Other model").fill("sonnet")
+        expect(sheet).not_to_contain_text("Available when Claude has finished")
+        sheet.get_by_label("Model name").fill("sonnet")
         with w.expect_response("**/model") as switched:
             sheet.get_by_role("button", name="Switch", exact=True).click()
         assert switched.value.status == 204, switched.value.status
@@ -4450,7 +4450,7 @@ def controls(url):
         box.fill("still at the old one")
         box.press("Enter")
         expect(g.locator(".answer").last).to_contain_text("Echo: still at the old one")
-        expect(g.get_by_text("Not switched to Medium: the agent still runs with Low.")).to_be_visible(timeout=60000)
+        expect(g.get_by_text("Couldn't switch to Medium: the agent still uses Low.")).to_be_visible(timeout=60000)
         expect(effort).to_have_text("Low")
         reports("high")
         expect(effort).to_have_text("High")
@@ -4522,9 +4522,9 @@ def controls(url):
             assert area["x"] + area["width"] <= size[0] - 8 and told["x"] + told["width"] <= area["x"], (told, area)
             use.click()
             ask = m.get_by_role("dialog", name="Use a saved reset?")
-            expect(ask).to_contain_text("does not say which")
+            expect(ask).to_contain_text("Not specified by the agent")
             expect(ask).to_contain_text("None")
-            ask.get_by_role("button", name="Keep it").click()
+            ask.get_by_role("button", name="Cancel").click()
             assert m.evaluate("document.documentElement.scrollWidth<=innerWidth")
             time.sleep(0.4)
             m.screenshot(path=f"resets-limit-{name}.png")
@@ -4565,8 +4565,8 @@ def controls(url):
         n.route_web_socket(re.compile("/v1/events"), lambda ws: (streams.append(ws), ws.send(json.dumps(crowd))))
         n.goto(url)
         expect(n.locator("nav a.row")).not_to_have_count(0)
-        n.get_by_role("button", name="Bell").click()
-        expect(n.locator(".toasts")).to_contain_text("and a notification")
+        n.get_by_role("button", name="Notifications").click()
+        expect(n.locator(".toasts")).to_contain_text("Notifications on")
         n.evaluate("Object.defineProperty(document, 'hidden', { get: () => true })")
         # A headless browser shows none and takes its permission back, so the call is what can be seen
         n.evaluate("""() => {
@@ -4590,7 +4590,7 @@ def controls(url):
         c.set_offline(True)
         g.reload()
         # With the list as it was
-        expect(g.locator("nav .lost")).to_contain_text("No connection. This is from")
+        expect(g.locator("nav .lost")).to_contain_text("No connection. Last update")
         expect(g.locator("nav a.row")).not_to_have_count(0)
         assert g.evaluate("fetch('/v1/health').then(() => false, () => true)")
         shot("controls-offline.png")
@@ -4624,7 +4624,7 @@ def controls(url):
         p1.wait_for_function("!!navigator.serviceWorker.controller")
         assert p1.evaluate(share, "image")
         p1.reload()
-        sheet = p1.get_by_role("dialog", name="Add to which conversation?")
+        sheet = p1.get_by_role("dialog", name="Add to conversation")
         expect(sheet).to_contain_text("Schöner Schirm.png")
         expect(sheet.locator(".talks button")).not_to_have_count(0)
         time.sleep(0.5)
@@ -4647,7 +4647,7 @@ def controls(url):
         # Text without a link is something to answer
         p1.evaluate(share, "passage")
         p1.reload()
-        expect(sheet.get_by_role("checkbox", name="As a quote")).to_be_checked()
+        expect(sheet.get_by_role("checkbox", name="Add as quote")).to_be_checked()
         time.sleep(0.5)
         p1.screenshot(path="controls-share-text.png")
         sheet.locator(".talks button").first.click()
@@ -4989,7 +4989,7 @@ def panels(url):
                 pull(bar, 80 if where == "top" else -80, 600)
                 time.sleep(0.4)
                 assert abs(sheet.bounding_box()["height"] - was - 80) < 12, (where, was, sheet.bounding_box())
-                sheet.get_by_role("button", name="Hide the panel").tap()
+                sheet.get_by_role("button", name="Hide panel").tap()
                 expect(sheet).to_have_count(0)
             touch.close()
             step("with a place of its own, below and above the conversation")
@@ -5004,12 +5004,12 @@ def panels(url):
             step("phone and light")
 
             drawer.get_by_role("button", name="Stop").click()
-            expect(drawer.get_by_role("button", name="Stop it?")).to_be_visible()
+            expect(drawer.get_by_role("button", name="Confirm stop")).to_be_visible()
             shot("panels-stop.png")
             expect(drawer.locator(".outcome")).to_have_text("Running")
-            drawer.get_by_role("button", name="Stop it?").click()
+            drawer.get_by_role("button", name="Confirm stop").click()
             expect(drawer.locator(".outcome")).to_have_text(re.compile("Ended|Exit"))
-            expect(button).to_have_accessible_name(re.compile("a panel has failed"))
+            expect(button).to_have_accessible_name(re.compile("panel failed"))
             step("stop, asked twice")
             # Where Stop was, it takes no press at first
             gone = drawer.get_by_role("button", name="Remove")
@@ -5071,7 +5071,7 @@ def panels(url):
             lines.filter(has_text="far log").click(button="right")
             item = g.get_by_role("menu").get_by_role("menuitem")
             item.filter(has_text="Remove").click()
-            item.filter(has_text="Stop and remove it?").click()
+            item.filter(has_text="Confirm stop and remove").click()
             expect(lines).to_have_count(1)
             run(cli, "panel", "close", "--kind", "all", env=env)
             expect(button).to_have_count(0)
@@ -5136,7 +5136,7 @@ def menus(url):
         g.goto(url)
         row = g.locator("nav a.row[href^='#/s/']")
         right(row)
-        expect(item("Open in a new tab")).to_be_visible()
+        expect(item("Open in new tab")).to_be_visible()
         shot("menus-row.png")
         g.keyboard.press("Escape")
         gone()
@@ -5152,7 +5152,7 @@ def menus(url):
         g.keyboard.press("Shift+F10")
         expect(item("Open")).to_be_focused()
         g.keyboard.press("ArrowDown")
-        expect(item("Open in a new tab")).to_be_focused()
+        expect(item("Open in new tab")).to_be_focused()
         g.keyboard.press("End")
         expect(item("Close conversation")).to_be_focused()
         g.keyboard.press("Home")
@@ -5198,7 +5198,7 @@ def menus(url):
         step("an answer: markdown, text, code, link, selection")
 
         right(g.locator(".user").last)
-        item("Put into the composer").click()
+        item("Insert into prompt").click()
         box = g.get_by_label("Prompt", exact=True)
         expect(box).to_have_value(re.compile("Why does the login test"))
         expect(box).to_be_focused()
@@ -5265,9 +5265,9 @@ def menus(url):
         right(panel.locator("header h3"))
         shot("menus-panel.png")
         item("Remove").click()
-        expect(item("Stop and remove it?")).to_be_visible()
+        expect(item("Confirm stop and remove")).to_be_visible()
         expect(panel).to_have_count(1)
-        item("Stop and remove it?").click()
+        item("Confirm stop and remove").click()
         expect(panel).to_have_count(0)
         step("a panel, closing asked twice")
 
@@ -5307,7 +5307,7 @@ def menus(url):
         shot("menus-light.png")
         # A right click outside closes it and opens the one of what is there
         g.mouse.click(160, 640, button="right")
-        expect(item("Turn the bell on")).to_be_visible()
+        expect(item("Turn on notifications")).to_be_visible()
         g.mouse.click(900, 40)
         gone()
         right(g.locator("main .page > .scroll"), position={"x": 600, "y": 8})
@@ -5358,7 +5358,7 @@ def menus(url):
         g.locator("nav a.row[href^='#/s/']").click()
         box.fill("ask")
         box.press("Enter")
-        expect(g.get_by_role("region", name="The agent asks")).to_be_visible()
+        expect(g.get_by_role("region", name="Agent question")).to_be_visible()
         g.goto(url)
         # A menu holds what was there when it opened
         expect(card.locator("code")).to_have_text("touch hello.txt")
@@ -5381,7 +5381,7 @@ def menus(url):
         expect(sure).to_be_visible()
         time.sleep(0.4)
         m.screenshot(path="swipe-away-asks.png")
-        sure.get_by_role("button", name="Keep open").tap()
+        sure.get_by_role("button", name="Cancel").tap()
         expect(waiting).to_be_visible()
         assert abs(waiting.bounding_box()["x"] - area["x"]) < 1
         phone.close()
@@ -5472,7 +5472,7 @@ def menus(url):
         assert sheet.get_by_role("menuitem").first.bounding_box()["height"] >= 44
         shot("menus-phone.png", phone)
         expect(sheet.get_by_role("menuitem", name="Open", exact=True)).to_have_count(0)
-        expect(sheet.get_by_role("menuitem", name="Open in a new tab")).to_have_count(0)
+        expect(sheet.get_by_role("menuitem", name="Open in new tab")).to_have_count(0)
         expect(sheet.get_by_role("menuitem", name="Close conversation")).to_be_visible()
         sheet.get_by_role("menuitem", name="Copy…").tap()
         expect(sheet.get_by_role("menuitem", name="Copy title")).to_be_visible()
@@ -5735,11 +5735,11 @@ def tasks(url):
         survey = sheet.locator("li:has(.label)").filter(has_text="Survey the parser").get_by_role("button")
         background(slow).click()
         survey.click()
-        soon = sheet.get_by_role("status").filter(has_text="Loading what it did")
+        soon = sheet.get_by_role("status").filter(has_text="Loading activity")
         expect(soon).to_be_visible()
         expect(soon).not_to_contain_text("slow")
         shot("tasks-agent-loading.png", slow)
-        expect(soon).to_contain_text("Loading. The connection is slow")
+        expect(soon).to_contain_text("Loading. Slow connection")
         shot("tasks-agent-slow.png", slow)
         assert "last=60" in asked[0], asked
         back = sheet.get_by_role("button", name="All panels and tasks")
@@ -5782,7 +5782,7 @@ def tasks(url):
         expect(drawer.locator("li.failed")).to_have_count(1)
         expect(drawer.locator("li.completed")).to_contain_text("Done")
         shot("tasks-ended.png")
-        drawer.get_by_role("button", name="Hide the list").click()
+        drawer.get_by_role("button", name="Hide list").click()
         expect(drawer).to_have_count(0)
         record("assistant", [{"type": "text", "text": "All looked at."}])
         expect(g.locator(".answer").last).to_contain_text("All looked at.")
@@ -5902,10 +5902,10 @@ def look_at_board(b, url, errs, expect):
         g.screenshot(path=f"start-{name}.png")
         g.context.close()
     g, _, _ = page(1440, 900, 11, hosts=["far", "asleep"])
-    computers = g.get_by_role("region", name="Computers").locator(".host")
+    computers = g.get_by_role("region", name="Hosts").locator(".host")
     expect(computers).to_have_count(3)
     expect(computers.nth(1)).to_contain_text("2 open")
-    expect(computers.nth(2)).to_contain_text("No answer")
+    expect(computers.nth(2)).to_contain_text("Offline")
     expect(computers.nth(2).get_by_role("button")).to_be_disabled()
     # What runs over there is in the same groups, with its name
     expect(g.locator("main .item", has_text="far")).to_have_count(1)
@@ -5915,7 +5915,7 @@ def look_at_board(b, url, errs, expect):
     g.context.close()
 
     g, sockets, snapshot = page(1440, 900, 11)
-    assert g.locator("main section h2").all_inner_texts()[:4] == ["Needs you", "Failed", "Working", "Latest answers"]
+    assert g.locator("main section h2").all_inner_texts()[:4] == ["Needs input", "Failed", "Working", "Latest answers"]
     expect(card(g, 0)).to_contain_text("Run the whole test suite")
     expect(card(g, 0)).to_contain_text(re.compile(r"1 min 1\d s"))
     expect(card(g, 4)).to_contain_text("Read transcript.rs")
@@ -5924,7 +5924,7 @@ def look_at_board(b, url, errs, expect):
     expect(card(g, 1).get_by_role("button")).to_have_text(["Allow", "Deny"])
     expect(card(g, 2)).to_contain_text("Shall I deploy it?")
     expect(card(g, 6)).to_contain_text("API Error")
-    new = g.locator("main").get_by_role("img", name="New", exact=True)
+    new = g.locator("main").get_by_role("img", name="Unread", exact=True)
     expect(new).to_have_count(2)
     # Whatever is said, the rows stay where they are
     before = places(g)
@@ -5943,8 +5943,8 @@ def look_at_board(b, url, errs, expect):
     g.goto(url + "#/")
     expect(new).to_have_count(1)
     g.reload()
-    expect(card(g, 6).get_by_role("img", name="New", exact=True)).to_have_count(1)
-    expect(card(g, 2).get_by_role("img", name="New", exact=True)).to_have_count(0)
+    expect(card(g, 6).get_by_role("img", name="Unread", exact=True)).to_have_count(1)
+    expect(card(g, 2).get_by_role("img", name="Unread", exact=True)).to_have_count(0)
     g.context.close()
 
 
@@ -6074,14 +6074,14 @@ def push(url):
         g.on("pageerror", lambda e: errs.append(str(e)))
         g.goto(url)
         g.wait_for_function("navigator.serviceWorker.ready.then(() => true)")
-        g.get_by_role("button", name="Bell").click()
-        expect(g.locator(".toasts")).to_contain_text("hidden or closed")
+        g.get_by_role("button", name="Notifications").click()
+        expect(g.locator(".toasts")).to_contain_text("even when this page is closed")
         assert g.evaluate("posts") == [["/push/subscribe", {"userVisibleOnly": True, "size": 65}]], g.evaluate("posts")
         g.get_by_role("button", name="Settings").click()
         look = g.get_by_role("dialog", name="Settings")
         settings_part(look, "Notifications")
         look.get_by_role("button", name="Send", exact=True).click()
-        expect(look.get_by_role("status")).to_contain_text("Sent")
+        expect(look.get_by_role("status")).to_contain_text("Notification sent")
         look.get_by_role("status").scroll_into_view_if_needed()
         g.screenshot(path="push-settings.png")
         g.set_viewport_size({"width": 390, "height": 780})
@@ -6093,7 +6093,7 @@ def push(url):
         # A page that comes back says again that it wants them
         g.wait_for_function("posts.length === 1 && posts[0][0] === '/push/subscribe'")
         g.set_viewport_size({"width": 1100, "height": 800})
-        g.get_by_role("button", name="Bell").click()
+        g.get_by_role("button", name="Notifications").click()
         g.wait_for_function("posts.at(-1)[0] === '/push/unsubscribe'")
         step("the bell subscribes and unsubscribes")
 
@@ -6205,7 +6205,7 @@ def start(url):
         begin(g, "app", "tidy up the login")
         g.screenshot(path="start-new.png")
         g.keyboard.press("Control+Enter")
-        waits = g.locator(".draft", has_text="Sent once")
+        waits = g.locator(".draft", has_text="Sends when")
         expect(waits).to_contain_text("tidy up the login")
         expect(g.get_by_label("Prompt", exact=True)).to_have_value("")
         g.wait_for_timeout(700)
@@ -6219,10 +6219,10 @@ def start(url):
 
         begin(g, "asks", "what is in here")
         g.get_by_role("button", name="Start", exact=True).click()
-        expect(g.locator("section[aria-label='The agent asks']")).to_contain_text("Trust this folder?")
+        expect(g.locator("section[aria-label='Agent question']")).to_contain_text("Trust this folder?")
         prompt = g.get_by_label("Prompt", exact=True)
         expect(prompt).to_have_value("what is in here")
-        expect(g.get_by_role("alert")).to_contain_text("the agent asks something first")
+        expect(g.get_by_role("alert")).to_contain_text("answer the question first")
         g.wait_for_timeout(1500)
         assert arrived("what is in here") == 0
         g.screenshot(path="start-asks.png")
@@ -6247,7 +6247,7 @@ def start(url):
 
         # The folder of the newest conversation leads
         g.get_by_role("button", name="New", exact=True).click()
-        folders = g.get_by_role("group", name="Folders in use").get_by_role("button")
+        folders = g.get_by_role("group", name="Recent folders").get_by_role("button")
         expect(folders).to_have_text(["Quick chat", "app", "asks"])
         g.get_by_role("dialog").get_by_label("Prompt", exact=True).fill("kept for later")
         g.keyboard.press("Escape")
@@ -6347,7 +6347,7 @@ def start(url):
         g.route("**/queue/take", lambda r: r.fulfill(status=409, json={"code": "nothing_queued", "message": "no prompt waits in the queue", "phase": "before_write", "duplicateRisk": False}))
         prompt.fill("Mine")
         edit.click()
-        expect(g.locator(".toasts")).to_contain_text("Not taken back")
+        expect(g.locator(".toasts")).to_contain_text("Couldn't edit")
         clear_of_prompt(g, "toast.png")
         size = g.viewport_size
         g.set_viewport_size({"width": 390, "height": 780})
@@ -6375,7 +6375,7 @@ def start(url):
         prompt.fill("Go over it")
         prompt.press("Enter")
         refused = g.locator(".refused")
-        expect(refused).to_contain_text("There is an unsent draft in the terminal.")
+        expect(refused).to_contain_text("The terminal has an unsent draft.")
         expect(refused).to_contain_text("half a thought at the desk")
         expect(prompt).to_have_value("Go over it")
         g.screenshot(path="force-send.png")
@@ -6383,12 +6383,12 @@ def start(url):
         g.wait_for_timeout(400)
         g.screenshot(path="force-send-phone.png")
         g.set_viewport_size(size)
-        refused.get_by_role("button", name="Erase it and send").click()
+        refused.get_by_role("button", name="Replace draft and send").click()
         expect(waits.filter(has_text="Go over it")).to_have_count(1)
         expect(refused).to_have_count(0)
         expect(prompt).to_have_value("")
-        expect(g.locator(".toasts")).to_contain_text("The draft in the terminal was erased.")
-        expect(g.locator(".toasts").get_by_role("button", name="Copy it")).to_be_visible()
+        expect(g.locator(".toasts")).to_contain_text("Draft in the terminal replaced")
+        expect(g.locator(".toasts").get_by_role("button", name="Copy draft")).to_be_visible()
         screen = subprocess.run([*tmux, "capture-pane", "-p", "-t", "main:queues"], check=True, capture_output=True, text=True).stdout
         assert "half a thought" not in screen and "Go over it" in screen, screen
         step("a draft in the terminal can be sent over")
@@ -6413,7 +6413,7 @@ def quick_chats(page, home, arrived):
     before = g.url
     g.screenshot(path="quick-box.png")
     g.keyboard.press("Enter")
-    expect(g.locator(".toasts")).to_contain_text("Quick chat started.")
+    expect(g.locator(".toasts")).to_contain_text("Quick chat started")
     expect(box.get_by_role("textbox")).to_have_value("")
     # The agent asked whether to trust its folder, which nobody had to answer
     listed = g.locator("nav .slot", has_text="why is the sky blue?")
@@ -6447,7 +6447,7 @@ def quick_chats(page, home, arrived):
     g.screenshot(path="quick-open.png")
     keep.click()
     expect(keep).to_have_count(0)
-    expect(g.locator(".toasts")).to_contain_text("Kept.")
+    expect(g.locator(".toasts")).to_contain_text("Kept as")
     assert "why is the sky blue?" in tmux("list-windows", "-t", "=main:")
     g.context.close()
 
@@ -6466,11 +6466,11 @@ def quick_chats(page, home, arrived):
     g = page(1280, 860)
     g.get_by_role("button", name="New", exact=True).click()
     sheet = g.get_by_role("dialog", name="New conversation")
-    sheet.get_by_role("group", name="Folders in use").get_by_role("button", name="app").click()
-    sheet.get_by_label("Open it when it starts").uncheck()
+    sheet.get_by_role("group", name="Recent folders").get_by_role("button", name="app").click()
+    sheet.get_by_label("Open automatically").uncheck()
     sheet.get_by_label("Prompt", exact=True).fill("tidy up aside")
     sheet.get_by_role("button", name="Start", exact=True).click()
-    expect(g.locator(".toasts")).to_contain_text("has started.")
+    expect(g.locator(".toasts")).to_contain_text("started")
     expect(g.locator("nav .slot", has_text="tidy up aside")).to_contain_text("Echo")
     assert g.url == before and arrived("tidy up aside") == 1
     g.context.close()
@@ -6522,7 +6522,7 @@ def updated(b, url, errs):
     # Not again and again
     g.route(code, lambda r: r.fulfill(status=404))
     g.reload()
-    said = g.get_by_role("alert").filter(has_text="The terminal did not load.")
+    said = g.get_by_role("alert").filter(has_text="Couldn't load the terminal.")
     expect(said.get_by_role("button", name="Reload")).to_be_visible()
     g.screenshot(path="terminal-gone.png")
     g.wait_for_timeout(500)

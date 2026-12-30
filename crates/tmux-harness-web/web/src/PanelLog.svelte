@@ -147,7 +147,7 @@
         }, stop.signal)
         if (stop.signal.aborted) return
         if (gone) {
-          if (!log.lines.length) empty = 'Its output is gone'
+          if (!log.lines.length) empty = 'Output no longer available'
           return onlink('')
         }
         onlink('Reconnecting')

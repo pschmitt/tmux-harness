@@ -24,7 +24,7 @@ describe('the keys below a terminal', () => {
     expect(() => parse('ESC')).toThrow('a list of rows')
     expect(() => parse([['ESC'], 'TAB'])).toThrow('Row 2')
     expect(() => parse([['ESC', { display: 'x' }]])).toThrow('Row 1, key 2')
-    expect(() => parse([[]])).toThrow('no keys')
+    expect(() => parse([[]])).toThrow('No keys')
   })
   it('tells flings of a key from swipes along the row', () => {
     const layout = parse({ keys: [[{ key: 'LEFT', 'fling-left': 'HOME', popup: 'PGUP' }]], swipe: { left: { action: 'next-tmux-window' }, right: { action: 'previous-tmux-window' } } })

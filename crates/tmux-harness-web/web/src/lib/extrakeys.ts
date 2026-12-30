@@ -33,8 +33,8 @@ export interface Layout {
 
 export const ACTIONS = {
   'open-palette': 'Search', 'toggle-chat-view': 'Chat', 'open-left-sidebar': 'Sidebar', 'open-tmux-switcher': 'Search',
-  'show-keyboard': 'Show the keyboard', 'hide-keyboard': 'Hide the keyboard', 'toggle-keyboard': 'Keyboard',
-  'hide-extra-keys': 'Hide the keys', 'next-tmux-window': 'Next window', 'previous-tmux-window': 'Previous window', 'new-tmux-window': 'New window',
+  'show-keyboard': 'Show keyboard', 'hide-keyboard': 'Hide keyboard', 'toggle-keyboard': 'Keyboard',
+  'hide-extra-keys': 'Hide keys', 'next-tmux-window': 'Next window', 'previous-tmux-window': 'Previous window', 'new-tmux-window': 'New window',
   'font-size-up': 'Larger text', 'font-size-down': 'Smaller text', paste: 'Paste', prefix: 'Prefix',
 } as const
 export type Action = keyof typeof ACTIONS
@@ -67,7 +67,7 @@ const record = (value: unknown): value is Raw => typeof value === 'object' && va
 export function parse(config: unknown): Layout {
   const skipped: string[] = []
   const rows = record(config) ? config.keys : config
-  if (!Array.isArray(rows)) throw new Error('The keys have to be a list of rows.')
+  if (!Array.isArray(rows)) throw new Error('Keys must be a list of rows.')
 
   function act(value: unknown, where: string): Act | undefined {
     if (typeof value === 'string') value = { key: value }
@@ -95,7 +95,7 @@ export function parse(config: unknown): Layout {
     if (!main || !record(value)) return main
     const of = (name: string) => (value[name] === undefined || value[name] === '' ? undefined : act(value[name], where))
     const menu = value.menu ?? []
-    if (!Array.isArray(menu)) throw new Error(`${where}: "menu" has to be a list.`)
+    if (!Array.isArray(menu)) throw new Error(`${where}: "menu" must be a list.`)
     const items = menu.slice(0, 12).flatMap((raw) => {
       const item = act(raw, where)
       return item ? [{ item, first: record(raw) && raw.default === true }] : []
@@ -115,10 +115,10 @@ export function parse(config: unknown): Layout {
   }
 
   const parsed = rows.map((row, y) => {
-    if (!Array.isArray(row)) throw new Error(`Row ${y + 1} has to be a list.`)
+    if (!Array.isArray(row)) throw new Error(`Row ${y + 1} must be a list.`)
     return row.map((key, x) => button(key, `Row ${y + 1}, key ${x + 1}`))
   })
-  if (!parsed.some((row) => row.some(Boolean))) throw new Error('There are no keys in it.')
+  if (!parsed.some((row) => row.some(Boolean))) throw new Error('No keys defined.')
   const swipe = record(config) && record(config.swipe) ? config.swipe : {}
   const side = (name: string) => (swipe[name] === undefined ? undefined : act(swipe[name], `Swipe ${name}`))
   return { rows: parsed.filter((row) => row.length), swipeLeft: side('left'), swipeRight: side('right'), skipped: [...new Set(skipped)] }

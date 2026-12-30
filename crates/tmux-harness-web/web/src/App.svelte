@@ -144,7 +144,7 @@
       openTerminal(at(on, id))
       return true
     } catch (error) {
-      toast(`No new terminal: ${reason(error)}`)
+      toast(`Couldn't open terminal: ${reason(error)}`)
     }
   }
   function replaced(old: string, now: string) {
@@ -248,9 +248,9 @@
   function managed(): Command[] {
     const s = sessions.find(current)
     return s ? [
-      { name: 'Manage this conversation', hint: 'Statistics, move, close', icon: SlidersHorizontal, run: () => manage(s) },
-      { name: 'Rename this conversation', icon: TextCursorInput, run: () => manage(s, 'name') },
-      ...(s.windowId ? [{ name: sessions.several ? 'Move to another computer or tmux session' : 'Move to another tmux session', hint: 'This conversation', icon: ArrowLeftRight, run: () => manage(s, 'move') }] : []),
+      { name: 'Manage conversation', hint: 'Statistics, move, close', icon: SlidersHorizontal, run: () => manage(s) },
+      { name: 'Rename conversation', icon: TextCursorInput, run: () => manage(s, 'name') },
+      ...(s.windowId ? [{ name: sessions.several ? 'Move to another host or tmux session' : 'Move to another tmux session', icon: ArrowLeftRight, run: () => manage(s, 'move') }] : []),
     ] : []
   }
 
@@ -260,8 +260,8 @@
     if (!s) return []
     const can = choices(s.agent)
     return [
-      ...(can.model ? [{ name: 'Switch model', hint: s.model ? `Now ${modelName(s.model, s.effort)}` : 'Of this conversation', icon: Cpu, run: () => (controls.picking = { id: s.id, what: 'model' }) }] : []),
-      ...(can.effort ? [{ name: 'Switch reasoning effort', hint: s.effort ? `Now ${effortName(s.effort)}` : 'Of this conversation', icon: Brain, run: () => (controls.picking = { id: s.id, what: 'effort' }) }] : []),
+      ...(can.model ? [{ name: 'Switch model', hint: s.model ? `Current: ${modelName(s.model, s.effort)}` : '', icon: Cpu, run: () => (controls.picking = { id: s.id, what: 'model' }) }] : []),
+      ...(can.effort ? [{ name: 'Switch reasoning effort', hint: s.effort ? `Current: ${effortName(s.effort)}` : '', icon: Brain, run: () => (controls.picking = { id: s.id, what: 'effort' }) }] : []),
       ...can.modes.filter((m) => m.id !== s.permissionMode).map((m) => ({ name: `Permission mode: ${m.label}`, hint: m.hint, icon: Shield, run: () => void controls.to(s, 'mode', m.id) })),
     ]
   }
@@ -272,29 +272,29 @@
     const s = sessions.find(current)
     if (!s) return []
     return [
-      ...(s.state === 'working' ? [{ name: 'Stop the agent', hint: 'Interrupt what it does', icon: Square, run: () => void stopAgent(s) }] : []),
-      { name: 'Find in this conversation', keys: 'Ctrl F', icon: Search, run: () => (finding.asked = { id: s.id, text: '' }) },
+      ...(s.state === 'working' ? [{ name: 'Stop agent', hint: 'Interrupt the current turn', icon: Square, run: () => void stopAgent(s) }] : []),
+      { name: 'Find in conversation', keys: 'Ctrl F', icon: Search, run: () => (finding.asked = { id: s.id, text: '' }) },
       { name: 'Write a prompt', keys: '/', icon: PencilLine, run: () => prompt()?.focus() },
-      ...(shelf.knows(s.host) ? [{ name: 'Shelve conversation', hint: 'Close its window, keep it for later', icon: ShelfIcon, run: () => shelve(s) }] : []),
-      { name: 'Close conversation', hint: 'End it and its pane', icon: X, run: () => (closing.asked = { id: s.id, phase: s.state }) },
+      ...(shelf.knows(s.host) ? [{ name: 'Shelve conversation', hint: 'Close the window, keep it for later', icon: ShelfIcon, run: () => shelve(s) }] : []),
+      { name: 'Close conversation', hint: 'End the agent', icon: X, run: () => (closing.asked = { id: s.id, phase: s.state }) },
     ]
   }
   /** On a touch screen there is no sidebar to fold, and the list is a tap away. */
   const keyed = (commands: Command[]) => (touch() ? [] : commands)
 
   let commands = $derived<Command[]>([
-    ...(nextOne ? [{ name: 'Next one that needs you', hint: `${othersAsking(sessions.all, reading).length} waiting, first ${nextOne.title || nextOne.windowName}`, keys: 'Alt J', icon: BellRing, run: () => open(nextOne!.id) }] : []),
+    ...(nextOne ? [{ name: 'Next conversation that needs input', hint: `${othersAsking(sessions.all, reading).length} waiting, next: ${nextOne.title || nextOne.windowName}`, keys: 'Alt J', icon: BellRing, run: () => open(nextOne!.id) }] : []),
     ...actions(),
     ...settings(),
     ...managed(),
-    ...(terminal && !reading && windows.find(terminal) ? [{ name: 'Close terminal', hint: 'And what runs in it', icon: X, run: () => (closing.terminal = windowId(terminal)) }] : []),
-    ...(sessions.find(current)?.windowId ? [{ name: 'Show the terminal', hint: 'Of this conversation', keys: 'Alt T', icon: SquareTerminal, run: flip }] : []),
+    ...(terminal && !reading && windows.find(terminal) ? [{ name: 'Close terminal', hint: 'Ends running commands', icon: X, run: () => (closing.terminal = windowId(terminal)) }] : []),
+    ...(sessions.find(current)?.windowId ? [{ name: 'Show terminal', keys: 'Alt T', icon: SquareTerminal, run: flip }] : []),
     { name: 'New conversation', keys: 'Alt N', icon: Plus, run: () => start('new') },
     { name: 'New terminal', hint: 'A shell in a new tmux window', icon: SquareTerminal, run: () => void newTerminal() },
     ...sessions.hosts.filter((h) => h.name !== here && h.link === 'live').map((h) => ({ name: `New terminal on ${h.label}`, icon: SquareTerminal, run: () => void newTerminal(h.name) })),
-    { name: 'Resume a conversation', hint: 'Search what was recorded', keys: 'Alt H', icon: Clock, run: () => start('history') },
-    ...keyed([{ name: folded() ? 'Expand the sidebar' : 'Collapse the sidebar', keys: 'Alt B', icon: PanelLeft, run: () => void setSlim(!prefs.slim) }]),
-    { name: 'Overview', hint: 'What needs you, and what runs', icon: House, run: () => open('') },
+    { name: 'Resume conversation', hint: 'Search past conversations', keys: 'Alt H', icon: Clock, run: () => start('history') },
+    ...keyed([{ name: folded() ? 'Expand sidebar' : 'Collapse sidebar', keys: 'Alt B', icon: PanelLeft, run: () => void setSlim(!prefs.slim) }]),
+    { name: 'Overview', hint: 'All agents at a glance', icon: House, run: () => open('') },
     ...(account.user ? [{ name: 'Sign out', hint: `${account.user}, in this browser`, icon: LogOut, run: () => void account.signOut() }] : []),
     ...shelf.all.map((s) => ({ name: `Unshelve: ${s.title}`, hint: `${s.label ?? s.agent} in ${shortPath(s.cwd)}${sessions.several ? ` on ${sessions.on(s.host)?.label}` : ''}`, key: `shelf:${s.id}`, icon: ShelfIcon, run: () => void shelf.resume(s.id) })),
     ...windows.all.map((w) => ({ name: `Terminal: ${w.name}`, hint: `${w.sessionName}:${w.index} in ${shortPath(w.cwd)}${sessions.several ? ` on ${sessions.on(w.host)?.label}` : ''}`, key: w.id, program: w.command, icon: SquareTerminal, run: () => openTerminal(w.id) })),
@@ -303,12 +303,12 @@
       { name: 'Previous conversation', keys: 'Alt ↑', icon: ArrowUp, run: () => step(-1) },
     ]),
     { name: 'Keyboard shortcuts', keys: '?', icon: Keyboard, run: () => (sheet = 'keys') },
-    ...(installing.prompt ? [{ name: 'Install as an app', hint: 'In a window of its own', icon: Download, run: () => void installing.ask() }] : []),
-    { name: prefs.bell ? 'Turn the bell off' : 'Turn the bell on', hint: 'Rings when an agent needs you or is done', icon: prefs.bell ? BellOff : Bell, run: () => void bell() },
+    ...(installing.prompt ? [{ name: 'Install app', hint: 'Opens in its own window', icon: Download, run: () => void installing.ask() }] : []),
+    { name: prefs.bell ? 'Turn off notifications' : 'Turn on notifications', hint: 'When agents need input or finish', icon: prefs.bell ? BellOff : Bell, run: () => void bell() },
     { name: 'Settings', hint: 'Appearance, gestures, notifications', icon: Cog, run: () => start('settings') },
     ...(native.options ? [{ name: 'App settings', hint: 'Notifications, lock, sharing', icon: Smartphone, run: () => native.settings() }] : []),
-    ...themes.filter((t) => t !== prefs.theme).map((t) => ({ name: `Theme: ${themeNames[t]}`, hint: 'Colours', icon: Paint, run: () => setTheme(t) })),
-    { name: `Light or dark: ${after(schemes, prefs.scheme)}`, hint: `Now ${prefs.scheme}`, icon: SunMoon, run: () => setScheme(after(schemes, prefs.scheme)) },
+    ...themes.filter((t) => t !== prefs.theme).map((t) => ({ name: `Theme: ${themeNames[t]}`, hint: 'Appearance', icon: Paint, run: () => setTheme(t) })),
+    { name: `Color scheme: ${after(schemes, prefs.scheme)}`, hint: `Current: ${prefs.scheme}`, icon: SunMoon, run: () => setScheme(after(schemes, prefs.scheme)) },
   ])
 
   /** The next conversation that needs you; else the question open in this one. */
@@ -342,9 +342,9 @@
     }
   }
   const shortcuts = [
-    ['Ctrl K', 'Search'], ['Ctrl Shift Space', 'The same from a terminal'], ['Alt ↑ ↓', 'The conversation above or below'], ['↑ ↓', 'From row to row in the list'], ['Alt J', 'The next one that needs you, else the question here'], ['Alt M', 'Send into the running turn: the prompt, or what is queued'], ['↑', 'In the empty prompt: edit what is queued'], ['Alt T', 'Terminal and chat'], ['Ctrl F', 'Find in the conversation'],
-    ['Alt N', 'New conversation'], ['Alt H', 'Resume a conversation'], ['Alt B', 'Fold the sidebar'], ['/', 'The prompt'], ['Alt V', 'Paste an image into the prompt'], ['Alt U', 'Attach files to the prompt'], ['Ctrl U', 'Delete to the start of the line'], ['Ctrl J', 'A new line'], ['Alt Q', 'Quote the selected text'], ['Esc', 'Leave the empty prompt'], ['1 to 9', 'Answer an open dialog'], ['M', 'Manage the conversation of a focused row'],
-    ['Ctrl Enter', 'Start, in the new conversation sheet'], ['?', 'This sheet'],
+    ['Ctrl K', 'Search'], ['Ctrl Shift Space', 'Search from a terminal'], ['Alt ↑ ↓', 'Previous or next conversation'], ['↑ ↓', 'Move through the list'], ['Alt J', 'Next conversation that needs input'], ['Alt M', 'Send now, without waiting for the turn to end'], ['↑', 'Edit queued prompt, if the prompt is empty'], ['Alt T', 'Chat or terminal'], ['Ctrl F', 'Find in conversation'],
+    ['Alt N', 'New conversation'], ['Alt H', 'Resume conversation'], ['Alt B', 'Toggle sidebar'], ['/', 'Focus the prompt'], ['Alt V', 'Paste image'], ['Alt U', 'Attach files'], ['Ctrl U', 'Delete to start of line'], ['Ctrl J', 'New line'], ['Alt Q', 'Quote selection'], ['Esc', 'Leave empty prompt'], ['1 to 9', 'Choose an answer'], ['M', 'Manage the focused conversation'],
+    ['Ctrl Enter', 'Start new conversation'], ['?', 'Keyboard shortcuts'],
   ]
 
   onMount(() => {
@@ -436,7 +436,7 @@
 <SizeHint />
 <div class="toasts" role="status">
   {#if account.out}
-    <div class="toast"><span>You are signed out. Copy what you have not sent yet.</span><button class="plain" onclick={() => account.signIn()}><LogIn />Sign in</button></div>
+    <div class="toast"><span>Signed out. Copy any unsent text first.</span><button class="plain" onclick={() => account.signIn()}><LogIn />Sign in</button></div>
   {/if}
   {#each toasts as t (t.id)}
     <div class="toast" transition:fly={{ y: 24, duration: motion(220) }} {@attach swipeToast(() => dismiss(t.id))}>

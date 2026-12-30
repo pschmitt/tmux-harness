@@ -179,7 +179,7 @@ impl Peer {
             Some(None) => Ok(()),
             Some(Some(why)) => Err(why),
             None => Err(format!(
-                "{} moves it and does not answer. Try again once it is back.",
+                "{} is handling this move but not responding. Try again later.",
                 self.name()
             )),
         }

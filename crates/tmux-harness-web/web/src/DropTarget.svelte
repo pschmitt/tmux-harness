@@ -33,7 +33,7 @@
 
 <svelte:window ondragenter={drag} ondragover={drag} ondragleave={leave} ondrop={drop} />
 <div bind:this={mark} class={{ over }} aria-hidden="true">
-  {#if over}<p><ImageUp />Drop to attach to the prompt</p>{/if}
+  {#if over}<p><ImageUp />Drop to attach</p>{/if}
 </div>
 
 <style>

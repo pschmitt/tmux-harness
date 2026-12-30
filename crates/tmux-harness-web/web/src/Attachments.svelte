@@ -37,23 +37,23 @@
   <ul aria-label="Attachments">
     {#each tray.items as a (a.key)}
       <li class={a.state} aria-label={a.name} {@attach context(() => attachmentMenu(a, { retry: () => tray.retry(a), remove: () => tray.remove(a) }))}>
-        {#if a.thumb}<button type="button" class="plain look" aria-label="Open {a.name}" onclick={async () => view({ id: `${a.key}`, url: await dataUrl(a.file), alt: a.name, replace: (file) => { if (!tray.replace(a, file)) toast('It was sent already, as it was.') } })}><img src={a.thumb} alt="" /></button>{:else}<span class="kind"><FileIcon /></span>{/if}
+        {#if a.thumb}<button type="button" class="plain look" aria-label="Open {a.name}" onclick={async () => view({ id: `${a.key}`, url: await dataUrl(a.file), alt: a.name, replace: (file) => { if (!tray.replace(a, file)) toast('Already sent without your changes') } })}><img src={a.thumb} alt="" /></button>{:else}<span class="kind"><FileIcon /></span>{/if}
         <span class="about">
           <span class="name" title={a.name}>{a.name}</span>
           {#if a.state === 'failed'}
             <span class="error" role="alert" title={a.error}>{a.error}</span>
           {:else}
-            <span class="size">{size(a.file.size)}{a.state === 'done' ? '' : a.state === 'queued' ? ', waiting' : a.state === 'held' ? ', goes with the prompt' : `, ${Math.floor(a.progress * 100)}%`}</span>
+            <span class="size">{size(a.file.size)}{a.state === 'done' ? '' : a.state === 'queued' ? ', waiting' : a.state === 'held' ? ', sent with the prompt' : `, ${Math.floor(a.progress * 100)}%`}</span>
           {/if}
         </span>
-        {#if a.state === 'failed'}<button type="button" class="plain icon" aria-label="Try {a.name} again" onclick={() => tray.retry(a)}><RotateCw /></button>{/if}
+        {#if a.state === 'failed'}<button type="button" class="plain icon" aria-label="Retry {a.name}" onclick={() => tray.retry(a)}><RotateCw /></button>{/if}
         <button type="button" class="plain icon" aria-label="Remove {a.name}" onclick={() => tray.remove(a)}><X /></button>
         {#if a.state === 'uploading' || a.state === 'queued'}<progress max="1" value={a.progress} aria-label="Uploading {a.name}"></progress>{/if}
       </li>
     {/each}
   </ul>
 {/if}
-<button type="button" class="attach plain icon" aria-label="Attach files" title="Attach files (Alt U, or drop or paste them)" {@attach context(ways)} onclick={attach}><Plus /></button>
+<button type="button" class="attach plain icon" aria-label="Attach files" title="Attach files (Alt U)" {@attach context(ways)} onclick={attach}><Plus /></button>
 <input bind:this={picker} type="file" multiple hidden onchange={picked} />
 
 <style>

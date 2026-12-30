@@ -25,7 +25,7 @@ class Push {
       const { key } = await call<{ key: string | null }>('GET', '/push')
       if (!key) return
       const manager = await this.#manager()
-      if (!manager) return void (this.problem = 'This browser cannot get them while the page is closed. An iPhone or iPad can once the page is on its home screen.')
+      if (!manager) return void (this.problem = 'This browser only shows notifications while the page is open. On iPhone and iPad, add the page to the home screen.')
       let subscription = await manager.getSubscription()
       // The gateway has another key now, which the push service would refuse
       if (subscription && encoded(subscription.options.applicationServerKey) !== key) {
@@ -40,7 +40,7 @@ class Push {
       if (!prefs.bell) await this.leave()
     } catch (error) {
       this.on = false
-      this.problem = error instanceof ApiError ? error.message : `The browser's push service does not answer: ${reason(error)}`
+      this.problem = error instanceof ApiError ? error.message : `Push service not responding: ${reason(error)}`
     }
   }
 
@@ -61,7 +61,7 @@ class Push {
   async test() {
     try {
       await call('POST', '/push/test', { endpoint: this.#endpoint })
-      return 'Sent. It should show in a moment.'
+      return 'Notification sent'
     } catch (error) {
       return reason(error)
     }

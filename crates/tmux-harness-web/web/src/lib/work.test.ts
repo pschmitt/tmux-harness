@@ -15,7 +15,7 @@ describe('the line over the steps', () => {
     expect(summary([...ran, edit('/a/b.ts', 30, 4), edit('/a/b.ts', 7), edit('/a/c.ts')])).toMatchObject({
       text: 'Ran 2 commands, edited 2 files', sort: 'edit', added: 37, removed: 4,
     })
-    expect(summary([call('Read', '/a/b'), call('Grep', 'x'), call('WebSearch', 'y')]).text).toBe('Read a file, searched once, looked on the web')
+    expect(summary([call('Read', '/a/b'), call('Grep', 'x'), call('WebSearch', 'y')]).text).toBe('Read a file, searched once, searched the web')
     expect(summary([call('mcp__plugin_hm_concord__start_work', 'x'), call('mcp__plugin_hm_concord__finish_work', 'y')]).text).toBe('Used Concord')
     expect(summary([call('Agent', 'a'), call('Agent', 'b')]).text).toBe('Started 2 agents')
   })

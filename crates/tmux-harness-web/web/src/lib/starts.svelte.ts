@@ -107,7 +107,7 @@ class Starts {
         // That one stores the text itself, before this one forgets it
         if (entry.text && !entry.quick) void sendFirst(session, entry.text)
         this.#change(id)
-        if (!seen || entry.stay) toast(entry.quick ? 'Quick chat started.' : `${entry.label} has started.`, { label: 'Open', icon: ArrowRight, run: () => (location.hash = `#/s/${encodeURIComponent(session.id)}`) })
+        if (!seen || entry.stay) toast(entry.quick ? 'Quick chat started' : `${entry.label} started`, { label: 'Open', icon: ArrowRight, run: () => (location.hash = `#/s/${encodeURIComponent(session.id)}`) })
         return { id: session.id }
       })
     } finally {

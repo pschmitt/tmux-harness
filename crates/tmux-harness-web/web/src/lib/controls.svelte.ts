@@ -48,7 +48,7 @@ class Controls {
       this.set(id, what, { target, from, state: 'failed', problem })
       // An open sheet says it itself
       if (this.picking?.id !== id || this.picking.what !== what)
-        toast(`Not switched to ${{ mode: modeLabel, model: modelName, effort: effortName }[what](target)}: ${problem}`)
+        toast(`Couldn't switch to ${{ mode: modeLabel, model: modelName, effort: effortName }[what](target)}: ${problem}`)
     }
   }
 
@@ -77,7 +77,7 @@ class Controls {
     this.set(id, what, undefined)
     const session = sessions.find(id)
     if (!session || what !== 'effort' || !change.from || change.from === change.target || now(session, what) !== change.from) return
-    toast(`Not switched to ${effortName(change.target)}: the agent still runs with ${effortName(change.from)}.`)
+    toast(`Couldn't switch to ${effortName(change.target)}: the agent still uses ${effortName(change.from)}.`)
   }
 }
 

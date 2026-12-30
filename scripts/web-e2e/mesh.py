@@ -180,7 +180,7 @@ def drive(desk, build, errs):
             g.on("pageerror", lambda e: errs.append(str(e)))
             g.goto(url)
             rows = [g.locator(f"nav a.row[href^='#/s/{at}']") for at in ("claude", "build")]
-            return g, g.locator("nav footer span[title*='serves this page']"), *rows, g.get_by_label("Prompt", exact=True), g.locator("article .scroll")
+            return g, g.locator("nav footer span[title='Current server']"), *rows, g.get_by_label("Prompt", exact=True), g.locator("article .scroll")
 
         g, serves, ours, theirs, box, shown = opened()
         expect(serves).to_have_text("desk")
@@ -232,7 +232,7 @@ def drive(desk, build, errs):
         expect(serves).to_have_text("build")
         expect(theirs).to_have_count(1)
         expect(ours).to_have_class(re.compile("stale"))
-        expect(g.locator("form.start").get_by_role("button", name="Computer")).to_contain_text("build")
+        expect(g.locator("form.start").get_by_role("button", name="Host")).to_contain_text("build")
         talk(theirs, "build")
         box.fill("to the one that is there")
         box.press("Enter")
@@ -251,7 +251,7 @@ def drive(desk, build, errs):
         until("the prompt goes out", lambda: desk.said("Echo: **for later**"), 90)
         expect(ours).not_to_have_class(re.compile("stale"))
         expect(g.locator("nav p.away")).to_have_count(0)
-        step("it goes out once the host is back")
+        step("it is sent once the host is back")
         b.close()
 
 

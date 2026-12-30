@@ -386,8 +386,8 @@ pub async fn app(
     let Some(login) = config.login.as_ref().filter(|_| config.app_sign_in) else {
         return page(
             StatusCode::NOT_FOUND,
-            "The app cannot sign in here",
-            "Its server has to allow that first: start tmux-harness-web with --app-sign-in.",
+            "App sign-in is turned off",
+            "To allow it, start tmux-harness-web with --app-sign-in.",
         );
     };
     // 32 bytes, as `hash` writes them
@@ -395,8 +395,8 @@ pub async fn app(
     if !fine || known(&app).is_none() {
         return page(
             StatusCode::BAD_REQUEST,
-            "This is not how the app signs in",
-            "Start again in the app.",
+            "Invalid sign-in request",
+            "Try again in the app.",
         );
     }
     begin(login, &headers, Some((challenge, app))).await
@@ -426,7 +426,7 @@ async fn begin(login: &Login, headers: &HeaderMap, app: Option<(String, String)>
             tracing::warn!(%error, "sign-in could not start");
             page(
                 StatusCode::BAD_GATEWAY,
-                "The sign-in service does not answer",
+                "Sign-in service not responding",
                 "Try again in a moment.",
             )
         }
@@ -458,15 +458,15 @@ pub async fn callback(
         }
         return page(
             StatusCode::BAD_REQUEST,
-            "This sign-in has expired",
-            "It was started too long ago, or in another tab.",
+            "Sign-in expired",
+            "It was started too long ago or in another tab.",
         );
     };
     let refused = || {
         page(
             StatusCode::FORBIDDEN,
-            "This account has no access",
-            "Whoever gets in can run commands on this machine, so only its owner may.",
+            "Access denied",
+            "This account is not allowed to use this server.",
         )
     };
     let app = flow.app.clone().zip(known(&flow.name));
@@ -487,8 +487,8 @@ pub async fn callback(
             tracing::warn!(%error, "sign-in failed");
             return page(
                 StatusCode::BAD_GATEWAY,
-                "The sign-in did not work",
-                "The answer of the sign-in service could not be checked.",
+                "Sign-in failed",
+                "Couldn't verify the response from the sign-in service.",
             );
         }
     };
@@ -528,7 +528,7 @@ fn hand_over(
         StatusCode::OK,
         "Sign in to the app?",
         &format!(
-            "Go on only if you have just started this in {title}. It can then do all that this page can, and run commands on your computers."
+            "Continue only if you just started this in {title}. The app will have full access and can run commands on your hosts."
         ),
         (&to, "Continue in the app"),
     );
@@ -557,7 +557,7 @@ pub async fn app_session(
         .filter(|user| allowed(&config, user));
     let Some(user) = user else {
         tracing::warn!("an app's sign-in was refused");
-        return (StatusCode::FORBIDDEN, "This sign-in has expired.").into_response();
+        return (StatusCode::FORBIDDEN, "Sign-in expired.").into_response();
     };
     tracing::info!(user, "signed in to the app");
     let cookie = login.start(user, &headers);

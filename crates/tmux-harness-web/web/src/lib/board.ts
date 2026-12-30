@@ -30,6 +30,6 @@ export function says(s: Session): Says {
     return { lead, sort: what, since: s.step.startedAt, text: detail ? shortPath(detail) : undefined }
   }
   // An older daemon has the last two in the snippet only
-  if (s.state === 'working') return { text: s.lastSnippet && (s.lastSnippet.startsWith('You: ') ? `On it: ${plain(s.lastSnippet)}` : s.lastSnippet) }
+  if (s.state === 'working') return { text: s.lastSnippet && (s.lastSnippet.startsWith('You: ') ? `Working on: ${plain(s.lastSnippet)}` : s.lastSnippet) }
   return { text: unmarked(s.lastWords || s.lastSnippet) }
 }

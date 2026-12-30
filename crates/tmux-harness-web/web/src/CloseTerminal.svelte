@@ -38,14 +38,14 @@
   {#if asked}
     <header>
       <span class="mark"><SquareTerminal /></span>
-      <div><h2 id="sure-terminal">Close this terminal?</h2><p>{asked.name}</p></div>
+      <div><h2 id="sure-terminal">Close terminal?</h2><p>{asked.name}</p></div>
     </header>
     <p class="note">
-      {changed ? 'Something else runs in it by now. ' : ''}<strong>{asked.command}</strong> ends{asked.panes > 1 ? `, and so does what runs in the other ${asked.panes === 2 ? 'pane' : `${asked.panes - 1} panes`}` : ', with whatever it started'}. This cannot be undone.{last ? ` It is the last window of the tmux session ${asked.sessionName}, which ends too.` : ''}
+      {changed ? 'Another command is running now. ' : ''}<strong>{asked.command}</strong>{asked.panes > 1 ? ` and the commands in the other ${asked.panes === 2 ? 'pane' : `${asked.panes - 1} panes`}` : ''} will be stopped. This can't be undone.{last ? ` The tmux session ${asked.sessionName} will be closed too.` : ''}
     </p>
     <div class="ways two">
       <!-- svelte-ignore a11y_autofocus -->
-      <button autofocus onclick={() => box.close()}><Undo2 />Keep open</button>
+      <button autofocus onclick={() => box.close()}><Undo2 />Cancel</button>
       <button class="danger" disabled={busy} onclick={close}><X />Close terminal</button>
     </div>
   {/if}

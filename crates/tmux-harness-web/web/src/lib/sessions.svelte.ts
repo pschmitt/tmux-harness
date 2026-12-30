@@ -268,7 +268,7 @@ export const needsYou = (s: Session) => s.state === 'waiting' || s.state === 'er
 
 export const stateLabel: Record<State, string> = {
   working: 'Working',
-  waiting: 'Needs you',
+  waiting: 'Needs input',
   done: 'Done',
   idle: 'Idle',
   error: 'Failed',

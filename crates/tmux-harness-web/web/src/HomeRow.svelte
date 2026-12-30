@@ -36,12 +36,12 @@
       {#if s.pinned}<Pin aria-label="Pinned" />{/if}
       {#if s.host}<b><HostIcon host={s.host} small />{sessions.on(s.host)?.label}</b>{/if}
       <TaskCount session={s} />
-      {#if outbox.entries.some((e) => e.to === s.id && !outbox.busy.includes(e.id))}<CloudOff role="img" aria-label="A prompt is not sent yet" />{/if}
-      {#if seen.isNew(s)}<i role="img" aria-label="New" title="New since you looked"></i>{/if}
-      {#if sessions.stale(s)}<span title="Its computer is away. This is from then"><CloudOff aria-hidden="true" /><time>{clock(sessions.stale(s)!)}</time></span>{:else if what.since}<time title="How long this step has run">{lasting((now - what.since) / 1000)}</time>{:else if s.since}<time>{ago(s.since, now / 1000)}</time>{/if}
+      {#if outbox.entries.some((e) => e.to === s.id && !outbox.busy.includes(e.id))}<CloudOff role="img" aria-label="Unsent prompt" />{/if}
+      {#if seen.isNew(s)}<i role="img" aria-label="Unread" title="Unread"></i>{/if}
+      {#if sessions.stale(s)}<span title="Host offline. Last update"><CloudOff aria-hidden="true" /><time>{clock(sessions.stale(s)!)}</time></span>{:else if what.since}<time title="Duration of this step">{lasting((now - what.since) / 1000)}</time>{:else if s.since}<time>{ago(s.since, now / 1000)}</time>{/if}
     </span>
     {#if hops.moving(s)}<span class="says"><MoveBar {s} /></span>
-    {:else if !idle}<span class="says">{line || 'Nothing said yet'}</span>{/if}
+    {:else if !idle}<span class="says">{line || 'No messages yet'}</span>{/if}
   </a>
 </div>
 

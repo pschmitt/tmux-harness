@@ -18,7 +18,7 @@
 
   let dialog = $derived(s.dialog)
   let choices = $derived(sessions.stale(s) ? [] : answers(dialog))
-  let question = $derived(dialog?.questions?.[0]?.question ?? dialog?.title ?? dialog?.question ?? s.lastSnippet ?? 'It waits for you')
+  let question = $derived(dialog?.questions?.[0]?.question ?? dialog?.title ?? dialog?.question ?? s.lastSnippet ?? 'Needs input')
   let more = $derived((dialog?.questions?.length ?? 0) - 1)
   let title = $derived(s.title || s.windowName)
   let href = $derived(`#/s/${encodeURIComponent(s.id)}`)
@@ -28,7 +28,7 @@
   <a {href} {@attach movable(() => s, touch)}>
     <AgentMark agent={s.agent} color={s.color} />
     <span class="title">{title}</span>
-    <span class="when">{#if s.host}<b><HostIcon host={s.host} small />{sessions.on(s.host)?.label}</b>{/if}{#if sessions.stale(s)}From {clock(sessions.stale(s)!)}{:else}{s.since ? ago(s.since, now / 1000) : ''}{/if}</span>
+    <span class="when">{#if s.host}<b><HostIcon host={s.host} small />{sessions.on(s.host)?.label}</b>{/if}{#if sessions.stale(s)}As of {clock(sessions.stale(s)!)}{:else}{s.since ? ago(s.since, now / 1000) : ''}{/if}</span>
     <span class="question">{question}{#if more > 0}<small>and {more} more {more === 1 ? 'question' : 'questions'}</small>{/if}</span>
   </a>
   {#if dialog?.detail?.length}<code class={{ cut: !choices.length }}>{dialog.detail.join('\n')}</code>{/if}

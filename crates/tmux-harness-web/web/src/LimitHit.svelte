@@ -15,7 +15,7 @@
 {#if limit}
   <span role="status" title={limit.detail}><TriangleAlert />Limit reached{limit.resetsAt ? `, resets ${resetText(new Date(limit.resetsAt * 1000).toISOString())}` : ''}</span>
   {#if limits?.resets?.available}<SavedResets host={session.host} usage={limits} short />
-  {:else if session.agent === 'claude' && session.windowId}<a href="#/t/{windowKey(session.windowId)}" title="Claude tells only there whether the account has a saved reset: type /limit-reset"><SquareTerminal />/limit-reset</a>{/if}
+  {:else if session.agent === 'claude' && session.windowId}<a href="#/t/{windowKey(session.windowId)}" title="Check for a saved reset: type /limit-reset in the terminal"><SquareTerminal />/limit-reset</a>{/if}
 {/if}
 
 <style>

@@ -112,7 +112,7 @@
       // and no keyboard, and the key for the keyboard would take two taps
       if (fine() || (tapped && navigator.userActivation.isActive)) terminal.focus()
     }, async () => {
-      if (!gone && (unfinished() || !(await renew()))) problem = 'The terminal did not load.'
+      if (!gone && (unfinished() || !(await renew()))) problem = "Couldn't load the terminal."
     })
     return () => {
       gone = true
@@ -160,7 +160,7 @@
       const text = await navigator.clipboard.readText()
       if (text) terminal?.paste(text)
     } catch {
-      toast('This browser did not let the clipboard be read. Allow it for this page, or paste with the keyboard.')
+      toast('Clipboard access is blocked. Allow it for this page or paste with the keyboard.')
     }
   }
   function toBottom() {
@@ -182,7 +182,7 @@
   <header onpointerdown={stay}>
     <MenuButton current={talk?.id ?? ''} />
     {#if talk}<AgentMark agent={talk.agent} color={talk.color} state={talk.state} />{:else}<span class="glyph"><ProgramIcon of={shown?.command ?? 'sh'} /></span>{/if}
-    <div class="about" title="Ctrl Shift Space: commands. Alt T: the chat of an agent">
+    <div class="about" title="Ctrl Shift Space: search. Alt T: chat">
       <h2>{name}</h2>
       <p>
         {#if sessions.several}<span class="extra"><HostIcon host={hostOf(key)} />{sessions.on(hostOf(key))?.label}</span>{/if}
@@ -192,9 +192,9 @@
     <div class={['tools', { open: more }]}>
       <button class="plain icon" aria-label="Smaller text" title="Smaller text" onclick={() => sized(size - 1)}><AArrowDown /><span>Smaller text</span></button>
       <button class="plain icon" aria-label="Larger text" title="Larger text" onclick={() => sized(size + 1)}><AArrowUp /><span>Larger text</span></button>
-      <button class="plain" aria-pressed={fit} title={fit ? 'The tmux window takes the size of this terminal while you use it' : 'The tmux window keeps the size its other viewers give it'} onclick={() => { more = false; resize() }}><Scaling /><span>Fit window</span></button>
+      <button class="plain" aria-pressed={fit} title={fit ? 'Resizes the tmux window to fit here' : 'Keeps the size of the tmux window'} onclick={() => { more = false; resize() }}><Scaling /><span>Fit window</span></button>
       <button class="plain paste" onclick={() => { more = false; void paste() }}><ClipboardPaste /><span>Paste</span></button>
-      <button class="plain paste" onclick={() => { more = false; app.start('settings', undefined, '', 'keys') }}><Keyboard /><span>Change the keys</span></button>
+      <button class="plain paste" onclick={() => { more = false; app.start('settings', undefined, '', 'keys') }}><Keyboard /><span>Edit keys</span></button>
       {#if shown && !talk}<button class="plain icon" aria-label="Close terminal" title="Close terminal" onclick={() => { more = false; closing.terminal = shown.id }}><X /><span>Close terminal</span></button>{/if}
     </div>
     <button class="plain icon more" aria-label="Terminal options" aria-expanded={more} onclick={() => (more = !more)}><EllipsisVertical /></button>
@@ -213,18 +213,18 @@
       </div>
     {/if}
     {#if view?.mode}
-      <button class="bottom" aria-label="To the bottom" title="Leave tmux's history" onpointerdown={stay} onclick={toBottom}><ArrowDownToLine /></button>
+      <button class="bottom" aria-label="Scroll to bottom" title="Scroll to bottom" onpointerdown={stay} onclick={toBottom}><ArrowDownToLine /></button>
     {/if}
     {#if keysHidden}
-      <button class="bring" aria-label="Show the keys" title="Show the keys" onpointerdown={stay} onclick={() => (keysHidden = false)}><Keyboard /></button>
+      <button class="bring" aria-label="Show keys" title="Show keys" onpointerdown={stay} onclick={() => (keysHidden = false)}><Keyboard /></button>
     {/if}
-    {#if link === 'connecting' && !problem}<div class="over soon" role="status"><p>Connecting.</p></div>{/if}
+    {#if link === 'connecting' && !problem}<div class="over soon" role="status"><p>Connecting…</p></div>{/if}
     {#if problem || link === 'lost' || link === 'ended'}
       <div class={['over', { lost: problem || link === 'lost' }]} role="alert">
         {#if problem || link === 'lost'}<CloudOff />{/if}
-        <p>{problem || (link === 'lost' ? 'Connection lost. Trying again. If it stays away, reload to sign in.' : 'This terminal has ended or was detached.')}</p>
+        <p>{problem || (link === 'lost' ? 'Connection lost. Retrying. If this continues, reload the page.' : 'Terminal closed or detached.')}</p>
         {#if problem}<button class="plain" onclick={() => location.reload()}><RotateCw />Reload</button>{/if}
-        {#if link === 'ended'}<button class="primary" onclick={() => round++}><RotateCw />Open it again</button>{/if}
+        {#if link === 'ended'}<button class="primary" onclick={() => round++}><RotateCw />Reopen</button>{/if}
       </div>
     {/if}
   </div>

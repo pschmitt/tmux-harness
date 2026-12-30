@@ -77,7 +77,7 @@
 
 <svelte:window onkeydown={digit} />
 
-<section bind:this={box} data-question aria-label="The agent asks" in:fly={{ y: 30, duration: still ? 0 : motion(320) }}>
+<section bind:this={box} data-question aria-label="Agent question" in:fly={{ y: 30, duration: still ? 0 : motion(320) }}>
   {#if questions.length}
     <form onsubmit={submit}>
       {#each questions as q, i}
@@ -90,12 +90,12 @@
               <span>{option.label}{option.recommended ? ' (recommended)' : ''}{#if option.description}<small>{option.description}</small>{/if}</span>
             </label>
           {/each}
-          <input type="text" aria-label="Your own answer to: {q.question}" placeholder={q.options.length ? 'Or write your own answer' : 'Your answer'} bind:value={written[i]} oninput={() => (chosen[i] = [])} />
+          <input type="text" aria-label="Your answer to: {q.question}" placeholder={q.options.length ? 'Or write your own answer' : 'Your answer'} bind:value={written[i]} oninput={() => (chosen[i] = [])} />
         </fieldset>
       {/each}
       <div class="buttons">
         <button class="primary" disabled={busy || moving || !complete}><Send />Answer</button>
-        <button type="button" disabled={busy || moving} onclick={() => answer('deny')}><X />Decline to answer</button>
+        <button type="button" disabled={busy || moving} onclick={() => answer('deny')}><X />Decline</button>
         {#if busy}<span class="sending" role="status">Sending answer</span>
         {:else if questions.length > 1 && !complete}<span class="sending" role="status">{done} of {questions.length} answered</span>{/if}
       </div>
@@ -109,7 +109,7 @@
       {#each dialog.options as option, i (option.key)}
         <button class={{ primary: i === 0 }} disabled={busy || moving} onclick={() => answer(`option:${option.key}`)}>{#if i < 9}<kbd aria-hidden="true">{i + 1}</kbd>{/if}{option.label}</button>
       {:else}
-        <button disabled={busy || moving} onclick={() => answer('escape')}><X />Cancel this</button>
+        <button disabled={busy || moving} onclick={() => answer('escape')}><X />Cancel</button>
       {/each}
     </div>
     {#if busy}<p class="sending" role="status">Sending answer</p>{/if}

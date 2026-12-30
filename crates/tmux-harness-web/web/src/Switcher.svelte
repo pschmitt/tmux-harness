@@ -76,7 +76,7 @@
           <h3><PartIcon {part} />{partLabel[part]}</h3>
           {#each list as s (s.id)}<HomeRow {s} {now} touch={false} current={s.id === current} />{/each}
         </section>
-      {:else}<p class="quiet">No agent is running in tmux.</p>{/each}
+      {:else}<p class="quiet">No agents running</p>{/each}
     </div>
     <CloseButton />
     {@render children?.()}

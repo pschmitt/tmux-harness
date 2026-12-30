@@ -24,7 +24,7 @@ the [design](docs/design.md).
 
 - **Agent sessions.** Finds the agents in all tmux panes, with their session
   id and transcript, from agent hooks or the process tree.
-- **States.** Working, needs you, done, idle or error, from structured agent
+- **States.** Working, needs input, done, idle or error, from structured agent
   APIs, hooks, OSC 7501 and screen rules.
 - **Conversations.** Messages, thoughts, tool calls, diffs and plans as
   normalized items, from Codex's app-server, OpenCode's server or the agents'
@@ -37,7 +37,7 @@ the [design](docs/design.md).
   prompts and questions there and opens any tmux window as a terminal; it
   belongs behind a login (see [Web UI](docs/web.md)).
 - **Session picker.** `tmux-harness pick` lists the agent sessions in a
-  full-screen terminal UI, for `tmux display-popup`: sorted by who needs you,
+  full-screen terminal UI, for `tmux display-popup`: sorted by who needs input,
   with a preview of the last reply, a filter and a way to send a line. It
   lists the sessions of other hosts too, over plain `ssh`.
 - **Resume.** `resume` finds a recorded conversation of any agent, also a

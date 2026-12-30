@@ -20,8 +20,8 @@
 </script>
 
 {#if starts.entries.length}
-  <section aria-label="Not started yet">
-    <h2><CloudOff />Not started yet</h2>
+  <section aria-label="Waiting to start">
+    <h2><CloudOff />Waiting to start</h2>
     <ul>
       {#each starts.entries as s (s.id)}
         {const busy = $derived(starts.busy.includes(s.id))}
@@ -30,14 +30,14 @@
           <b>{s.text || `${s.label} in ${nameOf(s.cwd)}`}</b>
           <small class={{ problem: s.state !== 'waiting' }}>
             {#if busy}Starting
-            {:else if s.state === 'failed'}Not started. {s.note}
-            {:else if s.state === 'unsure'}It may have started. {s.note}
-            {:else}<CloudOff />Starts once {s.host ? `${sessions.on(s.host)?.label ?? s.host} is connected` : 'there is a connection'}{/if}
+            {:else if s.state === 'failed'}Couldn't start. {s.note}
+            {:else if s.state === 'unsure'}May not have started. {s.note}
+            {:else}<CloudOff />Starts when {s.host ? `${sessions.on(s.host)?.label ?? s.host} is ` : ''}back online{/if}
             {#if s.quick}<span>Quick chat with {s.label}</span>{:else}<span title={shortPath(s.cwd)}>{s.label} in {nameOf(s.cwd)}</span>{/if}
           </small>
           {#if !busy}
             <div>
-              {#if s.state !== 'waiting'}<button class="plain" onclick={() => starts.retry(s.id)}><RotateCw />Start again</button>{/if}
+              {#if s.state !== 'waiting'}<button class="plain" onclick={() => starts.retry(s.id)}><RotateCw />Retry</button>{/if}
               <button class="plain" onclick={() => edit(s.id)}><Pencil />Edit</button>
               <button class="plain" onclick={() => starts.drop(s.id)}><X />Discard</button>
             </div>
