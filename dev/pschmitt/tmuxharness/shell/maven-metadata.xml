@@ -3,14 +3,15 @@
   <groupId>dev.pschmitt.tmuxharness</groupId>
   <artifactId>shell</artifactId>
   <versioning>
-    <latest>1.488</latest>
-    <release>1.488</release>
+    <latest>1.489</latest>
+    <release>1.489</release>
     <versions>
       <version>1.470</version>
       <version>1.480</version>
       <version>1.482</version>
       <version>1.488</version>
+      <version>1.489</version>
     </versions>
-    <lastUpdated>20261230220240</lastUpdated>
+    <lastUpdated>20261230223514</lastUpdated>
   </versioning>
 </metadata>
