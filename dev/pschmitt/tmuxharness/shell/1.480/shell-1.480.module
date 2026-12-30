@@ -1,0 +1,131 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "dev.pschmitt.tmuxharness",
+    "module": "shell",
+    "version": "1.480",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.9.4"
+    }
+  },
+  "variants": [
+    {
+      "name": "releaseVariantReleaseApiPublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "androidx.activity",
+          "module": "activity-ktx",
+          "version": {
+            "requires": "1.10.1"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.5.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "shell-1.480.aar",
+          "url": "shell-1.480.aar",
+          "size": 200273,
+          "sha512": "b8afb3fec718bf24e446185a67781a4d4e64cc2a95ca0d867541c43df94510ed8b2745885b553c575dec36f0dfde0a558835a85fc1ede72f481e206ea02ef981",
+          "sha256": "6990c5c4a3a531647a3046f3d2f14ec6b8a409ee7b7bd077e2aa9a91afccd5a4",
+          "sha1": "089898a605f2b4dc3862715fb708478284078259",
+          "md5": "2d4a5c1c7fb3aecdc5849c3df32d549d"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseRuntimePublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "androidx.core",
+          "module": "core-ktx",
+          "version": {
+            "requires": "1.16.0"
+          }
+        },
+        {
+          "group": "androidx.browser",
+          "module": "browser",
+          "version": {
+            "requires": "1.9.0"
+          }
+        },
+        {
+          "group": "androidx.webkit",
+          "module": "webkit",
+          "version": {
+            "requires": "1.14.0"
+          }
+        },
+        {
+          "group": "androidx.activity",
+          "module": "activity-ktx",
+          "version": {
+            "requires": "1.10.1"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.5.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "shell-1.480.aar",
+          "url": "shell-1.480.aar",
+          "size": 200273,
+          "sha512": "b8afb3fec718bf24e446185a67781a4d4e64cc2a95ca0d867541c43df94510ed8b2745885b553c575dec36f0dfde0a558835a85fc1ede72f481e206ea02ef981",
+          "sha256": "6990c5c4a3a531647a3046f3d2f14ec6b8a409ee7b7bd077e2aa9a91afccd5a4",
+          "sha1": "089898a605f2b4dc3862715fb708478284078259",
+          "md5": "2d4a5c1c7fb3aecdc5849c3df32d549d"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseSourcePublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "shell-1.480-sources.jar",
+          "url": "shell-1.480-sources.jar",
+          "size": 41188,
+          "sha512": "2956244cf7fd67bc83c8a5312b609a69fe4ddaa4ccd57c2ffd3789b329139c55b989ba8e3070b53796ee9c0c710809967c5239fd7540865c5dff95e611a1cf23",
+          "sha256": "0d1257e53ba1c9ba9626ec25e42598b5367b9fe397870a079ca8f716fe5d1997",
+          "sha1": "e38001b66374de333db1f974a5246db0db1fb186",
+          "md5": "a2440b0b8d711cc24192e0d9ed99049e"
+        }
+      ]
+    }
+  ]
+}
