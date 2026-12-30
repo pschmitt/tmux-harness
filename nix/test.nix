@@ -38,14 +38,21 @@ let
         flakeIgnore = [ "E501" ];
       }
       ''
-        from websockets.sync.client import unix_connect
+        import asyncio
+        from websockets.asyncio.client import unix_connect
 
-        with unix_connect("/run/tmux-harness-web.sock", "ws://localhost/speech/ws", origin="http://localhost") as ws:
-            ws.send('{"terms": ["tmux"]}')
-            ws.send(bytes(32000))
-            ws.send("stop")
-            for line in ws:
-                print(line)
+
+        # The other client of this library can lose what came right before the end
+        async def main():
+            async with unix_connect("/run/tmux-harness-web.sock", "ws://localhost/speech/ws", origin="http://localhost") as ws:
+                await ws.send('{"terms": ["tmux"]}')
+                await ws.send(bytes(32000))
+                await ws.send("stop")
+                async for line in ws:
+                    print(line)
+
+
+        asyncio.run(main())
       '';
   common = {
     imports = [ self.nixosModules.default ];

@@ -151,6 +151,7 @@
             nativeBuildInputs = [
               pkgs.cmake
               pkgs.autoPatchelfHook
+              pkgs.patchelf
             ];
             buildInputs = [ pkgs.stdenv.cc.cc.lib ];
             # Cargo runs it
@@ -160,6 +161,8 @@
               mkdir -p $out/lib
               find target -path '*transcribe-cpp-sys*/out/*' -name '*.so*' -exec cp -Pnt $out/lib {} +
               ls $out/lib/libtranscribe.so* $out/lib/*cpu*.so >/dev/null
+              # They know each other by the folder of the build
+              find $out/lib -type f -name '*.so*' -exec patchelf --set-rpath '$ORIGIN' {} +
             '';
             meta = {
               description = "Speech to text over a Unix socket, for tmux-harness-web";
