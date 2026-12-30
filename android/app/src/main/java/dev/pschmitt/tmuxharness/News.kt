@@ -12,6 +12,7 @@ data class Talk(
     val dialog: Question? = null,
     /** When this state began, by the clock of its host. */
     val since: Long = 0,
+    val work: Work? = null,
 ) {
     val asks get() = state == "waiting" || state == "error"
 
@@ -56,6 +57,9 @@ class News {
         }
     }
 
+    /** Nobody tells of their changes any more. */
+    fun forgetSteps() = hosts.values.forEach { host -> host.panes.values.forEach { it.remove("step") } }
+
     /** The hosts whose conversations are not known at the moment, or only as they were. */
     fun away(): Set<String> = hosts.filterValues { it.link != "live" }.keys
 
@@ -71,6 +75,7 @@ class News {
                 said = session.words("lastSnippet")?.takeUnless { it.startsWith("You: ") }.orEmpty().cut(200),
                 dialog = session.optJSONObject("dialog")?.let(::question),
                 since = session.optLong("since"),
+                work = workOf(session),
             )
         }
     }
@@ -95,11 +100,11 @@ private fun JSONObject.says(vararg words: String): Boolean {
     return words.any { it.equals(first, ignoreCase = true) }
 }
 
-private fun JSONObject.words(key: String): String? = if (isNull(key)) null else optString(key).takeIf(String::isNotBlank)
+internal fun JSONObject.words(key: String): String? = if (isNull(key)) null else optString(key).takeIf(String::isNotBlank)
 
-private fun String.cut(most: Int) = if (length <= most) this else take(most - 1).trimEnd() + "…"
+internal fun String.cut(most: Int) = if (length <= most) this else take(most - 1).trimEnd() + "…"
 
-private fun JSONArray?.objects(): List<JSONObject> = this?.let { all -> (0 until all.length()).mapNotNull(all::optJSONObject) }.orEmpty()
+internal fun JSONArray?.objects(): List<JSONObject> = this?.let { all -> (0 until all.length()).mapNotNull(all::optJSONObject) }.orEmpty()
 
 private fun JSONArray?.strings(): List<String> = this?.let { all -> (0 until all.length()).map(all::optString) }.orEmpty()
 

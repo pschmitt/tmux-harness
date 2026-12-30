@@ -66,6 +66,9 @@ object Updates {
     @Volatile var now = Now()
         private set
     @Volatile private var cancelled = false
+
+    /** Nobody has asked for what goes on. */
+    @Volatile private var unasked = false
     @Volatile private var line: HttpURLConnection? = null
 
     /** Android's question whether to install, if nobody was there to be asked. */
@@ -158,6 +161,7 @@ object Updates {
         val app = context.applicationContext
         if (now.step != null) return done(false)
         cancelled = false
+        unasked = alone
         worker.execute {
             var fine = false
             var problem: Problem? = null
@@ -522,7 +526,9 @@ object Updates {
             Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.note).setColor(context.getColor(R.color.act))
                 .setContentTitle(context.getString(what.step.text)).setContentText(amount(context, what))
                 .setProgress(100, percent(what) ?: 0, percent(what) == null)
-                .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(to(context, UpdatesActivity::class.java)).build(),
+                .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(to(context, UpdatesActivity::class.java))
+                // Beside the clock only what somebody asked for
+                .apply { if (!unasked && Settings(context).live) Live.promote(this, percent(what)?.let { "$it%" }) }.build(),
         )
     }
 

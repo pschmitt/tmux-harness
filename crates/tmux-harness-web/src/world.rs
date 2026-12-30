@@ -12,6 +12,9 @@ use crate::remote::Known;
 const GONE: usize = 200;
 /// Fields somebody waits for; what else changes can come a bit later.
 const URGENT: [&str; 3] = ["state", "dialog", "id"];
+/// What changes with every tool call. It has a count of its own, so that who
+/// does not want it hears nothing of it.
+const STEPS: [&str; 2] = ["step", "lastWords"];
 
 #[derive(Default)]
 struct Pane {
@@ -20,6 +23,8 @@ struct Pane {
     fields: HashMap<String, (Value, u64)>,
     /// Fields it had, and when they went.
     unset: HashMap<String, u64>,
+    /// The [`STEPS`] it has or had (null), by their own count.
+    steps: HashMap<&'static str, (Value, u64)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -65,6 +70,8 @@ pub struct World {
     /// Tells this run of the gateway from others: its changes count anew.
     epoch: String,
     last: u64,
+    /// The number of the last change of a step.
+    stepped: u64,
     hosts: Vec<Host>,
 }
 
@@ -90,12 +97,17 @@ impl World {
         Self {
             epoch,
             last: 1,
+            stepped: 0,
             hosts: hosts.into_iter().map(host).collect(),
         }
     }
 
     pub fn last(&self) -> u64 {
         self.last
+    }
+
+    pub fn stepped(&self) -> u64 {
+        self.stepped
     }
 
     /// The number of the change that is made now.
@@ -253,7 +265,8 @@ impl World {
             return;
         };
         if let Some(pane) = self.hosts[host].panes.get(&id) {
-            for key in pane.fields.keys() {
+            let steps = pane.steps.keys().map(|key| key.to_string());
+            for key in pane.fields.keys().cloned().chain(steps) {
                 fields.entry(key).or_insert(Value::Null);
             }
         }
@@ -261,7 +274,8 @@ impl World {
     }
 
     /// `null` takes a field away.
-    fn patch(&mut self, host: usize, id: &str, patch: Map<String, Value>) {
+    fn patch(&mut self, host: usize, id: &str, mut patch: Map<String, Value>) {
+        let steps = STEPS.map(|key| patch.remove(key).map(|value| (key, value)));
         let next = self.last + 1;
         let there = &mut self.hosts[host];
         let new = !there.panes.contains_key(id);
@@ -286,6 +300,13 @@ impl World {
             } else {
                 pane.unset.remove(&key);
                 pane.fields.insert(key, (value, next));
+            }
+        }
+        for (key, value) in steps.into_iter().flatten() {
+            let old = pane.steps.get(key).map_or(&Value::Null, |(old, _)| old);
+            if *old != value {
+                self.stepped += 1;
+                pane.steps.insert(key, (value, self.stepped));
             }
         }
         if new {
@@ -319,6 +340,57 @@ impl World {
             .collect();
         (!hosts.is_empty()).then(|| json!({ "type": "news", "at": self.at(), "hosts": hosts }))
     }
+
+    /// Puts the steps that are new after `from` into the `news` after `seen`.
+    pub fn add_steps(&self, news: &mut Option<Value>, seen: &[u64], from: u64) {
+        for (host, seen) in self.hosts.iter().zip(seen) {
+            // One that starts over has forgotten them, and one that is skipped wants none
+            let from = match *seen {
+                0 => 0,
+                u64::MAX => continue,
+                _ => from,
+            };
+            for (id, pane) in &host.panes {
+                let new = pane.steps.iter().filter(|(_, (_, when))| *when > from);
+                let (unset, set): (Vec<_>, Vec<_>) = new.partition(|(_, (v, _))| v.is_null());
+                if set.is_empty() && unset.is_empty() {
+                    continue;
+                }
+                let none = || json!({ "type": "news", "at": self.at(), "hosts": [] });
+                let hosts = &mut news.get_or_insert_with(none)["hosts"];
+                let there = entry(hosts, "host", &host.name);
+                if there["sessions"].is_null() {
+                    there["sessions"] = json!([]);
+                }
+                let session = entry(&mut there["sessions"], "paneId", id);
+                for (key, (value, _)) in set {
+                    session["set"][*key] = value.clone();
+                }
+                for (key, _) in unset {
+                    match &mut session["unset"] {
+                        Value::Array(all) => all.push((*key).into()),
+                        none => *none = json!([key]),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The object of the list in which `key` is `name`, a new one if there is none.
+fn entry<'a>(list: &'a mut Value, key: &str, name: &str) -> &'a mut Value {
+    let Value::Array(all) = list else {
+        unreachable!("both lists are made here")
+    };
+    let at = all.iter().position(|v| v[key] == name).unwrap_or_else(|| {
+        let mut new = json!({ key: name });
+        if key == "paneId" {
+            new["set"] = json!({});
+        }
+        all.push(new);
+        all.len() - 1
+    });
+    &mut all[at]
 }
 
 impl Host {
@@ -520,6 +592,55 @@ mod tests {
             true,
             "and back, all of it"
         );
+    }
+
+    #[test]
+    fn steps_are_only_for_those_who_ask() {
+        let mut w = world();
+        let seen = vec![w.last(); 2];
+        let step = |name: &str| json!({ "name": name, "summary": "x" });
+        let patch = |w: &mut World, patch: Value| {
+            w.take(
+                0,
+                json!({ "type": "session.patched", "paneId": "%1", "patch": patch }),
+            );
+        };
+        patch(&mut w, json!({ "step": step("Read") }));
+        assert_eq!((w.waiting(&seen), w.news(&seen)), (None, None));
+        assert_eq!((w.stepped(), w.last()), (1, seen[0]));
+        let with = |w: &World, seen: &[u64], from: u64| {
+            let mut news = w.news(seen);
+            w.add_steps(&mut news, seen, from);
+            news.map(|mut n| n["hosts"].take())
+        };
+        let one = json!([{ "host": "", "sessions": [{ "paneId": "%1", "set": { "step": step("Read") } }] }]);
+        assert_eq!(with(&w, &seen, 0), Some(one));
+        assert_eq!(with(&w, &seen, 1), None);
+        assert_eq!(with(&w, &[u64::MAX, seen[1]], 0), None);
+
+        // Together with what else is new, and gone when the turn is over
+        patch(
+            &mut w,
+            json!({ "state": "done", "step": null, "lastWords": "All well" }),
+        );
+        let both = json!([{ "host": "", "sessions": [{ "paneId": "%1", "set": { "state": "done", "lastWords": "All well" }, "unset": ["step"] }] }]);
+        assert_eq!(with(&w, &seen, 1), Some(both));
+        let all = with(&w, &[0, 0], w.stepped()).unwrap();
+        assert_eq!(all[0]["sessions"][0]["set"]["lastWords"], "All well");
+
+        // A daemon that starts over without them takes them away
+        let from = w.stepped();
+        let session = json!({ "id": "claude:a", "paneId": "%1", "state": "done", "title": "A" });
+        w.take(
+            0,
+            json!({ "type": "session.updated", "session": session.clone() }),
+        );
+        let seen = vec![w.last(); 2];
+        let gone = json!([{ "host": "", "sessions": [{ "paneId": "%1", "set": {}, "unset": ["lastWords"] }] }]);
+        assert_eq!(with(&w, &seen, from), Some(gone));
+        let from = w.stepped();
+        w.take(0, json!({ "type": "session.updated", "session": session }));
+        assert_eq!(w.stepped(), from);
     }
 
     #[test]

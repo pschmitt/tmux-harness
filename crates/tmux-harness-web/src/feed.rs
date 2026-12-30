@@ -38,6 +38,11 @@ pub struct Feed {
     world: Mutex<World>,
     /// The number of the last change.
     changed: watch::Sender<u64>,
+    /// The number of the last change of a step.
+    stepped: watch::Sender<u64>,
+    /// Whether somebody wanted to know the steps since the hosts are followed.
+    /// It stays so: to ask the daemons anew each time would cost more.
+    steps: watch::Sender<bool>,
     /// Apps that listen, and whether the hosts are followed.
     listening: Mutex<(usize, bool)>,
 }
@@ -64,6 +69,8 @@ impl Feed {
             config,
             world: Mutex::new(World::new(epoch, hosts)),
             changed: watch::channel(0).0,
+            stepped: watch::channel(0).0,
+            steps: watch::channel(false).0,
             listening: Mutex::default(),
         })
     }
@@ -80,17 +87,25 @@ impl Feed {
         self.changed.subscribe()
     }
 
+    /// The changes of steps, which do not count as others.
+    pub fn steps(&self) -> watch::Receiver<u64> {
+        self.stepped.subscribe()
+    }
+
+    pub fn want_steps(&self) {
+        self.steps
+            .send_if_modified(|wanted| !std::mem::replace(wanted, true));
+    }
+
     fn update(&self, change: impl FnOnce(&mut World)) {
-        let last = {
+        let (last, stepped) = {
             let mut world = self.world();
             change(&mut world);
-            world.last()
+            (world.last(), world.stepped())
         };
-        self.changed.send_if_modified(|known| {
-            let new = *known != last;
-            *known = last;
-            new
-        });
+        for (sender, now) in [(&self.changed, last), (&self.stepped, stepped)] {
+            sender.send_if_modified(|known| std::mem::replace(known, now) != now);
+        }
     }
 
     pub fn listen(self: &Arc<Self>) -> Listener {
@@ -116,6 +131,7 @@ impl Feed {
                 quiet = Instant::now();
             } else if quiet.elapsed() > LINGER {
                 listening.1 = false;
+                self.steps.send_replace(false);
                 return;
             }
         }
@@ -166,12 +182,25 @@ impl Feed {
     /// `lives` tells whether it works.
     async fn events(&self, host: usize, lives: &AtomicBool) -> Result<(), Error> {
         let (socket, lease) = self.config.reach(host.checked_sub(1)).await?;
-        let mut events = connect(&socket, "/v1/events?deltas=1").await?;
+        let mut wanted = self.steps.subscribe();
+        let path = match *wanted.borrow_and_update() {
+            true => "/v1/events?deltas=1&steps=1",
+            false => "/v1/events?deltas=1",
+        };
+        let mut events = connect(&socket, path).await?;
         let ask = Request::get("/v1/usage").body(axum::body::Body::empty())?;
         let usage = pass_on(&socket, lease.clone(), ask).await?;
         let usage: Value = serde_json::from_slice(&to_bytes(usage.into_body(), MAX_USAGE).await?)
             .unwrap_or_default();
-        while let Some(message) = timeout(SILENT, events.next()).await? {
+        loop {
+            let message = tokio::select! {
+                message = timeout(SILENT, events.next()) => message?,
+                // Asked anew, before anybody takes the host for lost
+                _ = wanted.changed() => return Ok(()),
+            };
+            let Some(message) = message else {
+                return Ok(());
+            };
             let Message::Text(text) = message? else {
                 continue;
             };
@@ -187,7 +216,6 @@ impl Feed {
                 world.take(host, frame);
             });
         }
-        Ok(())
     }
 }
 

@@ -25,6 +25,30 @@
     <string name="notes_keystore">The phone\'s store for keys does not answer. Try it again.</string>
     <string name="answers">Answer in the notification</string>
     <string name="answers_how">Allow or deny what an agent asks, and write the next prompt. A locked phone asks for its lock first. Not together with the app\'s own lock.</string>
+    <string name="live">Agents at work</string>
+    <string name="live_how">One silent notification while an agent works: its step, how far it is and since when. On Android 16 and newer also beside the clock. Swiped away, it stays away until the next prompt.</string>
+    <string name="live_allow">Android does not show it beside the clock: allow Live Updates</string>
+    <string name="channel_live">Agents at work</string>
+    <plurals name="at_work">
+        <item quantity="one">An agent works</item>
+        <item quantity="other">%d agents work</item>
+    </plurals>
+    <plurals name="live_several">
+        <item quantity="one">%d works</item>
+        <item quantity="other">%d work</item>
+    </plurals>
+    <string name="live_asks">Asks</string>
+    <plurals name="live_steps">
+        <item quantity="one">%1$d of %2$d step</item>
+        <item quantity="other">%1$d of %2$d steps</item>
+    </plurals>
+    <plurals name="live_agents">
+        <item quantity="one">%1$d of %2$d agent done</item>
+        <item quantity="other">%1$d of %2$d agents done</item>
+    </plurals>
+    <string name="live_lost">No connection to the server</string>
+    <string name="stop">Stop</string>
+    <string name="not_stopped">Not stopped: the turn was over already, or the server did not answer. Look into the conversation.</string>
     <string name="sounds">Sounds and more, in Android\'s settings</string>
     <string name="battery">If they come late: allow the app unrestricted battery use</string>
     <string name="launcher">Conversations outside the app</string>

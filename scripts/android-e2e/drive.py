@@ -834,15 +834,20 @@ class Daemon(http.client.HTTPConnection):
         return json.loads(self.getresponse().read() or b"null")
 
 
+def sessions():
+    all_of = Daemon().ask("GET", "/v1/sessions")
+    return all_of["sessions"] if isinstance(all_of, dict) else all_of
+
+
+def hook(name, s=None, **event):
+    """What the agent tells the daemon by itself, of its first conversation or of [s]."""
+    s = s or sessions()[0]
+    said = {"session_id": s["id"].split(":", 1)[1], "transcript_path": s["transcriptPath"], "hook_event_name": name, **event}
+    Daemon().ask("POST", "/v1/hook", {"pane_id": s["paneId"], "event": said})
+
+
 def turn(prompt):
     """A turn of the agent, with its hooks: they tell that it is done."""
-    all_of = Daemon().ask("GET", "/v1/sessions")
-    s = (all_of["sessions"] if isinstance(all_of, dict) else all_of)[0]
-
-    def hook(name, **event):
-        said = {"session_id": s["id"].split(":", 1)[1], "transcript_path": s["transcriptPath"], "hook_event_name": name, **event}
-        Daemon().ask("POST", "/v1/hook", {"pane_id": s["paneId"], "event": said})
-
     hook("UserPromptSubmit", prompt=prompt)
     tell(prompt)
     until(lambda: f"Echo: **{prompt}**" in log(), "the agent does not answer")
@@ -1013,6 +1018,16 @@ def test_locked():
     wait("localStorage.bell === 'off'", "the bell stays on")
 
 
+def bell():
+    talk()
+    if "Watch" in sh(f"dumpsys activity services {APP}"):
+        return
+    command("Turn the bell on")
+    allow()
+    wait("document.body.innerText.includes('a notification while the app is not open')", "the page does not say that they are on")
+    until(lambda: "Watch" in sh(f"dumpsys activity services {APP}"), "the connection has no service")
+
+
 def test_notes():
     """With the bell on the app tells of agents while it is closed, and they can be answered right there."""
     if not PHONE:
@@ -1021,11 +1036,7 @@ def test_notes():
         time.sleep(3)
         sh(f"pm revoke {APP} android.permission.POST_NOTIFICATIONS", check=False)
         time.sleep(1)
-    talk()
-    command("Turn the bell on")
-    allow()
-    wait("document.body.innerText.includes('a notification while the app is not open')", "the page does not say that they are on")
-    until(lambda: "Watch" in sh(f"dumpsys activity services {APP}"), "the connection has no service")
+    bell()
     held = lambda: ask("fetch('/auth/apps').then((r) => r.text())")
     until(lambda: "tmux-harness, " in held(), "it is not among the connected apps")
 
@@ -1094,6 +1105,202 @@ def test_notes():
     until(lambda: APP in top(), "the notification does not open the app")
     wait(f"!!{PROMPT}", "it does not open the conversation")
     until(lambda: not notes(), "it stays when it was opened")
+
+
+def write_down(s, **record):
+    """A record in the transcript of a conversation."""
+    now = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+    with open(s["transcriptPath"], "a") as f:
+        f.write(json.dumps({"uuid": secrets.token_hex(8), "timestamp": now, **record}) + "\n")
+
+
+def step(s, what):
+    """The agent runs a command for this, and does not get done with it."""
+    call = {"type": "tool_use", "id": f"toolu_{secrets.token_hex(6)}", "name": "Bash", "input": {"command": "make", "description": what}}
+    write_down(s, type="assistant", message={"role": "assistant", "model": "claude-test-1", "content": [call]})
+
+
+def work(s, prompt, what):
+    """A turn that goes on until its Stop."""
+    hook("UserPromptSubmit", s, prompt=prompt)
+    write_down(s, type="user", message={"role": "user", "content": prompt})
+    step(s, what)
+
+
+def live():
+    """The notification of agents at work; there is at most one."""
+    those = sh("dumpsys notification --noredact").split("\n  Snoozed notifications", 1)[0].split("NotificationRecord(")[1:]
+    all_of = [n for n in those if f"pkg={APP} " in n.split("\n", 1)[0] and "channel=live" in n.split("\n", 1)[0]]
+    # While it is posted it is listed twice
+    assert len({re.search("key=(\\S+?):? ", n)[1] for n in all_of}) < 2, "there are several notifications of agents at work"
+    return all_of[0] if all_of else ""
+
+
+def says(*words):
+    return until(lambda: (n := live()) and all(re.search(w, n) for w in words) and n, f"the notification does not say {words}", 30)
+
+
+def progress(*args):
+    """The panel with the steps of the agent."""
+    pane = sessions()[0]["paneId"]
+    where = {**os.environ, "TMUX": f"{os.environ['TMUX_SOCKET']},0,0", "TMUX_PANE": pane}
+    subprocess.run([os.environ["HARNESS"], "panel", *args], check=True, env=where, stdout=subprocess.DEVNULL)
+
+
+def test_live():
+    """While agents work there is one silent notification, which says what they do and only how far it is if somebody knows."""
+    bell()
+    sh("input keyevent KEYCODE_HOME")
+    sdk = int(sh("getprop ro.build.version.sdk"))
+    hushed = PHONE and sh("settings get global zen_mode") != "0"
+    s = sessions()[0]
+    # Whatever is left of the tests before
+    hook("Stop", s)
+    until(lambda: not live(), "it is there while nobody works", 30)
+
+    work(s, "Look after the clock", "run the tests")
+    said = says("Run the tests", "android.showChronometer=Boolean \\(true\\)")
+    channel = re.search(r"NotificationChannel\{mId='live'[^\n]*", said)[0]
+    assert "mSound=null" in channel and "mVibrationEnabled=false" in channel, "it is not silent"
+    assert "importance=3" in said, "Android does not show it on the lock screen"
+    # Since Android 16, beside the clock, unless the phone's owner does not want that
+    if sdk >= 36:
+        assert "requestPromotedOngoing=Boolean (true)" in said, "it does not ask for its place beside the clock"
+        print(f"     beside the clock: {'PROMOTED_ONGOING' in said}", flush=True)
+    assert re.search("android.progressIndeterminate=Boolean \\(true\\)", said), "it knows how far it is, but nobody does"
+    if not PHONE:
+        shade(True)
+        shot("40-live")
+        shade(False)
+    step(s, "write it down")
+    says("Write it down")
+
+    progress("progress", "--title", "The clock", "--steps", "Look", "Mend", "Test")
+    says("0 of 3 steps")
+    progress("progress", "next")
+    says("1 of 3 steps")
+    if not PHONE:
+        shade(True)
+        shot("41-steps")
+        shade(False)
+
+    # Another agent: they share it, and the one that is done leaves it
+    folder = f"{os.environ['WORK']}/work/app"
+    other = "7d1c2b3a-1111-4222-8333-444455556666"
+    subprocess.run(["tmux", "-S", os.environ["TMUX_SOCKET"], "new-window", "-d", "-t", "main:", "-c", folder, f"{os.environ['WORK']}/bin/claude --resume {other}"], check=True)
+    try:
+        second = until(lambda: next((o for o in sessions() if other in o["id"]), None), "the second agent is not there")
+        work(second, "Paint the door", "mix the paint")
+        says("2 agents work", "Mix the paint")
+        if not PHONE:
+            shade(True)
+            shot("42-two")
+            shade(False)
+        hook("Stop", second)
+        said = says("1 of 3 steps")
+        assert "agents work" not in said, "it still counts the one that is done"
+    finally:
+        subprocess.run(["tmux", "-S", os.environ["TMUX_SOCKET"], "kill-window", "-t", "main:1"], check=False)
+    progress("close", "--kind", "progress")
+    until(lambda: "of 3 steps" not in live(), "it goes on counting without the panel", 30)
+
+    # Without a connection nobody knows how it goes on
+    nginx(False)
+    says("No connection to the server")
+    nginx(True)
+    until(lambda: (n := live()) and "No connection" not in n, "it does not come back with the connection", 60)
+
+    # A question is told of by its own notification, and only by that. The turn goes on after it
+    began = re.search(r"\bwhen=(\d+)", live())[1]
+    tell("ask")
+    time.sleep(1)
+    hook("Notification", s, notification_type="permission_prompt", message="Claude needs your permission to use Bash")
+    until(lambda: any("touch hello.txt" in n for n in notes()), "no notification of the question")
+    until(lambda: not live(), "the question is told of twice")
+    if sdk >= 36:
+        assert "requestPromotedOngoing=Boolean (true)" in "".join(notes()), "the question does not take the place beside the clock"
+    if not PHONE:
+        shade(True)
+        shot("43-question")
+        shade(False)
+    tell("2")
+    hook("PostToolUse", s, tool_name="Bash", tool_input={"command": "touch hello.txt"}, tool_response={})
+    until(lambda: not any("touch hello.txt" in n for n in notes()), "the question stays", 75)
+    said = until(live, "it does not come back after the answer")
+    assert re.search(r"\bwhen=(\d+)", said)[1] == began, "it counts the turn from the question on"
+    hook("Stop", s)
+
+    # Stop does what the page's does: the agent gets an Escape. The clock on it runs, and uiautomator reads no screen
+    # that changes each second, so this sends what the button does
+    work(s, "Count to a million", "count")
+    said = says("Count")
+    assert re.search(r'"Stop"', said), "no Stop"
+    began = re.search(r"\bwhen=(\d+)", said)[1][:-3]
+    pane = lambda: subprocess.run(["tmux", "-S", os.environ["TMUX_SOCKET"], "capture-pane", "-p", "-t", "main:0.0"], check=True, capture_output=True, text=True).stdout
+    stop = lambda start: sh(f"su 0 am start-foreground-service --user 0 -n {APP}/dev.pschmitt.tmuxharness.Watch -a stop --es id '{s['id']}' --es title x --el start {start}")
+    if not PHONE:
+        # News of the agent would take the refusal away again
+        time.sleep(3)
+        stop(int(began) - 60)
+        until(lambda: any("Not stopped" in n for n in notes()), "it stops a turn that is over")
+        assert "^[" not in pane(), "it stopped another turn"
+        stop(began)
+        until(lambda: "^[" in pane(), "the agent is not stopped")
+        subprocess.run(["tmux", "-S", os.environ["TMUX_SOCKET"], "send-keys", "-t", "main:0.0", "C-u"], check=True)
+
+    # Put away, it stays away for this turn, and comes with the next one
+    if PHONE and not hushed and sdk >= 34:
+        # Without a connection no clock runs on it, so uiautomator can tell where it is
+        nginx(False)
+        says("No connection to the server")
+        # By now the phone may have gone to sleep
+        if os.environ.get("UNLOCK"):
+            subprocess.run(os.environ["UNLOCK"], shell=True, stdout=subprocess.DEVNULL, check=False)
+        shade(True)
+        x, y, right, bottom = bounds(until(lambda: seen("No connection to the server"), "it is not in the shade"))
+        sh(f"input swipe 250 {(y + bottom) // 2} 1040 {(y + bottom) // 2} 200")
+        until(lambda: not live(), "it cannot be put away")
+        shade(False)
+        nginx(True)
+        time.sleep(10)
+    elif not PHONE:
+        # The shade of the container heeds no swipe that comes from adb, whosever notification it is: as if Android had seen one
+        sh(f"su 0 am broadcast --user 0 -n {APP}/dev.pschmitt.tmuxharness.Starts -a away --esa ids '{s['id']}'")
+        until(lambda: not live(), "it does not stay away")
+    if not PHONE or not hushed and sdk >= 34:
+        step(s, "count on")
+        time.sleep(12)
+        assert not live(), "it comes back in the same turn"
+    hook("Stop", s)
+    until(lambda: any("Done" in n or "Echo" in n or "channel=done" in n for n in notes()), "no news that it is done", 60)
+    work(s, "And once more", "count again")
+    says("Count again")
+
+    # Off, nothing of it is left
+    sh(f"am start -W -n {APP}/dev.pschmitt.tmuxharness.OptionsActivity")
+    to("Agents at work")
+    flip("Agents at work")
+    until(lambda: not on("Agents at work"), "it stays on")
+    until(lambda: not live(), "the notification stays")
+    channels = sh(f"cmd notification list_channels {APP} 0 2>/dev/null; dumpsys notification | grep -F \"mId='live'\"", check=False)
+    assert all("mDeleted=true" in line for line in channels.splitlines() if "mId='live'" in line), "its channel stays"
+    flip("Agents at work")
+    says("Count again")
+    if not PHONE:
+        shot("44-switch")
+    sh("input keyevent KEYCODE_HOME")
+    hook("Stop", s)
+    until(lambda: not live(), "it stays when nobody works", 30)
+
+
+def to(name):
+    """To this one of the settings."""
+    for _ in range(6):
+        if there(name):
+            return
+        sh("input swipe 500 1500 500 900 200")
+        time.sleep(0.8)
+    raise AssertionError(f"no {name} in the settings")
 
 
 def switch(name):

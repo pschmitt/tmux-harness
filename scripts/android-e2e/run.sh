@@ -113,4 +113,4 @@ EOF
 nginx -e "$out/nginx.log" -c "$dir/nginx.conf" &
 pids+=($!)
 
-OUT=$out PORT=$port APK=$apk NEWER=$newer CA=$tls/ca.pem TMUX_SOCKET=$dir/tmux.sock WORK=$dir python3 "$here/drive.py" "$@"
+OUT=$out PORT=$port APK=$apk NEWER=$newer CA=$tls/ca.pem TMUX_SOCKET=$dir/tmux.sock WORK=$dir HARNESS=$target/debug/tmux-harness python3 "$here/drive.py" "$@"

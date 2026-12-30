@@ -27,6 +27,9 @@ class Settings(private val context: Context) {
     /** Notifications: Allow, Deny and an answer right there. */
     var answers by switch("answers", true)
 
+    /** One notification of the agents at work, and how far they are. */
+    var live by switch("live", true)
+
     /** The latest conversations in the launcher's menu of the app and among the targets for sharing. */
     var launcher by switch("launcher", true)
     var awake by switch("awake", false)
@@ -50,8 +53,13 @@ class Settings(private val context: Context) {
 class Known(context: Context) {
     private val kept = context.getSharedPreferences("known", Context.MODE_PRIVATE)
 
-    var marks: Map<String, String>?
-        get() = kept.getString("marks", null)?.let { text ->
+    var marks by words("marks")
+
+    /** The turns whose progress was put away. */
+    var away by words("away")
+
+    private fun words(name: String) = object : kotlin.properties.ReadWriteProperty<Known, Map<String, String>?> {
+        override fun getValue(thisRef: Known, property: kotlin.reflect.KProperty<*>) = kept.getString(name, null)?.let { text ->
             try {
                 val json = JSONObject(text)
                 json.keys().asSequence().associateWith(json::getString)
@@ -59,7 +67,10 @@ class Known(context: Context) {
                 null
             }
         }
-        set(marks) = kept.edit { putString("marks", marks?.let { JSONObject(it).toString() }) }
+
+        override fun setValue(thisRef: Known, property: kotlin.reflect.KProperty<*>, value: Map<String, String>?) =
+            kept.edit { putString(name, value?.let { JSONObject(it).toString() }) }
+    }
 
     fun clear() = kept.edit(commit = true) { clear() }
 }

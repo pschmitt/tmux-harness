@@ -1536,7 +1536,10 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   all four agents, cost no read of their own and travel with the same
   debounced summary. `GET /v1/sessions` has them with `?summary=1` only, and
   `/v1/events` with `?steps=1`: they change with every tool call, so a phone
-  that does not show them does not get them.
+  that does not show them does not get them. The [stream for apps](app-api.md#rhythm)
+  has them on request as well: the gateway counts their changes apart from all
+  others, so an app that did not ask is not even woken, and it asks the daemons
+  for them only once an app wants them.
 
   | Agent | `model` from | `tasks` and what of them can be followed |
   | --- | --- | --- |

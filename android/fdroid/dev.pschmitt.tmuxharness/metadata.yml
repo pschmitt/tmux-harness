@@ -13,6 +13,10 @@ description: |
   into a conversation, attaching from the latest photos and the camera, and
   dictation with the phone's speech recognition.
 
+  It can tell you when an agent has a question or is done, and show what your
+  agents are doing while they work: on Android 16 and newer as a Live Update
+  beside the clock.
+
   Twice a day it asks GitHub for a newer build of itself and tells you of one;
   that can be switched off in its settings. F-Droid's updates work as well.
 

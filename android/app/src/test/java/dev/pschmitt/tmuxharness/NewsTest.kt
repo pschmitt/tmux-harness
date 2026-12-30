@@ -21,8 +21,9 @@ class NewsTest {
         assertEquals("a.1", news.at)
         assertEquals(
             listOf(Talk("claude:1", "Fix the clock on desk", "working", "Looking"), Talk("lap/codex:2", "docs on laptop", "idle", "")),
-            news.talks(),
+            news.talks().map { it.copy(work = null) },
         )
+        assertEquals(listOf(true, false), news.talks().map { it.work != null })
         take("""{"at":"a.2","hosts":[{"host":"","sessions":[{"paneId":"%1","set":{"state":"done","lastSnippet":null},"unset":["title"]}],"gone":[]}]}""")
         assertEquals(Talk("claude:1", "An agent on desk", "done", ""), news.talks()[0])
         take("""{"at":"a.3","hosts":[{"host":"","sessions":[{"paneId":"%1","new":true,"set":{"id":"claude:3","state":"idle"}}]},{"host":"lap","gone":["%1"]}]}""")

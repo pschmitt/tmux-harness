@@ -58,6 +58,9 @@ struct Rhythm {
     /// A line without traffic is tried this often.
     #[serde(default = "ping", deserialize_with = "seconds")]
     ping: u64,
+    /// Sessions with `step` and `lastWords`, which change with every tool call.
+    #[serde(default, deserialize_with = "wanted")]
+    steps: bool,
 }
 
 fn pace() -> u64 {
@@ -74,6 +77,12 @@ fn seconds<'de, D: serde::Deserializer<'de>>(from: D) -> Result<u64, D::Error> {
         .as_u64()
         .or_else(|| value.as_str()?.parse().ok())
         .ok_or_else(|| serde::de::Error::custom("not a number of seconds"))
+}
+
+/// `1` from a query, or true.
+fn wanted<'de, D: serde::Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
+    let value = Value::deserialize(from)?;
+    Ok(value == true || value == 1 || value == "1")
 }
 
 impl Rhythm {
@@ -190,7 +199,13 @@ async fn serve(
     let _listening = feed.listen();
     let mut changes = feed.changes();
     let mut steps = moves.news();
+    let mut stepped = feed.steps();
+    // All of them first: what an app was told once may be long over
+    let mut seen_steps = 0;
     let mut rhythm = ask.rhythm;
+    if rhythm.steps {
+        feed.want_steps();
+    }
     let mut line = Line {
         socket,
         deflate: (ask.deflate == "1").then(|| Compress::new(Compression::default(), false)),
@@ -222,7 +237,12 @@ async fn serve(
 
     loop {
         let now_moving = moves.for_apps();
-        let waiting = feed.world().waiting(&seen).max(step(&moving, &now_moving));
+        let waiting = {
+            let world = feed.world();
+            let steps = rhythm.steps && world.stepped() > seen_steps;
+            let others = step(&moving, &now_moving).max(steps.then_some(false));
+            world.waiting(&seen).max(others)
+        };
         let due = waiting.map(|urgent| told + if urgent { TOGETHER } else { rhythm.pace() });
         let quiet = line.used + rhythm.ping();
         tokio::select! {
@@ -230,6 +250,10 @@ async fn serve(
                 let news = {
                     let world = feed.world();
                     let mut news = world.news(&seen);
+                    if rhythm.steps {
+                        world.add_steps(&mut news, &seen, seen_steps);
+                        seen_steps = world.stepped();
+                    }
                     if moving != now_moving {
                         let none = || json!({ "type": "news", "at": world.at(), "hosts": [] });
                         news.get_or_insert_with(none)["moves"] = json!(now_moving);
@@ -245,6 +269,7 @@ async fn serve(
             }
             changed = changes.changed() => changed.map_err(|_| ())?,
             changed = steps.changed() => changed.map_err(|_| ())?,
+            changed = stepped.changed(), if rhythm.steps => changed.map_err(|_| ())?,
             Some((ch, frame, why)) = frames.recv() => match frame {
                 // It is JSON already
                 Some(frame) => line.say(format!(r#"{{"ch":{ch},"data":{frame}}}"#)).await?,
@@ -283,7 +308,13 @@ async fn serve(
                     }
                 };
                 match said {
-                    Said::Rhythm(new) => rhythm = new,
+                    Said::Rhythm(new) => {
+                        if new.steps && !rhythm.steps {
+                            seen_steps = 0;
+                            feed.want_steps();
+                        }
+                        rhythm = new;
+                    }
                     Said::Skip { hosts } => skip(&feed.world(), &mut seen, hosts.iter().map(String::as_str)),
                     Said::Open { ch, path } => {
                         channels.remove(&ch);
@@ -435,5 +466,7 @@ mod tests {
         assert_eq!((usual.pace, usual.ping), (1, 45));
         assert_eq!(of(json!({ "ping": 1 })).ping(), Duration::from_secs(15));
         assert!(serde_json::from_value::<Rhythm>(json!({ "pace": "x" })).is_err());
+        assert!(!usual.steps && !of(json!({ "steps": "0" })).steps);
+        assert!(of(json!({ "steps": "1" })).steps && of(json!({ "steps": true })).steps);
     }
 }

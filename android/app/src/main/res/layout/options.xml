@@ -99,6 +99,30 @@
             android:text="@string/answers_how" />
 
         <Switch
+            android:id="@+id/live"
+            style="@style/Choice"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="@string/live" />
+
+        <TextView
+            style="@style/Note"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/live_how" />
+
+        <TextView
+            android:id="@+id/live_allow"
+            style="@style/Choice"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="?android:attr/selectableItemBackground"
+            android:text="@string/live_allow"
+            android:textColor="@color/act"
+            android:textSize="15sp" />
+
+        <Switch
             android:id="@+id/launcher"
             style="@style/Choice"
             android:layout_width="match_parent"

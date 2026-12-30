@@ -2,6 +2,7 @@ package dev.pschmitt.tmuxharness
 
 import android.app.KeyguardManager
 import android.appwidget.AppWidgetManager
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Rect
@@ -53,6 +54,20 @@ class OptionsActivity : LockedActivity() {
             }
         }
         pressed(R.id.answers) { settings.answers = it.isChecked }
+        pressed(R.id.live) {
+            settings.live = it.isChecked
+            if (it.isChecked) Live.channel(this)
+            Watch.again()
+            if (!it.isChecked) Live.off(this)
+            draw()
+        }
+        findViewById<View>(R.id.live_allow).setOnClickListener {
+            try {
+                startActivity(Live.page(this))
+            } catch (_: ActivityNotFoundException) {
+                startActivity(Intent(ACTION_APP_NOTIFICATION_SETTINGS).putExtra(EXTRA_APP_PACKAGE, packageName))
+            }
+        }
         pressed(R.id.launcher) {
             settings.launcher = it.isChecked
             // They come back when the page is shown again
@@ -80,6 +95,7 @@ class OptionsActivity : LockedActivity() {
                 if (yes) {
                     settings.lock = on
                     if (on) Alerts.hide(this)
+                    Watch.again()
                     secret(on)
                     if (on) Launcher.clear(this)
                     Widget.again(this)
@@ -107,6 +123,7 @@ class OptionsActivity : LockedActivity() {
         for ((id, checked) in listOf(
             R.id.notes to on,
             R.id.answers to settings.answers,
+            R.id.live to settings.live,
             R.id.launcher to settings.launcher,
             R.id.awake to settings.awake,
             R.id.sheet to settings.sheet,
@@ -114,13 +131,18 @@ class OptionsActivity : LockedActivity() {
         )) {
             findViewById<Switch>(id).apply {
                 isChecked = checked
-                isEnabled = id != R.id.answers || on && !settings.lock
+                isEnabled = when (id) {
+                    R.id.answers -> on && !settings.lock
+                    R.id.live -> on
+                    else -> true
+                }
             }
         }
         findViewById<View>(R.id.sounds).visibility = if (on) View.VISIBLE else View.GONE
         // It hears over the same connection
         val pins = on && AppWidgetManager.getInstance(this).isRequestPinAppWidgetSupported
         findViewById<View>(R.id.widget).visibility = if (pins) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.live_allow).visibility = if (on && settings.live && Live.allowed(this) == false) View.VISIBLE else View.GONE
         findViewById<View>(R.id.battery).visibility = if (on) View.VISIBLE else View.GONE
     }
 

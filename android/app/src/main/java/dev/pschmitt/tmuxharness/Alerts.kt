@@ -57,13 +57,16 @@ object Alerts {
 
     fun manager(context: Context): NotificationManager = context.getSystemService(NotificationManager::class.java)
 
-    fun channels(context: Context) = manager(context).createNotificationChannels(
-        listOf(
-            channel(context, "asks", R.string.channel_asks, NotificationManager.IMPORTANCE_HIGH),
-            channel(context, "done", R.string.channel_done, NotificationManager.IMPORTANCE_DEFAULT),
-            channel(context, "line", R.string.channel_line, NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) },
-        ),
-    )
+    fun channels(context: Context) {
+        manager(context).createNotificationChannels(
+            listOf(
+                channel(context, "asks", R.string.channel_asks, NotificationManager.IMPORTANCE_HIGH),
+                channel(context, "done", R.string.channel_done, NotificationManager.IMPORTANCE_DEFAULT),
+                channel(context, "line", R.string.channel_line, NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) },
+            ),
+        )
+        if (Settings(context).live) Live.channel(context)
+    }
 
     private fun channel(context: Context, id: String, name: Int, importance: Int) = NotificationChannel(id, context.getString(name), importance)
 
@@ -79,8 +82,8 @@ object Alerts {
         .setVisibility(Notification.VISIBILITY_SECRET)
         .build()
 
-    /** [again]: with other words, and without a sound. */
-    fun tell(context: Context, talk: Talk, again: Boolean = false) {
+    /** [again]: with other words, and without a sound. [chip]: beside the clock, where [Live] was. */
+    fun tell(context: Context, talk: Talk, again: Boolean = false, chip: Boolean = false) {
         val settings = Settings(context)
         val asks = talk.asks
         val plain = context.getString(if (talk.state == "error") R.string.failed else if (asks) R.string.needs_you else R.string.done)
@@ -110,6 +113,7 @@ object Alerts {
             }
             if (talk.state == "done") note.addAction(reply(context, talk))
         }
+        if (chip) Live.promote(note, context.getString(R.string.live_asks))
         manager(context).notify(talk.id, TALK, note.build())
     }
 
@@ -155,6 +159,14 @@ object Alerts {
             .putExtra("id", talk.id).putExtra("title", talk.title).putExtra("dialog", dialog).putExtra("action", action)
         val pending = PendingIntent.getForegroundService(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return unlocked(Notification.Action.Builder(null, context.getString(name), pending))
+    }
+
+    /** For this very turn only: [Watch] refuses it once that is over. */
+    fun stop(context: Context, row: Row): Notification.Action {
+        val intent = Intent(context, Watch::class.java).setAction(Watch.STOP).setData(Uri.fromParts("stop", "${row.id} ${row.start}", null))
+            .putExtra("id", row.id).putExtra("title", row.title).putExtra("start", row.start)
+        val pending = PendingIntent.getForegroundService(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return unlocked(Notification.Action.Builder(null, context.getString(R.string.stop), pending))
     }
 
     private fun reply(context: Context, talk: Talk): Notification.Action {

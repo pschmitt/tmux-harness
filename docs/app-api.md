@@ -67,7 +67,7 @@ app still has. Ask for conversations with `compact=1`.
 | `since` | the last `at` the app has, to get only what is new |
 | `deflate=1` | messages come as binary ones, which together are one raw deflate stream (RFC 1951). Each ends with a sync flush, so it can be read at once. In Java: one `Inflater(true)` for the connection |
 | `skip` | hosts to leave out, with commas between them; see below |
-| `pace`, `ping` | see [Rhythm](#rhythm) |
+| `pace`, `ping`, `steps=1` | see [Rhythm](#rhythm) |
 
 ### News
 
@@ -137,8 +137,15 @@ not answered until the next, the connection ends.
 Both can change at any time:
 
 ```json
-{ "type": "rhythm", "pace": 60, "ping": 1200 }
+{ "type": "rhythm", "pace": 60, "ping": 1200, "steps": false }
 ```
+
+With `steps`, sessions also have their `step` and `lastWords`
+([Step and last words](design.md#daemon-api)). They change with every
+tool call: without it they are never sent, and no message is sent because of
+them. An app asks for them while it shows them. Then they all come once, with
+the next news; when it stops, forget them, since their changes are not told
+any more.
 
 An app on the screen takes the defaults. In the background, a long `pace` and
 `ping` let the radio sleep, and "needs you" and "done" still arrive at once.

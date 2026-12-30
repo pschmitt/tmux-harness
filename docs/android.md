@@ -157,6 +157,34 @@ the app is closed, and go when that is over or was seen elsewhere. While the pag
   and newer; before that the app refuses one while the phone is locked). *Answer in the notification* switches all
   of that off.
 
+### Agents at work
+
+While an agent works there is one silent notification more, on Android 16 and newer as a *Live Update*: also beside
+the clock and first in the shade. If other apps have one there too, Android shortens them to their icons. It says
+
+- the conversation, its agent, the step it is at in the words of the page, and since when this turn goes on;
+- how far it is, if somebody knows: the steps of a progress panel (`tmux-harness panel progress`), the subagents that
+  are done if it started several, or how much of a conversation was copied to another computer. Otherwise the bar only
+  shows that something goes on. Lists of tasks that agents keep for themselves are not among it, as the daemon does
+  not know them;
+- of several agents at work, how many they are and the latest five, in the same notification.
+
+When an agent has a question, its own notification takes the place beside the clock ("Asks"), with Allow and Deny. When
+it is done or failed there is the usual one, and nothing is told twice. *Stop* ends the turn, like Stop in the page. It
+is there under the same conditions as Allow, and refused once that turn is over. Swiped away, the notification stays
+away until the next prompt, also when a question comes in between. It is on the lock screen too, though never with a
+sound: where Android hides private content there, it says only how many agents work. Without a connection for 20
+seconds it says so instead of guessing.
+
+*Agents at work* in the app's settings switches all of that off. If Android does not allow Live Updates for the app,
+the settings say so and lead to the place where it can be allowed; until then it is a notification like any other. An
+update of the app that you started is shown the same way.
+
+TermuxPP has a notification like this one. If both apps are connected to the same agents, both tell of them: neither
+can know of the other, so switch one of them off.
+
+### How it works
+
 WebView has no Web Push, and the other ways need a second app that holds the connection (UnifiedPush) or an
 account at Google and its library in the app (Firebase). So the app holds a connection of its own, as TermuxPP does:
 the [stream for apps](app-api.md), in a service with a silent notification that Android demands ("Listens for your
@@ -165,7 +193,12 @@ agents"; it can be switched off by itself in Android's settings).
 **Battery**: there is one connection for all hosts, and nothing asks at intervals. The gateway sends at once what
 somebody has to know, and collects the rest for a minute, compressed. A sign of life goes over it every ten minutes,
 and the phone looks every eleven whether the connection still works. Without a network nothing is tried, and a server
-that does not answer is tried ever more seldom, down to every five minutes. This has not been measured over
+that does not answer is tried ever more seldom, down to every five minutes.
+
+The notification of agents at work goes over the same connection and never wakes the phone. While the screen is on
+*and* an agent works, the app asks the server for news every five seconds instead of every minute, and for the steps,
+which are not sent otherwise; it draws them at most every three seconds. With the screen off it is back to a minute,
+and only a turn that begins or ends is drawn. Android counts the time by itself. This has not been measured over
 days yet; Android's battery settings tell what it takes on your phone.
 
 Some phones end apps in the background all the same. If notifications come late or stop, allow the app
@@ -185,6 +218,7 @@ leaves nothing behind:
 |---|---|---|
 | **Notifications** | yes | see above, with sounds in Android's own settings |
 | **Answer in the notification** | no | Allow, Deny and Reply |
+| **Agents at work** | no | one silent notification of what they do ([more](#agents-at-work)), with the notifications |
 | **Conversations outside the app** | no | the latest four, by their titles: hold the app's icon to open one, or choose one as the target when another app shares something. It goes into the prompt of that conversation, unsent |
 | **Screen stays on in a terminal** | yes | |
 | **Photos and camera when attaching** | no | the [sheet](#attaching). Off, there is Android's own chooser, and the app gives back its access to photos (Android 13 and newer; before that, take it back in Android's settings) |
