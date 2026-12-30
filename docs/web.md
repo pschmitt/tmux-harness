@@ -288,14 +288,15 @@ embeds a note instead of the page; the Nix package builds both.
   the list, in place (`lib/swipe.ts`). The page follows the finger with the next
   one beside it (`Beside.svelte`) and settles or goes back when it is let go. What scrolls to
   the side itself, and the edges, where the system's back gesture begins, are left out.
-- A swipe to the right on a message quotes it into the prompt (`lib/pull.ts`): a flick, or a
-  pull until the icon beside it lights up. Of an answer over 600 characters it is the
-  paragraph under the finger, and what moves is what is quoted. Pulled further than
-  two fifths of the screen, it is the swipe to the conversation before again. *Swipe a message to
-  the right to quote it* in the settings switches it off.
   On a touch screen the end of both neighbours is loaded once the open one is there, and again
   when their state changes (`lib/near.svelte.ts`); a conversation begins with that, or with
   what it had when it was last open, until its own messages have come.
+- With *Swipe a message to the right to quote it* in the settings (off at first, as it is easily
+  hit instead of the swipe between conversations), a swipe to the right on a message quotes it into
+  the prompt (`lib/pull.ts`): a flick, or a
+  pull until the icon beside it lights up. Of an answer over 600 characters it is the
+  paragraph under the finger, and what moves is what is quoted. Pulled further than
+  two fifths of the screen, it is the swipe to the conversation before again.
 - Another conversation opened in any other way comes from where it stands in the
   list, from below or from above (`lib/passage.ts`), and the mark of what is open glides
   to its row, in the sidebar, in the narrow one and in the phone's drawer. In the list one that is

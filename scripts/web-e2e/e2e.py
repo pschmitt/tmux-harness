@@ -2905,9 +2905,22 @@ def resume(b, url, watch, step):
     swipe(100, 280, rest=0.3)
     assert at() == here, (at(), here)
     time.sleep(0.6)
-    # A message that is pulled to the right is quoted; much further is the conversation before
+    # At first a swipe to the right on a message is a swipe like any other
     prompt = m.get_by_label("Prompt", exact=True)
     said = m.locator(".user .text").last
+    said.scroll_into_view_if_needed()
+    area = said.bounding_box()
+    swipe(area["x"] + 20, area["x"] + 130, y=area["y"] + area["height"] / 2)
+    assert at() != here, "to the one before"
+    expect(prompt).to_have_text("")
+    swipe(300, 120)
+    assert at() == here, (at(), here)
+    # Chosen in the settings, it quotes
+    m.evaluate("localStorage.setItem('swipe-quote', 'on')")
+    m.reload()
+    expect(m.locator(".answer").last).to_be_visible()
+    time.sleep(1)
+    # A message that is pulled to the right is quoted; much further is the conversation before
     said.scroll_into_view_if_needed()
     words = said.inner_text().splitlines()[0]
     area = said.bounding_box()
@@ -2933,22 +2946,11 @@ def resume(b, url, watch, step):
     swipe(part["x"] + 30, part["x"] + 130, y=part["y"] + part["height"] / 2)
     expect(prompt).to_have_text("> Just this one.")
     prompt.fill("")
-    # Switched off, it is a swipe like any other
-    m.evaluate("localStorage.setItem('swipe-quote', 'off')")
-    m.reload()
-    expect(m.locator(".answer").last).to_be_visible()
-    time.sleep(1)
-    said.scroll_into_view_if_needed()
-    area = said.bounding_box()
-    swipe(area["x"] + 20, area["x"] + 130, y=area["y"] + area["height"] / 2)
-    assert at() != here, "to the one before"
-    expect(prompt).to_have_text("")
-    swipe(300, 120)
-    assert at() == here, (at(), here)
     m.evaluate("localStorage.removeItem('swipe-quote')")
     m.reload()
     expect(m.locator(".answer").last).to_be_visible()
     time.sleep(1)
+    depth = m.evaluate("history.length")
     step("phone: a message that is pulled to the right is quoted")
     # Up and down, too short, or from the edge: nothing
     swipe(300, 260, down=200)
