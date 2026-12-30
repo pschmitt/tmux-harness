@@ -83,11 +83,13 @@ object Alerts {
         val settings = Settings(context)
         val asks = talk.asks
         val plain = context.getString(if (talk.state == "error") R.string.failed else if (asks) R.string.needs_you else R.string.done)
-        val text = (if (talk.state == "waiting") talk.dialog?.text else talk.said)?.ifBlank { null } ?: plain
+        // Behind the app's lock are the names and words here as well
+        val text = if (settings.lock) context.getString(R.string.locked)
+        else (if (talk.state == "waiting") talk.dialog?.text else talk.said)?.ifBlank { null } ?: plain
         val note = Notification.Builder(context, if (asks) "asks" else "done")
             .setSmallIcon(R.drawable.note)
             .setColor(context.getColor(R.color.act))
-            .setContentTitle(talk.title)
+            .setContentTitle(if (settings.lock) plain else talk.title)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setCategory(if (asks) Notification.CATEGORY_MESSAGE else Notification.CATEGORY_STATUS)
@@ -112,6 +114,11 @@ object Alerts {
 
     /** Nobody has put it away yet. */
     fun shows(context: Context, id: String) = manager(context).activeNotifications.any { it.tag == id && it.id == TALK }
+
+    /** Those there are tell too much once the app is locked. */
+    fun hide(context: Context) = with(manager(context)) {
+        activeNotifications.filter { it.id == TALK }.forEach { cancel(it.tag, TALK) }
+    }
 
     fun over(context: Context, id: String) = manager(context).cancel(id, TALK)
 

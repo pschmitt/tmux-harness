@@ -53,7 +53,7 @@
     <string name="launcher_how">The latest four, by their titles, when you hold the app\'s icon and when another app shares something.</string>
     <string name="awake">Screen stays on in a terminal</string>
     <string name="lock">Lock the app</string>
-    <string name="lock_how">Asks for your finger, face or the phone\'s lock when you come back after a minute, and hides the app in the list of recent ones.</string>
+    <string name="lock_how">Asks for your finger, face or the phone\'s lock when you come back after a minute, hides the app in the list of recent ones, and names no conversation in notifications, launcher and widget.</string>
     <string name="lock_impossible">The phone itself has no lock yet.</string>
     <string name="locked">The app is locked</string>
     <string name="unlock">Unlock</string>

@@ -127,13 +127,12 @@ leaves nothing behind:
 | **Answer in the notification** | no | Allow, Deny and Reply |
 | **Conversations outside the app** | no | the latest four, by their titles: hold the app's icon to open one, or choose one as the target when another app shares something. It goes into the prompt of that conversation, unsent |
 | **Screen stays on in a terminal** | yes | |
-| **Lock the app** | yes | asks for the finger, the face or the phone's lock at the start and after a minute away. No conversations in the launcher and the widget then, no answers in notifications, and no picture in the list of recent apps |
+| **Lock the app** | yes | asks for the finger, the face or the phone's lock at the start and after a minute away. No conversations in the launcher and the widget then, notifications that say only that somebody needs you or is done, without answers, and no picture in the list of recent apps |
 
 There is also a **widget** for the home screen, with who needs you, works or is done; it needs
 notifications to be on. A **tile** for the quick settings opens the dialog for a new conversation.
 
-The lock keeps somebody out who has the unlocked phone in the hand. Notifications are not behind it: they still
-tell what they are about.
+The lock keeps somebody out who has the unlocked phone in the hand.
 
 ## Installing
 

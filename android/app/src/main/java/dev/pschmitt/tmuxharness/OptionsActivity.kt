@@ -73,6 +73,7 @@ class OptionsActivity : LockedActivity() {
             confirm { yes ->
                 if (yes) {
                     settings.lock = on
+                    if (on) Alerts.hide(this)
                     secret(on)
                     if (on) Launcher.clear(this)
                     Widget.again(this)

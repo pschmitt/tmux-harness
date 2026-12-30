@@ -98,6 +98,17 @@ def tap(words, seconds=20):
     sh(f"input tap {(x + right) // 2} {(y + bottom) // 2}")
 
 
+def unfold(words):
+    """Opens the notification with these words, and no other app's."""
+    all_of = screen()
+    ours = next((bounds(n) for n in all_of if re.search(words, n.get("text") or "")), None)
+    assert ours, f"no notification with {words!r} in the shade"
+    near = [b for b in (bounds(n) for n in all_of if re.fullmatch("Expand", n.get("content-desc") or "", re.I)) if b[1] <= ours[3] and b[3] >= ours[1] - 200]
+    if near:
+        x, y, right, bottom = min(near, key=lambda b: abs(b[1] + b[3] - ours[1] - ours[3]))
+        sh(f"input tap {(x + right) // 2} {(y + bottom) // 2}")
+
+
 def write(text):
     sh("input text " + "'" + text.replace(" ", "%s") + "'")
 
@@ -113,14 +124,17 @@ class Web:
     """One page of the app, or of the browser."""
 
     def __init__(self, socket, match):
-        port = adb("forward", "tcp:0", f"localabstract:{socket}")
-        self.port = port
-        pages = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=5))
-        found = [p for p in pages if p["type"] == "page" and re.search(match, p["url"])]
-        if not found:
-            adb("forward", "--remove", f"tcp:{port}")
-            raise RuntimeError(f"no page {match}")
-        self.line = websocket.create_connection(found[0]["webSocketDebuggerUrl"], timeout=15, suppress_origin=True)
+        self.port = adb("forward", "tcp:0", f"localabstract:{socket}")
+        try:
+            pages = json.load(urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json", timeout=5))
+            found = [p for p in pages if p["type"] == "page" and re.search(match, p["url"])]
+            if not found:
+                raise RuntimeError(f"no page {match}")
+            self.line = websocket.create_connection(found[0]["webSocketDebuggerUrl"], timeout=15, suppress_origin=True)
+        except BaseException:
+            # Each left behind is an open file of the adb server, which others use as well
+            adb("forward", "--remove", f"tcp:{self.port}", check=False)
+            raise
         self.n = 0
 
     def call(self, method, **params):
@@ -208,9 +222,14 @@ def clear():
 
 
 def nginx(on):
-    subprocess.run(["nginx", "-e", OUT / "nginx.log", "-c", f"{os.environ['WORK']}/nginx.conf", "-s", "quit"] if not on else ["true"], check=True)
+    """The server, there or gone. Not `quit`: it would go on for the connections there are, and then remove the pid of the next one."""
+    conf = ["nginx", "-e", OUT / "nginx.log", "-c", f"{os.environ['WORK']}/nginx.conf"]
+    there = (pathlib.Path(os.environ["WORK"]) / "nginx.pid").exists
     if on:
-        subprocess.Popen(["nginx", "-e", OUT / "nginx.log", "-c", f"{os.environ['WORK']}/nginx.conf"])
+        subprocess.Popen(conf)
+    else:
+        subprocess.run([*conf, "-s", "stop"], check=True)
+    until(lambda: there() == on, "nginx does not start" if on else "nginx does not stop")
     time.sleep(1)
 
 
@@ -687,6 +706,67 @@ def test_widget():
     wait("localStorage.bell === 'off'", "the bell stays on")
 
 
+def test_locked():
+    """On a locked phone Allow asks for the phone's lock first, and nothing reaches the agent before."""
+    if PHONE and not os.environ.get("UNLOCK"):
+        print("     $UNLOCK is no command that unlocks this phone: not tested", flush=True)
+        return
+    talk()
+    command("Turn the bell on")
+    allow()
+    until(lambda: "Watch" in sh(f"dumpsys activity services {APP}"), "the connection has no service")
+    if PHONE and sh("settings get global zen_mode") != "0":
+        print("     Do Not Disturb is on: not tested", flush=True)
+        return
+    if not PHONE:
+        sh("locksettings set-pin 1234")
+    try:
+        time.sleep(2)
+        sh("input keyevent KEYCODE_HOME")
+        time.sleep(3)
+        said = log().count("You pressed 1.")
+        tell("ask")
+        until(lambda: any("touch hello.txt" in n for n in notes()), "no notification of a question")
+        shut = lambda: "isKeyguardShowing=true" in sh("dumpsys window")
+        sh("input keyevent KEYCODE_SLEEP")
+        until(shut, "the phone does not lock")
+        time.sleep(3)
+        sh("input keyevent KEYCODE_WAKEUP")
+        time.sleep(1.5)
+        ours = "touch hello\\.txt|Needs you"
+        until(lambda: any(re.search(ours, n.get("text") or "") for n in screen()), "the locked phone does not tell of it")
+        if seen("Allow") is None:
+            unfold(ours)
+            time.sleep(1.5)
+        # A phone that shows nothing private while it is locked has no buttons there either
+        if seen("Allow") is not None:
+            tap("Allow")
+            time.sleep(3)
+            assert shut(), "it is unlocked without its lock"
+            assert log().count("You pressed 1.") == said, "the answer went out from a locked phone"
+        else:
+            print("     no buttons on the locked phone", flush=True)
+        if PHONE:
+            subprocess.run(os.environ["UNLOCK"], shell=True, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            if not any(n.get("password") == "true" for n in screen()):
+                sh("input swipe 500 1900 500 300 200")
+                time.sleep(1)
+            sh("input text 1234; sleep 0.5; input keyevent KEYCODE_ENTER")
+        until(lambda: not shut(), "the phone stays locked")
+        time.sleep(4)
+        if log().count("You pressed 1.") == said:
+            # The question is still there, as Android forgot what was pressed, or there was nothing to press
+            print("     not answered by unlocking", flush=True)
+            tell("1")
+    finally:
+        if not PHONE:
+            sh("locksettings clear --old 1234")
+    talk()
+    command("Turn the bell off")
+    wait("localStorage.bell === 'off'", "the bell stays on")
+
+
 def test_notes():
     """With the bell on the app tells of agents while it is closed, and they can be answered right there."""
     if not PHONE:
@@ -715,15 +795,24 @@ def test_notes():
     time.sleep(2)
     tell("ask")
     until(lambda: any("touch hello.txt" in n for n in notes()), "no notification of a question")
-    shade(True)
-    if seen("Allow") is None:
-        tap("Expand")
-    until(lambda: seen("Allow"), "no Allow")
-    until(lambda: seen("Deny"), "no Deny")
-    time.sleep(1)
-    shot("23-asks")
-    tap("Deny")
-    until(lambda: not notes(), "the notification stays after the answer")
+    # Do Not Disturb may keep them out of the shade: that is theirs to decide, and nothing can be pressed there then
+    hushed = PHONE and sh("settings get global zen_mode") != "0"
+    if hushed:
+        print("     Do Not Disturb is on: the buttons of notifications are not tested", flush=True)
+        tell("2")
+    else:
+        shade(True)
+        if seen("Allow") is None:
+            unfold(r"touch hello\.txt")
+        until(lambda: seen("Allow"), "no Allow")
+        until(lambda: seen("Deny"), "no Deny")
+        time.sleep(1)
+        if not PHONE:
+            # Theirs would be on it
+            shot("23-asks")
+        tap("Deny")
+    # One given elsewhere is no news that hurries: it comes with the next minute's, and "Done" may take its place
+    until(lambda: not any("touch hello.txt" in n for n in notes()), "the notification stays after the answer", 75 if hushed else 20)
     until(lambda: "You pressed 2." in log(), "the answer did not arrive")
     shade(False)
 
@@ -734,22 +823,26 @@ def test_notes():
     time.sleep(8)
     turn("all well")
     until(lambda: any("Echo: " in n for n in notes()), "no notification that it is done", 60)
-    shade(True)
-    if seen("Reply") is None:
-        tap("Expand")
-    tap("Reply")
-    time.sleep(1.5)
-    write("from the shade")
-    time.sleep(1)
-    shot("24-reply")
-    tap("Send")
-    until(lambda: re.search("from the shade", log(), re.I), "the reply did not arrive")
-    shade(False)
+    if not hushed:
+        shade(True)
+        if seen("Reply") is None:
+            unfold("Echo: ")
+        tap("Reply")
+        time.sleep(1.5)
+        write("from the shade")
+        time.sleep(1)
+        if not PHONE:
+            shot("24-reply")
+        tap("Send")
+        until(lambda: re.search("from the shade", log(), re.I), "the reply did not arrive")
+        shade(False)
 
     ask("location.hash = '#/'")
     # The answer comes after the news that it is done
     turn("look at this")
     until(lambda: any("Echo: " in n for n in notes()), "no notification of the next answer")
+    if hushed:
+        return
     shade(True)
     tap("Echo: .*look at this.*")
     until(lambda: APP in top(), "the notification does not open the app")
@@ -794,11 +887,33 @@ def test_options():
     time.sleep(1)
     flip("Lock the app")
     until(lambda: seen("The phone itself has no lock yet\\."), "it takes a lock that asks for nothing")
+    sh("input swipe 500 700 500 1700 200")
+    time.sleep(1)
+    flip("Notifications")
+    until(lambda: on("Notifications"), "they do not come back")
+    until(lambda: "Watch" in sh(f"dumpsys activity services {APP}"), "the connection does not come back")
+    sh("input keyevent KEYCODE_HOME")
+    time.sleep(2)
+    turn("before the lock")
+    until(lambda: any("Echo: " in n for n in notes()), "no notification before the lock", 60)
+    sh(f"am start -W -n {APP}/dev.pschmitt.tmuxharness.OptionsActivity")
+    sh("input swipe 500 1700 500 300 200")
+    time.sleep(1)
     sh("locksettings set-pin 1234")
     try:
         flip("Lock the app")
         pin()
         until(lambda: on("Lock the app"), "it is not on")
+        until(lambda: not notes(), "a notification from before still tells what it is about")
+        sh("input keyevent KEYCODE_HOME")
+        time.sleep(3)
+        turn("behind the lock")
+        until(notes, "no notification with the lock on", 60)
+        # Its words come a moment later, and must not appear then either
+        time.sleep(20)
+        said = "".join(notes())
+        assert "Done" in said and "The app is locked" in said, "the notification does not say that there is something"
+        assert not re.search("Echo: |behind the lock|Older question", said), "the notification tells what is behind the lock"
         sh(f"am force-stop {APP}; am start -W -n {MAIN}")
         time.sleep(2)
         # Some do not take a picture of Android's question
@@ -869,8 +984,9 @@ def main():
             failed.append(name)
             print(f"FAIL {name} {time.time() - start:.0f}s: {type(e).__name__}: {str(e)[:700]}", flush=True)
             try:
-                shot(f"failed-{name}")
+                # On a phone in use it may show what is theirs
                 if not PHONE:
+                    shot(f"failed-{name}")
                     (OUT / f"failed-{name}.txt").write_text("\n---\n".join(notes()) + "\n" + top() + adb("exec-out", "cat", "/sdcard/ui.xml"))
             except Exception:  # noqa: BLE001
                 pass
