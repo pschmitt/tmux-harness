@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent">
@@ -8,186 +9,205 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="24dp">
+        android:padding="16dp">
+
+        <ImageButton
+            android:id="@+id/back"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="@drawable/round"
+            android:contentDescription="@string/back"
+            android:src="@drawable/back"
+            android:tint="@color/text" />
 
         <TextView
-            style="@style/Title"
+            style="@style/Large"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_marginTop="28dp"
+            android:layout_marginBottom="20dp"
             android:accessibilityHeading="true"
             android:text="@string/updates" />
 
-        <TextView
-            android:id="@+id/installed"
-            style="@style/Words"
+        <dev.pschmitt.tmuxharness.Tiles
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp" />
+            android:layout_height="wrap_content">
 
-        <TextView
-            android:id="@+id/newest"
-            style="@style/Words"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:accessibilityLiveRegion="polite"
-            android:textColor="@color/text"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/commit"
-            style="@style/Words"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content" />
-
-        <TextView
-            android:id="@+id/changes_title"
-            style="@style/Words"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:textColor="@color/text" />
-
-        <TextView
-            android:id="@+id/changes"
-            style="@style/Words"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:textIsSelectable="true"
-            android:textSize="15sp" />
-
-        <LinearLayout
-            android:id="@+id/progress"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:orientation="vertical"
-            android:visibility="gone">
-
-            <TextView
-                android:id="@+id/step"
-                style="@style/Words"
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:accessibilityLiveRegion="polite"
-                android:textColor="@color/text" />
+                android:orientation="vertical"
+                android:padding="20dp">
 
-            <ProgressBar
-                android:id="@+id/bar"
-                style="?android:attr/progressBarStyleHorizontal"
+                <TextView
+                    android:id="@+id/newest"
+                    style="@style/Words"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:accessibilityLiveRegion="polite"
+                    android:textColor="@color/text"
+                    android:textSize="20sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/commit"
+                    style="@style/Words"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content" />
+
+                <TextView
+                    android:id="@+id/installed"
+                    style="@style/Words"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content" />
+
+                <TextView
+                    android:id="@+id/changes_title"
+                    style="@style/Words"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:textColor="@color/text" />
+
+                <TextView
+                    android:id="@+id/changes"
+                    style="@style/Words"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:textIsSelectable="true"
+                    android:textSize="15sp" />
+
+                <LinearLayout
+                    android:id="@+id/progress"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="20dp"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/step"
+                        style="@style/Words"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:accessibilityLiveRegion="polite"
+                        android:textColor="@color/text" />
+
+                    <ProgressBar
+                        android:id="@+id/bar"
+                        style="?android:attr/progressBarStyleHorizontal"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:max="100" />
+
+                    <TextView
+                        android:id="@+id/amount"
+                        style="@style/Words"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:textSize="14sp" />
+
+                    <Button
+                        android:id="@+id/cancel"
+                        style="@style/Plain"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:paddingStart="0dp"
+                        android:paddingEnd="16dp"
+                        android:drawableStart="@drawable/shell_close"
+                        android:text="@string/cancel" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/problem"
+                    style="@style/Words"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:accessibilityLiveRegion="polite"
+                    android:textColor="@color/failed" />
+
+                <Button
+                    android:id="@+id/update"
+                    style="@style/Act"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="20dp"
+                    android:drawableStart="@drawable/download"
+                    android:text="@string/update_do"
+                    android:visibility="gone" />
+
+                <Button
+                    android:id="@+id/look"
+                    style="@style/Plain"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:paddingStart="0dp"
+                    android:paddingEnd="16dp"
+                    android:layout_marginTop="8dp"
+                    android:drawableStart="@drawable/shell_retry"
+                    android:text="@string/update_check"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/at"
+                    style="@style/Words"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textSize="14sp" />
+            </LinearLayout>
+        </dev.pschmitt.tmuxharness.Tiles>
+
+        <dev.pschmitt.tmuxharness.Tiles
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp">
+
+            <dev.pschmitt.tmuxharness.Setting
+                android:id="@+id/by_itself"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:max="100" />
+                app:icon="@drawable/row_updates"
+                app:note="@string/update_self_how"
+                app:switches="true"
+                app:title="@string/update_self" />
 
-            <TextView
-                android:id="@+id/amount"
-                style="@style/Words"
+            <dev.pschmitt.tmuxharness.Setting
+                android:id="@+id/put_by_itself"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:textSize="14sp" />
+                app:icon="@drawable/row_put"
+                app:note="@string/update_put_how"
+                app:switches="true"
+                app:title="@string/update_put" />
+        </dev.pschmitt.tmuxharness.Tiles>
+
+        <dev.pschmitt.tmuxharness.Tiles
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp">
+
+            <dev.pschmitt.tmuxharness.Setting
+                android:id="@+id/shizuku"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:icon="@drawable/row_shizuku"
+                app:title="@string/shizuku" />
 
             <Button
-                android:id="@+id/cancel"
+                android:id="@+id/shizuku_solve"
                 style="@style/Plain"
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:paddingStart="0dp"
-                android:paddingEnd="16dp"
-                android:drawableStart="@drawable/shell_close"
-                android:text="@string/cancel" />
-        </LinearLayout>
-
-        <TextView
-            android:id="@+id/problem"
-            style="@style/Words"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:accessibilityLiveRegion="polite"
-            android:textColor="@color/failed" />
-
-        <Button
-            android:id="@+id/update"
-            style="@style/Act"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:drawableStart="@drawable/download"
-            android:text="@string/update_do"
-            android:visibility="gone" />
-
-        <Button
-            android:id="@+id/look"
-            style="@style/Plain"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:paddingStart="0dp"
-            android:paddingEnd="16dp"
-            android:layout_marginTop="8dp"
-            android:drawableStart="@drawable/shell_retry"
-            android:text="@string/update_check"
-            android:visibility="gone" />
-
-        <TextView
-            android:id="@+id/at"
-            style="@style/Words"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:textSize="14sp" />
-
-        <Switch
-            android:id="@+id/by_itself"
-            style="@style/Choice"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:text="@string/update_self" />
-
-        <TextView
-            style="@style/Note"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/update_self_how" />
-
-        <Switch
-            android:id="@+id/put_by_itself"
-            style="@style/Choice"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="@string/update_put" />
-
-        <TextView
-            style="@style/Note"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/update_put_how" />
-
-        <TextView
-            style="@style/Choice"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="@string/shizuku" />
-
-        <TextView
-            android:id="@+id/shizuku_state"
-            style="@style/Note"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content" />
-
-        <Button
-            android:id="@+id/shizuku_solve"
-            style="@style/Plain"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:paddingStart="0dp"
-            android:paddingEnd="16dp"
-            android:layout_marginTop="0dp"
-            android:drawableStart="@drawable/out"
-            android:text="@string/shizuku_get"
-            android:visibility="gone" />
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:gravity="center_vertical"
+                android:drawableStart="@drawable/out"
+                android:text="@string/shizuku_get"
+                android:visibility="gone" />
+        </dev.pschmitt.tmuxharness.Tiles>
     </LinearLayout>
 </ScrollView>

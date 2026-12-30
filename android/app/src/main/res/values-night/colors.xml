@@ -6,6 +6,7 @@
     <color name="act">#93bcff</color>
     <color name="on_act">#141b2e</color>
     <color name="raised">#262d3a</color>
+    <color name="press">#1fe6ebf4</color>
     <color name="waiting">#ff9a96</color>
     <color name="failed">#ff9a96</color>
     <color name="working">#f0c95a</color>

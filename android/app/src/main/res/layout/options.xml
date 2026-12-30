@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent">
@@ -8,221 +9,198 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="24dp">
+        android:padding="16dp">
+
+        <ImageButton
+            android:id="@+id/back"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="@drawable/round"
+            android:contentDescription="@string/back"
+            android:src="@drawable/back"
+            android:tint="@color/text" />
 
         <TextView
-            style="@style/Title"
+            style="@style/Large"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_marginTop="28dp"
+            android:layout_marginBottom="20dp"
             android:accessibilityHeading="true"
             android:text="@string/options" />
 
-        <LinearLayout
-            android:id="@+id/server"
+        <dev.pschmitt.tmuxharness.Tiles
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:background="?android:attr/selectableItemBackground"
-            android:minHeight="56dp"
-            android:orientation="vertical">
+            android:layout_height="wrap_content">
 
-            <TextView
+            <dev.pschmitt.tmuxharness.Setting
+                android:id="@+id/server"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/server"
-                android:textColor="@color/text"
-                android:textSize="17sp" />
+                app:icon="@drawable/row_server"
+                app:title="@string/server" />
+        </dev.pschmitt.tmuxharness.Tiles>
 
-            <TextView
-                android:id="@+id/address"
+        <dev.pschmitt.tmuxharness.Tiles
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp">
+
+            <dev.pschmitt.tmuxharness.Setting
+                android:id="@+id/notes"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:textColor="@color/act"
-                android:textSize="15sp" />
-        </LinearLayout>
-
-        <Switch
-            android:id="@+id/notes"
-            style="@style/Choice"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="@string/notes" />
-
-        <TextView
-            style="@style/Note"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/notes_how" />
-
-        <TextView
-            android:id="@+id/status"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:accessibilityLiveRegion="polite"
-            android:textColor="@color/failed"
-            android:textSize="15sp"
-            android:visibility="gone" />
-
-        <TextView
-            android:id="@+id/sounds"
-            style="@style/Choice"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="?android:attr/selectableItemBackground"
-            android:text="@string/sounds"
-            android:textColor="@color/act"
-            android:textSize="15sp" />
-
-        <TextView
-            android:id="@+id/battery"
-            style="@style/Choice"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="?android:attr/selectableItemBackground"
-            android:text="@string/battery"
-            android:textColor="@color/act"
-            android:textSize="15sp" />
-
-        <Switch
-            android:id="@+id/answers"
-            style="@style/Choice"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="@string/answers" />
-
-        <TextView
-            style="@style/Note"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/answers_how" />
-
-        <Switch
-            android:id="@+id/live"
-            style="@style/Choice"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="@string/live" />
-
-        <TextView
-            style="@style/Note"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/live_how" />
-
-        <TextView
-            android:id="@+id/live_allow"
-            style="@style/Choice"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="?android:attr/selectableItemBackground"
-            android:text="@string/live_allow"
-            android:textColor="@color/act"
-            android:textSize="15sp" />
-
-        <Switch
-            android:id="@+id/launcher"
-            style="@style/Choice"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="@string/launcher" />
-
-        <TextView
-            style="@style/Note"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/launcher_how" />
-
-        <TextView
-            android:id="@+id/widget"
-            style="@style/Choice"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="?android:attr/selectableItemBackground"
-            android:text="@string/widget_add"
-            android:textColor="@color/act"
-            android:textSize="15sp" />
-
-        <Switch
-            android:id="@+id/awake"
-            style="@style/Choice"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="@string/awake" />
-
-        <Switch
-            android:id="@+id/sheet"
-            style="@style/Choice"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="@string/sheet" />
-
-        <TextView
-            style="@style/Note"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/sheet_how" />
-
-        <Switch
-            android:id="@+id/lock"
-            style="@style/Choice"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="@string/lock" />
-
-        <TextView
-            style="@style/Note"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/lock_how" />
-
-        <TextView
-            android:id="@+id/lock_status"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:accessibilityLiveRegion="polite"
-            android:text="@string/lock_impossible"
-            android:textColor="@color/failed"
-            android:textSize="15sp"
-            android:visibility="gone" />
-
-        <LinearLayout
-            android:id="@+id/updates"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:background="?android:attr/selectableItemBackground"
-            android:gravity="center_vertical"
-            android:minHeight="56dp"
-            android:orientation="vertical">
+                app:icon="@drawable/row_notes"
+                app:note="@string/notes_how"
+                app:switches="true"
+                app:title="@string/notes" />
 
             <TextView
+                android:id="@+id/status"
+                style="@style/Trouble"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/updates"
-                android:textColor="@color/text"
-                android:textSize="17sp" />
+                android:accessibilityLiveRegion="polite"
+                android:visibility="gone" />
+
+            <dev.pschmitt.tmuxharness.Setting
+                android:id="@+id/sounds"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:icon="@drawable/row_sounds"
+                app:title="@string/sounds" />
+
+            <dev.pschmitt.tmuxharness.Setting
+                android:id="@+id/battery"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:icon="@drawable/row_battery"
+                app:note="@string/battery_how"
+                app:title="@string/battery" />
+
+            <dev.pschmitt.tmuxharness.Setting
+                android:id="@+id/answers"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:icon="@drawable/row_answers"
+                app:note="@string/answers_how"
+                app:switches="true"
+                app:title="@string/answers" />
+
+            <dev.pschmitt.tmuxharness.Setting
+                android:id="@+id/live"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:icon="@drawable/row_live"
+                app:note="@string/live_how"
+                app:switches="true"
+                app:title="@string/live" />
+
+            <dev.pschmitt.tmuxharness.Setting
+                android:id="@+id/live_allow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:icon="@drawable/row_live_allow"
+                app:note="@string/live_allow_how"
+                app:title="@string/live_allow" />
+
+            <dev.pschmitt.tmuxharness.Setting
+                android:id="@+id/widget"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:icon="@drawable/row_widget"
+                app:title="@string/widget_add" />
+        </dev.pschmitt.tmuxharness.Tiles>
+
+        <TextView
+            style="@style/Head"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:accessibilityHeading="true"
+            android:text="@string/general" />
+
+        <dev.pschmitt.tmuxharness.Tiles
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+
+            <dev.pschmitt.tmuxharness.Setting
+                android:id="@+id/launcher"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:icon="@drawable/row_launcher"
+                app:note="@string/launcher_how"
+                app:switches="true"
+                app:title="@string/launcher" />
+
+            <dev.pschmitt.tmuxharness.Setting
+                android:id="@+id/awake"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:icon="@drawable/row_awake"
+                app:switches="true"
+                app:title="@string/awake" />
+
+            <dev.pschmitt.tmuxharness.Setting
+                android:id="@+id/sheet"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:icon="@drawable/row_sheet"
+                app:note="@string/sheet_how"
+                app:switches="true"
+                app:title="@string/sheet" />
+        </dev.pschmitt.tmuxharness.Tiles>
+
+        <TextView
+            style="@style/Head"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:accessibilityHeading="true"
+            android:text="@string/security" />
+
+        <dev.pschmitt.tmuxharness.Tiles
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+
+            <dev.pschmitt.tmuxharness.Setting
+                android:id="@+id/lock"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:icon="@drawable/row_lock"
+                app:note="@string/lock_how"
+                app:switches="true"
+                app:title="@string/lock" />
 
             <TextView
-                android:id="@+id/updates_now"
+                android:id="@+id/lock_status"
+                style="@style/Trouble"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:textColor="@color/act"
-                android:textSize="15sp" />
-        </LinearLayout>
+                android:accessibilityLiveRegion="polite"
+                android:text="@string/lock_impossible"
+                android:visibility="gone" />
+        </dev.pschmitt.tmuxharness.Tiles>
+
+        <dev.pschmitt.tmuxharness.Tiles
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp">
+
+            <dev.pschmitt.tmuxharness.Setting
+                android:id="@+id/updates"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:icon="@drawable/row_updates"
+                app:title="@string/updates" />
+        </dev.pschmitt.tmuxharness.Tiles>
 
         <TextView
             android:id="@+id/version"
             style="@style/Words"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
+            android:layout_marginStart="18dp"
+            android:layout_marginTop="20dp"
             android:textSize="14sp" />
     </LinearLayout>
 </ScrollView>

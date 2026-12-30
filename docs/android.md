@@ -86,7 +86,7 @@ own `Origin`, and a user who is not allowed does not get in.
   own files is refused.
 
 Permissions that Android asks for: the microphone at the first dictation, notifications when they are switched on, and
-photos and videos when somebody presses *Show photos* where files are [attached](#attaching).
+photos and videos when somebody presses *Allow access* where files are [attached](#attaching).
 Without a question it has the internet, the state of the network, vibration, a service in the foreground and the
 start with the phone (both only used for notifications), the wish to install an [update](#updates), for which Android asks
 each time, and fingerprint and face for the lock, of which it hears
@@ -146,9 +146,9 @@ The page's attach button opens a sheet of the app's:
 
 It offers what the page asks for (`accept`, `multiple`, `capture`) and has the page's colours.
 
-Only the tiles need access to photos and videos, and the app asks for it when *Show photos* is pressed, not before.
+Only the tiles need access to photos and videos, and the app asks for it when *Allow access* is pressed, not before.
 Without it there are still the camera, the gallery and files, none of which needs a permission. If you allow only some
-photos (Android 14 and newer), the sheet shows those, and *Choose more* changes which. Nothing leaves the phone but what is
+photos (Android 14 and newer), the sheet shows those, and *Select more photos* changes which. Nothing leaves the phone but what is
 added, and Android takes the place out of photos from the tiles: the app does not ask for that.
 
 Android's *embedded* photo picker would need no permission, but it draws its own grid, where the camera cannot be a
@@ -171,10 +171,10 @@ the app is closed, and go when that is over or was seen elsewhere. While the pag
   is refused and the app says so.
 - **Reply** sends the next prompt to an agent that is done.
 - A locked phone shows only that an agent needs you, and asks for its lock before it takes an answer (Android 12
-  and newer; before that the app refuses one while the phone is locked). *Answer in the notification* switches all
+  and newer; before that the app refuses one while the phone is locked). *Quick replies* switches all
   of that off.
 
-### Agents at work
+### Live progress
 
 While an agent works there is one silent notification more, on Android 16 and newer as a *Live Update*: also beside
 the clock and first in the shade. If other apps have one there too, Android shortens them to their icons. It says
@@ -186,14 +186,14 @@ the clock and first in the shade. If other apps have one there too, Android shor
   not know them;
 - of several agents at work, how many they are and the latest five, in the same notification.
 
-When an agent has a question, its own notification takes the place beside the clock ("Asks"), with Allow and Deny. When
-it is done or failed there is the usual one, and nothing is told twice. *Stop* ends the turn, like Stop in the page. It
+When an agent has a question, its own notification takes the place beside the clock ("Needs input"), with Allow and Deny. When
+it is done or failed there is the regular one, and nothing is told twice. *Stop* ends the turn, like Stop in the page. It
 is there under the same conditions as Allow, and refused once that turn is over. Swiped away, the notification stays
 away until the next prompt, also when a question comes in between. It is on the lock screen too, though never with a
 sound: where Android hides private content there, it says only how many agents work. Without a connection for 20
 seconds it says so instead of guessing.
 
-*Agents at work* in the app's settings switches all of that off. If Android does not allow Live Updates for the app,
+*Live progress* in the app's settings switches all of that off. If Android does not allow Live Updates for the app,
 the settings say so and lead to the place where it can be allowed; until then it is a notification like any other. An
 update of the app that you started is shown the same way.
 
@@ -204,8 +204,8 @@ can know of the other, so switch one of them off.
 
 WebView has no Web Push, and the other ways need a second app that holds the connection (UnifiedPush) or an
 account at Google and its library in the app (Firebase). So the app holds a connection of its own, as TermuxPP does:
-the [stream for apps](app-api.md), in a service with a silent notification that Android demands ("Listens for your
-agents"; it can be switched off by itself in Android's settings).
+the [stream for apps](app-api.md), in a service with a silent notification that Android demands ("Connected to the
+server"; it can be switched off by itself in Android's settings).
 
 **Battery**: there is one connection for all hosts, and nothing asks at intervals. The gateway sends at once what
 somebody has to know, and collects the rest for a minute, compressed. A sign of life goes over it every ten minutes,
@@ -234,14 +234,14 @@ leaves nothing behind:
 | Setting | Off at first | |
 |---|---|---|
 | **Notifications** | yes | see above, with sounds in Android's own settings |
-| **Answer in the notification** | no | Allow, Deny and Reply |
-| **Agents at work** | no | one silent notification of what they do ([more](#agents-at-work)), with the notifications |
-| **Conversations outside the app** | no | the latest four, by their titles: hold the app's icon to open one, or choose one as the target when another app shares something. It goes into the prompt of that conversation, unsent |
-| **Screen stays on in a terminal** | yes | |
-| **Photos and camera when attaching** | no | the [sheet](#attaching). Off, there is Android's own chooser, and the app gives back its access to photos (Android 13 and newer; before that, take it back in Android's settings) |
-| **Updates**: look for them by itself | no | asks GitHub twice a day; [more](#updates) |
-| **Updates**: install by itself | yes | needs Shizuku |
-| **Lock the app** | yes | asks for the finger, the face or the phone's lock at the start and after a minute away. No conversations in the launcher and the widget then, notifications that say only that somebody needs you or is done, without answers, and no picture in the list of recent apps |
+| **Quick replies** | no | Allow, Deny and Reply |
+| **Live progress** | no | one silent notification of what they do ([more](#live-progress)), with the notifications |
+| **Conversation shortcuts** | no | the latest four, by their titles: hold the app's icon to open one, or choose one as the target when another app shares something. It goes into the prompt of that conversation, unsent |
+| **Keep screen on in terminal** | yes | |
+| **Built-in photo picker** | no | the [sheet](#attaching). Off, there is Android's own chooser, and the app gives back its access to photos (Android 13 and newer; before that, take it back in Android's settings) |
+| **Updates**: check automatically | no | asks GitHub twice a day; [more](#updates) |
+| **Updates**: install automatically | yes | needs Shizuku |
+| **App lock** | yes | asks for the finger, the face or the phone's lock at the start and after a minute away. No conversations in the launcher and the widget then, notifications that say only that somebody needs you or is done, without answers, and no picture in the list of recent apps |
 
 There is also a **widget** for the home screen, with who needs you, works or is done; it needs
 notifications to be on. A **tile** for the quick settings opens the dialog for a new conversation.
@@ -250,21 +250,21 @@ The lock keeps somebody out who has the unlocked phone in the hand.
 
 ## Updates
 
-*App settings*, *Updates* shows what is installed, what is newer and what changed in the app since. *Check now* and *Update*
+*App settings*, *Updates* shows what is installed, what is newer and what changed in the app since. *Check for updates* and *Update*
 do what they say, with the steps, a bar with the real share, and *Cancel* until Android begins to install. Out of sight the
 same is a notification.
 
 | | At first | Off |
 |---|---|---|
-| **Look for updates by itself** | on: twice a day, over any network, and a notification for a new build if the app may show any | no request at all until you press *Check now* |
-| **Install by itself** | off | on: through Shizuku only, on a network without a data limit, while the app is out of sight |
+| **Check automatically** | on: twice a day, over any network, and a notification for a new build if the app may show any | no request at all until you press *Check for updates* |
+| **Install automatically** | off | on: through Shizuku only, on a network without a data limit, while the app is out of sight |
 
 - **[Shizuku](https://shizuku.rikka.app/)** lets an app do what `adb` may, if you allow it there. With it an update needs no
   question, and the app opens again where it was, if it was open. Without it, or while it does not run, Android's own
   installer asks each time, and at the first time whether this app may install anything. Play Protect may want to scan the
   new build before. A notification says when it is done.
 - **Nothing gets lost**: while there is a draft, a dialog (a picture being edited, say), an upload, a recording or a
-  sign-in, the app does not update. *Update* says so, and *Install by itself* tries again later. The page answers
+  sign-in, the app does not update. *Update* says so, and *Install automatically* tries again later. The page answers
   that, so its server has to be of this version or newer.
 - **What is asked**: GitHub hears the commits that are compared and the phone's address, as with any download. The
   first request is for the newest commit; only if that is another one, two more tell how much newer it is and what

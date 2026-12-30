@@ -85,7 +85,7 @@ class News {
 fun question(dialog: JSONObject): Question {
     val id = dialog.words("id")
     val detail = dialog.optJSONArray("detail").strings()
-    val short = Question(id, (dialog.words("question") ?: "Needs you").cut(200), null, null)
+    val short = Question(id, (dialog.words("question") ?: "Needs input").cut(200), null, null)
     if (id == null || dialog.optJSONArray("questions").objects().isNotEmpty() || dialog.words("warning") != null) return short
     if (detail.isEmpty() || detail.size > 5 || detail.sumOf { it.length } > 240 || detail.any { '…' in it }) return short
     val options = dialog.optJSONArray("options").objects()

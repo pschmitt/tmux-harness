@@ -30,16 +30,36 @@
         <item name="android:textColor">@color/on_act</item>
         <item name="android:textSize">17sp</item>
     </style>
-    <style name="Choice">
-        <item name="android:gravity">center_vertical</item>
-        <item name="android:minHeight">56dp</item>
+    <style name="Large" parent="Title">
+        <item name="android:textSize">32sp</item>
+        <item name="android:textStyle">normal</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+    <style name="Head">
+        <item name="android:textColor">@color/act</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:layout_marginTop">24dp</item>
+        <item name="android:layout_marginBottom">8dp</item>
+        <item name="android:paddingStart">18dp</item>
+        <item name="android:paddingEnd">18dp</item>
+    </style>
+    <style name="SettingTitle">
         <item name="android:textColor">@color/text</item>
         <item name="android:textSize">17sp</item>
     </style>
-    <style name="Note" parent="Words">
+    <style name="SettingNote">
+        <item name="android:textColor">@color/quiet</item>
         <item name="android:textSize">14sp</item>
-        <item name="android:paddingEnd">56dp</item>
-        <item name="android:paddingBottom">10dp</item>
+        <item name="android:lineSpacingMultiplier">1.1</item>
+    </style>
+    <style name="Trouble">
+        <item name="android:paddingStart">18dp</item>
+        <item name="android:paddingEnd">18dp</item>
+        <item name="android:paddingTop">12dp</item>
+        <item name="android:paddingBottom">12dp</item>
+        <item name="android:textColor">@color/failed</item>
+        <item name="android:textSize">15sp</item>
     </style>
     <style name="Plain" parent="Act">
         <item name="android:background">?android:attr/selectableItemBackground</item>

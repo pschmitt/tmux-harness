@@ -8,6 +8,7 @@
     <color name="on_act">#ffffff</color>
     <color name="tile">#141b2e</color>
     <color name="raised">#f7f9fd</color>
+    <color name="press">#1f212a3b</color>
     <color name="waiting">#a83a2f</color>
     <color name="failed">#a83a2f</color>
     <color name="working">#7a5a00</color>

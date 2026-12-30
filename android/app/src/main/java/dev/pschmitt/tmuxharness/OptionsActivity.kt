@@ -11,7 +11,6 @@ import android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS
 import android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS
 import android.provider.Settings.EXTRA_APP_PACKAGE
 import android.view.View
-import android.widget.Switch
 import android.widget.TextView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.net.toUri
@@ -21,7 +20,6 @@ import androidx.core.view.updatePadding
 import dev.pschmitt.tmuxharness.shell.Media
 
 /** The app's own settings; those of the page are in the page. */
-@Suppress("UseSwitchCompatOrMaterialCode")
 class OptionsActivity : LockedActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -32,6 +30,7 @@ class OptionsActivity : LockedActivity() {
             root.updatePadding(bars.left, bars.top, bars.right, bars.bottom)
             WindowInsetsCompat.CONSUMED
         }
+        findViewById<View>(R.id.back).setOnClickListener { finish() }
         findViewById<TextView>(R.id.version).text = getString(R.string.version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
         findViewById<View>(R.id.server).setOnClickListener { startActivity(Intent(this, ServerActivity::class.java)) }
         findViewById<View>(R.id.updates).setOnClickListener { startActivity(Intent(this, UpdatesActivity::class.java)) }
@@ -111,10 +110,10 @@ class OptionsActivity : LockedActivity() {
     }
 
     private fun draw() {
-        findViewById<TextView>(R.id.address).text = settings.server?.origin?.removePrefix("https://") ?: getString(R.string.which_server)
+        findViewById<Setting>(R.id.server).note = settings.server?.origin?.removePrefix("https://") ?: getString(R.string.which_server)
         findViewById<View>(R.id.updates).visibility = if (Updates.possible(this)) View.VISIBLE else View.GONE
         val found = Updates.Kept(this).found
-        findViewById<TextView>(R.id.updates_now).text = when {
+        findViewById<Setting>(R.id.updates).note = when {
             found != null -> getString(R.string.update_there, found.code)
             settings.updateCheck -> getString(R.string.update_looks)
             else -> getString(R.string.update_asked)
@@ -129,7 +128,7 @@ class OptionsActivity : LockedActivity() {
             R.id.sheet to settings.sheet,
             R.id.lock to settings.lock,
         )) {
-            findViewById<Switch>(id).apply {
+            findViewById<Setting>(id).apply {
                 isChecked = checked
                 isEnabled = when (id) {
                     R.id.answers -> on && !settings.lock
@@ -151,5 +150,5 @@ class OptionsActivity : LockedActivity() {
         if (text != null) setText(text)
     }
 
-    private fun pressed(id: Int, then: (Switch) -> Unit) = findViewById<Switch>(id).setOnClickListener { then(it as Switch) }
+    private fun pressed(id: Int, then: (Setting) -> Unit) = findViewById<Setting>(id).onSwitch(then)
 }

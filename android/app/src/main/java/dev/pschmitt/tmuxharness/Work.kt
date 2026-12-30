@@ -42,7 +42,7 @@ fun workOf(session: JSONObject): Work? {
 }
 
 private val MOVES = setOf("copying", "cloning", "starting", "closing")
-private val NAMES = mapOf("claude" to "Claude", "codex" to "Codex", "opencode" to "OpenCode", "agy" to "agy")
+private val NAMES = mapOf("claude" to "Claude", "codex" to "Codex", "opencode" to "OpenCode", "agy" to "Antigravity")
 
 private fun steps(panel: JSONObject) = panel.optJSONObject("progress")?.optJSONArray("steps").objects()
 

@@ -260,12 +260,12 @@ def test_server():
     adb("reverse", f"tcp:{PORT}", f"tcp:{PORT}")
     adb("reverse", f"tcp:{PORT + 1}", f"tcp:{PORT + 1}")
     sh(f"am start -W -n {MAIN}")
-    until(lambda: seen("Which server\\?"), "it does not ask for the server")
+    until(lambda: seen("Connect to a server"), "it does not ask for the server")
     shot("01-server")
     for address, answer in [
-        (f"http://{SERVER}", "The app connects over https only."),
-        ("two words", "This is not the address of a server.*"),
-        ("localhost:9", "It does not answer.*"),
+        (f"http://{SERVER}", "Only HTTPS connections are supported\\."),
+        ("two words", "Enter a valid server address.*"),
+        ("localhost:9", "The server is not responding.*"),
     ]:
         field = next(n for n in screen() if n.get("class") == "android.widget.EditText")
         x, y, right, bottom = bounds(field)
@@ -278,7 +278,7 @@ def test_server():
     write(SERVER)
     # Without the keyboard, which may cover the button
     sh("input keyevent KEYCODE_ENTER")
-    until(lambda: seen("You are signed out"), "it does not go on to the sign-in")
+    until(lambda: seen("Signed out"), "it does not go on to the sign-in")
     shot("03-signed-out")
 
 
@@ -291,7 +291,7 @@ def test_unreachable():
     shot("04-unreachable")
     nginx(True)
     tap("Try again")
-    until(lambda: seen("You are signed out"), "it did not try again")
+    until(lambda: seen("Signed out"), "it did not try again")
 
 
 class Mute:
@@ -366,49 +366,8 @@ def test_mute():
         tap("Try again")
         until(lambda: there("Loading"), "no logo while it tries again", 6)
     tap("Try again", 30)
-    until(lambda: there("You are signed out"), "it did not try again")
+    until(lambda: there("Signed out"), "it did not try again")
     assert not there("Loading"), "the logo is over the sign-in"
-
-
-def test_loading():
-    """The logo is over the page until that has drawn something, moves, and stays away while the page lives."""
-    wait("!!document.querySelector(\"a[href^='#/s/']\")", "no list")
-    until(lambda: not there("Loading"), "the logo stays")
-    forget_lists()
-    with Held():
-        sh(f"am force-stop {APP}; am start -W -n {MAIN}")
-        # Away and back: it goes on. The page itself says after 8 s that nobody answers
-        sh("input keyevent HOME; sleep 0.5")
-        sh(f"am start -W -n {MAIN}")
-        until(lambda: there(said("fetching")), "it does not say what it waits for", 6)
-        shot("07b-loading")
-        first = middle()
-        assert lit(first) > 0.05, f"no logo: {lit(first)}"
-        assert any(middle() != first for _ in range(4)), "nothing moves"
-        until(lambda: there("Connecting.*"), "the page never says itself that nobody answers", 15)
-    wait("!!document.querySelector(\"a[href^='#/s/']\")", "no list once the daemon answers", 30)
-    until(lambda: not there("Loading"), "the logo stays over the list", 5)
-    before = pid()
-    sh("input keyevent HOME; sleep 1")
-    sh(f"am start -W -n {MAIN}")
-    assert pid() == before and not there("Loading"), "the logo comes although the page is alive"
-    # Without motion it only stands there
-    forget_lists()
-    scale = sh("settings get global animator_duration_scale")
-    sh("settings put global animator_duration_scale 0")
-    try:
-        with Held():
-            sh(f"am force-stop {APP}; am start -W -n {MAIN}")
-            until(lambda: there(said("fetching")), "no words without motion", 12)
-            first = middle()
-            assert lit(first) > 0.05, "no logo without motion"
-            for _ in range(4):
-                time.sleep(0.7)
-                assert middle() == first, "it moves"
-        until(lambda: not there("Loading"), "it stays without motion", 30)
-    finally:
-        # Android does not notice when it is deleted
-        sh(f"settings put global animator_duration_scale {1 if scale == 'null' else scale}")
 
 
 def times():
@@ -463,6 +422,47 @@ def test_signin():
     log = adb("logcat", "-d")
     leaks = [line[:160] for line in log.splitlines() if re.search(r"signed-in\?code=\w{8}|challenge=\w{8}|harness-session=\w{4}", line)]
     assert not leaks, f"in the log: {leaks[:3]}"
+
+
+def test_loading():
+    """The logo is over the page until that has drawn something, moves, and stays away while the page lives."""
+    wait("!!document.querySelector(\"a[href^='#/s/']\")", "no list")
+    until(lambda: not there("Loading"), "the logo stays")
+    forget_lists()
+    with Held():
+        sh(f"am force-stop {APP}; am start -W -n {MAIN}")
+        # Away and back: it goes on. The page itself says after 8 s that nobody answers
+        sh("input keyevent HOME; sleep 0.5")
+        sh(f"am start -W -n {MAIN}")
+        until(lambda: there(said("fetching")), "it does not say what it waits for", 6)
+        shot("07b-loading")
+        first = middle()
+        assert lit(first) > 0.05, f"no logo: {lit(first)}"
+        assert any(middle() != first for _ in range(4)), "nothing moves"
+        until(lambda: there("Connecting.*"), "the page never says itself that nobody answers", 15)
+    wait("!!document.querySelector(\"a[href^='#/s/']\")", "no list once the daemon answers", 30)
+    until(lambda: not there("Loading"), "the logo stays over the list", 5)
+    before = pid()
+    sh("input keyevent HOME; sleep 1")
+    sh(f"am start -W -n {MAIN}")
+    assert pid() == before and not there("Loading"), "the logo comes although the page is alive"
+    # Without motion it only stands there
+    forget_lists()
+    scale = sh("settings get global animator_duration_scale")
+    sh("settings put global animator_duration_scale 0")
+    try:
+        with Held():
+            sh(f"am force-stop {APP}; am start -W -n {MAIN}")
+            until(lambda: there(said("fetching")), "no words without motion", 12)
+            first = middle()
+            assert lit(first) > 0.05, "no logo without motion"
+            for _ in range(4):
+                time.sleep(0.7)
+                assert middle() == first, "it moves"
+        until(lambda: not there("Loading"), "it stays without motion", 30)
+    finally:
+        # Android does not notice when it is deleted
+        sh(f"settings put global animator_duration_scale {1 if scale == 'null' else scale}")
 
 
 def test_session():
@@ -661,7 +661,7 @@ def test_quote():
 def test_share():
     """Text and files of other apps go into a conversation."""
     talk()
-    sheet = dialog("Add to which conversation?")
+    sheet = dialog("Add to conversation")
     sh(f"am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'words of another app' -n {MAIN}")
     wait(sheet, "the page does not ask where it goes")
     time.sleep(1)
@@ -696,7 +696,7 @@ def test_back():
     """Back closes what is open, then goes back in the page, then leaves the app as it is."""
     talk()
     sh(f"am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT closed -n {MAIN}")
-    wait(dialog("Add to which conversation?"), "no dialog")
+    wait(dialog("Add to conversation"), "no dialog")
     was = ask("location.hash")
     sh("input keyevent KEYCODE_BACK")
     wait("!document.querySelector('dialog[open]')", "Back leaves the dialog open")
@@ -848,7 +848,7 @@ def test_sheet():
         # Without access: the camera, the gallery and files, and why it asks
         attach()
         shot("30-sheet-asks")
-        assert there("Show photos", "Files") and not tiles(), "it does not tell what it wants"
+        assert there("Allow access", "Files") and not tiles(), "it does not tell what it wants"
         for leave in ("Back", "Close", "outside"):
             if leave == "Back":
                 sh("input keyevent KEYCODE_BACK")
@@ -893,7 +893,7 @@ def test_sheet():
         attach()
 
         # With access
-        tap("Show photos")
+        tap("Allow access")
         tap("Allow all|Allow")
         until(lambda: len(tiles()) >= 5, "there are no photos")
         time.sleep(1.5)
@@ -949,7 +949,7 @@ def test_sheet():
         sh(f"pm grant {APP} {GIVEN[2]}", check=False)
         talk()
         attach()
-        until(lambda: seen("Choose more"), "no way to more of them")
+        until(lambda: seen("Select more photos"), "no way to more of them")
         shot("37-some")
         tap("Close")
         gone()
@@ -961,8 +961,8 @@ def test_sheet():
         until(lambda: "OptionsActivity" in top(), "no settings")
         sh("input swipe 500 1700 500 500 200")
         time.sleep(1)
-        flip("Photos and camera when attaching")
-        until(lambda: not on("Photos and camera when attaching"), "it stays on")
+        flip("Built-in photo picker")
+        until(lambda: not on("Built-in photo picker"), "it stays on")
         shot("38-off")
         sh(f"am force-stop {APP}")
         time.sleep(2)
@@ -977,8 +977,8 @@ def test_sheet():
         until(lambda: "OptionsActivity" in top(), "no settings")
         sh("input swipe 500 1700 500 500 200")
         time.sleep(1)
-        flip("Photos and camera when attaching")
-        until(lambda: on("Photos and camera when attaching"), "it stays off")
+        flip("Built-in photo picker")
+        until(lambda: on("Built-in photo picker"), "it stays off")
         sh("input keyevent KEYCODE_BACK")
     finally:
         unalbum()
@@ -1148,7 +1148,7 @@ def test_widget():
         x, y, right, bottom = bounds(notes_on)
         sh(f"input tap {(x + right) // 2} {(y + bottom) // 2}")
     allow()
-    tap("Put a widget.*")
+    tap("Add widget to home screen")
     tap("Add automatically|Add to home screen|Add")
     time.sleep(2)
     sh("input keyevent KEYCODE_HOME")
@@ -1159,16 +1159,16 @@ def test_widget():
         sh("input swipe 900 1300 100 1300 200")
     until(lambda: seen("New conversation"), "the widget is not on the home screen")
     tell("ask")
-    until(lambda: seen("Needs you"), "the widget does not tell that an agent asks")
+    until(lambda: seen("Needs input"), "the widget does not tell that an agent asks")
     # The notification lies over it at first
     until(lambda: seen("Allow") is None, "the notification stays on top")
     time.sleep(1)
     shot("27-widget")
-    tap("Needs you")
+    tap("Needs input")
     until(lambda: APP in top(), "the widget does not open the app")
     wait(f"document.body.innerText.includes('touch hello.txt')", "it does not open the conversation")
     tell("1")
-    command("Turn the bell off")
+    command("Turn off notifications")
     wait("localStorage.bell === 'off'", "the bell stays on")
 
 
@@ -1178,7 +1178,7 @@ def test_locked():
         print("     $UNLOCK is no command that unlocks this phone: not tested", flush=True)
         return
     talk()
-    command("Turn the bell on")
+    command("Turn on notifications")
     allow()
     until(lambda: "Watch" in sh(f"dumpsys activity services {APP}"), "the connection has no service")
     if PHONE and sh("settings get global zen_mode") != "0":
@@ -1199,7 +1199,7 @@ def test_locked():
         time.sleep(3)
         sh("input keyevent KEYCODE_WAKEUP")
         time.sleep(1.5)
-        ours = "touch hello\\.txt|Needs you"
+        ours = "touch hello\\.txt|Needs input"
         until(lambda: any(re.search(ours, n.get("text") or "") for n in screen()), "the locked phone does not tell of it")
         if seen("Allow") is None:
             unfold(ours)
@@ -1229,7 +1229,7 @@ def test_locked():
         if not PHONE:
             sh("locksettings clear --old 1234")
     talk()
-    command("Turn the bell off")
+    command("Turn off notifications")
     wait("localStorage.bell === 'off'", "the bell stays on")
 
 
@@ -1237,9 +1237,9 @@ def bell():
     talk()
     if "Watch" in sh(f"dumpsys activity services {APP}"):
         return
-    command("Turn the bell on")
+    command("Turn on notifications")
     allow()
-    wait("document.body.innerText.includes('a notification while the app is not open')", "the page does not say that they are on")
+    wait("document.body.innerText.includes('Notifications on')", "the page does not say that they are on")
     until(lambda: "Watch" in sh(f"dumpsys activity services {APP}"), "the connection has no service")
 
 
@@ -1391,9 +1391,9 @@ def test_live():
     says("Write it down")
 
     progress("progress", "--title", "The clock", "--steps", "Look", "Mend", "Test")
-    says("0 of 3 steps")
+    says("0 of 3 steps done")
     progress("progress", "next")
-    says("1 of 3 steps")
+    says("1 of 3 steps done")
     if not PHONE:
         shade(True)
         shot("41-steps")
@@ -1406,14 +1406,14 @@ def test_live():
     try:
         second = until(lambda: next((o for o in sessions() if other in o["id"]), None), "the second agent is not there")
         work(second, "Paint the door", "mix the paint")
-        says("2 agents work", "Mix the paint")
+        says("2 agents working", "Mix the paint")
         if not PHONE:
             shade(True)
             shot("42-two")
             shade(False)
         hook("Stop", second)
-        said = says("1 of 3 steps")
-        assert "agents work" not in said, "it still counts the one that is done"
+        said = says("1 of 3 steps done")
+        assert "agents working" not in said, "it still counts the one that is done"
     finally:
         subprocess.run(["tmux", "-S", os.environ["TMUX_SOCKET"], "kill-window", "-t", "main:1"], check=False)
     progress("close", "--kind", "progress")
@@ -1421,9 +1421,9 @@ def test_live():
 
     # Without a connection nobody knows how it goes on
     nginx(False)
-    says("No connection to the server")
+    says("Disconnected")
     nginx(True)
-    until(lambda: (n := live()) and "No connection" not in n, "it does not come back with the connection", 60)
+    until(lambda: (n := live()) and "Disconnected" not in n, "it does not come back with the connection", 60)
 
     # A question is told of by its own notification, and only by that. The turn goes on after it
     began = re.search(r"\bwhen=(\d+)", live())[1]
@@ -1457,7 +1457,7 @@ def test_live():
         # News of the agent would take the refusal away again
         time.sleep(3)
         stop(int(began) - 60)
-        until(lambda: any("Not stopped" in n for n in notes()), "it stops a turn that is over")
+        until(lambda: any("Couldn't stop the agent" in n for n in notes()), "it stops a turn that is over")
         assert "^[" not in pane(), "it stopped another turn"
         stop(began)
         until(lambda: "^[" in pane(), "the agent is not stopped")
@@ -1467,12 +1467,12 @@ def test_live():
     if PHONE and not hushed and sdk >= 34:
         # Without a connection no clock runs on it, so uiautomator can tell where it is
         nginx(False)
-        says("No connection to the server")
+        says("Disconnected")
         # By now the phone may have gone to sleep
         if os.environ.get("UNLOCK"):
             subprocess.run(os.environ["UNLOCK"], shell=True, stdout=subprocess.DEVNULL, check=False)
         shade(True)
-        x, y, right, bottom = bounds(until(lambda: seen("No connection to the server"), "it is not in the shade"))
+        x, y, right, bottom = bounds(until(lambda: seen("Disconnected"), "it is not in the shade"))
         sh(f"input swipe 250 {(y + bottom) // 2} 1040 {(y + bottom) // 2} 200")
         until(lambda: not live(), "it cannot be put away")
         shade(False)
@@ -1493,13 +1493,13 @@ def test_live():
 
     # Off, nothing of it is left
     sh(f"am start -W -n {APP}/dev.pschmitt.tmuxharness.OptionsActivity")
-    to("Agents at work")
-    flip("Agents at work")
-    until(lambda: not on("Agents at work"), "it stays on")
+    to("Live progress")
+    flip("Live progress")
+    until(lambda: not on("Live progress"), "it stays on")
     until(lambda: not live(), "the notification stays")
     channels = sh(f"cmd notification list_channels {APP} 0 2>/dev/null; dumpsys notification | grep -F \"mId='live'\"", check=False)
     assert all("mDeleted=true" in line for line in channels.splitlines() if "mId='live'" in line), "its channel stays"
-    flip("Agents at work")
+    flip("Live progress")
     says("Count again")
     if not PHONE:
         shot("44-switch")
@@ -1549,9 +1549,9 @@ def test_options():
     shot("25-options")
     assert on("Notifications"), "it does not know that notifications are on"
 
-    flip("Conversations outside the app")
+    flip("Conversation shortcuts")
     until(lambda: "ShortcutInfo {id=claude:" not in sh(f"dumpsys shortcut {APP}"), "the shortcuts stay")
-    flip("Conversations outside the app")
+    flip("Conversation shortcuts")
     flip("Notifications")
     until(lambda: not on("Notifications"), "they stay on")
     until(lambda: "Watch" not in sh(f"dumpsys activity services {APP}"), "the service stays")
@@ -1568,8 +1568,8 @@ def test_options():
     sh("input swipe 500 1500 500 300 200", check=False)
     sh(f"am start -W -n {APP}/dev.pschmitt.tmuxharness.OptionsActivity")
     to_end()
-    flip("Lock the app")
-    until(lambda: seen("The phone itself has no lock yet\\."), "it takes a lock that asks for nothing")
+    flip("App lock")
+    until(lambda: seen("Set up a screen lock on this phone first\\."), "it takes a lock that asks for nothing")
     sh("input swipe 500 700 500 1700 200")
     time.sleep(1)
     flip("Notifications")
@@ -1583,10 +1583,10 @@ def test_options():
     to_end()
     sh("locksettings set-pin 1234")
     try:
-        flip("Lock the app")
+        flip("App lock")
         pin()
         to_end()
-        until(lambda: on("Lock the app"), "it is not on")
+        until(lambda: on("App lock"), "it is not on")
         until(lambda: not notes(), "a notification from before still tells what it is about")
         sh("input keyevent KEYCODE_HOME")
         time.sleep(3)
@@ -1595,7 +1595,7 @@ def test_options():
         # Its words come a moment later, and must not appear then either
         time.sleep(20)
         said = "".join(notes())
-        assert "Done" in said and "The app is locked" in said, "the notification does not say that there is something"
+        assert "Done" in said and "App locked" in said, "the notification does not say that there is something"
         assert not re.search("Echo: |behind the lock|Older question", said), "the notification tells what is behind the lock"
         sh(f"am force-stop {APP}; am start -W -n {MAIN}")
         time.sleep(2)
@@ -1610,10 +1610,10 @@ def test_options():
         assert "ShortcutInfo {id=claude:" not in sh(f"dumpsys shortcut {APP}"), "the launcher names what is behind the lock"
         sh(f"am start -W -n {APP}/dev.pschmitt.tmuxharness.OptionsActivity")
         to_end()
-        flip("Lock the app")
+        flip("App lock")
         pin()
         to_end()
-        until(lambda: not on("Lock the app"), "it is not off")
+        until(lambda: not on("App lock"), "it is not off")
         sh("input keyevent KEYCODE_BACK")
     finally:
         sh("locksettings clear --old 1234")
@@ -1725,7 +1725,7 @@ def updates():
     sh(f"am start -W -n {APP}/dev.pschmitt.tmuxharness.OptionsActivity")
     to_end()
     tap("Updates")
-    until(lambda: there("Installed: .*"), "there is no page about updates")
+    until(lambda: there("Current version: .*"), "there is no page about updates")
 
 
 def up():
@@ -1759,18 +1759,18 @@ def update(github):
 
     updates()
     assert not github.asked, f"it asks before anybody wants it: {github.asked}"
-    tap("Check now")
-    until(lambda: there("This is the newest build\\."), "it does not say that there is none")
+    tap("Check for updates")
+    until(lambda: there("Up to date"), "it does not say that there is none")
     assert github.asked == ["/api/git/ref/tags/latest"], f"it asks for more than it needs: {github.asked}"
     github.fault = "enough"
-    tap("Check now")
-    until(lambda: there("GitHub takes no more questions from this network until .*"), "it does not say when it may ask again")
+    tap("Check for updates")
+    until(lambda: there("Too many requests to GitHub.*"), "it does not say when it may ask again")
     github.fault = None
     github.release(new)
-    tap("Check now")
-    until(lambda: there(f"Build {first + 1} is there", "Update", ".*A bell that rings\n.*corners"), "it does not find the update")
+    tap("Check for updates")
+    until(lambda: there(f"Update available: build {first + 1}", "Update", ".*A bell that rings\n.*corners"), "it does not find the update")
     shot("40-update")
-    tap("Check now")
+    tap("Check for updates")
     until(lambda: github.asked[-2:].count("/api/git/ref/tags/latest") == 1 and there("Update"), "it does not look again")
 
     # None of these may get in
@@ -1778,13 +1778,13 @@ def update(github):
     signed = resigned(new)
     other = adb("exec-out", "cat", sh("pm path com.android.shell").splitlines()[0].removeprefix("package:"), binary=True)
     for name, apk, sum_of, fault, answer in [
-        ("a checksum that is not its own", new, old, None, "The download is damaged.*"),
-        ("a file that is no app", bad, None, None, "The download is damaged.*"),
-        ("another app", other, None, None, "The download is another app.*"),
-        ("another signature", signed, None, None, "The download is not signed with this app's key.*"),
-        ("the version that is installed", old, None, None, "The download is not newer than this app.*"),
-        ("half a file", new, None, "cut", "The download ended too early.*|GitHub does not answer\\."),
-        ("a way elsewhere", new, None, "elsewhere", "GitHub's answer makes no sense.*|The download leads to .*"),
+        ("a checksum that is not its own", new, old, None, "The download is corrupted.*"),
+        ("a file that is no app", bad, None, None, "The download is corrupted.*"),
+        ("another app", other, None, None, "The download contains a different app.*"),
+        ("another signature", signed, None, None, "Invalid signature.*"),
+        ("the version that is installed", old, None, None, "The download is not a newer version.*"),
+        ("half a file", new, None, "cut", "Download interrupted.*|Couldn't reach GitHub\\."),
+        ("a way elsewhere", new, None, "elsewhere", "Unexpected response from GitHub.*|Blocked a download from an unknown site.*"),
     ]:
         github.release(apk, sum_of)
         github.fault = fault
@@ -1803,7 +1803,7 @@ def update(github):
     wait(f"/not yet/i.test({TOLD})", "no draft")
     updates()
     tap("Update")
-    until(lambda: there("Something is still open in the app.*"), "a draft does not hold it up")
+    until(lambda: there("Finish or close open drafts.*"), "a draft does not hold it up")
     talk()
     clear()
 
@@ -1811,15 +1811,15 @@ def update(github):
     updates()
     github.fault = "slow"
     tap("Update")
-    until(lambda: there("Downloading the update", "\\d+%, .* of .*", "Cancel"), "nothing tells how far it is")
+    until(lambda: there("Downloading update…", "\\d+%, .* of .*", "Cancel"), "nothing tells how far it is")
     shot("42-loading")
     sh("input keyevent KEYCODE_HOME")
     if not PHONE:
         sh(f"pm grant {APP} android.permission.POST_NOTIFICATIONS", check=False)
-        until(lambda: any("Downloading the update" in n and "%" in n for n in update_notes()), "no notification while it is out of sight")
+        until(lambda: any("Downloading update…" in n and "%" in n for n in update_notes()), "no notification while it is out of sight")
     updates()
     tap("Cancel")
-    until(lambda: there("Update", "Check now") and not there("Cancel"), "it does not stop")
+    until(lambda: there("Update", "Check for updates") and not there("Cancel"), "it does not stop")
     until(lambda: not any("Downloading" in n for n in update_notes()), "the notification stays")
     assert build() == first
     github.fault = None
@@ -1829,7 +1829,7 @@ def update(github):
 
     # Without Shizuku, Android asks
     to_bottom()
-    until(lambda: there("Shizuku is not installed.*", "Get Shizuku"), "it does not say that Shizuku is not there")
+    until(lambda: there("Install Shizuku to update.*", "Get Shizuku"), "it does not say that Shizuku is not there")
     up()
     sh(f"appops set {APP} REQUEST_INSTALL_PACKAGES allow")
     tap("Update")
@@ -1837,7 +1837,7 @@ def update(github):
     time.sleep(1)
     shot("43-android-asks")
     tap("Cancel")
-    until(lambda: there("Update", "Check now"), "after a No it does not rest", 30)
+    until(lambda: there("Update", "Check for updates"), "after a No it does not rest", 30)
     assert build() == first
     tap("Update")
     until(lambda: "packageinstaller" in top().lower(), "Android does not ask again", 60)
@@ -1849,7 +1849,7 @@ def update(github):
     assert not update_notes(), "the notification stays"
     assert ask("location.hash") == was, "it comes back elsewhere"
     updates()
-    until(lambda: there(f"Installed: .*build {first + 1} .*"), "it does not say what is installed")
+    until(lambda: there(f"Current version: .*build {first + 1} .*"), "it does not say what is installed")
     assert not there("Update"), "it offers what is installed"
 
     if not os.environ.get("SHIZUKU"):
@@ -1873,17 +1873,17 @@ def silent(github, first, was):
     back()
     adb("install", "-r", os.environ["SHIZUKU"])
     updates()
-    until(lambda: there("Shizuku is not running.*", "Open Shizuku"), "it does not say that Shizuku is not running")
+    until(lambda: there("Not running\\. Start Shizuku.*", "Open Shizuku"), "it does not say that Shizuku is not running")
     lib = sh("pm path moe.shizuku.privileged.api").splitlines()[0].removeprefix("package:").rsplit("/", 1)[0]
     sh(f"{lib}/lib/*/libshizuku.so")
-    until(lambda: there("Shizuku is running, but this app may not use it yet.*"), "it does not say that it may not use it", 30)
+    until(lambda: there("Permission required.*"), "it does not say that it may not use it", 30)
     to_bottom()
     shot("44-shizuku")
-    tap("Allow it")
+    tap("Allow")
     tap("Allow all the time")
-    until(lambda: there("Shizuku is ready.*"), "it is not ready")
+    until(lambda: there("Ready\\. Updates install.*"), "it is not ready")
     up()
-    tap("Check now")
+    tap("Check for updates")
     tap("Update")
     updated(first + 1, was)
     assert by() == "com.android.settings", f"it is recorded as from {by()} now"
@@ -1893,8 +1893,8 @@ def silent(github, first, was):
     assert planned() == [1], f"planned: {planned()}"
     updates()
     to_bottom()
-    flip("Install by itself")
-    until(lambda: on("Install by itself"), "it is not on")
+    flip("Install automatically")
+    until(lambda: on("Install automatically"), "it is not on")
     shot("45-by-itself")
     sh("input keyevent KEYCODE_HOME")
     time.sleep(2)
@@ -1912,7 +1912,7 @@ def silent(github, first, was):
     back()
     sh("pkill -f shizuku_server", check=False)
     updates()
-    until(lambda: there("Shizuku is not running.*"), "it does not say that Shizuku has ended", 30)
+    until(lambda: there("Not running\\. Start Shizuku.*"), "it does not say that Shizuku has ended", 30)
 
     # What fails without anybody asking for it bothers nobody
     sh("input keyevent KEYCODE_HOME")
@@ -1920,16 +1920,16 @@ def silent(github, first, was):
     sh(f"cmd jobscheduler run -f {APP} 1")
     until(lambda: len(github.asked) > asked, "it does not look by itself", 30)
     updates()
-    assert there("Check now") and not there("GitHub takes no more.*"), "it complains of what nobody asked for"
+    assert there("Check for updates") and not there("Too many requests to GitHub.*"), "it complains of what nobody asked for"
     assert 1 in planned(), f"planned: {planned()}"
     github.fault = None
 
     # Off is off
     to_bottom()
-    flip("Look for updates by itself")
-    until(lambda: not on("Look for updates by itself"), "it is not off")
+    flip("Check automatically")
+    until(lambda: not on("Check automatically"), "it is not off")
     assert not planned(), f"still planned: {planned()}"
-    flip("Look for updates by itself")
+    flip("Check automatically")
     until(lambda: planned() == [1], "not planned again")
 
 
@@ -1960,7 +1960,7 @@ def test_signout():
     """Signing out in the page signs the app out, with all that it kept, and the browser is asked anew."""
     talk()
     if "Watch" not in sh(f"dumpsys activity services {APP}"):
-        command("Turn the bell on")
+        command("Turn on notifications")
     until(lambda: "Watch" in sh(f"dumpsys activity services {APP}"), "the connection has no service")
     ask("fetch('/auth/logout', { method: 'POST' }).then(() => location.assign('/auth/signed-out'))")
     until(lambda: "Watch" not in sh(f"dumpsys activity services {APP}"), "it goes on listening")
@@ -1972,7 +1972,7 @@ def test_signout():
     time.sleep(2)
     assert not named(), "the launcher has the conversations again"
     sh(f"am force-stop {APP}; am start -W -n {MAIN}")
-    until(lambda: seen("You are signed out"), "it does not tell")
+    until(lambda: seen("Signed out"), "it does not tell")
     shot("20-signed-out")
 
 

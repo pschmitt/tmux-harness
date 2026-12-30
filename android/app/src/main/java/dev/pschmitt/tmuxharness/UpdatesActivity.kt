@@ -8,7 +8,6 @@ import android.text.format.DateUtils
 import android.view.View
 import android.widget.Button
 import android.widget.ProgressBar
-import android.widget.Switch
 import android.widget.TextView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.net.toUri
@@ -18,7 +17,6 @@ import androidx.core.view.updatePadding
 import rikka.shizuku.Shizuku
 
 /** What is installed, what is newer, and how it gets here. */
-@Suppress("UseSwitchCompatOrMaterialCode")
 class UpdatesActivity : LockedActivity() {
     private val redraw: () -> Unit = ::draw
     private val came = Shizuku.OnBinderReceivedListener { runOnUiThread(::draw) }
@@ -34,19 +32,20 @@ class UpdatesActivity : LockedActivity() {
             root.updatePadding(bars.left, bars.top, bars.right, bars.bottom)
             WindowInsetsCompat.CONSUMED
         }
+        findViewById<View>(R.id.back).setOnClickListener { finish() }
         findViewById<TextView>(R.id.installed).text =
             getString(R.string.update_installed, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, BuildConfig.COMMIT.take(7))
         findViewById<View>(R.id.look).setOnClickListener { Updates.check(this) }
         findViewById<View>(R.id.update).setOnClickListener { if (Updates.question != null) ask() else Updates.install(this) }
         findViewById<View>(R.id.cancel).setOnClickListener { Updates.cancel(this) }
         findViewById<View>(R.id.shizuku_solve).setOnClickListener { solve() }
-        findViewById<Switch>(R.id.by_itself).setOnClickListener {
-            settings.updateCheck = (it as Switch).isChecked
+        findViewById<Setting>(R.id.by_itself).onSwitch {
+            settings.updateCheck = it.isChecked
             Updates.plan(this)
             draw()
         }
-        findViewById<Switch>(R.id.put_by_itself).setOnClickListener {
-            settings.updateInstall = (it as Switch).isChecked
+        findViewById<Setting>(R.id.put_by_itself).onSwitch {
+            settings.updateInstall = it.isChecked
             Updates.plan(this)
             draw()
         }
@@ -103,13 +102,13 @@ class UpdatesActivity : LockedActivity() {
             setText(if (Updates.question != null) R.string.update_go_on else R.string.update_do)
         }
 
-        findViewById<Switch>(R.id.by_itself).isChecked = settings.updateCheck
-        findViewById<Switch>(R.id.put_by_itself).apply {
+        findViewById<Setting>(R.id.by_itself).isChecked = settings.updateCheck
+        findViewById<Setting>(R.id.put_by_itself).apply {
             isChecked = settings.updateInstall
             isEnabled = settings.updateCheck
         }
         val shell = Shell.state(this)
-        findViewById<TextView>(R.id.shizuku_state).setText(shell.text)
+        findViewById<Setting>(R.id.shizuku).note = getString(shell.text)
         findViewById<Button>(R.id.shizuku_solve).apply {
             visibility = if (shell.solve == null) View.GONE else View.VISIBLE
             shell.solve?.let(::setText)
