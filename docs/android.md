@@ -47,6 +47,10 @@ work badly there. So the app never shows the provider's page:
 5. The app sends code and verifier to `POST /auth/app/session` and gets the session cookie, the same as a
    browser has: `Secure`, `HttpOnly`, seven days. It goes into the WebView's cookie store.
 
+[TermuxPP](https://github.com/pschmitt/termuxpp) can show the page as well and signs in the same way, with
+`/auth/app?challenge=…&app=termuxpp`: the code then goes to `dev.pschmitt.termux:/signed-in`. The gateway knows these two
+apps by name and hands a code to no other address.
+
 ### What could go wrong
 
 | Threat | What stands against it |

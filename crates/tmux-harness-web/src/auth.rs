@@ -39,8 +39,17 @@ const FLOW_AGE: u64 = 600;
 const HANDOFF: &str = "tmux-harness-app-sign-in";
 /// For the tap that hands it over, and the way to the app.
 const HANDOFF_AGE: u64 = 120;
-/// Where the Android app listens (`android/`).
-const APP: &str = "dev.pschmitt.tmuxharness:/signed-in";
+/// The apps that show this page, by the name each gives in `/auth/app`: what they are called
+/// and where they listen. A sign-in is handed to no other address. The first one is the
+/// Android app (`android/`), which gives no name.
+const APPS: [(&str, &str, &str); 2] = [
+    (
+        "",
+        "the tmux-harness app",
+        "dev.pschmitt.tmuxharness:/signed-in",
+    ),
+    ("termuxpp", "TermuxPP", "dev.pschmitt.termux:/signed-in"),
+];
 /// How long the provider's endpoints and keys are taken as known.
 const PROVIDER_AGE: Duration = Duration::from_secs(600);
 
@@ -84,9 +93,12 @@ struct Flow {
     nonce: String,
     verifier: String,
     expires: u64,
-    /// It is the app that signs in: its own challenge.
+    /// It is an app that signs in: its own challenge.
     #[serde(default)]
     app: Option<String>,
+    /// Which one, by its name in `APPS`.
+    #[serde(default)]
+    name: String,
 }
 
 /// Stands for a finished sign-in, for the app that began it.
@@ -240,6 +252,7 @@ impl Login {
             verifier: verifier.into_secret(),
             expires: now() + FLOW_AGE,
             app: None,
+            name: String::new(),
         };
         Ok((url.into(), flow))
     }
@@ -355,6 +368,8 @@ pub async fn login(State(config): State<Arc<Config>>, headers: HeaderMap) -> Res
 pub struct FromApp {
     #[serde(default)]
     challenge: String,
+    #[serde(default)]
+    app: String,
 }
 
 /// The sign-in of the Android app, in the phone's browser: a WebView has none of its
@@ -362,7 +377,7 @@ pub struct FromApp {
 /// so that no session can prolong itself this way.
 pub async fn app(
     State(config): State<Arc<Config>>,
-    Query(FromApp { challenge }): Query<FromApp>,
+    Query(FromApp { challenge, app }): Query<FromApp>,
     headers: HeaderMap,
 ) -> Response {
     let Some(login) = config.login.as_ref().filter(|_| config.app_sign_in) else {
@@ -374,24 +389,33 @@ pub async fn app(
     };
     // 32 bytes, as `hash` writes them
     let fine = challenge.len() == 43 && URL_SAFE_NO_PAD.decode(&challenge).is_ok();
-    if !fine {
+    if !fine || known(&app).is_none() {
         return page(
             StatusCode::BAD_REQUEST,
             "This is not how the app signs in",
             "Start again in the app.",
         );
     }
-    begin(login, &headers, Some(challenge)).await
+    begin(login, &headers, Some((challenge, app))).await
 }
 
-async fn begin(login: &Login, headers: &HeaderMap, app: Option<String>) -> Response {
+fn known(name: &str) -> Option<(&'static str, &'static str)> {
+    let (_, title, address) = APPS.iter().find(|(known, ..)| *known == name)?;
+    Some((title, address))
+}
+
+/// `app`: the challenge and the name of the app that signs in.
+async fn begin(login: &Login, headers: &HeaderMap, app: Option<(String, String)>) -> Response {
     let started = match callback_url(headers) {
         Ok(url) => login.begin(url).await,
         Err(e) => Err(e),
     };
     match started {
         Ok((url, mut flow)) => {
-            flow.app = app;
+            if let Some((challenge, name)) = app {
+                flow.app = Some(challenge);
+                flow.name = name;
+            }
             let sealed = login.seal(FLOW, &flow);
             go(&url, [set_cookie(FLOW, &sealed, FLOW_AGE, headers)])
         }
@@ -442,7 +466,7 @@ pub async fn callback(
             "Whoever gets in can run commands on this machine, so only its owner may.",
         )
     };
-    let app = flow.app.clone();
+    let app = flow.app.clone().zip(known(&flow.name));
     let code = match (answer.code, answer.error) {
         (Some(code), None) => code,
         (_, error) => {
@@ -470,8 +494,8 @@ pub async fn callback(
         return refused();
     }
     let over = set_cookie(FLOW, "", 0, &headers);
-    if let Some(challenge) = app {
-        return hand_over(login, user, challenge, over);
+    if let Some((challenge, app)) = app {
+        return hand_over(login, user, challenge, app, over);
     }
     tracing::info!(user, "signed in");
     let session = login.start(user, &headers);
@@ -480,7 +504,13 @@ pub async fn callback(
 
 /// Asks before the app gets in: with a session at the provider all before this happens
 /// without a tap, and another app could have started it. The browser itself stays as it is.
-fn hand_over(login: &Login, user: String, challenge: String, over: HeaderValue) -> Response {
+fn hand_over(
+    login: &Login,
+    user: String,
+    challenge: String,
+    (title, address): (&str, &str),
+    over: HeaderValue,
+) -> Response {
     let Ok(id) = crate::apps::random::<16>() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
@@ -490,11 +520,13 @@ fn hand_over(login: &Login, user: String, challenge: String, over: HeaderValue) 
         id,
         expires: now() + HANDOFF_AGE,
     };
-    let to = format!("{APP}?code={}", login.seal(HANDOFF, &handoff));
+    let to = format!("{address}?code={}", login.seal(HANDOFF, &handoff));
     let mut response = page_with(
         StatusCode::OK,
         "Sign in to the app?",
-        "Go on only if you have just started this in the tmux-harness app. It can then do all that this page can, and run commands on your computers.",
+        &format!(
+            "Go on only if you have just started this in {title}. It can then do all that this page can, and run commands on your computers."
+        ),
         (&to, "Continue in the app"),
     );
     response.headers_mut().append(header::SET_COOKIE, over);

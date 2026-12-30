@@ -988,7 +988,12 @@ async fn the_android_app_signs_in_through_the_browser() {
     };
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest("secret"));
     let ask = format!("/auth/app?challenge={challenge}");
-    for wrong in ["/auth/app", "/auth/app?challenge=x", &format!("{ask}x")] {
+    for wrong in [
+        "/auth/app",
+        "/auth/app?challenge=x",
+        &format!("{ask}x"),
+        &format!("{ask}&app=evil"),
+    ] {
         let answer = get(wrong, "").await;
         assert!(answer.starts_with("HTTP/1.1 400"), "{wrong}: {answer}");
     }
@@ -1055,6 +1060,18 @@ async fn the_android_app_signs_in_through_the_browser() {
     assert!(get("/v1/health", own).await.starts_with("HTTP/1.1 200"));
     let again = fetch(code, "secret", OURS).await;
     assert!(again.starts_with("HTTP/1.1 403"), "works once: {again}");
+
+    // TermuxPP shows the page too: its sign-in goes to its own address, and nowhere else
+    let (state, cookie) = sent_off(&provider, &get(&format!("{ask}&app=termuxpp"), "").await);
+    let answer = get(&format!("/auth/callback?code=good&state={state}"), &cookie).await;
+    assert!(answer.contains("started this in TermuxPP."), "{answer}");
+    assert!(!answer.contains("tmuxharness:"), "{answer}");
+    let link = answer
+        .split_once("\"dev.pschmitt.termux:/signed-in?code=")
+        .unwrap();
+    let code = link.1.split_once('"').unwrap().0;
+    let answer = fetch(code, "secret", OURS).await;
+    assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
 }
 
 #[tokio::test]
