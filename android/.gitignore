@@ -1,0 +1,6 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+# Of a test run: scripts/android-e2e/run.sh
+/app/src/e2e/res/raw/

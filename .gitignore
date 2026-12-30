@@ -2,3 +2,4 @@
 /result*
 .direnv/
 /web-e2e-out/
+/android-e2e-out/

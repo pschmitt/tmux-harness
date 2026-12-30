@@ -1,0 +1,30 @@
+name: Android release
+
+# Every change of the app on main republishes the rolling "latest" prerelease, which the F-Droid repository takes
+on:
+  push:
+    branches: [main]
+    paths: ["android/**", ".github/workflows/android-release.yml"]
+  workflow_dispatch:
+
+jobs:
+  release:
+    uses: pschmitt/ci-workflows/.github/workflows/release.yaml@main
+    with:
+      app-display-name: tmux-harness
+      application-id: dev.pschmitt.tmuxharness
+      artifact-label: tmux-harness-android
+      project-directory: android
+      unit-test-task: testReleaseUnitTest
+      # Nothing is published unless the APK has this commit's version
+      gradle-release-task: assembleRelease checkReleaseVersion
+      release-apk-paths: app/build/outputs/apk/release/app-release.apk
+      debug-apk-paths: app/build/outputs/apk/debug/app-debug.apk
+      verify-git-revision: false
+      trigger-screenshots: false
+    secrets: inherit
+    permissions:
+      contents: write
+      actions: write
+      id-token: write
+      attestations: write

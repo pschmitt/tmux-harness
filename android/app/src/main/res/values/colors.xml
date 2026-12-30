@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The page's own, in its first theme -->
+<resources>
+    <color name="ground">#e6ebf3</color>
+    <color name="text">#212a3b</color>
+    <color name="quiet">#55617a</color>
+    <color name="act">#1f62a8</color>
+    <color name="on_act">#ffffff</color>
+    <color name="tile">#141b2e</color>
+</resources>

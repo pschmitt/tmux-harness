@@ -1,0 +1,16 @@
+name: tmux-harness
+summary: The coding agents in your tmux panes, on your phone
+license: GPL-3.0-only
+categories:
+  - Development
+description: |
+  The app for the web UI of tmux-harness: the conversations of Claude Code,
+  Codex, OpenCode and others that run in tmux on your computers, with prompts,
+  answers to their questions, and any tmux window as a terminal.
+
+  It adds what a browser does not let a page do: Quote in Android's own menu
+  for selected text, a sidebar that opens from the edge, sharing text and files
+  into a conversation, and dictation with the phone's speech recognition.
+
+  It needs a tmux-harness server of your own, reachable over HTTPS, that lets
+  the app sign in. The browser signs you in; the app sees no password.

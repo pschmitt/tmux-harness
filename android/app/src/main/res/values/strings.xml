@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app" translatable="false">tmux-harness</string>
+    <string name="quote">Quote</string>
+
+    <string name="server">Server</string>
+    <string name="which_server">Which server?</string>
+    <string name="which_server_how">The address at which you open tmux-harness in a browser.</string>
+    <string name="address_hint" translatable="false">agents.example.org</string>
+    <string name="leaving">With another server you are signed out of this one, and prompts that were not sent yet are deleted.</string>
+    <string name="connect">Connect</string>
+    <string name="asking">Asking the server…</string>
+    <string name="no_address">This is not the address of a server. It has a name and nothing after it, as agents.example.org.</string>
+    <string name="https_only">The app connects over https only.</string>
+    <string name="something_else">Something answers there, but it is not tmux-harness.</string>
+
+    <string name="signed_out">You are signed out</string>
+    <string name="sign_in_how">Your browser signs you in, with the passwords and passkeys it has.</string>
+    <string name="sign_in">Sign in</string>
+    <string name="signing_in">Signing in…</string>
+    <string name="expired">This sign-in has expired. Try again.</string>
+    <string name="no_browser">There is no browser to sign in with.</string>
+
+    <string name="not_there">The server is not there</string>
+    <string name="unknown_host">There is no such server, or this phone has no network.</string>
+    <string name="no_answer">It does not answer. Is the phone in the right network or VPN?</string>
+    <string name="server_error">It answers with error %1$d.</string>
+    <string name="untrusted">Its certificate is not one that this app trusts.</string>
+    <string name="retry">Try again</string>
+    <string name="other">Another server</string>
+
+    <string name="attach">Attach</string>
+    <string name="no_app">No app can open this.</string>
+    <string name="saved">Saved in Downloads: %1$s</string>
+    <string name="not_saved">This could not be saved.</string>
+    <string name="share_too_large">That is too large to share. Attach it in the conversation instead.</string>
+    <string name="share_unreadable">What was shared could not be read.</string>
+    <string name="old_webview">Files cannot be shared with this version of Android System WebView. Update it.</string>
+</resources>

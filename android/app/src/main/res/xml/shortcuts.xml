@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="server" android:enabled="true" android:icon="@drawable/server" android:shortcutShortLabel="@string/other">
+        <intent android:action="android.intent.action.APPLICATION_PREFERENCES" android:targetClass="dev.pschmitt.tmuxharness.ServerActivity" android:targetPackage="dev.pschmitt.tmuxharness" />
+    </shortcut>
+</shortcuts>

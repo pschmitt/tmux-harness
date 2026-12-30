@@ -5824,7 +5824,9 @@ def alone(part, says):
 
 
 if __name__ == "__main__":
-    unfolded()
+    # scripts/android-e2e has the same conversation, and no Playwright
+    if not sys.argv[1].endswith("seed"):
+        unfolded()
     {"seed": seed, "test": test, "board": board, "hosts": hosts, "controls": controls, "panels": panels, "composer": composer, "move-seed": move_seed, "move": move, "hop": hop, "menus": menus, "tasks": tasks, "push": push, "start": start, "blank": blank,
      "talk": alone(talk, "the open conversation, on three screens"),
      "layouts": alone(layouts, "dense list, bar, sheets, keys, tablet and landscape"),

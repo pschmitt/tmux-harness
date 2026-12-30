@@ -29,6 +29,8 @@ must show up in the clients.
   multiplexer.
 - **A user interface in the daemon.** Clients draw; [`tmux-harness pick`](pick.md)
   and the [web UI](web.md) are two, each a process of its own.
+  The [Android app](android.md) is not a third: it shows the web UI's page, and
+  adds only what a browser does not let a page do.
 - **Network listeners.** The daemon listens on a Unix socket only, never on
   a TCP port. Reaching it from elsewhere goes through SSH, which forwards a
   local Unix socket to the remote one (`LocalForward /local.sock

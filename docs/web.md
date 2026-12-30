@@ -46,6 +46,7 @@ could open:
 | `--user NAME` | let in only this user; repeatable |
 | `--oidc-issuer URL` | sign in with this OpenID Connect provider ([below](#sign-in)) |
 | `--oidc-client ID`, `--oidc-group NAME` | the client id there, and the group a user must be in |
+| `--app-sign-in` | lets the [Android app](android.md) sign in through the browser; needs `--oidc-issuer` |
 | `--oidc-group-scope SCOPE` | the scope that puts the groups into the ID token (default `groups`; short names from Kanidm: `groups_name`) |
 | `--session-key PATH` | the key that signs the sessions, made if missing (default `$STATE_DIRECTORY/session.key`) |
 | `--name NAME`, `--unnamed NAME`, `--peer NAME` | for [two gateways](#two-gateways) under one address |
@@ -762,6 +763,9 @@ an app* in the palette where the browser offers it. It needs HTTPS (or
 - **The icon** carries the number of conversations that need the user, where
   the system shows badges, and has shortcuts to a new conversation and the
   history.
+
+On Android there is also [an app](android.md) around the page, with Quote in the system's menu for selected text,
+the sidebar on the edge and dictation.
 
 ## Without a network
 
