@@ -276,6 +276,34 @@ fn verified_send_scenarios() {
         expect_err(sent, "not_ready", Phase::BeforeWrite, false);
     }
 
+    // The terminal shows a subagent: the prompt goes to the main agent all the same.
+    let v = srv.stub(&["VIEW=1"], false);
+    srv.wait_for(&v, "● general-purpose");
+    let r = send(&v, "for the main agent", true, false).unwrap();
+    assert!(r.verified, "{r:?}");
+    assert_eq!(submitted(&v), ["for the main agent"]);
+    assert!(srv.capture(&v.pane).contains("● main"));
+    // A draft that a person typed there is still theirs, and not sent to anyone
+    let v = srv.stub(&["VIEW=1"], false);
+    srv.type_text(&v, "my own draft");
+    expect_err(
+        send(&v, "from the app", true, false),
+        "foreign_draft",
+        Phase::BeforeWrite,
+        false,
+    );
+    assert!(srv.capture(&v.pane).contains("my own draft"));
+    assert_eq!(submitted(&v), [""; 0]);
+    // Where the view does not change nothing is typed.
+    let v = srv.stub(&["VIEW=stuck"], false);
+    expect_err(
+        send(&v, "for the main agent", true, false),
+        "subagent_view",
+        Phase::BeforeWrite,
+        false,
+    );
+    assert_eq!(submitted(&v), [""; 0]);
+
     // A draft a person typed is left alone, also with clearFirst.
     let h = srv.stub(&[], false);
     srv.type_text(&h, "my own draft");

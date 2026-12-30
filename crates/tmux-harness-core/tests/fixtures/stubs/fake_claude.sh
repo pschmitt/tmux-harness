@@ -11,6 +11,9 @@
 # Ctrl-X Ctrl-S sends the draft and the queue right away; the log gets `[send now]`.
 # Up takes the whole queue back into the input, or without one the last prompt of the history.
 # With TRANSCRIPT=FILE the queue is written there too, as Claude's `queue-operation` records.
+# VIEW=1 starts in the view of a subagent, with the list of agents below the composer: Down and Up go
+# there and Enter opens the one they are at (VIEW=stuck: never). The log has `[to subagent]` before a
+# prompt that went to it.
 # LOG.interrupted appears when Escape stops the turn. As in Claude, a draft hides that one runs.
 log=$1
 export LC_ALL=C
@@ -29,6 +32,9 @@ inpaste=0
 queued=""
 waiting=""
 said=""
+# The view: 0 main, 1 the subagent; and where the arrow keys are: -2 composer, -1 footer, 0 and 1 the list
+view=${VIEW:+1}
+at=-2
 rule=""
 i=0
 while [ $i -lt 60 ]; do
@@ -82,6 +88,16 @@ render() {
     done <<< "$shown$after"
   fi
   printf '%s\r\n  ? for shortcuts\r\n' "$rule"
+  if [ -n "$VIEW" ]; then
+    names=('main' 'general-purpose  Run it  26s')
+    for i in 0 1; do
+      mark='  '
+      [ "$at" = "$i" ] && mark='❯ '
+      dot='◯'
+      [ "$view" = "$i" ] && dot='●'
+      printf '%s%s %s\r\n' "$mark" "$dot" "${names[i]}"
+    done
+  fi
 }
 
 # The original byte reader forked dd, od and tr for every byte; a long
@@ -97,6 +113,7 @@ rd() {
 
 finish_paste() {
   [ -n "$NOECHO" ] && return
+  at=-2
   p=$pastebuf
   if [ "$REPLIES" = always ] || { [ "$REPLIES" = once ] && [ ! -f "$log.replied" ]; }; then
     : > "$log.replied"
@@ -118,6 +135,10 @@ finish_paste() {
 }
 
 submit() {
+  if [ "$at" -ge 0 ]; then
+    [ "$VIEW" = stuck ] || view=$at
+    return
+  fi
   case $SWALLOW_ENTER in
     always) return ;;
     once)
@@ -132,6 +153,7 @@ submit() {
   [ -z "$real" ] && return
   txt=$real
   [ "$bash" = 1 ] && txt="!$real"
+  [ "$view" = 1 ] && txt="[to subagent] $txt"
   real=""
   shown=""
   bash=0
@@ -171,6 +193,13 @@ while :; do
           s="$s$b"
           case $b in 3[0-9a-f]) ;; *) break ;; esac
         done
+        if [ -n "$VIEW" ]; then
+          case $s in
+            41) [ "$at" -gt -2 ] && at=$((at - 1)) ;;
+            42) [ "$at" -lt 1 ] && at=$((at + 1)) ;;
+          esac
+          [ "$s" = 41 ] && s=""
+        fi
         case $s in
           41)
             real=${waiting:-$said}

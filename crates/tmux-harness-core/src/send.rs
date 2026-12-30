@@ -86,7 +86,7 @@ impl SendError {
             "session_not_found" => 404,
             "modal_open" | "foreign_draft" | "clear_failed" | "session_busy"
             | "session_changed" | "moving" | "not_ready" | "nothing_queued" | "unsupported"
-            | "resets_changed" | "reset_refused" => 409,
+            | "resets_changed" | "reset_refused" | "subagent_view" => 409,
             "registry_unavailable" => 503,
             "delivery_unconfirmed" | "submit_unconfirmed" | "outcome_unknown" => 502,
             _ => 500,
@@ -908,9 +908,7 @@ pub fn shows_end(shown: &str, expected: &str) -> bool {
 /// Whether the agent's key for its queue can be pressed: prompts wait, and it would go to an empty
 /// composer.
 fn queue_ready(pane: &str, waiting: bool) -> Result<(), SendError> {
-    let screen = look(pane).ok_or_else(|| {
-        SendError::before_write("pane_unavailable", "the pane cannot be captured")
-    })?;
+    let screen = main_view(pane, look_again(pane)?, &Timing::default())?;
     if let Some(label) = &screen.modal {
         return Err(SendError::before_write(
             "modal_open",
@@ -960,6 +958,105 @@ fn look_whole(pane: &str, timing: &Timing) -> Result<Screen, SendError> {
         }
         std::thread::sleep(timing.poll);
         screen = look_again(pane)?;
+    }
+    Ok(screen)
+}
+
+/// One row of the list of agents that Claude shows below its composer while subagents exist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AgentRow {
+    main: bool,
+    /// `●`: the composer writes to this one.
+    viewed: bool,
+    /// `❯`: the arrow keys are at this one.
+    pointed: bool,
+}
+
+// Screen fallback: no channel (neither hooks nor transcript nor status line tell whose view is open).
+/// The list of agents in a plain capture: `  ● main`, and below it `  ◯ TYPE  what it does`. Only
+/// what stands below the composer counts. Empty without one.
+fn agent_rows(plain: &str) -> Vec<AgentRow> {
+    let rule = |l: &&str| {
+        let l = l.trim();
+        l.chars().count() >= 16 && l.chars().all(|c| c == '─')
+    };
+    let mut rows = Vec::new();
+    for line in plain
+        .lines()
+        .rev()
+        .take_while(|l| !rule(l))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
+        let (pointed, rest) = match line.strip_prefix('❯') {
+            Some(rest) => (true, rest),
+            None => (false, line),
+        };
+        let rest = rest.trim_start();
+        let Some((viewed, name)) = rest
+            .strip_prefix("● ")
+            .map(|n| (true, n))
+            .or_else(|| rest.strip_prefix("◯ ").map(|n| (false, n)))
+        else {
+            continue;
+        };
+        let main = rows.is_empty();
+        // The list starts with the main agent
+        if main && name.trim() != "main" {
+            continue;
+        }
+        rows.push(AgentRow {
+            main,
+            viewed,
+            pointed,
+        });
+    }
+    rows
+}
+
+/// Whether the terminal shows a subagent's view: what is typed goes to that one.
+fn in_subagent_view(rows: &[AgentRow]) -> bool {
+    rows.iter().any(|r| r.main && !r.viewed) && rows.iter().any(|r| !r.main && r.viewed)
+}
+
+/// Keys to press at most on the way back to the main agent: past the lines of a draft, the footer
+/// and the list.
+const VIEW_KEYS: u32 = 24;
+
+/// Opens the main agent's view when the terminal shows a subagent's, whose composer looks the same:
+/// the prompt would go to the subagent, and the conversation would never have it. A draft moves
+/// along. With the arrow keys and Enter, each after a look at the screen: Escape would stop the
+/// subagent, and Enter elsewhere send a draft.
+fn main_view(pane: &str, mut screen: Screen, timing: &Timing) -> Result<Screen, SendError> {
+    for _ in 0..VIEW_KEYS {
+        let rows = agent_rows(&screen.plain);
+        if screen.modal.is_some() || !in_subagent_view(&rows) {
+            return Ok(screen);
+        }
+        let key = match rows.iter().find(|r| r.pointed) {
+            Some(r) if r.main => "Enter",
+            Some(_) => "Up",
+            None => "Down",
+        };
+        if !send_keys(pane, &[key]) {
+            break;
+        }
+        // Until it shows. Down may only leave the composer, which the list does not tell.
+        let looks = if key == "Enter" { 10 } else { 4 };
+        for _ in 0..looks {
+            std::thread::sleep(timing.poll);
+            screen = look_again(pane)?;
+            if agent_rows(&screen.plain) != rows {
+                break;
+            }
+        }
+    }
+    if in_subagent_view(&agent_rows(&screen.plain)) {
+        return Err(SendError::before_write(
+            "subagent_view",
+            "the terminal shows a subagent, which would get the prompt: open `main` there",
+        ));
     }
     Ok(screen)
 }
@@ -1065,7 +1162,10 @@ fn type_prompt(
     validate_prompt(&text)?;
     let timing = &opts.timing;
 
-    let screen = look_whole(pane, timing)?;
+    let mut screen = look_whole(pane, timing)?;
+    if opts.agent == AgentKind::Claude {
+        screen = main_view(pane, screen, timing)?;
+    }
     if opts.submit
         && let Some(label) = &screen.modal
     {
@@ -1102,7 +1202,6 @@ fn type_prompt(
         opts.submit && !text.is_empty() && judge(screen.composer.as_ref(), &text) == Verdict::Exact;
 
     // What is in the composer now, and whose it is.
-    let mut screen = screen;
     let mut baseline = String::new();
     match if already_there {
         Draft::Empty
@@ -1489,6 +1588,41 @@ mod tests {
         assert!(!consistent("menu [Image #1]", "menu"));
         // Not a marker: `[Image #x]` with no number is literal text
         assert!(consistent("see [Image #x]", "see [Image #x]"));
+    }
+
+    #[test]
+    fn a_subagents_view_is_told_from_the_main_agents() {
+        let rule = "─".repeat(40);
+        let screen = |list: &str| format!("● main\n{rule}\n❯ Message\n{rule}\n  status\n\n{list}");
+        let view = |list: &str| in_subagent_view(&agent_rows(&screen(list)));
+        // Claude Code 2.1.358
+        assert!(view(
+            "  ◯ main\n  ◯ general-purpose  Run a  26s\n❯ ● general-purpose  Run b  25s"
+        ));
+        assert!(!view("  ● main\n❯ ◯ general-purpose  Run a  26s"));
+        assert!(!view("❯ ● main\n  ◯ general-purpose  Run a  26s"));
+        // No list, or something else
+        assert!(!view(""));
+        assert!(!view("  ◯ other\n  ● thing"));
+        // What the agent wrote above the composer is no list
+        assert!(!in_subagent_view(&agent_rows(&format!(
+            "  ◯ main\n  ● general-purpose  x\n{rule}\n❯ \n{rule}\n  status"
+        ))));
+        assert_eq!(
+            agent_rows(&screen("❯ ◯ main\n  ● Explore  x")),
+            [
+                AgentRow {
+                    main: true,
+                    viewed: false,
+                    pointed: true
+                },
+                AgentRow {
+                    main: false,
+                    viewed: true,
+                    pointed: false
+                },
+            ]
+        );
     }
 
     #[test]

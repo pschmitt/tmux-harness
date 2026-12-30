@@ -3451,6 +3451,14 @@ it fails. Ideas borrowed from the verified-delivery code of
    A screen without a composer is looked at a few times before that is believed: one that is just
    being drawn would otherwise pass for an empty composer, and the prompt would go into the draft
    in it. The same goes for a composer that is being emptied.
+   **A subagent's view.** Claude's terminal can show a subagent, whose composer looks like the main
+   agent's: a prompt typed there goes to the subagent, the session's transcript never has it, and the send
+   ended as `delivery_unconfirmed` (2.1.358). The list of agents below the composer tells
+   (`◯ main`, `● general-purpose`; `●` is the one shown); no hook, transcript or status line does. So
+   before anything is typed, or a key for the queue is pressed, the daemon opens `main` with the arrow keys and
+   Enter, each after a look at the screen. Never with Escape, which stops the subagent. A draft moves along and
+   is treated as below. If `main` does not open, the send fails with `subagent_view`. The
+   terminal stays at `main` afterwards.
 3. **Verified submit.** After the paste the pane is captured until the composer
    holds exactly the prompt (whitespace aside: the composer wraps lines). Claude's
    collapsed paste, `[Pasted text #N +M lines]` (number and count may be
@@ -3574,6 +3582,7 @@ true.
 | `registry_unavailable` | before_write | 503 | The registry could not complete a lookup rescan |
 | `modal_open` | before_write | 409 | a menu or dialog is open |
 | `not_ready` | before_write | 409 | the prompt was sent with `whenReady` and the agent still starts |
+| `subagent_view` | before_write | 409 | Claude's terminal shows a subagent, and the main agent's view did not open |
 | `foreign_draft` | before_write, or after_write_before_enter when it appeared during the paste | 409 | the composer holds text the daemon did not paste; `force` erases it |
 | `clear_failed` | before_write | 409 | the daemon's own leftover would not clear |
 | `pane_unavailable`, `write_failed` | before_write (`during_write` for a failed paste) | 500 | tmux failed |
