@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clean, cleaned } from './photo'
+import { clean, cleaned, fitted, sayings } from './photo'
 
 const text = (s: string) => [...s].map((c) => c.charCodeAt(0))
 const segment = (kind: number, body: number[]) => [0xff, kind, (body.length + 2) >> 8, (body.length + 2) & 255, ...body]
@@ -35,6 +35,18 @@ describe('a photo', () => {
     expect(clean(jpeg(exif(6)).subarray(0, 30))).toBeUndefined()
     const png = new File([new Uint8Array(3)], 'a.png', { type: 'image/png' })
     expect(await cleaned(png)).toBe(png)
+  })
+  it('is drawn no larger than agents see it', () => {
+    expect(fitted(4000, 3000)).toEqual([2048, 1536])
+    expect(fitted(10, 8000)).toEqual([3, 2048])
+    expect(fitted(2048, 1000)).toBeUndefined()
+  })
+  it('can keep what it says, but for the turn, which is drawn', () => {
+    const [says, ...more] = sayings(jpeg(jfif, exif(6), table))
+    expect(more).toEqual([])
+    expect([...says!]).toEqual(exif(1))
+    expect(sayings(jpeg(jfif, table))).toEqual([])
+    expect(sayings(new Uint8Array([1, 2, 3, 4]))).toEqual([])
   })
   it('keeps its name and type', async () => {
     const now = await cleaned(new File([jpeg(exif(3), table)], 'a.jpg', { type: 'image/jpeg' }))

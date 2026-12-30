@@ -828,9 +828,9 @@ def test(url):
         look.get_by_text("TermuxPP", exact=True).click()
         time.sleep(0.3)
         shot("theme-picker.png")
-        assert look.get_by_role("heading").all_inner_texts() == ["Settings", "Appearance"]
+        assert look.get_by_role("heading").all_inner_texts() == ["Settings", "Appearance", "In a conversation"]
         parts = look.get_by_role("navigation").get_by_role("button")
-        assert parts.all_inner_texts() == ["Appearance", "Prompt box", "Usage limits", "Terminal keys", "Notifications", "Offline"]
+        assert parts.all_inner_texts() == ["Appearance", "Prompt box", "New conversations", "Panels", "Usage limits", "Terminal keys", "Notifications", "Offline"]
         # With the arrow keys as well
         parts.first.focus()
         g.keyboard.press("ArrowDown")
@@ -1904,6 +1904,171 @@ def talk(b, url, errs):
             assert g.evaluate("document.documentElement.scrollWidth<=innerWidth")
             c.close()
         print("ok talk:", name, flush=True)
+
+
+def reading(b, url, errs):
+    """Long answers from their first line, the two buttons over a conversation, and fonts of one's own."""
+    from playwright.sync_api import expect
+
+    para = "The retries need a longer pause, as the service answers late in the morning. "
+    items = []
+    for i in range(6):
+        items += [{"kind": "user", "id": f"u{i}", "text": f"Question {i}"}, {"kind": "assistant", "id": f"a{i}", "markdown": "\n\n".join([para * 3] * 5)}]
+    c = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
+    g = c.new_page()
+    g.on("pageerror", lambda e: errs.append(str(e)))
+    g.on("console", lambda m: errs.append(m.text) if "Content Security Policy" in m.text else None)
+    sockets = []
+    g.route(re.compile(r"/messages\?"), lambda r: r.fulfill(json={"items": items, "byteOffset": 0, "session": {}}))
+
+    def connect(ws):
+        sockets.append(ws)
+        ws.send(json.dumps({"type": "ready", "byteOffset": 0}))
+
+    g.route_web_socket(re.compile(r"/sessions/.*/ws"), connect)
+
+    def settings(part, page=g):
+        sidebar(page).get_by_role("button", name="Settings").click()
+        look = page.get_by_role("dialog", name="Settings")
+        settings_part(look, part)
+        return look
+
+    def pick(look, label, name):
+        look.get_by_role("button", name=label).click()
+        g.get_by_role("menuitemradio", name=name, exact=True).click()
+        expect(look.get_by_role("button", name=label)).to_contain_text(name)
+
+    def told(*more):
+        for item in more:
+            sockets[-1].send(json.dumps({"type": "item", "item": item, "byteOffset": 1}))
+
+    g.goto(url)
+    expect(g.locator("h2").first).to_be_visible()
+    look = settings("Appearance")
+    look.get_by_role("switch", name="Show long answers from their first line").set_checked(True)
+    pick(look, "Button to the latest message", "In the middle")
+    pick(look, "Button to your previous prompt", "At the top")
+    g.screenshot(path="reading-settings.png")
+    g.keyboard.press("Escape")
+    if look.count():
+        g.keyboard.press("Escape")
+    expect(look).to_have_count(0)
+    if g.get_by_role("dialog", name="Sidebar").count():
+        g.keyboard.press("Escape")
+    first_talk(g).click()
+    scroll = g.locator("article .scroll")
+    latest = g.get_by_role("button", name=re.compile("^Go to latest"))
+    prompt = g.get_by_role("button", name=re.compile("^Your prompt"))
+    expect(g.locator(".answer")).to_have_count(6)
+    # The whole of the last answer does not fit: its beginning is what is read first
+    time.sleep(0.8)
+    place = lambda what: what.bounding_box()["y"] - scroll.bounding_box()["y"]
+    assert 0 <= place(g.locator(".answer").last) < 60, place(g.locator(".answer").last)
+    box = latest.bounding_box()
+    assert abs(box["x"] + box["width"] / 2 - 195) < 2, box
+    expect(prompt).to_contain_text("of 6")
+    g.screenshot(path="reading-start.png")
+    latest.click()
+    expect(latest).to_have_count(0)
+    expect(prompt).to_have_count(0)
+    # What is written meanwhile is counted while one is elsewhere
+    scroll.evaluate("e => { e.dispatchEvent(new WheelEvent('wheel')); e.scrollTop = e.scrollHeight / 2 }")
+    expect(latest).to_be_visible()
+    expect(latest.locator("small")).to_have_count(0)
+    told({"kind": "assistant", "id": "late", "markdown": "It is done."})
+    expect(latest.locator("small")).to_have_text("1")
+    g.screenshot(path="reading-count.png")
+    # From prompt to prompt, up to the first
+    seen = []
+    for _ in range(6):
+        if not prompt.count():
+            break
+        seen.append(int(re.search(r"(\d+) of 6", prompt.inner_text())[1]))
+        prompt.click()
+        time.sleep(0.9)
+    assert seen == list(range(seen[0], 0, -1)) and seen[0] >= 2, seen
+    expect(prompt).to_have_count(0)
+    assert 0 <= place(g.locator(".user").first) < 40
+    expect(g.locator(".rail")).to_be_visible()
+    g.screenshot(path="reading-rail.png")
+    expect(g.locator(".rail")).to_be_hidden(timeout=8000)
+    print("ok reading: long answers from their start, and back from prompt to prompt", flush=True)
+
+    # Fonts
+    face = lambda what, page=g: page.locator(what).first.evaluate("e => getComputedStyle(e).fontFamily")
+    look = settings("Appearance")
+    pick(look, "Font of conversations", "Serif")
+    assert "Noto Serif" in face("body"), face("body")
+    font = next((pathlib.Path(__file__).parents[2] / "crates/tmux-harness-web/web/dist/assets").glob("*mono*.woff2"))
+    field = look.get_by_label("Font file")
+    field.set_input_files({"name": "not.ttf", "mimeType": "font/ttf", "buffer": b"no font at all"})
+    expect(g.get_by_text(re.compile("not.ttf is not used"))).to_be_visible()
+    assert "Noto Serif" in face("body")
+    field.set_input_files({"name": "Mine.woff2", "mimeType": "font/woff2", "buffer": font.read_bytes()})
+    expect(look.get_by_role("button", name="Font of conversations")).to_contain_text("Your own")
+    expect(look.get_by_text("Mine.woff2")).to_be_visible()
+    assert face("body").startswith('"Own chat"'), face("body")
+    g.reload()
+    expect(g.locator("article h2")).to_be_visible()
+    g.wait_for_function("[...document.fonts].some(f => f.family.includes('Own chat') && f.status === 'loaded')")
+    assert face("body").startswith('"Own chat"')
+    look = settings("Panels")
+    size = look.get_by_role("group", name="Text size")
+    size.get_by_role("button", name="Larger text in panels").click()
+    expect(size).to_contain_text("14 px")
+    pick(look, "Font of panels", "Sans serif")
+    pick(look, "Place of an open panel", "Below the header")
+    g.screenshot(path="reading-panels.png")
+    assert g.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--panel-size')") == "14px"
+    size.get_by_role("button", name="14 px").click()
+    expect(size).to_contain_text("Usual")
+    c.close()
+
+    # A swipe shows the next one where it will open: at that answer, or at its end once that is read
+    c = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark", reduced_motion="reduce")
+    c.add_init_script("localStorage.setItem('answers-from-start', 'on')")
+    g = c.new_page()
+    g.on("pageerror", lambda e: errs.append(str(e)))
+    g.route(re.compile(r"/messages\?"), lambda r: r.fulfill(json={"items": items, "byteOffset": 0, "session": {}}))
+    g.route_web_socket(re.compile(r"/sessions/.*/ws"), lambda ws: ws.send(json.dumps({"type": "ready", "byteOffset": 0})))
+    both = [{"id": f"claude:r{n}", "agent": "claude", "paneId": f"%{n}", "tmuxSession": "$1", "tmuxSessionName": "work", "windowId": f"@{n}", "windowIndex": n,
+             "windowName": f"r{n}", "title": f"Talk {n}", "cwd": "/srv/app", "state": "idle", "since": 1000 - n, "rank": n} for n in (1, 2)]
+    g.route_web_socket(re.compile("/v1/events"), lambda ws: ws.send(json.dumps({"type": "snapshot", "sessions": both})))
+    cdp = c.new_cdp_session(g)
+    g.goto(f"{url}#/s/claude%3Ar1")
+    real = g.locator("article:has(> header) .scroll [data-block=a5]")
+    expect(real).to_be_visible()
+    y = lambda what: what.evaluate("e => Math.round(e.getBoundingClientRect().top)")
+
+    def swipe(way):
+        start = 300 if way < 0 else 90
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": start, "y": 300}]})
+        for i in range(1, 11):
+            cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": start + way * 20 * i, "y": 300}]})
+            time.sleep(0.03)
+        time.sleep(0.5)
+        came = g.locator(".beside .block").last
+        was = y(came) if came.count() else None
+        g.screenshot(path=f"reading-swipe{way}.png")
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        time.sleep(1.2)
+        return was
+
+    way = -1
+    was = swipe(way)
+    if was is None:
+        way = 1
+        was = swipe(way)
+    assert was is not None and was > 0 and abs(was - y(real)) <= 2, (was, y(real))
+    g.get_by_role("button", name="Go to latest").click()
+    time.sleep(0.6)
+    ended = y(real)
+    assert ended < 0, ended
+    swipe(-way)
+    was = swipe(way)
+    assert was is not None and abs(was - y(real)) <= 2 and was < 0, (was, y(real), ended)
+    print("ok reading: a swipe shows the next one where it opens", flush=True)
+    c.close()
 
 
 def composer(url):
@@ -3051,7 +3216,12 @@ def resume(b, url, watch, step):
         settings_part(look, "Gestures")
         time.sleep(0.4)
         m.screenshot(path="settings-gestures.png")
-        look.get_by_role("switch", name=name).set_checked(on)
+        if isinstance(on, str):
+            look.get_by_role("button", name=name).tap()
+            m.get_by_role("menuitemradio", name=on).tap()
+            expect(look.get_by_role("button", name=name)).to_contain_text(on)
+        else:
+            look.get_by_role("switch", name=name).set_checked(on)
         # Back goes to the list of the parts first
         m.keyboard.press("Escape")
         expect(look.get_by_role("navigation")).to_be_visible()
@@ -3062,13 +3232,22 @@ def resume(b, url, watch, step):
         time.sleep(0.5)
 
     # Without the swipe between conversations there is only the quote
-    gesture("Swipe between conversations", False)
+    gesture("Swipe to the left", "Nothing")
+    gesture("Swipe to the right", "Nothing")
     said.scroll_into_view_if_needed()
     area = said.bounding_box()
     swipe(area["x"] + 20, area["x"] + 130, y=area["y"] + area["height"] / 2)
     swipe(300, 120)
     assert at() == here, (at(), here)
-    gesture("Swipe between conversations", True)
+    # Something else than a conversation: it runs, and the page stays where it was
+    gesture("Swipe to the left", "All conversations")
+    swipe(300, 120)
+    assert at() == here, (at(), here)
+    expect(m.get_by_role("dialog", name="Sidebar")).to_be_visible()
+    m.keyboard.press("Escape")
+    time.sleep(0.5)
+    gesture("Swipe to the left", "Next conversation")
+    gesture("Swipe to the right", "Previous conversation")
     # Up from the prompt box: all conversations, and the finger has them on the way
     box = m.locator("main footer").last.bounding_box()
     low = box["y"] + box["height"] / 2
@@ -4692,8 +4871,32 @@ def panels(url):
             pull(bar, sheet.bounding_box()["height"] - 60, 700)
             expect(sheet).to_have_count(0)
             assert m.evaluate("location.hash") == g.evaluate("location.hash")
-            touch.close()
             step("pulled down by a finger")
+
+            # With a place of its own there is no sheet: the conversation stays in reach
+            for where in ("tabs", "top"):
+                m.evaluate("(w) => localStorage.setItem('panel-place', w)", where)
+                m.reload()
+                go_to("git diff", m)
+                time.sleep(0.5)
+                box, talk, foot = (m.locator(s).bounding_box() for s in ("section.drawer", "article .scroll", "article footer"))
+                above, below = (box, talk) if where == "top" else (talk, box)
+                assert above["y"] + above["height"] <= below["y"] + 1 and below["y"] + below["height"] <= foot["y"] + (30 if where == "top" else 1), (where, box, talk, foot)
+                assert m.locator("article > header").bounding_box()["y"] < above["y"] and talk["height"] > 100, (where, talk)
+                expect(m.locator(".scrim")).to_have_count(0)
+                expect(m.get_by_label("Prompt", exact=True)).to_be_enabled()
+                m.screenshot(path=f"panels-phone-{where}.png")
+                # The others are tabs beside it
+                sheet.locator(".others").get_by_role("button", name="Panel: Deploy").tap()
+                expect(title).to_have_text("Deploy")
+                was = sheet.bounding_box()["height"]
+                pull(bar, 80 if where == "top" else -80, 600)
+                time.sleep(0.4)
+                assert abs(sheet.bounding_box()["height"] - was - 80) < 12, (where, was, sheet.bounding_box())
+                sheet.get_by_role("button", name="Hide the panel").tap()
+                expect(sheet).to_have_count(0)
+            touch.close()
+            step("with a place of its own, below and above the conversation")
             g.emulate_media(color_scheme="light")
             go_to("Deploy")
             shot("panels-phone-light.png")
@@ -6300,4 +6503,5 @@ if __name__ == "__main__":
     {"seed": seed, "test": test, "board": board, "hosts": hosts, "controls": controls, "panels": panels, "composer": composer, "move-seed": move_seed, "move": move, "hop": hop, "menus": menus, "tasks": tasks, "push": push, "start": start, "blank": blank,
      "talk": alone(talk, "the open conversation, on three screens"),
      "layouts": alone(layouts, "dense list, bar, sheets, keys, tablet and landscape"),
+     "reading": alone(reading, "fonts, the buttons and long answers"),
      "finding": alone(finding, "text is found in the open conversation, and the next that asks is a tap away")}[sys.argv[1]](sys.argv[2])

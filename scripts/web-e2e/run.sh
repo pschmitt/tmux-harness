@@ -3,8 +3,8 @@
 # gateway, a stub `claude` and headless Chromium. Its parts run side by side.
 # Screenshots land in $OUT (default: ./web-e2e-out). Run it on an rworker:
 #   nix develop .#web-e2e -c scripts/web-e2e/run.sh
-# ONLY="move menus" runs just those. The parts: test, board, talk, layouts, finding, hosts,
-# hop, moves, controls, panels, composer, move, menus, tasks, push, start, blank, mesh.
+# ONLY="move menus" runs just those. The parts: test, board, talk, layouts, finding, reading,
+# hosts, hop, moves, controls, panels, composer, move, menus, tasks, push, start, blank, mesh.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -287,7 +287,7 @@ pids+=($!)
 socat "TCP-LISTEN:$((port + 11)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$start/w.sock" &
 pids+=($!)
 
-# For the parts that only look: talk, layouts and finding
+# For the parts that only look: talk, layouts, finding and reading
 look=$dir/look
 mkdir -p "$look"/{run,work/app,work/docs}
 cp "$dir/seed.jsonl" "$look/"
@@ -309,7 +309,7 @@ looks=()
 for sock in "$dir"/{,ctl/,panels/,comp/,move/,menus/,tasks/,hop/,push/,start/,look/}w.sock "$dir/w2.sock"; do
   for _ in {1..150}; do [[ -S $sock ]] && break; sleep 0.2; done
 done
-for part in talk layouts finding; do
+for part in talk layouts finding reading; do
   run 150 "$part" "http://127.0.0.1:$((port + 12))/" &
   looks+=($!)
 done

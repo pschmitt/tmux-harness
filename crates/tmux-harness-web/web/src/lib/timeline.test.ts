@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compaction, ago, blocks, brief, command, outcome, merge, samePrompt, shortPath, lasting, matches, sender } from './timeline'
+import { answerStart, compaction, ago, blocks, brief, command, outcome, merge, samePrompt, shortPath, lasting, matches, sender } from './timeline'
 import type { Item } from './types'
 
 const user = (id: string, text = id): Item => ({ kind: 'user', id, text })
@@ -36,6 +36,15 @@ describe('timeline', () => {
     expect(task('Background task stopped', 'stopped')).toEqual({ title: 'Background task stopped', how: '' })
     expect(task('Conversation compacted', 'compacted')).toBeUndefined()
     expect(task('Overloaded', 'error')).toBeUndefined()
+  })
+
+  it('finds where the last answer begins that nobody has seen the end of', () => {
+    const says = (id: string): Item => ({ kind: 'assistant', id, markdown: id })
+    const list = blocks([user('u'), says('a'), user('v'), says('b'), says('c')])
+    expect(answerStart(list)).toBe('b')
+    expect(answerStart(list, 'b')).toBe('c')
+    expect(answerStart(list, 'c')).toBeUndefined()
+    expect(answerStart(blocks([says('a'), user('u')]))).toBeUndefined()
   })
 
   it('says what a compaction was', () => {

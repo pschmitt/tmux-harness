@@ -14,6 +14,7 @@
   import { released } from './lib/sheet'
   import { panelPath, type PanelDock } from './lib/panels.svelte'
   import { ACTIVITY, outcome as endings, taskPath } from './lib/tasks'
+  import { prefs } from './lib/prefs.svelte'
   import type { Session } from './lib/types'
 
   let { dock, session }: { dock: PanelDock; session: Session | undefined } = $props()
@@ -53,8 +54,12 @@
   let box = $state<HTMLElement>()
   let scrim = $state<HTMLElement>()
   let beside = $state(false)
-  /** No room beside the conversation: the panel is a sheet over it. */
-  let sheet = $derived(opened && !beside)
+  /** Without room beside the conversation: a place of its own below or above it, if that is wanted. */
+  let docked = $derived(opened && !beside && prefs.panelPlace !== 'sheet' ? prefs.panelPlace : undefined)
+  /** Else the panel is a sheet over it. */
+  let sheet = $derived(opened && !beside && !docked)
+  /** The keyboard has left no room for it. */
+  let short = $state(false)
   /** The sheet has its full height, not half of it. */
   let tall = $state(false)
   /** What the body says about itself, `+3 −1` of a diff. */
@@ -70,6 +75,7 @@
     const measure = () => {
       beside = view.clientWidth >= 52 * parseFloat(getComputedStyle(document.documentElement).fontSize)
       view.classList.toggle('beside', beside)
+      short = view.clientHeight < 24 * parseFloat(getComputedStyle(document.documentElement).fontSize)
     }
     const resized = new ResizeObserver(measure)
     resized.observe(view)
@@ -109,6 +115,9 @@
 
   /** There is more than what is shown: the way back to the list. */
   let more = $derived(dock.list(session).length + tasks.length > 1)
+
+  /** One press away from the panel that is shown. */
+  let others = $derived(docked ? dock.list(session).filter((p) => p !== panel) : [])
 
   let shown = $derived(panel?.paneId ?? `${dock.open} ${dock.task}`)
   $effect(() => {
@@ -176,6 +185,35 @@
     if (!by) return
     event.preventDefault()
     dock.resize(dock.width + by)
+  }
+
+  /** The edge between a docked panel and the conversation. */
+  function stretch(event: PointerEvent & { currentTarget: HTMLElement }) {
+    if (event.button) return
+    const handle = event.currentTarget
+    const view = box!.parentElement!.clientHeight
+    const { height } = box!.getBoundingClientRect()
+    const down = docked === 'top' ? 1 : -1
+    let to = 100
+    pulled = false
+    handle.setPointerCapture(event.pointerId)
+    const move = (e: PointerEvent) => {
+      const by = (e.clientY - event.clientY) * down
+      if (!pulled && Math.abs(by) < 6) return
+      pulled = true
+      tall = false
+      to = ((height + by) / view) * 100
+      dock.heighten(to)
+    }
+    const up = () => {
+      handle.removeEventListener('pointermove', move)
+      handle.removeEventListener('lostpointercapture', up)
+      setTimeout(() => (pulled = false))
+      // Pushed together
+      if (to < 12) dock.dismiss()
+    }
+    handle.addEventListener('pointermove', move)
+    handle.addEventListener('lostpointercapture', up)
   }
 
   /** How far down the sheet was when it was let go to close. */
@@ -253,11 +291,12 @@
   const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches
   /** Down and out, from where a finger left it. */
   function away(node: HTMLElement) {
+    const sheetWas = node.classList.contains('sheet')
     const from = left
     left = 0
     const height = node.offsetHeight
     const y = (u: number) => from + u * (height - from)
-    return { duration: beside || still() ? 0 : 200, css: (_: number, u: number) => `translate: 0 ${y(u)}px; clip-path: inset(-2rem 0 ${y(u)}px)` }
+    return { duration: !sheetWas || still() ? 0 : 200, css: (_: number, u: number) => `translate: 0 ${y(u)}px; clip-path: inset(-2rem 0 ${y(u)}px)` }
   }
   function onkeydown(event: KeyboardEvent) {
     // The image viewer closes itself
@@ -273,7 +312,7 @@
     <div class="scrim" bind:this={scrim} onclick={() => dock.dismiss()} out:fade={{ duration: still() ? 0 : 200 }}></div>
   {/if}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <section class={['drawer', { beside, tall }]} bind:this={box} tabindex="-1" role={sheet ? 'dialog' : undefined} aria-modal={sheet || undefined} out:away|global aria-label={panel ? `Panel: ${panel.title}` : dock.task ? `Background task: ${task?.label ?? 'Subagent'}` : 'Panels and background tasks'} {onkeydown}>
+  <section class={['drawer', docked, { beside, docked, sheet: !beside && !docked, tall, short, several: others.length }]} style:--share={docked && `${tall ? 80 : dock.height}%`} bind:this={box} tabindex="-1" role={sheet ? 'dialog' : undefined} aria-modal={sheet || undefined} out:away|global aria-label={panel ? `Panel: ${panel.title}` : dock.task ? `Background task: ${task?.label ?? 'Subagent'}` : 'Panels and background tasks'} {onkeydown}>
     {#if beside}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
       <div
@@ -281,7 +320,7 @@
         aria-valuemin={20} aria-valuemax={75} aria-valuenow={dock.width} onpointerdown={drag} onkeydown={nudge}
       ></div>
     {:else}
-      <button class="plain grip" aria-label={tall ? 'Half height' : 'Full height'} onpointerdown={pull} onclick={() => { if (!pulled) tall = !tall }}></button>
+      <button class="plain grip" aria-label={tall ? 'Half height' : 'Full height'} onpointerdown={docked ? stretch : pull} onclick={() => { if (!pulled) tall = !tall }}></button>
     {/if}
     {#if panel}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -294,6 +333,13 @@
       {#if note}<span class="note">{note}</span>{/if}
       {#if outcome}<span class={['outcome', { running, failed: !running && outcome !== 'Done' }]}>{outcome}</span>{/if}
       {#if link}<span class="note">{link}</span>{/if}
+      {#if others.length}
+        <span class="others">
+          {#each others as other (other.paneId)}
+            <button class="plain icon" aria-label="Panel: {other.title}" title={other.title} onclick={() => dock.look(other.paneId)}><PanelIcon kind={other.kind} /></button>
+          {/each}
+        </span>
+      {/if}
       <span class="buttons">
         {#if panel.kind === 'diff'}
           <button class="plain icon wrap" aria-label="Wrap lines" title="Wrap long lines" aria-pressed={wrap} onclick={fold}><WrapText /></button>
@@ -308,7 +354,7 @@
             <Trash2 /><span>Remove</span>
           </button>
         {/if}
-        {#if beside}<button class="plain icon" title="Hide (Esc)" aria-label="Hide the panel" onclick={() => dock.dismiss()}><X /></button>{/if}
+        {#if !sheet}<button class="plain icon" title="Hide (Esc)" aria-label="Hide the panel" onclick={() => dock.dismiss()}><X /></button>{/if}
       </span>
     </header>
     {:else}
@@ -325,7 +371,7 @@
         <Layers />
         <h3>Panels and tasks</h3>
       {/if}
-      {#if beside}<span class="buttons"><button class="plain icon" title="Hide (Esc)" aria-label="Hide the list" onclick={() => dock.dismiss()}><X /></button></span>{/if}
+      {#if !sheet}<span class="buttons"><button class="plain icon" title="Hide (Esc)" aria-label="Hide the list" onclick={() => dock.dismiss()}><X /></button></span>{/if}
     </header>
     {/if}
     <div class="body">
@@ -354,9 +400,23 @@
   .drawer:focus { outline: none; }
   .drawer { display: flex; flex-direction: column; }
   /* A sheet over the conversation, or a column beside it. The heights are also in pull() */
-  .drawer:not(.beside) { position: absolute; z-index: 6; inset: auto 0 0; height: 55%; max-width: 54rem; margin-inline: auto; overflow: hidden; border: 1px solid var(--edge); border-bottom: 0; border-radius: 24px 24px 0 0; background: var(--solid); box-shadow: var(--shadow); transition: height 0.3s var(--spring), translate 0.3s var(--spring), clip-path 0.3s var(--spring); animation: rise 0.3s cubic-bezier(0.2, 0, 0, 1); }
+  .drawer.sheet { position: absolute; z-index: 6; inset: auto 0 0; height: 55%; max-width: 54rem; margin-inline: auto; overflow: hidden; border: 1px solid var(--edge); border-bottom: 0; border-radius: 24px 24px 0 0; background: var(--solid); box-shadow: var(--shadow); transition: height 0.3s var(--spring), translate 0.3s var(--spring), clip-path 0.3s var(--spring); animation: rise 0.3s cubic-bezier(0.2, 0, 0, 1); }
   .drawer.tall:not(.beside) { height: calc(100% - 3.5rem); }
   .drawer.beside { position: relative; min-height: 0; min-width: 0; padding: 0 0.75rem 0.75rem 0; animation: slide 0.42s var(--spring); }
+  /* A place of its own: between the header and the messages, or between them and the prompt */
+  .drawer.docked { --in: 0.5rem; position: relative; flex: 0 1 var(--share); min-height: 0; background: var(--solid); border-block: 1px solid var(--edge); }
+  .drawer.docked.short { display: none; }
+  .drawer.docked header { padding: 0 0.6rem 0.4rem 1.1rem; border: 0; border-radius: 0; }
+  .drawer.docked .body { border-width: 1px 0 0; border-radius: 0; box-shadow: none; }
+  .drawer.docked .grip { justify-content: center; }
+  .drawer.top .grip { order: 1; }
+  .drawer.top header { padding-top: 0.4rem; }
+  .docked.several h3 { min-width: 5rem; }
+  .docked.several .note { display: none; }
+  .others { display: flex; flex-shrink: 9; gap: 0.15rem; min-width: 2.25rem; overflow-x: auto; scrollbar-width: none; }
+  .others button { flex: none; width: 2.25rem; min-height: 2.25rem; padding: 0; }
+  .others :global(.kind) { width: 1.7rem; height: 1.7rem; border-radius: 9px; }
+  .several .end:not(.armed) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .scrim { position: absolute; z-index: 5; inset: 0; background: oklch(0.12 0.02 var(--hue) / 0.5); animation: dim 0.3s; }
   @keyframes dim { from { opacity: 0; } }
   @keyframes rise { from { translate: 0 100%; clip-path: inset(-2rem 0 100%); } to { translate: 0 0; clip-path: inset(-2rem 0 0); } }
@@ -370,11 +430,11 @@
   .grip::after { content: ''; width: 2.25rem; height: 4px; border-radius: 2px; background: var(--quiet); }
 
   header { display: flex; align-items: center; gap: 0.6rem; padding: 0.3rem 0.35rem 0.3rem 0.9rem; border: 1px solid var(--edge); border-bottom: 0; border-radius: 16px 16px 0 0; background: var(--solid); }
-  .drawer:not(.beside) { --in: 0.5rem; }
-  .drawer:not(.beside) header { padding: 0 0.6rem 0.4rem 1.1rem; border: 0; border-radius: 0; }
-  .drawer:not(.beside) header { touch-action: none; }
+  .drawer.sheet { --in: 0.5rem; }
+  .drawer.sheet header { padding: 0 0.6rem 0.4rem 1.1rem; border: 0; border-radius: 0; }
+  .drawer.sheet header { touch-action: none; }
   .beside header { margin-top: 0.75rem; }
-  @media (prefers-reduced-motion: reduce) { .drawer:not(.beside), .drawer.beside, .scrim { transition: none; animation: none; } }
+  @media (prefers-reduced-motion: reduce) { .drawer.sheet, .drawer.beside, .scrim { transition: none; animation: none; } }
   header > :global(svg) { color: var(--quiet); }
   header > :global(.kind) { width: 1.8rem; height: 1.8rem; border-radius: 9px; }
   h3 { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.98rem; }
@@ -391,7 +451,7 @@
   .buttons button.armed { border-color: var(--failed); background: color-mix(in oklab, var(--failed) 18%, transparent); color: var(--failed); font-weight: 650; }
   .buttons button.wrap[aria-pressed='true'] { color: var(--link); }
   .body { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; border: 1px solid var(--edge); border-radius: 0 0 16px 16px; background: var(--well); box-shadow: var(--shadow); }
-  .drawer:not(.beside) .body { border-width: 1px 0 0; border-radius: 0; box-shadow: none; }
+  .drawer.sheet .body { border-width: 1px 0 0; border-radius: 0; box-shadow: none; }
 
   /* The view it sits in: two columns when there is room */
   :global(main article.beside) { display: grid; grid-template-columns: minmax(0, 1fr) var(--panel, 46%); grid-template-rows: auto minmax(0, 1fr) auto; }
@@ -400,6 +460,9 @@
   :global(main article.beside > footer) { grid-area: 3 / 1; max-height: 60dvh; min-width: 0; }
   :global(main article.beside > .rail) { display: none; }
   :global(main article.beside > .drawer) { grid-area: 2 / 2 / 4 / 3; }
+
+  :global(main article:has(> .drawer.top) > header) { order: -2; }
+  :global(main article > .drawer.top) { order: -1; }
 
   @media (max-width: 50rem) {
     header { gap: 0.45rem; }

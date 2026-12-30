@@ -1,6 +1,7 @@
 // What a new conversation is started with: for the sheet (NewSession) and the box of the start page (StartBox).
 
 import { untrack } from 'svelte'
+import { offered } from './agents'
 import { away, call, reason } from './api'
 import { recentFolders } from './folders'
 import { at, daemon, split } from './hosts'
@@ -46,10 +47,21 @@ function learn(host: string, answer: Offer): Agent[] {
   return agents
 }
 
+/** What the hosts were last heard to have, each agent once. */
+export function everyAgent(): Agent[] {
+  const all = new Map<string, Agent>()
+  for (const { name } of sessions.hosts) {
+    for (const agent of JSON.parse(localStorage.getItem(`agents ${name}`) ?? '[]') as Agent[]) if (!all.has(agent.id)) all.set(agent.id, agent)
+  }
+  return [...all.values()]
+}
+
 /** Create it while a component is set up: it asks the host for its agents and folders as long as that is there. */
 export class Starter {
   host = $state('')
-  agents = $state.raw<Agent[]>([])
+  /** Those of the host; none while it has not said. */
+  #known = $state.raw<Agent[]>([])
+  agents = $derived(this.#known.length ? offered(this.#known, prefs.agents) : [])
   agentId = $state('')
   model = $state('')
   tmux = $state('')
@@ -130,15 +142,15 @@ export class Starter {
   }
 
   #offer(agents: Agent[], wanted: string) {
-    this.agents = agents
+    this.#known = agents
     this.quickable = canQuick(this.host)
     const pick = [this.agentId, wanted, localStorage.getItem('agent')]
-    this.agentId = pick.map((id) => agents.find((a) => a.id === id)).find(Boolean)?.id ?? agents[0]?.id ?? ''
+    this.agentId = pick.map((id) => this.agents.find((a) => a.id === id)).find(Boolean)?.id ?? this.agents[0]?.id ?? ''
   }
 
   async #load(from: string, wanted: string) {
     const kept = `agents ${from}`
-    if (!this.agents.length) this.#offer(JSON.parse(localStorage.getItem(kept) ?? '[]'), wanted)
+    if (!this.#known.length) this.#offer(JSON.parse(localStorage.getItem(kept) ?? '[]'), wanted)
     try {
       const answer = learn(from, await call<Offer>('GET', daemon(from, 'agents')))
       if (from === this.host) this.#offer(answer, wanted)
@@ -149,7 +161,7 @@ export class Starter {
 
   /** The host is another one: so are its agents, folders and tmux sessions. */
   moved() {
-    this.agents = []
+    this.#known = []
     this.quickable = canQuick(this.host)
     this.#away = false
     this.#chosen = []
@@ -171,7 +183,7 @@ export class Starter {
     this.problem = ''
     const text = draft.text.trim()
     const made = await starts.add({
-      host, agentId: agent.id, agent: agent.kind, label: agent.label, color: agent.color, cwd: folder,
+      host, agentId: agent.id, agent: agent.kind, label: agent.label, color: agent.color, cwd: folder, command: agent.own ? agent.command : undefined,
       model: this.model || undefined, tmux: split(this.tmux)[1] || undefined, text, quick, stay,
     }, !this.waits && (quick || this.found))
     this.busy = false

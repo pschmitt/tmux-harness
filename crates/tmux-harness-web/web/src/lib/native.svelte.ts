@@ -1,5 +1,6 @@
 import { tick } from 'svelte'
 import { split } from './hosts'
+import type { Side } from './sides'
 
 /**
  * The Android app around the page (`android/`), where there is one. It is known by the line that it gives to the
@@ -53,6 +54,9 @@ export class Native {
   #talks = ''
   #share?: { pasted: boolean; text: string; to: string; files: { name: string; type: string }[]; got: File[] }
   #shares?: Shares
+  /** A font that the app was asked for, and what is known of it before its bytes come. */
+  #lettering?: { of: string; name?: string; done: (file?: { name: string; bytes: ArrayBuffer }) => void }
+  #letters: Promise<unknown> = Promise.resolve()
   #edge = false
   #dialogs = false
   #awake = false
@@ -122,6 +126,20 @@ export class Native {
   settings() {
     this.#say('options')
   }
+  /** A swipe over a conversation whose meaning only the app knows. */
+  swiped(side: Side) {
+    this.#say('swipe', { right: side === 'right' })
+  }
+  /** The file that the app's settings name as the font of `of`; undefined: it has none that it can read. */
+  font(of: string): Promise<{ name: string; bytes: ArrayBuffer } | undefined> {
+    // One after the other, as bytes do not say what they are of
+    const file = this.#letters.then(() => new Promise<{ name: string; bytes: ArrayBuffer } | undefined>((done) => {
+      this.#lettering = { of, done }
+      this.#say('font', { of })
+    }))
+    this.#letters = file
+    return file
+  }
   /** A terminal is shown: the screen may stay on, if that is wanted. */
   awake(on: boolean) {
     this.#awake = on
@@ -166,7 +184,12 @@ export class Native {
   }
 
   async #told(data: unknown) {
-    if (data instanceof ArrayBuffer) return this.#file(data)
+    if (data instanceof ArrayBuffer) {
+      const wanted = this.#lettering
+      if (!wanted?.name) return this.#file(data)
+      this.#lettering = undefined
+      return wanted.done({ name: wanted.name, bytes: data })
+    }
     if (typeof data !== 'string') return
     const said = JSON.parse(data)
     if (said.type === 'app') {
@@ -184,6 +207,15 @@ export class Native {
     } else if (said.type === 'open') this.opens?.(said.id ?? undefined)
     else if (said.type === 'quote') this.quote?.()
     else if (said.type === 'menu') this.menu?.()
+    else if (said.type === 'font') {
+      // Its bytes are the next that come
+      if (this.#lettering?.of !== said.of) return
+      if (said.name) this.#lettering!.name = said.name
+      else {
+        this.#lettering!.done()
+        this.#lettering = undefined
+      }
+    }
     else if (said.type === 'terminal') {
       this.#taking?.(!!said.taken)
       this.#taking = undefined

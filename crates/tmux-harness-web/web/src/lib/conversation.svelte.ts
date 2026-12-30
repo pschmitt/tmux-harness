@@ -348,9 +348,10 @@ export class Conversation {
   async send(text: string, replaces?: string, files: Attachment[] = [], now?: boolean, force?: boolean): Promise<Refusal | undefined> {
     const kept: Kept[] = []
     for (const { name, file, thumb, id, path } of files) {
-      const data = await toSend(file).then((f) => f.arrayBuffer()).catch(() => undefined)
+      const out = await toSend(file)
+      const data = await out.arrayBuffer().catch(() => undefined)
       if (!data) return { note: `Not sent: ${name} cannot be read any more. Attach it again.` }
-      kept.push({ name, type: file.type, data, thumb, id, path, up: id ? Date.now() : undefined })
+      kept.push({ name: out === file ? name : out.name, type: out.type, data, thumb, id, path, up: id ? Date.now() : undefined })
     }
     return outbox.add(this.id, text, replaces, kept, now, force)
   }

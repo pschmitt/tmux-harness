@@ -209,6 +209,12 @@ export interface Agent {
   models?: Model[]
   /** What it takes when none is chosen, as far as the host can tell: one of `models`, or a full id. */
   defaultModel?: string
+  /** What its host runs. */
+  command?: string
+  /** Another icon than that of its kind. */
+  icon?: string
+  /** The command is not the host's but one from here (lib/agents.ts). */
+  own?: boolean
 }
 
 export interface Model {

@@ -81,6 +81,23 @@ describe('the line to the Android app', () => {
     await tell({ type: 'quote' })
     expect(native.quote).toHaveBeenCalledOnce()
   })
+  it('asks for the files of fonts one after the other', async () => {
+    const { native, said, shares, tell } = app()
+    native.start(shares)
+    const got: unknown[] = []
+    for (const of of ['chat', 'panels', 'chat']) void native.font(of).then((file) => got.push(file && [of, file.name, file.bytes.byteLength]))
+    await new Promise((done) => setTimeout(done))
+    const asked = () => said.filter((one) => one.type === 'font').length
+    expect(asked()).toBe(1)
+    await tell({ type: 'font', of: 'chat', name: 'One.ttf' })
+    await tell(new ArrayBuffer(3))
+    expect([asked(), got]).toEqual([2, [['chat', 'One.ttf', 3]]])
+    await tell({ type: 'font', of: 'panels' })
+    expect([asked(), got.length, got[1]]).toEqual([3, 2, undefined])
+    await tell({ type: 'font', of: 'chat', name: 'Two.ttf' })
+    await tell(new ArrayBuffer(4))
+    expect(got[2]).toEqual(['chat', 'Two.ttf', 4])
+  })
   it('passes on what is heard until it ends', async () => {
     const { native, said, shares, tell } = app()
     native.start(shares)

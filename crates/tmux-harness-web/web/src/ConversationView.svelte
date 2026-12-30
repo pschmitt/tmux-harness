@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Attachment } from 'svelte/attachments'
-  import { ArrowDown, ChevronRight, CloudOff, Eraser, TextQuote, TriangleAlert, Folder, SendHorizontal, SendToBack, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X, Zap } from '@lucide/svelte'
+  import { ArrowDown, ArrowUp, ChevronRight, CloudOff, Eraser, TextQuote, TriangleAlert, Folder, SendHorizontal, SendToBack, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X, Zap } from '@lucide/svelte'
   import HostIcon from './HostIcon.svelte'
   import Skeleton from './Skeleton.svelte'
   import { onDestroy, onMount, tick, untrack } from 'svelte'
@@ -39,6 +39,7 @@
   import { composer, conversationMenu } from './lib/menus'
   import { touch } from './lib/layout'
   import { near } from './lib/near.svelte'
+  import { ABOVE, haveRead, opensAt } from './lib/reading'
   import { outbox } from './lib/outbox.svelte'
   import { Conversation, type Outgoing } from './lib/conversation.svelte'
   import { manage } from './lib/manage.svelte'
@@ -46,6 +47,7 @@
   import { motion, prefs } from './lib/prefs.svelte'
   import { sessions } from './lib/sessions.svelte'
   import { follows, quotable, reach, READY } from './lib/pull'
+  import { type Side, type SideAction, stepOf } from './lib/sides'
   import { swipe } from './lib/swipe'
   import { setTasks, taskOf } from './lib/tasks'
   import { outcome, blocks, lasting, shortPath } from './lib/timeline'
@@ -54,7 +56,7 @@
   import type { ImageRef, Session } from './lib/types'
   import { Follow } from './lib/follow.svelte'
 
-  let { id, turn, lifting, onreplaced, neighbour, onstep }: {
+  let { id, turn, lifting, onreplaced, neighbour, onstep, onside }: {
     id: string
     /** On the foot: a finger pulls the conversations up from there. */
     lifting: Attachment<HTMLElement>
@@ -64,6 +66,8 @@
     /** The conversation before (-1) or after (1) this one in the list. */
     neighbour: (by: number) => Session | undefined
     onstep: (by: number) => void
+    /** Another thing that a swipe to the side does. */
+    onside: (action: SideAction, side: Side) => void
   } = $props()
 
   const arrived = untrack(() => turn)
@@ -87,24 +91,33 @@
       if (slide?.then === 'go') return false
       // Without the prompt box there is nothing to quote into
       held = prefs.swipeQuote && composer.quote ? quotable(target) : undefined
-      return prefs.swipeSides || !!held
+      return prefs.swipeLeft !== 'off' || prefs.swipeRight !== 'off' || !!held
     },
     move: (far) => {
       clearTimeout(settling)
-      const room = !held || far <= 0 ? 0 : prefs.swipeSides ? reach(innerWidth) : Infinity
+      const room = !held || far <= 0 ? 0 : prefs.swipeRight !== 'off' ? reach(innerWidth) : Infinity
       if (room && far < room) {
         slide = undefined
         return drag(far)
       }
       letGo()
-      if (!prefs.swipeSides) return
       const dx = far - room
-      const to = neighbour(dx < 0 ? 1 : -1)
+      const action = dx < 0 ? prefs.swipeLeft : prefs.swipeRight
+      if (action === 'off') return void (slide = undefined)
+      const by = stepOf(action)
+      const to = by ? neighbour(by) : undefined
       if (to && slide?.to?.id !== to.id) void near.load(to.id, true)
       slide = { dx, to }
     },
     end: (by) => {
-      if (!pull) return settle(by)
+      if (!pull) {
+        const side = by > 0 ? 'left' : 'right'
+        const action = !by ? 'off' : side === 'left' ? prefs.swipeLeft : prefs.swipeRight
+        settle(stepOf(action))
+        if (action === 'latest') toEnd()
+        else if (action !== 'off' && !stepOf(action)) onside(action, side)
+        return
+      }
       const quote = pull.ready || by
       letGo()
       if (quote) composer.quote?.(quoteOf(held!))
@@ -213,7 +226,16 @@
   let scroller = $state() as HTMLElement
   let foot = $state<HTMLElement>()
   const fine = matchMedia('(pointer: fine)').matches
-  const follow = new Follow(80)
+  const follow = new Follow(80, {
+    // Of an answer that nobody has seen the end of
+    start: () => {
+      const first = opensAt(id, list)
+      const node = first && scroller.querySelector<HTMLElement>(`[data-block="${CSS.escape(first)}"]`)
+      // Not where it is drawn: it may still be rising in
+      return node ? node.offsetTop - (node.offsetParent === scroller ? 0 : scroller.offsetTop) - ABOVE : undefined
+    },
+    read: () => haveRead(id, list),
+  })
   const { toEnd } = follow
 
   /** An answer is on its way; the session still says it waits for one. */
@@ -251,6 +273,57 @@
     follow.leaving()
     scroller.querySelector(`[data-block="${CSS.escape(to)}"]`)?.scrollIntoView({ block: 'start', behavior: motion(1) ? 'smooth' : 'auto' })
   }
+  /** How many of the prompts that are loaded are above what is read, and how many there are. */
+  let above = $state.raw({ n: 0, of: 0 })
+  let looking = 0
+  const said = () => [...scroller.querySelectorAll<HTMLElement>('.user[data-item]')]
+  function lookAbove() {
+    if (prefs.promptButton === 'off' || looking) return
+    looking = requestAnimationFrame(() => {
+      looking = 0
+      if (!scroller || follow.atEnd) return
+      const all = said()
+      const top = scroller.getBoundingClientRect().top + 10
+      const n = all.filter((one) => one.getBoundingClientRect().top < top).length
+      if (n !== above.n || all.length !== above.of) above = { n, of: all.length }
+    })
+  }
+  onDestroy(() => cancelAnimationFrame(looking))
+  /** The ticks also show where there is no mouse, for a while after a press on that button. */
+  let ticks = $state(false)
+  let gone: ReturnType<typeof setTimeout> | undefined
+  function showTicks() {
+    ticks = true
+    clearTimeout(gone)
+    gone = setTimeout(() => (ticks = false), 4000)
+  }
+  onDestroy(() => clearTimeout(gone))
+  function toPrompt() {
+    follow.leaving()
+    said()[above.n - 1]?.closest('.block')?.scrollIntoView({ block: 'start', behavior: motion(1) ? 'smooth' : 'auto' })
+    showTicks()
+  }
+  /** A finger along the ticks goes from prompt to prompt. */
+  function scrub(event: PointerEvent & { currentTarget: HTMLElement }) {
+    if (!event.buttons || event.pointerType === 'mouse') return
+    showTicks()
+    const at = [...event.currentTarget.children].findIndex((tick) => event.clientY <= tick.getBoundingClientRect().bottom)
+    const to = prompts.at(at)?.id
+    if (!to || to === ticked) return
+    ticked = to
+    follow.leaving()
+    scroller.querySelector(`[data-block="${CSS.escape(to)}"]`)?.scrollIntoView({ block: 'start' })
+  }
+
+  /** What was there when the end was last in view; what came since is counted on the button to it. */
+  let seenTo = $state.raw<string>()
+  $effect(() => {
+    if (follow.atEnd) seenTo = list.at(-1)?.id
+  })
+  let unseen = $derived(follow.atEnd ? 0 : list.slice(list.findLastIndex((b) => b.id === seenTo) + 1).filter((b) => b.type === 'item').length)
+  let upButton = $derived(!follow.atEnd && above.n > 0 ? prefs.promptButton : 'off')
+  let downButton = $derived(follow.atEnd ? 'off' : prefs.latestButton)
+
   /** Of the ticks, the one that Tab reaches; the arrows walk the rest. */
   let ticked = $state('')
   let stop = $derived(prompts.some((p) => p.id === ticked) ? ticked : prompts.at(-1)?.id)
@@ -407,7 +480,11 @@
   {#if find}<FindBar bind:this={bar} {talk} {scroller} text={find.text} onolder={() => older(300)} onshow={() => (follow.atEnd = false)} onclose={endFind} />{/if}
 
   {#if pull}<span class={['pull', { ready: pull.ready }]} style:top="{pull.y}px" style:opacity={Math.min(1, pull.dx / READY)} aria-hidden="true"><TextQuote /></span>{/if}
-  <div class="scroll" {@attach sliding} bind:this={scroller} {@attach follow.attach}>
+  {#if upButton === 'top'}<div class="over">{@render toPrompts()}</div>{/if}
+  {#snippet toPrompts()}
+    <button class="jump" title="Go to your prompt before this" onclick={toPrompt}><ArrowUp />Your prompt<small>{above.n} of {above.of}</small></button>
+  {/snippet}
+  <div class="scroll" onscroll={lookAbove} {@attach sliding} bind:this={scroller} {@attach follow.attach}>
     <div class={['column', { waiting: talk.loading && !list.length, came: arrived }]}>
       {#if talk.older !== undefined}
         <button class="plain older" disabled={talk.loadingOlder} onclick={() => older()}><ChevronUp />{talk.loadingOlder ? 'Loading' : 'Show earlier messages'}</button>
@@ -490,7 +567,7 @@
     </div>
   </div>
   {#if prompts.length > 2}
-    <div class="rail">
+    <div class={['rail', { ticks }]} onpointerdown={scrub} onpointermove={scrub} role="presentation">
       {#each prompts as prompt (prompt.id)}
         <button class="plain" aria-label="Jump to: {prompt.text.slice(0, 80)}" tabindex={prompt.id === stop ? 0 : -1} onfocus={() => (ticked = prompt.id)} onkeydown={walk} onclick={() => jump(prompt.id)}><span>{prompt.text.slice(0, 120)}</span></button>
       {/each}
@@ -502,9 +579,14 @@
   <QuoteButton within={scroller} {foot} />
 
   {#if session}
-    <!-- Higher while the button to the end is there -->
-    <footer bind:this={foot} {@attach lifting} {@attach below(follow.atEnd ? 8 : 56)} class={{ asking: dialog, menu: !dialog && talk.pane?.modal }}>
-      {#if !follow.atEnd}<button class="latest icon" aria-label="Go to latest" title="Go to latest" onclick={toEnd}><ArrowDown /></button>{/if}
+    <!-- Higher while there are buttons over it -->
+    <footer bind:this={foot} {@attach lifting} {@attach below(8 + (downButton === 'off' ? 0 : 48) + (upButton === 'bottom' ? 48 : 0))} class={{ asking: dialog, menu: !dialog && talk.pane?.modal }}>
+      {#if upButton === 'bottom' || downButton !== 'off'}
+        <div class="jumps">
+          {#if upButton === 'bottom'}{@render toPrompts()}{/if}
+          {#if downButton !== 'off'}<button class={['latest icon', downButton]} aria-label={unseen ? `Go to latest, ${unseen} new` : 'Go to latest'} title="Go to latest" onclick={toEnd}><ArrowDown />{#if unseen}<small>{Math.min(unseen, 99)}</small>{/if}</button>{/if}
+        </div>
+      {/if}
       {#if dialog && (moving?.phase ?? 'waiting') === 'waiting'}
         {#key dialog.id ?? dialog.question}
           <DialogCard {dialog} still={!!arrived && !talk.pane} onrespond={answer} />
@@ -608,16 +690,26 @@
   .rail span { position: absolute; right: 2.1rem; width: max-content; max-width: 22rem; padding: 0.45rem 0.8rem; overflow: hidden; border: 1px solid var(--edge); border-radius: 12px; background: var(--raised); box-shadow: var(--shadow); text-overflow: ellipsis; white-space: nowrap; font-size: 0.9rem; opacity: 0; visibility: hidden; transition: opacity 0.15s; }
   .rail button:is(:hover, :focus-visible) span { opacity: 1; visibility: visible; }
   @media (min-width: 75rem) { .rail { display: grid; align-content: center; } }
+  .rail.ticks { display: grid; align-content: center; touch-action: none; }
 
   footer { position: relative; display: grid; gap: 0.4rem; width: 100%; max-width: 54rem; max-height: 75%; margin-inline: auto; padding: 0.25rem 1.5rem 0.6rem; }
   .under { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
   .under > :global(.controls) { flex: 1; }
   .under:not(:has(> *)) { display: none; }
-  .latest { position: absolute; z-index: 1; top: -3rem; right: 0.75rem; border-radius: 50%; box-shadow: var(--shadow); }
+  .jumps { position: absolute; z-index: 1; bottom: calc(100% + 0.35rem); inset-inline: 0.75rem; display: grid; justify-items: center; gap: 0.4rem; pointer-events: none; }
+  .jumps > :global(*) { pointer-events: auto; }
+  .latest { position: relative; border-radius: 50%; box-shadow: var(--shadow); }
+  .latest.right { justify-self: end; }
+  .latest.left { justify-self: start; }
+  .latest small { position: absolute; top: -0.3rem; right: -0.3rem; min-width: 1.25rem; padding: 0 0.3rem; border-radius: 999px; background: var(--link); color: var(--on-link); font-size: 0.72rem; font-weight: 700; line-height: 1.25rem; text-align: center; }
+  .over { position: relative; z-index: 1; height: 0; }
+  .over .jump { position: absolute; top: 0.6rem; left: 50%; translate: -50% 0; }
+  .jump { display: flex; align-items: center; gap: 0.45rem; width: max-content; padding: 0.45rem 0.95rem 0.45rem 0.75rem; border-radius: 999px; background: var(--raised); box-shadow: var(--shadow); font-size: 0.88rem; }
+  .jump small { color: var(--quiet); }
   .compose { display: contents; }
   /* As in TermuxPP the messages go on behind the prompt's round top. Not under what
      else asks above the prompt, nor with a panel beside them */
-  article:not(:has(> :global(.drawer.beside))):has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child)) { --under: 1.75rem; }
+  article:not(:has(> :global(:is(.drawer.beside, .drawer.tabs:not(.short))))):has(> footer:not(.asking, .menu) > .compose > :global(.pill:first-child)) { --under: 1.75rem; }
   .scroll { margin-bottom: calc(-1 * var(--under, 0rem)); }
   .modal { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; color: var(--waiting); }
   @media (max-width: 50rem) {

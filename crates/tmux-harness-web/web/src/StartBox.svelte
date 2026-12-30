@@ -49,9 +49,9 @@
   <textarea bind:value={draft.text} onkeydown={keys} rows={slim ? 1 : 2} aria-label="Prompt of a new conversation" placeholder="What should an agent do?" autocapitalize="sentences"></textarea>
   <div class="with">
     <span class="agent" style:--agent={starter.agent?.color}>
-      <Select pill label="Agent" bind:value={starter.agentId} options={starter.agents.map((a) => ({ value: a.id, label: a.label, mark: a }))} onchange={() => { chosen = true; starter.model = '' }}
+      <Select pill label="Agent" bind:value={starter.agentId} options={starter.agents.map((a) => ({ value: a.id, label: a.label, mark: { kind: a.icon ?? a.kind, color: a.color } }))} onchange={() => { chosen = true; starter.model = '' }}
         more={onmore && [{ label: 'Model and more…', icon: SlidersHorizontal, run: () => onmore(starter.host, starter.agentId) }]}>
-        {#snippet icon()}<ProgramIcon of={starter.agent?.kind ?? ''} />{/snippet}
+        {#snippet icon()}<ProgramIcon of={starter.agent?.icon ?? starter.agent?.kind ?? ''} />{/snippet}
       </Select>
     </span>
     <Select

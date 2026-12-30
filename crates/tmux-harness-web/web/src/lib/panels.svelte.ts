@@ -20,6 +20,8 @@ export class PanelDock {
   task = $state<string>()
   /** Share of the view, in percent, where it is beside the conversation. */
   width = $state(stored('panel:width', 46))
+  /** The same where it has a place above or below the conversation. */
+  height = $state(stored('panel:height', 45))
   /** Closed here, though the session list may still name them. */
   gone = $state<string[]>([])
 
@@ -62,6 +64,11 @@ export class PanelDock {
   resize(percent: number) {
     this.width = Math.round(Math.max(20, Math.min(75, percent)))
     localStorage.setItem('panel:width', String(this.width))
+  }
+
+  heighten(percent: number) {
+    this.height = Math.round(Math.max(20, Math.min(80, percent)))
+    localStorage.setItem('panel:height', String(this.height))
   }
 
   /** `next`: what is shown instead of one that was closed. */

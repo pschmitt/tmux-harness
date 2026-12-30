@@ -42,6 +42,16 @@ export function compaction(item: Note): { title: string; how: string } | undefin
   return { title, how: how.join(', ') }
 }
 
+/** The first block of the answer at the end, or of what is there after `read`, up to which somebody has seen it. */
+export function answerStart(list: Block[], read?: string): string | undefined {
+  let start: string | undefined
+  for (const block of list.toReversed()) {
+    if (block.type !== 'item' || block.item.kind !== 'assistant' || block.id === read) break
+    start = block.id
+  }
+  return start
+}
+
 /** What the agent did between two messages is one block, and so are notices that follow each other. */
 export function blocks(items: Item[]): Block[] {
   const out: Block[] = []

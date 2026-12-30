@@ -2,6 +2,7 @@
   import { ArrowDown } from '@lucide/svelte'
   import { flushSync, onMount, untrack } from 'svelte'
   import { backoff, listen, pause } from './lib/api'
+  import { fonts } from './lib/fonts.svelte'
   import { BOLD, DIM, INVERSE, ITALIC, LogBuffer, STRIKE, UNDERLINE, parseAnsi, setting, type Patch, type Span } from './lib/panels'
 
   let { path: from, onstatus, onlink }: {
@@ -45,20 +46,32 @@
   }
   function fit() {
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
-    const { paddingLeft, paddingRight } = getComputedStyle(scroller)
+    const { paddingLeft, paddingRight, fontSize } = getComputedStyle(scroller)
+    const usual = parseFloat(fontSize)
+    const least = Math.min(usual, 0.6 * rem)
     const room = scroller.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight) - 1
     for (let i = 0; i < 3; i++) {
       // The probe is 100 characters at 10px
-      const next = setting(columns, drawn, room, 0.82 * rem, 0.6 * rem, (probe.offsetWidth / 1000) * stretch)
+      const next = setting(columns, drawn, room, usual, least, (probe.offsetWidth / 1000) * stretch)
       if (next.size !== look.size || next.wrap !== look.wrap) {
         look = next
         flushSync()
       }
       const wide = lines.scrollWidth
-      if (next.wrap || wide <= room + 1 || next.size <= 0.6 * rem) return
+      if (next.wrap || wide <= room + 1 || next.size <= least) return
       stretch *= (wide + 1) / room
     }
   }
+
+  // Another font or size was chosen
+  $effect(() => {
+    void [fonts.panels, fonts.names.panels, fonts.panelSize]
+    untrack(() => {
+      stretch = 1
+      fit()
+      if (atEnd) toEnd()
+    })
+  })
 
   const ink = (colour: number | string | undefined, set: (value: string) => void, name: string, classes: string[]) => {
     if (typeof colour === 'number') classes.push(`${name}${colour}`)
@@ -162,12 +175,12 @@
   .wrap { position: relative; display: flex; flex: 1; min-height: 0; }
   /* Dark in both schemes, as the terminal: programs pick their colours for one */
   .log {
-    flex: 1; min-width: 0; overflow: auto; overflow-anchor: auto; padding: 0.65rem 0.9rem; background: var(--paper); color: var(--ink); color-scheme: dark; font: 0.82rem/1.45 var(--mono);
+    flex: 1; min-width: 0; overflow: auto; overflow-anchor: auto; padding: 0.65rem 0.9rem; background: var(--paper); color: var(--ink); color-scheme: dark; font: var(--panel-size)/1.45 var(--panel-font);
   }
   .log:focus-visible { outline-offset: -2px; }
   .lines { width: max-content; min-width: 100%; white-space: pre; font-variant-ligatures: none; }
   .lines.folds { width: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .probe { position: absolute; visibility: hidden; font: 10px var(--mono); white-space: pre; pointer-events: none; }
+  .probe { position: absolute; visibility: hidden; font: 10px var(--panel-font); white-space: pre; pointer-events: none; }
   .lines > :global(div) { min-height: 1.45em; }
   p { color: var(--c8); }
   .lines :global(.inverse) { color: var(--paper); background: var(--ink); }

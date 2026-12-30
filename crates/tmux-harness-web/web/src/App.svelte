@@ -58,6 +58,7 @@
   import { passage } from './lib/passage'
   import { readline } from './lib/readline'
   import { lift } from './lib/lift'
+  import type { Side, SideAction } from './lib/sides'
   import { swipe } from './lib/swipe'
   import { windows } from './lib/windows.svelte'
   import type { Recorded } from './lib/types'
@@ -231,6 +232,14 @@
     turn = by
     headed = { current: to.id, terminal: '' }
     current = to.id
+  }
+  function sided(action: SideAction, side: Side) {
+    if (action === 'list') {
+      if (phone.current) drawer = true
+      else open('')
+    } else if (action === 'terminal') void flip()
+    else if (action === 'new') start('new')
+    else if (action === 'app') native.swiped(side)
   }
   const after = <T,>(all: readonly T[], one: T) => all[(all.indexOf(one) + 1) % all.length]!
   const bell = async () => toast(await toggleBell())
@@ -457,7 +466,7 @@
   <main>
     {#if current}
       {#key current}
-        <ConversationView {turn} {lifting} neighbour={beside} onstep={swiped} id={current} onreplaced={(now) => replaced(current, now)} />
+        <ConversationView {turn} {lifting} neighbour={beside} onstep={swiped} onside={sided} id={current} onreplaced={(now) => replaced(current, now)} />
       {/key}
     {:else if terminal}
       <TerminalView window={terminal} onturned={turned} onswitch={flip} onpalette={() => (sheet = 'palette')} />
@@ -506,7 +515,11 @@
     display: grid; grid-template-columns: var(--list) minmax(0, 1fr); height: 100dvh;
     /* An installed page reaches under the system's bars */
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    /* Behind the bars there is the page's colour, as beside them, and no light */
+    --bar: linear-gradient(var(--page) 0 0) no-repeat;
     background:
+      var(--bar) top / 100% env(safe-area-inset-top), var(--bar) bottom / 100% env(safe-area-inset-bottom),
+      var(--bar) left / env(safe-area-inset-left) 100%, var(--bar) right / env(safe-area-inset-right) 100%,
       radial-gradient(60rem 40rem at 100% -10%, var(--glow), transparent 70%),
       radial-gradient(45rem 35rem at -10% 110%, color-mix(in oklab, var(--link) 20%, transparent), transparent 70%);
     transition: --glow 1.2s;

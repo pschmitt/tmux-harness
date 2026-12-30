@@ -95,7 +95,7 @@
           {#each starter.agents as a (a.id)}
             <label class="agent" style:--agent={a.color}>
               <input type="radio" name="agent" value={a.id} bind:group={starter.agentId} onchange={() => (starter.model = '')} />
-              <ProgramIcon of={a.kind} />{a.label}
+              <ProgramIcon of={a.icon ?? a.kind} />{a.label}
             </label>
           {/each}
         </fieldset>

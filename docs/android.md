@@ -103,8 +103,11 @@ page with the same library.
   itself. The rules above hold there as well: no app can loosen them, and what the page can ask for is what `Around` has.
 - An app with terminals of its own says so (`terminals`). The page's terminal button then asks it first for the tmux window
   (`terminal`, with the host and tmux's id of the window, and nothing else), and shows its own if the app has none.
-- An app can say how the page should look there (`wishes`, `lib/wishes.svelte.ts`: theme, size of the text, font, prompt box,
-  colours, and whether photos are cleaned). What was changed last counts, there or in the page's settings.
+- An app can say how the page should look and work there (`wishes`, `lib/wishes.svelte.ts`: theme, size of the text, fonts,
+  prompt box, colours, swipes, buttons, panels, the agents of new conversations and more). What was changed last counts, there
+  or in the page's settings.
+- Where the wishes say `own` for a font, the page asks for its file (`font`, for conversations or for panels and nothing else).
+  Where they say `app` for a swipe, the app hears of it (`swiped`) and does what it wants.
 - The page says how many prompts wait in it (`waiting`), so that the app does not drop it before they are sent.
 - An app is known to the gateway by its name (`APPS` in `auth.rs`), and with it the only address that a sign-in
   goes back to. A new one has to be added there.

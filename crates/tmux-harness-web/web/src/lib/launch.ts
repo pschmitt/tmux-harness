@@ -20,6 +20,8 @@ export interface Start {
   label: string
   color?: string
   cwd: string
+  /** What to run instead of the host's command for that agent. */
+  command?: string
   model?: string
   /** The tmux session, as its host calls it. */
   tmux?: string
@@ -72,7 +74,7 @@ export async function launch(start: Start, keep: (start: Start) => void, seen = 
   start.tried = Date.now()
   keep(start)
   try {
-    const body = { agent: start.agent, agentId: start.agentId, model: start.model, operationId: id, ...(start.quick ? { quick: true, prompt: start.text } : { cwd, tmuxSession: start.tmux }) }
+    const body = { agent: start.agent, agentId: start.agentId, command: start.command, model: start.model, operationId: id, ...(start.quick ? { quick: true, prompt: start.text } : { cwd, tmuxSession: start.tmux }) }
     return { session: await call<Session>('POST', daemon(host, 'sessions/new'), body) }
   } catch (error) {
     if (passes(error)) return { later: reason(error) }

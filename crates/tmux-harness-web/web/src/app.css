@@ -8,8 +8,13 @@
   /* Off at once, and long in coming to rest */
   --glide: cubic-bezier(0.2, 0.7, 0.2, 1);
   --spring: linear(0, 0.35 12%, 0.78 26%, 1.03 42%, 1.05 52%, 1.01 72%, 1);
-  --sans: 'Atkinson Hyperlegible Next Variable', 'Nerd Symbols', system-ui, sans-serif;
+  --plain: 'Atkinson Hyperlegible Next Variable', 'Nerd Symbols', system-ui, sans-serif;
+  --serif: 'Noto Serif', Georgia, 'Nerd Symbols', serif;
+  /* What the user chose instead: lib/fonts.svelte.ts */
+  --sans: var(--plain);
   --mono: 'Atkinson Hyperlegible Mono Variable', 'Nerd Symbols', ui-monospace, monospace;
+  --panel-font: var(--mono);
+  --panel-size: 0.82rem;
   font: calc(16px * var(--text-size, 1))/1.55 var(--sans);
   /* Two fingers change the size of the text: lib/pinch.ts */
   touch-action: pan-x pan-y;

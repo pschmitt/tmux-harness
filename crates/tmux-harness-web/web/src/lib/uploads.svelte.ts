@@ -6,7 +6,7 @@ import { BACK, session } from './api'
 import { MAX_UPLOAD, failure, headerName, refusal, size, unwanted } from './attachment'
 import type { Kept } from './deliver'
 import { native } from './native.svelte'
-import { cleaned } from './photo'
+import { cleaned, shrunk } from './photo'
 import { prefs } from './prefs.svelte'
 import { toast } from './toasts.svelte'
 
@@ -130,8 +130,6 @@ function upload(conversation: string, a: Attachment) {
   requests.set(a.key, xhr)
   a.state = 'uploading'
   xhr.open('POST', `${session(conversation)}/upload`)
-  xhr.setRequestHeader('Content-Type', a.file.type || 'application/octet-stream')
-  xhr.setRequestHeader('X-Filename', headerName(a.name))
   xhr.upload.onprogress = (event) => {
     if (event.lengthComputable) a.progress = event.loaded / event.total
   }
@@ -153,14 +151,22 @@ function upload(conversation: string, a: Attachment) {
   }
   void toSend(a.file).then((file) => {
     // Meanwhile it may have been removed, or gone with its prompt: ending a request that has not begun does nothing
-    if (tray(conversation).items.some((one) => one.key === a.key)) return xhr.send(file)
+    if (tray(conversation).items.some((one) => one.key === a.key)) {
+      xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream')
+      xhr.setRequestHeader('X-Filename', headerName(file === a.file ? a.name : file.name))
+      return xhr.send(file)
+    }
     requests.delete(a.key)
     pump()
   })
 }
 
 /** What of a chosen file leaves this browser. */
-export const toSend = (file: File) => (prefs.cleanPhotos ? cleaned(file).catch(() => file) : Promise.resolve(file))
+export async function toSend(file: File): Promise<File> {
+  // One that the browser cannot read goes as it is
+  const small = prefs.smallPhotos ? await shrunk(file, !prefs.cleanPhotos).catch(() => file) : file
+  return prefs.cleanPhotos ? cleaned(small).catch(() => small) : small
+}
 
 /** Decoded from the file itself, so the policy needs no blob: images. */
 export async function thumbOf(file: Blob): Promise<string> {

@@ -112,11 +112,11 @@
   details[open] > summary :global(svg) { rotate: 90deg; }
   .plus { color: var(--done); }
   .minus { color: var(--failed); }
-  .files :global(pre) { margin: 0; padding-block: 0.4rem; overflow-x: auto; font-size: 0.83rem; line-height: 1.5; }
+  .files :global(pre) { margin: 0; padding-block: 0.4rem; overflow-x: auto; font: var(--panel-size)/1.5 var(--panel-font); }
   .code { flex: 1; min-height: 0; overflow: auto; }
-  .sheet { position: relative; display: flex; width: max-content; min-width: 100%; padding-block: 0.6rem; font-size: 0.83rem; line-height: 1.55; }
-  pre { margin: 0; font-size: inherit; }
-  pre code { font-size: inherit; }
+  .sheet { position: relative; display: flex; width: max-content; min-width: 100%; padding-block: 0.6rem; font: var(--panel-size)/1.55 var(--panel-font); }
+  pre { margin: 0; font: inherit; }
+  pre code { font: inherit; }
   .numbers { position: sticky; left: 0; z-index: 1; padding: 0 0.7rem 0 0.8rem; background: var(--well); color: var(--quiet); text-align: right; opacity: 0.8; user-select: none; }
   .text { padding-right: 1rem; }
   .mark { position: absolute; top: calc(0.6rem + var(--line) * 1.55em); right: 0; left: 0; z-index: 2; height: 1.55em; border-left: 3px solid var(--yellow); background: color-mix(in oklab, var(--yellow) 18%, transparent); pointer-events: none; }

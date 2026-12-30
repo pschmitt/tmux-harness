@@ -297,8 +297,9 @@ embeds a note instead of the page; the Nix package builds both.
   (`Switcher.svelte`, `lib/lift.ts`): the finger pulls it up, and down again from its title or the
   top of its list. Its rows are those of the start page, so they are swiped away there as well.
   A prompt that is long enough to scroll scrolls. In a terminal a swipe up belongs to the keys.
-- *Settings* > *Gestures* switches these off one by one: the swipe between conversations, the one
-  up, and the next one.
+- *Settings* > *Gestures* says what a swipe to the left and one to the right do (`lib/sides.ts`):
+  the next or previous conversation, the list of all, the latest message, the terminal, a new
+  conversation, or nothing. The swipe up and the next one can be switched off there.
 - With *Swipe a message to the right to quote it* (off at first, as it is easily
   hit instead of the swipe between conversations), a swipe to the right on a message quotes it into
   the prompt (`lib/pull.ts`): a flick, or a
@@ -369,7 +370,10 @@ embeds a note instead of the page; the Nix package builds both.
   the header, the menu and Manage, makes one an ordinary conversation. The page
   chooses it again the next time, until a folder is chosen.
 - **Open it when it starts**, off, leaves the page where it is for ordinary
-  conversations too. The switch is also in *Settings* > *Prompt box*.
+  conversations too. The switch is also in *Settings* > *New conversations*.
+- **Which agents** are offered is up to the host. *Settings* > *New conversations* takes single ones
+  out in this browser. An app around the page can also rename them, give them another colour,
+  icon or command, and add its own (`lib/agents.ts`; TermuxPP does with `sessions.chat.agents`).
 - Its **prompt** is optional, except for a quick chat. The conversation opens at once and says above
   the prompt what waits; `lib/first.svelte.ts` sends it with `whenReady`, over and
   over until the agent takes input (90 s at most), whatever is shown meanwhile. It
@@ -471,6 +475,19 @@ the browser's own zoom (`Ctrl` `+`) still works. *Settings* has the size as well
 and this browser keeps it. Terminals have a size of their own, and images zoom.
 While it changes, the size stands at the top for 3 s, with *Reset* unless it is the
 usual one (`SizeHint.svelte`); in a terminal in pixels, 14 being the usual ones.
+
+**Fonts** (*Settings*, `lib/fonts.svelte.ts`): conversations are in a sans serif, a serif or a monospace font, or in a file of
+your own (`.ttf`, `.otf`, `.woff`, `.woff2`), which stays in this browser. *Panels* has the same choice for logs, diffs and
+files, and a size for their text; without one it goes with the text of the page. Terminals have their own (`--terminal-font`).
+
+**In a conversation** (*Settings* > *Appearance*):
+
+- *Show long answers from their first line* (off at first): while you are at the end, an answer that does not fit is not
+  scrolled past its beginning (`lib/follow.svelte.ts`). *Go to latest* goes on to its end.
+- *Button to the latest message*: on the right, in the middle, on the left or none. It counts what came since you scrolled up.
+- *Button to your previous prompt* (off at first), at the top or above the prompt box: *Your prompt · 3 of 7*. Each press goes one
+  prompt further up, among those that are loaded. For a few seconds after it there are ticks at the right edge, one for
+  each prompt, to tap or to run a finger along; a wide screen always has them.
 
 It also says how the list on a phone shows each account's usage limits: as
 text, or bars for the 5 hours, the week, both, or the pace (as it is until you
@@ -878,9 +895,13 @@ is uploaded in its place, in the image's own size. *Edit* on any other image of 
 conversation (`E`) leaves that one as it is and attaches the result to the prompt being written,
 without sending it. They stay with their conversation while
 others are shown, but not over a reload, which the text of the prompt does.
-From a JPEG the page takes out where, when and with which camera it was taken before it uploads it
-(`lib/photo.ts`); the picture itself stays as it is, bit for bit, and which way up it goes.
-*Remove place, time and camera from photos* in the settings (*Prompt box*) turns that off.
+Before the page uploads a photo (`lib/photo.ts`; both can be turned off in the settings, *Prompt box*):
+
+- *Make large photos smaller*: one of more than 2048 pixels a side becomes a JPEG of that size.
+  Screenshots (PNG), GIFs and what the browser cannot read stay as they are.
+- *Remove place, time and camera from photos*: a JPEG loses these. The picture itself stays as it
+  is, bit for bit, and which way up it goes.
+
 Thumbnails are `data:` URLs drawn in the page, so the policy is as before.
 The gateway streams an upload through and holds it to the same limit; a reverse
 proxy in front must allow that too (nginx: `client_max_body_size 250m`, and
@@ -1029,6 +1050,11 @@ swipe was heading (`lib/sheet.ts`; TermuxPP has the same rule). A tap beside
 it, Escape and on a phone the system's back hide it, too. The arrow in
 its header goes back to the list. One cannot write while it is open, and when the
 agent asks something it hides by itself.
+
+*Settings* > *Panels* has two more places for where there is no room beside the conversation: *Above the prompt* and *Below the
+header*. The panel then takes a part of the height instead of lying over the conversation, so that both can be read and the
+prompt box stays in reach. The other panels are tabs in its header, its edge sizes it (this browser remembers how high), and
+a keyboard that leaves no room for it hides it meanwhile.
 
 What runs or has failed comes first in the list.
 

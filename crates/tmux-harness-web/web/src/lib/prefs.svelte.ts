@@ -1,4 +1,6 @@
+import { type Side, type SideAction, sideOf } from './sides'
 import { tick } from 'svelte'
+import { type OwnAgent, ownAgents } from './agents'
 import { phone, tablet } from './layout'
 import { native } from './native.svelte'
 import { textSizeOf } from './pinch'
@@ -15,6 +17,23 @@ export type Theme = (typeof themes)[number]
 export type Scheme = (typeof schemes)[number]
 
 const stored = <T extends string>(key: string, all: readonly T[], usual = all[0]!) => all.find((v) => v === localStorage.getItem(key)) ?? usual
+
+export const latestPlaces = ['right', 'center', 'left', 'off'] as const
+export const promptPlaces = ['top', 'bottom', 'off'] as const
+/** Of an open panel, where there is no room beside the conversation. */
+export const panelPlaces = ['sheet', 'tabs', 'top'] as const
+export type PanelPlace = (typeof panelPlaces)[number]
+export type LatestPlace = (typeof latestPlaces)[number]
+export type PromptPlace = (typeof promptPlaces)[number]
+export const oneOf = <T extends string>(all: readonly T[], given: unknown, usual: T): T => all.find((one) => one === given) ?? usual
+
+function listed(key: string): unknown {
+  try {
+    return JSON.parse(localStorage.getItem(key) ?? '[]')
+  } catch {
+    return []
+  }
+}
 
 class Prefs {
   theme = $state<Theme>(stored('theme', themes))
@@ -35,13 +54,24 @@ class Prefs {
   /** A message that is pulled to the right is quoted. Off unless chosen: it is in the way of the swipe between conversations. */
   swipeQuote = $state(localStorage.getItem('swipe-quote') === 'on')
   /** A swipe to the side in a conversation goes to the one before or after it. */
-  swipeSides = $state(localStorage.getItem('swipe-sides') !== 'off')
+  swipeLeft = $state(sideOf(localStorage.getItem('swipe-left'), localStorage.getItem('swipe-sides'), 'next'))
+  swipeRight = $state(sideOf(localStorage.getItem('swipe-right'), localStorage.getItem('swipe-sides'), 'previous'))
   /** A swipe up from the prompt box shows the conversations. */
   swipeUp = $state(localStorage.getItem('swipe-up') !== 'off')
   /** Photos lose what they say of the place, the time and the camera before they are sent. */
   cleanPhotos = $state(localStorage.getItem('clean-photos') !== 'off')
   /** A new conversation is shown once it runs; else it starts in the background. Quick chats always do. */
   openNew = $state(localStorage.getItem('open-new') !== 'off')
+  /** Large ones are sent at the size that agents see. */
+  smallPhotos = $state(localStorage.getItem('small-photos') !== 'off')
+  /** Where the button to the end of a conversation is, and the one to the user's prompts. */
+  latestButton = $state(stored('latest-button', latestPlaces))
+  promptButton = $state(stored('prompt-button', promptPlaces, 'off'))
+  panelPlace = $state(stored('panel-place', panelPlaces))
+  /** A long answer is shown from its first line, instead of its last. */
+  answersFromStart = $state(localStorage.getItem('answers-from-start') === 'on')
+  /** What this browser makes of the hosts' agents for new conversations. */
+  agents = $state.raw<OwnAgent[]>(ownAgents(listed('own-agents')))
   bell = $state(localStorage.getItem('bell') === 'on')
   /** Conversations are kept in this browser, to read without a network. */
   offline = $state(localStorage.getItem('offline') !== 'off')
@@ -100,19 +130,48 @@ export function setPromptBox(box: PromptBox) {
   localStorage.setItem('prompt-box', box)
 }
 /** What a finger does in a conversation, and where this browser keeps it. */
-const swipes = { swipeSides: 'swipe-sides', swipeUp: 'swipe-up', swipeQuote: 'swipe-quote' } as const
+const swipes = { swipeUp: 'swipe-up', swipeQuote: 'swipe-quote' } as const
 export type SwipeName = keyof typeof swipes
 export function setSwipe(name: SwipeName, on: boolean) {
   prefs[name] = on
   localStorage.setItem(swipes[name], on ? 'on' : 'off')
 }
+export function setSide(side: Side, action: SideAction) {
+  prefs[side === 'left' ? 'swipeLeft' : 'swipeRight'] = action
+  localStorage.setItem(`swipe-${side}`, action)
+}
 export function setCleanPhotos(on: boolean) {
   prefs.cleanPhotos = on
   localStorage.setItem('clean-photos', on ? 'on' : 'off')
 }
+export function setSmallPhotos(on: boolean) {
+  prefs.smallPhotos = on
+  localStorage.setItem('small-photos', on ? 'on' : 'off')
+}
 export function setOpenNew(on: boolean) {
   prefs.openNew = on
   localStorage.setItem('open-new', on ? 'on' : 'off')
+}
+export function setPanelPlace(place: PanelPlace) {
+  prefs.panelPlace = place
+  localStorage.setItem('panel-place', place)
+}
+export function setLatestButton(place: LatestPlace) {
+  prefs.latestButton = place
+  localStorage.setItem('latest-button', place)
+}
+export function setPromptButton(place: PromptPlace) {
+  prefs.promptButton = place
+  localStorage.setItem('prompt-button', place)
+}
+export function setAnswersFromStart(on: boolean) {
+  prefs.answersFromStart = on
+  localStorage.setItem('answers-from-start', on ? 'on' : 'off')
+}
+export function setAgents(agents: unknown) {
+  prefs.agents = ownAgents(agents)
+  if (prefs.agents.length) localStorage.setItem('own-agents', JSON.stringify(prefs.agents))
+  else localStorage.removeItem('own-agents')
 }
 export function setScheme(scheme: Scheme) {
   prefs.scheme = scheme

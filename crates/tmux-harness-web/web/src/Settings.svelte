@@ -3,18 +3,25 @@
   import Apps from './Apps.svelte'
   import CloseButton from './CloseButton.svelte'
   import KeysEditor from './KeysEditor.svelte'
+  import ProgramIcon from './ProgramIcon.svelte'
+  import Select from './Select.svelte'
   import UsageBars from './UsageBars.svelte'
   import { usageNames, usageStyles } from './lib/usage'
-  import { ArrowLeftRight, ArrowUpFromLine, Bell, BellRing, ChevronLeft, ChevronRight, CloudOff, Gauge, Hand, Keyboard, LogOut, MessageSquare, Minus, Monitor, Moon, Palette, Plus, Smartphone, Sun, TextQuote, UserRound } from '@lucide/svelte'
+  import { ArrowDown, ArrowLeft, ArrowRight, ArrowUpFromLine, Ban, Bell, BellRing, ChevronLeft, ChevronRight, CloudOff, FolderOpen, Gauge, Hand, Keyboard, List, LogOut, MessageSquare, MessageSquarePlus, Minus, Monitor, Moon, Palette, PanelBottom, PanelBottomOpen, PanelTop, Plus, Smartphone, SquareTerminal, Sun, TextQuote, UserRound } from '@lucide/svelte'
   import { tick, untrack } from 'svelte'
+  import { offered, withAgent } from './lib/agents'
   import { account } from './lib/account.svelte'
+  import { type FontKind, fontKinds, fontNames, fonts, type FontUse, LARGEST_PANEL, ownFont, setFont, setPanelSize, SMALLEST_PANEL } from './lib/fonts.svelte'
   import { native } from './lib/native.svelte'
+  import { type SideAction, sideActions, sideNames } from './lib/sides'
   import { offline } from './lib/offline.svelte'
   import { phone } from './lib/layout'
   import { app, type Part } from './lib/menus'
+  import { LONGEST } from './lib/photo'
   import { LARGEST, SMALLEST, STEP } from './lib/pinch'
   import { push } from './lib/push.svelte'
-  import { prefs, promptBoxes, promptBoxNames, schemes, setCleanPhotos, setOpenNew, setPromptBox, setScheme, setSwipe, setTextSize, setTheme, setUsage, themeNames, themes, type SwipeName } from './lib/prefs.svelte'
+  import { everyAgent } from './lib/start.svelte'
+  import { latestPlaces, type LatestPlace, type PanelPlace, panelPlaces, prefs, promptPlaces, type PromptPlace, promptBoxes, promptBoxNames, schemes, setAgents, setAnswersFromStart, setCleanPhotos, setLatestButton, setOpenNew, setPanelPlace, setPromptBox, setPromptButton, setScheme, setSide, setSmallPhotos, setSwipe, setTextSize, setTheme, setUsage, themeNames, themes, type SwipeName } from './lib/prefs.svelte'
 
   /** `part`: the one to begin with. */
   let { part, onclose }: { part?: Part; onclose: () => void } = $props()
@@ -26,8 +33,28 @@
   const light = { system: { icon: Monitor, name: 'System' }, dark: { icon: Moon, name: 'Dark' }, light: { icon: Sun, name: 'Light' } }
   /** A finger can be used here, perhaps beside a mouse. */
   const fingers = matchMedia('(any-pointer: coarse)').matches
+  let agents = $derived(offered(everyAgent(), prefs.agents, true))
+  let off = $derived(agents.filter((a) => prefs.agents.some((o) => o.id === a.id && o.enabled === false)))
+  let sides = $derived([
+    { side: 'left' as const, icon: ArrowLeft, title: 'Swipe to the left', value: prefs.swipeLeft },
+    { side: 'right' as const, icon: ArrowRight, title: 'Swipe to the right', value: prefs.swipeRight },
+  ])
+  // What an app does can only be chosen in the app
+  const sideOptions = (now: SideAction) => sideActions.filter((a) => a !== 'app' || now === 'app').map((a) => ({ value: a, label: sideNames[a], icon: sideIcons[a] }))
+  const sideIcons = { next: ArrowRight, previous: ArrowLeft, list: List, latest: ArrowDown, terminal: SquareTerminal, new: Plus, app: Smartphone, off: Ban }
+  const placeNames = { right: 'On the right', center: 'In the middle', left: 'On the left', top: 'At the top', bottom: 'At the bottom', off: 'None' }
+  const panelNames = { sheet: 'Sheet over it', tabs: 'Above the prompt', top: 'Below the header' }
+  const panelIcons = { sheet: PanelBottomOpen, tabs: PanelBottom, top: PanelTop }
+  /** The usual size as a number, to go on from. */
+  let panelSize = $derived(fonts.panelSize ?? Math.round((0.82 * 16 * prefs.textSize) / 100))
+  let file = $state<HTMLInputElement>()
+  let choosing: FontUse = 'chat'
+  async function take(event: Event & { currentTarget: HTMLInputElement }) {
+    const [font] = event.currentTarget.files ?? []
+    event.currentTarget.value = ''
+    if (font) await ownFont(choosing, font.name, await font.arrayBuffer())
+  }
   const swipes = [
-    { name: 'swipeSides', icon: ArrowLeftRight, title: 'Swipe between conversations', text: 'To the left for the next one, to the right for the one before.' },
     { name: 'swipeUp', icon: ArrowUpFromLine, title: 'Swipe up for all conversations', text: 'From the prompt box, on a phone.' },
     { name: 'swipeQuote', icon: TextQuote, title: 'Swipe a message to the right to quote it', text: 'Pulled further, it is the swipe to the conversation before.' },
   ] satisfies { name: SwipeName; icon: typeof Hand; title: string; text: string }[]
@@ -36,7 +63,9 @@
   let parts = $derived([
     { key: 'look' as Part, icon: Palette, name: 'Appearance', says: `${themeNames[prefs.theme]}, ${prefs.scheme === 'system' ? 'as the system' : prefs.scheme}, text ${prefs.textSize}%` },
     { key: 'chat' as Part, icon: MessageSquare, name: 'Prompt box', says: promptBoxNames[prefs.promptBox] },
-    ...(fingers ? [{ key: 'gestures' as Part, icon: Hand, name: 'Gestures', says: `${swipes.filter((s) => prefs[s.name]).length} of ${swipes.length} on` }] : []),
+    { key: 'new' as Part, icon: MessageSquarePlus, name: 'New conversations', says: off.length ? `${agents.length - off.length} of ${agents.length} agents offered` : 'All agents offered' },
+    { key: 'panels' as Part, icon: PanelBottom, name: 'Panels', says: `${panelNames[prefs.panelPlace]}, ${fontNames[fonts.panels].toLowerCase()}` },
+    ...(fingers ? [{ key: 'gestures' as Part, icon: Hand, name: 'Gestures', says: `Swipes: ${sideNames[prefs.swipeLeft].toLowerCase()}, ${sideNames[prefs.swipeRight].toLowerCase()}` }] : []),
     { key: 'usage' as Part, icon: Gauge, name: 'Usage limits', says: usageNames[prefs.usage] },
     { key: 'keys' as Part, icon: Keyboard, name: 'Terminal keys', says: 'The rows below a terminal' },
     { key: 'bell' as Part, icon: Bell, name: 'Notifications', says: prefs.bell ? 'On' : 'Off' },
@@ -71,6 +100,13 @@
   }
 </script>
 
+{#snippet font(use: FontUse, title: string, text: string)}
+  <div class="line"><span><b>{title}</b><small>{fonts[use] === 'own' ? fonts.names[use] : text}</small></span>
+    <Select
+      pill label="Font of {use === 'chat' ? 'conversations' : 'panels'}" value={fonts[use]} options={fontKinds.filter((k) => k !== 'own' || fonts.names[use]).map((k) => ({ value: k, label: fontNames[k] }))}
+      more={[{ label: 'Choose a font file', icon: FolderOpen, run: () => { choosing = use; file?.click() } }]} onchange={(to) => setFont(use, to as FontKind)}
+    /></div>
+{/snippet}
 {#snippet toggle(title: string, text: string, on: boolean, change: (on: boolean, box: HTMLInputElement) => void, Icon?: typeof Hand, disabled = false)}
   <label class="line">
     {#if Icon}<Icon />{/if}
@@ -136,6 +172,15 @@
                   <button class="plain icon" aria-label="Larger text" title="Larger" disabled={prefs.textSize >= LARGEST} onclick={() => setTextSize(prefs.textSize + STEP)}><Plus /></button>
                 </span>
               </div>
+              {@render font('chat', 'Font', 'Code keeps its own.')}
+            </div>
+            <h4>In a conversation</h4>
+            <div class="card">
+              {@render toggle('Show long answers from their first line', 'Off: a conversation stays at its end.', prefs.answersFromStart, setAnswersFromStart)}
+              <div class="line"><span><b>Button to the latest message</b><small>While you have scrolled up</small></span>
+                <Select pill label="Button to the latest message" value={prefs.latestButton} options={latestPlaces.map((p) => ({ value: p, label: placeNames[p] }))} onchange={(to) => setLatestButton(to as LatestPlace)} /></div>
+              <div class="line"><span><b>Button to your previous prompt</b><small>And ticks to go through all of them</small></span>
+                <Select pill label="Button to your previous prompt" value={prefs.promptButton} options={promptPlaces.map((p) => ({ value: p, label: placeNames[p] }))} onchange={(to) => setPromptButton(to as PromptPlace)} /></div>
             </div>
           {:else if shown.key === 'chat'}
             <fieldset class="styles">
@@ -151,10 +196,43 @@
             <p class="note">Traditional has the buttons and the agent's settings inside the box, Compact around it.</p>
             <div class="card">
               {@render toggle('Remove place, time and camera from photos', '', prefs.cleanPhotos, setCleanPhotos)}
-              {@render toggle('Open a new conversation when it starts', 'Off: it starts in the background, as quick chats do.', prefs.openNew, setOpenNew)}
+              {@render toggle('Make large photos smaller', `To ${LONGEST} pixels on the longer side, before they are sent.`, prefs.smallPhotos, setSmallPhotos)}
+            </div>
+          {:else if shown.key === 'new'}
+            <div class="card">{@render toggle('Open a new conversation when it starts', 'Off: it starts in the background, as quick chats do.', prefs.openNew, setOpenNew)}</div>
+            {#if agents.length}
+              <h4>Agents to choose from</h4>
+              <div class="card">
+                {#each agents as a (a.id)}
+                  {const on = $derived(!off.includes(a))}
+                  <label class="line" style:--agent-ink={a.color && `color-mix(in oklab, ${a.color} 70%, var(--text))`}>
+                    <ProgramIcon of={a.icon ?? a.kind} /><span><b>{a.label}</b></span>
+                    <!-- One has to stay -->
+                    <input type="checkbox" role="switch" aria-label={a.label} checked={on} disabled={on && agents.length - off.length < 2} onchange={(e) => setAgents(withAgent(prefs.agents, a.id, e.currentTarget.checked))} />
+                  </label>
+                {/each}
+              </div>
+            {/if}
+          {:else if shown.key === 'panels'}
+            <div class="card">
+              <div class="line"><span><b>Place</b><small>Where there is room, a panel is beside the conversation.</small></span>
+                <Select pill label="Place of an open panel" value={prefs.panelPlace} options={panelPlaces.map((p) => ({ value: p, label: panelNames[p], icon: panelIcons[p] }))} onchange={(to) => setPanelPlace(to as PanelPlace)} /></div>
+              {@render font('panels', 'Font', 'Of logs, diffs and files. A terminal needs a monospace one for its tables.')}
+              <div class="line" role="group" aria-labelledby="panel-size">
+                <span><b id="panel-size">Text size</b><small>A log is made smaller where its lines would not fit.</small></span>
+                <span class="size">
+                  <button class="plain icon" aria-label="Smaller text in panels" title="Smaller" disabled={panelSize <= SMALLEST_PANEL} onclick={() => setPanelSize(panelSize - 1)}><Minus /></button>
+                  <button class="plain" title="Back to the usual size" onclick={() => setPanelSize(undefined)}>{fonts.panelSize ? `${fonts.panelSize} px` : 'Usual'}</button>
+                  <button class="plain icon" aria-label="Larger text in panels" title="Larger" disabled={panelSize >= LARGEST_PANEL} onclick={() => setPanelSize(panelSize + 1)}><Plus /></button>
+                </span>
+              </div>
             </div>
           {:else if shown.key === 'gestures'}
             <div class="card">
+              {#each sides as { side, icon: Icon, title, value } (side)}
+                <div class="line"><Icon /><span><b>{title}</b><small>Over a conversation</small></span>
+                  <Select pill label={title} {value} options={sideOptions(value)} onchange={(to) => setSide(side, to as SideAction)} /></div>
+              {/each}
               {#each swipes as { name, icon, title, text } (name)}{@render toggle(title, text, prefs[name], (on) => setSwipe(name, on), icon)}{/each}
             </div>
           {:else if shown.key === 'usage'}
@@ -196,6 +274,7 @@
       </div>
     {/if}
   </div>
+  <input class="sr" type="file" accept=".ttf,.otf,.woff,.woff2" tabindex="-1" aria-label="Font file" bind:this={file} onchange={take} />
   <CloseButton />
 </dialog>
 

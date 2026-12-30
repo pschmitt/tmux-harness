@@ -22,21 +22,36 @@
   import { near } from './lib/near.svelte'
   import type { PanelDock } from './lib/panels.svelte'
   import { prefs } from './lib/prefs.svelte'
+  import { ABOVE, opensAt } from './lib/reading'
   import { sessions } from './lib/sessions.svelte'
   import { blocks, shortPath } from './lib/timeline'
   import type { Session } from './lib/types'
   import { tray as trayOf } from './lib/uploads.svelte'
 
-  /** The conversation next to the open one: what a swipe pulls in. Its end, or until that is here what the list knows of it.
+  /** The conversation next to the open one: what a swipe pulls in. Where it opens, or until that is here what the list knows of it.
       Its header and its prompt are made of the same parts as the real ones, so that nothing changes when it is there. */
   let { s, before, dock }: { s: Session; before: boolean; dock: PanelDock } = $props()
   let all = $derived(blocks(near.of(s.id) ?? []))
-  let end = $derived(all.slice(-8))
+  let first = $derived(opensAt(s.id, all))
+  let end = $derived(all.slice(Math.min(-8, first ? all.findIndex((b) => b.id === first) - all.length : 0)))
   let tray = $derived(trayOf(s.id))
   let text = $derived(localStorage.getItem(`draft:${s.id}`) ?? '')
   let filled = $derived(!!text.trim() || tray.items.length > 0)
   let quick = $derived(s.state !== 'working' && !s.dialog && !filled ? (s.options ?? []) : [])
   const nothing = () => {}
+  /** Down from its end to where it will open. */
+  function opening(column: HTMLElement) {
+    const at = first && column.querySelector<HTMLElement>(`[data-first="${CSS.escape(first)}"]`)
+    const place = () => {
+      const more = column.offsetHeight - column.parentElement!.clientHeight
+      const start = at ? at.offsetTop - column.offsetTop - ABOVE : more
+      column.style.translate = start < more - 8 ? `0 ${more - start}px` : ''
+    }
+    const resized = new ResizeObserver(place)
+    resized.observe(column)
+    resized.observe(column.parentElement!)
+    return () => resized.disconnect()
+  }
 </script>
 
 <div class={['beside', { before }]} aria-hidden="true" inert>
@@ -56,9 +71,9 @@
     <ViewSwitch session={s} view="chat" />
   </header>
   <div class="end">
-    <div class={['column', { whole: all.length && all.length === end.length }]}>
+    <div class={['column', { whole: all.length && all.length === end.length }]} {@attach opening}>
       {#each end as block, n (block.id)}
-        <div class="block">
+        <div class="block" data-first={block.id === first ? first : undefined}>
           <svelte:boundary>
             {#if block.type === 'work'}<Work items={block.items} conversation={s.id} />
             {:else if block.type === 'notes'}{#each block.items.slice(-2) as item (item.id)}<Message {item} session={s} />{/each}
