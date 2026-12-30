@@ -13,5 +13,8 @@ description: |
   into a conversation, attaching from the latest photos and the camera, and
   dictation with the phone's speech recognition.
 
+  Twice a day it asks GitHub for a newer build of itself and tells you of one;
+  that can be switched off in its settings. F-Droid's updates work as well.
+
   It needs a tmux-harness server of your own, reachable over HTTPS, that lets
   the app sign in. The browser signs you in; the app sees no password.
