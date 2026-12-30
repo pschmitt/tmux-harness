@@ -34,6 +34,10 @@ class Settings(private val context: Context) {
     var sheet by switch("sheet", true)
     var lock by switch("lock", false)
 
+    /** The app looks for updates of itself, and installs them, when nobody asks for it. */
+    var updateCheck by switch("update_check", true)
+    var updateInstall by switch("update_install", false)
+
     private fun switch(name: String, usual: Boolean) = object : kotlin.properties.ReadWriteProperty<Settings, Boolean> {
         override fun getValue(thisRef: Settings, property: kotlin.reflect.KProperty<*>) = kept.getBoolean(name, usual)
 

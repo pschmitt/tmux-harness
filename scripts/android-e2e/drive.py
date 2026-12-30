@@ -12,6 +12,7 @@ import base64
 import hashlib
 import http.client
 import http.cookiejar
+import http.server
 import json
 import math
 import os
@@ -23,6 +24,8 @@ import ssl
 import struct
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -216,7 +219,7 @@ def dialog(name):
 def talk():
     """The app, with the conversation open and nothing over it."""
     sh("cmd statusbar collapse", check=False)
-    if APP not in top() or "OptionsActivity" in top():
+    if f"{APP}/dev.pschmitt.tmuxharness.MainActivity" not in top():
         sh(f"am start -W --activity-clear-top -n {MAIN}")
     ask("document.querySelectorAll('dialog[open]').forEach((d) => d.close())")
     if not ask(f"!!{PROMPT}"):
@@ -1199,6 +1202,325 @@ def pin():
     time.sleep(2)
     sh("input text 1234; sleep 0.5; input keyevent KEYCODE_ENTER")
     until(lambda: "BiometricPrompt" not in sh("dumpsys window | grep mCurrentFocus"), "the PIN is not taken")
+
+
+# --- updates
+
+
+class Releases:
+    """What GitHub would be: the newest commit, what changed, and the files. Each fault is one that has to be refused."""
+
+    old, new = "1" * 40, "2" * 40
+
+    def __init__(self):
+        self.ahead, self.files, self.fault, self.asked = 0, {}, None, []
+        ours = self
+
+        class Answers(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                ours.asked.append(self.path)
+                try:
+                    self.answer(self.path)
+                except OSError:
+                    # The app hung up
+                    self.close_connection = True
+
+            def answer(self, path):
+                if ours.fault == "enough":
+                    return self.say(b"{}", 403, {"X-RateLimit-Reset": str(int(time.time()) + 900)})
+                newest = ours.new if ours.ahead else ours.old
+                if path == "/api/git/ref/tags/latest":
+                    if self.headers["If-None-Match"] == f'"{newest}"':
+                        return self.say(b"", 304)
+                    return self.say(json.dumps({"object": {"sha": newest, "type": "commit"}}).encode(), 200, {"ETag": f'"{newest}"'})
+                if path.startswith(f"/api/compare/{ours.old}...{ours.new}?"):
+                    return self.say(json.dumps({"ahead_by": ours.ahead, "behind_by": 0}).encode())
+                if path.startswith(f"/api/commits?sha={ours.new}&path=android&"):
+                    changes = ["A bell that rings\n\nAnd more about it", "The widget has corners"]
+                    return self.say(json.dumps([{"sha": str(n) * 40, "commit": {"message": m}} for n, m in enumerate(changes, 3)]).encode())
+                file = ours.files.get(path.removeprefix("/files/"))
+                if file is None:
+                    return self.say(b"", 404)
+                if ours.fault == "elsewhere" and path.endswith(".apk"):
+                    return self.say(b"", 302, {"Location": f"https://localhost:{PORT}/app.apk"})
+                self.say(file)
+
+            def say(self, body, code=200, more={}):
+                self.send_response(code)
+                for name, value in {"Content-Length": len(body), **more}.items():
+                    self.send_header(name, str(value))
+                self.end_headers()
+                large = len(body) > 100_000
+                for at in range(0, len(body), 65536):
+                    if large and ours.fault == "cut" and at > len(body) // 2:
+                        self.close_connection = True
+                        return
+                    self.wfile.write(body[at : at + 65536])
+                    if large and ours.fault == "slow":
+                        # uiautomator reads a screen only while nothing on it changes
+                        time.sleep(1.5)
+
+            def log_message(self, *_):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 8445), Answers)
+        tls = pathlib.Path(os.environ["CA"]).parent
+        trust = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        trust.load_cert_chain(tls / "server.pem", tls / "server.key")
+        self.server.socket = trust.wrap_socket(self.server.socket, server_side=True)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        adb("reverse", "tcp:8445", "tcp:8445")
+
+    def release(self, apk, sum_of=None, ahead=1):
+        name = "tmux-harness-android-latest-app-release.apk"
+        self.ahead = ahead
+        self.files = {name: apk, "SHA256SUMS": f"{hashlib.sha256(sum_of or apk).hexdigest()}  {name}\n".encode()}
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        adb("reverse", "--remove", "tcp:8445", check=False)
+
+
+def build():
+    return int(re.search(r"versionCode=(\d+)", sh(f"dumpsys package {APP}"))[1])
+
+
+def by():
+    return re.search(r"installerPackageName=(\S+)", sh(f"dumpsys package {APP}"))[1]
+
+
+def planned():
+    return [int(n) for n in re.findall(rf"JOB #\S+?/(\d+): \S+ {re.escape(APP)}/", sh("dumpsys jobscheduler"))]
+
+
+def updates():
+    """The page of the settings about updates."""
+    if "UpdatesActivity" in top():
+        return
+    sh(f"am start -W -n {APP}/dev.pschmitt.tmuxharness.OptionsActivity")
+    to_end()
+    tap("Updates")
+    until(lambda: there("Installed: .*"), "there is no page about updates")
+
+
+def up():
+    """To the beginning of the page."""
+    sh("input swipe 500 700 500 1800 200")
+    time.sleep(1)
+
+
+def updated(to, was):
+    """The new version is there, opened by itself, and shows the conversation again."""
+    until(lambda: build() == to, "it is not updated", 60)
+    until(lambda: APP in top() and pid(), "it is not opened again", 30)
+    wait(f"location.hash === {json.dumps(was)} && !!{PROMPT}", "it comes back elsewhere", 40)
+
+
+def test_updates():
+    """The app updates itself: only to what is newer and has its signature, and not while something would be lost."""
+    github = Releases()
+    try:
+        update(github)
+    finally:
+        github.close()
+
+
+def update(github):
+    old = pathlib.Path(os.environ["APK"]).read_bytes()
+    new = pathlib.Path(os.environ["NEWER"]).read_bytes()
+    first = build()
+    talk()
+    was = ask("location.hash")
+
+    updates()
+    assert not github.asked, f"it asks before anybody wants it: {github.asked}"
+    tap("Check now")
+    until(lambda: there("This is the newest build\\."), "it does not say that there is none")
+    assert github.asked == ["/api/git/ref/tags/latest"], f"it asks for more than it needs: {github.asked}"
+    github.fault = "enough"
+    tap("Check now")
+    until(lambda: there("GitHub takes no more questions from this network until .*"), "it does not say when it may ask again")
+    github.fault = None
+    github.release(new)
+    tap("Check now")
+    until(lambda: there(f"Build {first + 1} is there", "Update", ".*A bell that rings\n.*corners"), "it does not find the update")
+    shot("40-update")
+    tap("Check now")
+    until(lambda: github.asked[-2:].count("/api/git/ref/tags/latest") == 1 and there("Update"), "it does not look again")
+
+    # None of these may get in
+    bad = bytes([old[0]]) + bytes(b ^ 1 for b in new[1:200]) + new[200:]
+    signed = resigned(new)
+    other = adb("exec-out", "cat", sh("pm path com.android.shell").splitlines()[0].removeprefix("package:"), binary=True)
+    for name, apk, sum_of, fault, answer in [
+        ("a checksum that is not its own", new, old, None, "The download is damaged.*"),
+        ("a file that is no app", bad, None, None, "The download is damaged.*"),
+        ("another app", other, None, None, "The download is another app.*"),
+        ("another signature", signed, None, None, "The download is not signed with this app's key.*"),
+        ("the version that is installed", old, None, None, "The download is not newer than this app.*"),
+        ("half a file", new, None, "cut", "The download ended too early.*|GitHub does not answer\\."),
+        ("a way elsewhere", new, None, "elsewhere", "GitHub's answer makes no sense.*|The download leads to .*"),
+    ]:
+        github.release(apk, sum_of)
+        github.fault = fault
+        tap("Update")
+        until(lambda: there(answer), f"{name}: not refused", 60)
+        assert build() == first, f"{name}: installed"
+        assert not sh(f"run-as {APP} ls no_backup/update 2>/dev/null", check=False), f"{name}: the file stays"
+    shot("41-refused")
+    github.fault = None
+    github.release(new)
+
+    # What somebody writes is not lost
+    talk()
+    press(PROMPT)
+    write("not yet")
+    wait(f"/not yet/i.test({TOLD})", "no draft")
+    updates()
+    tap("Update")
+    until(lambda: there("Something is still open in the app.*"), "a draft does not hold it up")
+    talk()
+    clear()
+
+    # A bar with the real share, and a way to stop it
+    updates()
+    github.fault = "slow"
+    tap("Update")
+    until(lambda: there("Downloading the update", "\\d+%, .* of .*", "Cancel"), "nothing tells how far it is")
+    shot("42-loading")
+    sh("input keyevent KEYCODE_HOME")
+    if not PHONE:
+        sh(f"pm grant {APP} android.permission.POST_NOTIFICATIONS", check=False)
+        until(lambda: any("Downloading the update" in n and "%" in n for n in update_notes()), "no notification while it is out of sight")
+    updates()
+    tap("Cancel")
+    until(lambda: there("Update", "Check now") and not there("Cancel"), "it does not stop")
+    until(lambda: not any("Downloading" in n for n in update_notes()), "the notification stays")
+    assert build() == first
+    github.fault = None
+
+    if PHONE:
+        return
+
+    # Without Shizuku, Android asks
+    to_bottom()
+    until(lambda: there("Shizuku is not installed.*", "Get Shizuku"), "it does not say that Shizuku is not there")
+    up()
+    sh(f"appops set {APP} REQUEST_INSTALL_PACKAGES allow")
+    tap("Update")
+    until(lambda: "packageinstaller" in top().lower(), "Android does not ask", 60)
+    time.sleep(1)
+    shot("43-android-asks")
+    tap("Cancel")
+    until(lambda: there("Update", "Check now"), "after a No it does not rest", 30)
+    assert build() == first
+    tap("Update")
+    until(lambda: "packageinstaller" in top().lower(), "Android does not ask again", 60)
+    time.sleep(1)
+    tap("Update")
+    until(lambda: build() == first + 1, "Android does not install it", 60)
+    time.sleep(3)
+    talk()
+    assert ask("location.hash") == was, "it comes back elsewhere"
+    updates()
+    until(lambda: there(f"Installed: .*build {first + 1} .*"), "it does not say what is installed")
+    assert not there("Update"), "it offers what is installed"
+
+    if not os.environ.get("SHIZUKU"):
+        print("     $SHIZUKU is no APK: updates without a question are not tested", flush=True)
+        return
+    try:
+        silent(github, first, was)
+    finally:
+        adb("uninstall", "moe.shizuku.privileged.api", check=False)
+
+
+def silent(github, first, was):
+    """Through Shizuku there is no question, and it can go by itself."""
+
+    def back():
+        """The first version again, recorded as from another app (one that is there), with all that ours has kept."""
+        adb("install", "-r", "-d", "-i", "com.android.settings", os.environ["APK"])
+        assert build() == first and by() == "com.android.settings", f"build {build()} by {by()}"
+        talk()
+
+    back()
+    adb("install", "-r", os.environ["SHIZUKU"])
+    updates()
+    until(lambda: there("Shizuku is not running.*", "Open Shizuku"), "it does not say that Shizuku is not running")
+    lib = sh("pm path moe.shizuku.privileged.api").splitlines()[0].removeprefix("package:").rsplit("/", 1)[0]
+    sh(f"{lib}/lib/*/libshizuku.so")
+    until(lambda: there("Shizuku is running, but this app may not use it yet.*"), "it does not say that it may not use it", 30)
+    to_bottom()
+    shot("44-shizuku")
+    tap("Allow it")
+    tap("Allow all the time")
+    until(lambda: there("Shizuku is ready.*"), "it is not ready")
+    up()
+    tap("Check now")
+    tap("Update")
+    updated(first + 1, was)
+    assert by() == "com.android.settings", f"it is recorded as from {by()} now"
+
+    # By itself: found by one job, put in place by the other, once nobody looks
+    back()
+    assert planned() == [1], f"planned: {planned()}"
+    updates()
+    to_bottom()
+    flip("Install by itself")
+    until(lambda: on("Install by itself"), "it is not on")
+    shot("45-by-itself")
+    sh("input keyevent KEYCODE_HOME")
+    time.sleep(2)
+    sh(f"cmd jobscheduler run -f {APP} 1")
+    until(lambda: 2 in planned() or build() == first + 1, "nothing is planned", 30)
+    sh(f"cmd jobscheduler run -f {APP} 2", check=False)
+    until(lambda: build() == first + 1, "it is not updated by itself", 90)
+    time.sleep(3)
+    assert APP not in top(), "it comes to the front by itself"
+    until(lambda: any(f"Updated to build {first + 1}" in n for n in update_notes()), "it does not say so")
+    talk()
+    assert ask("location.hash") == was, "it comes back elsewhere"
+
+    # Shizuku ends: Android asks again, and nothing breaks
+    back()
+    sh("pkill -f shizuku_server", check=False)
+    updates()
+    until(lambda: there("Shizuku is not running.*"), "it does not say that Shizuku has ended", 30)
+
+    # Off is off
+    to_bottom()
+    flip("Look for updates by itself")
+    until(lambda: not on("Look for updates by itself"), "it is not off")
+    assert not planned(), f"still planned: {planned()}"
+    flip("Look for updates by itself")
+    until(lambda: planned() == [1], "not planned again")
+
+
+def to_bottom():
+    sh("input swipe 500 1700 500 300 200")
+    time.sleep(1)
+
+
+def update_notes():
+    return [n for n in sh("dumpsys notification --noredact").split("NotificationRecord(")[1:] if f"pkg={APP}" in n and "channel=updates" in n]
+
+
+def resigned(apk):
+    """The same app with the signature of somebody else."""
+    with tempfile.TemporaryDirectory() as there_:
+        dir_ = pathlib.Path(there_)
+        (dir_ / "a.apk").write_bytes(apk)
+        subprocess.run(
+            ["keytool", "-genkeypair", "-keystore", dir_ / "k", "-storepass", "invented", "-alias", "k", "-keyalg", "RSA", "-keysize", "2048", "-dname", "CN=somebody else"],
+            check=True, capture_output=True,
+        )
+        sign = next(pathlib.Path(os.environ["ANDROID_HOME"]).glob("build-tools/*/apksigner"))
+        subprocess.run([sign, "sign", "--ks", dir_ / "k", "--ks-pass", "pass:invented", dir_ / "a.apk"], check=True, capture_output=True)
+        return (dir_ / "a.apk").read_bytes()
 
 
 def test_signout():

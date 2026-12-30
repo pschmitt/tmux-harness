@@ -41,6 +41,7 @@
   import { grouped, needsYou, sessions } from './lib/sessions.svelte'
   import { seen } from './lib/seen.svelte'
   import { native } from './lib/native.svelte'
+  import { unfinished } from './lib/unfinished'
   import { recent, remember, shared } from './lib/shared.svelte'
   import { shortPath } from './lib/timeline'
   import { installing, watchClicks } from './lib/pwa.svelte'
@@ -348,6 +349,7 @@
     shortcut()
     void shared.look()
     native.opens = (id) => (id ? open(id) : start('new'))
+    native.busy = unfinished
     native.start(shared)
     const wake = () => { if (!document.hidden) void outbox.load().then(() => outbox.wake()) }
     wake()

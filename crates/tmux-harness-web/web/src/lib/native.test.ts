@@ -43,6 +43,19 @@ describe('the line to the Android app', () => {
     native.look()
     expect(said.at(-1)).toEqual({ type: 'look', color: '#e6ebf3', act: '#1f62a8' })
   })
+  it('says whether something would be lost with it', async () => {
+    const { native, said, shares, tell } = app()
+    native.start(shares)
+    await tell({ type: 'busy' })
+    expect(said.at(-1)).toEqual({ type: 'busy', on: false })
+    native.busy = () => true
+    await tell({ type: 'busy' })
+    expect(said.at(-1)).toEqual({ type: 'busy', on: true })
+    native.busy = () => false
+    native.listen('en', { heard: () => {}, ended: () => {} })
+    await tell({ type: 'busy' })
+    expect(said.at(-1)).toEqual({ type: 'busy', on: true })
+  })
   it('quotes when the menu says so', async () => {
     const { native, shares, tell } = app()
     native.start(shares)

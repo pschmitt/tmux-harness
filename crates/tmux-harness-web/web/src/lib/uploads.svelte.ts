@@ -94,6 +94,9 @@ export class Tray {
   }
 }
 
+/** Files that no prompt has taken along yet. */
+export const unsent = () => [...trays.values()].some((t) => t.items.length > 0)
+
 export function tray(conversation: string): Tray {
   let found = trays.get(conversation)
   if (!found) trays.set(conversation, (found = new Tray(conversation)))

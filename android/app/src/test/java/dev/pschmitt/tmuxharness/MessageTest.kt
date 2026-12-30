@@ -22,6 +22,7 @@ class MessageTest {
     @Test fun takesWhatIsForThePhone() {
         assertEquals(Message.Bell(true), Message.parse("""{"type":"bell","on":true}"""))
         assertEquals(Message.Awake(false), Message.parse("""{"type":"awake","on":false}"""))
+        assertEquals(Message.Busy(true), Message.parse("""{"type":"busy","on":true}"""))
         assertEquals(Message.Options, Message.parse("""{"type":"options"}"""))
         assertEquals(
             Message.Talks(listOf(Message.Named("lap/claude:1", "Fix it"))),

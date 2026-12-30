@@ -243,6 +243,7 @@ class Watch : Service() {
 /** Goes on after the phone was started or the app updated, and looks after the connection when it is time. */
 class Starts : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) Updates.arrive(context)
         if (!Alerts.on(context)) return
         when (intent.action) {
             Watch.LOOK -> Watch.look(context)

@@ -41,6 +41,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.webkit.WebViewCompat
 import java.io.IOException
+import java.lang.ref.WeakReference
 
 /** The page of the server, and what a browser would do around it. */
 class MainActivity : LockedActivity() {
@@ -77,6 +78,8 @@ class MainActivity : LockedActivity() {
         if (granted) ear.start(language) else page.tell(Told.heardAll("not-allowed"))
     }
 
+    private val isPrepared get() = ::view.isInitialized
+
     private enum class Panel { SIGN_IN, PROBLEM }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -88,6 +91,8 @@ class MainActivity : LockedActivity() {
             return finish()
         }
         this.server = server
+        current = WeakReference(this)
+        Updates.plan(this)
         setContentView(R.layout.main)
         ear = Ear(this, { page.tell(Told.heard(it)) }, { page.tell(Told.heardAll(it)) })
         page = Page(server, ::heard)
@@ -103,9 +108,15 @@ class MainActivity : LockedActivity() {
         signIn = savedInstanceState?.getString("verifier")?.let(::SignIn)
         url = savedInstanceState?.getString("url")
         savedInstanceState?.let(files::restore)
+        val kept = Updates.Kept(this)
+        val left = kept.url()?.takeIf(server::owns)
+        if (kept.arrived()) {
+            if (kept.shown) Toast.makeText(this, getString(R.string.update_done, BuildConfig.VERSION_CODE), Toast.LENGTH_LONG).show()
+            kept.stay()
+        }
         val before = savedInstanceState?.getBundle("page")
         if (before == null || view.restoreState(before) == null) {
-            view.loadUrl(savedInstanceState?.getString("url")?.takeIf(server::owns) ?: server.at("/"))
+            view.loadUrl(savedInstanceState?.getString("url")?.takeIf(server::owns) ?: left ?: server.at("/"))
         }
         if (savedInstanceState == null) take(intent)
     }
@@ -251,6 +262,11 @@ class MainActivity : LockedActivity() {
                 if (!message.taken) backInHistory()
             }
 
+            is Message.Busy -> {
+                idle?.invoke(!message.on)
+                idle = null
+            }
+
             is Message.Listen -> listen(message.language)
             is Message.Hush -> if (message.drop) ear.drop() else ear.stop()
             is Message.Bell -> notify(message.on) { problem ->
@@ -301,6 +317,11 @@ class MainActivity : LockedActivity() {
                 Way.NOWHERE -> Unit
             }
             return true
+        }
+
+        /** Also from one conversation to the next. */
+        override fun doUpdateVisitedHistory(view: WebView, url: String, again: Boolean) {
+            lastUrl = url
         }
 
         override fun onPageStarted(view: WebView, url: String, icon: Bitmap?) {
@@ -504,7 +525,34 @@ class MainActivity : LockedActivity() {
         else microphone.launch(Manifest.permission.RECORD_AUDIO)
     }
 
+    // --- updates
+
+    private var idle: ((Boolean) -> Unit)? = null
+
+    private fun idle(answer: (Boolean) -> Unit) {
+        when {
+            signIn != null || shared != null || place != null || files.busy -> answer(false)
+            panel != null -> answer(true)
+            // It is still loading, or says nothing
+            !page.listens -> answer(false)
+            else -> {
+                idle = answer
+                page.tell(Told.busy())
+            }
+        }
+    }
+
     companion object {
+        private var current: WeakReference<MainActivity>? = null
+        private val open get() = current?.get()?.takeIf { it.isPrepared && !it.isDestroyed }
+
+        /** Whether the app could end now without a loss: no draft, no upload, nothing being said, chosen or signed in to. On the main thread. */
+        fun idle(answer: (Boolean) -> Unit) = open?.idle(answer) ?: answer(true).let {}
+
+        /** Where the page is, or was last. */
+        @Volatile var lastUrl: String? = null
+            private set
+
         /** Somebody looks at the page, which rings by itself then. */
         @Volatile var inFront = false
             private set

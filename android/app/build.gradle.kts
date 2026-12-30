@@ -11,6 +11,12 @@ val commits = providers.exec {
     isIgnoreExitValue = true
 }.standardOutput.asText.get().trim().toIntOrNull() ?: 1
 
+// The commit and its time, by which the app knows what is newer (docs/android.md)
+val commit = providers.exec {
+    commandLine("git", "-C", rootProject.projectDir.path, "log", "-1", "--format=%H %cI")
+    isIgnoreExitValue = true
+}.standardOutput.asText.get().trim().split(' ').takeIf { it.size == 2 } ?: listOf("", "")
+
 android {
     namespace = "dev.pschmitt.tmuxharness"
     compileSdk = 36
@@ -24,7 +30,14 @@ android {
         targetSdk = 36
         val (major, minor, patch) = release.destructured
         versionName = "$major.$minor.$patch"
-        versionCode = commits
+        // The device test updates to a build that is newer than its first one; checkReleaseVersion takes none of those
+        versionCode = commits + (providers.gradleProperty("newerBy").orNull?.toInt() ?: 0)
+        buildConfigField("String", "COMMIT", "\"${commit[0]}\"")
+        buildConfigField("String", "COMMITTED", "\"${commit[1]}\"")
+        // Only a release updates itself, and only to what has its signature
+        buildConfigField("String", "UPDATE_API", "\"\"")
+        buildConfigField("String", "UPDATE_FILES", "\"\"")
+        buildConfigField("String", "CERTIFICATE", "\"51db25f7952a1cf5ced1b8df3f59204fdf097cd8d8116b5cff940a511e6569d3\"")
     }
 
     signingConfigs.getByName("debug") {
@@ -42,7 +55,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            buildConfigField("String", "UPDATE_API", "\"https://api.github.com/repos/pschmitt/tmux-harness\"")
+            buildConfigField("String", "UPDATE_FILES", "\"https://github.com/pschmitt/tmux-harness/releases/download/latest\"")
             signingConfig = signingConfigs.getByName("debug")
         }
         // The release, but it trusts the certificates of the test's own server, and the test can look into its page
@@ -50,6 +65,12 @@ android {
             initWith(getByName("debug"))
             applicationIdSuffix = ".e2e"
             matchingFallbacks += "debug"
+            // Its updates come from the test, whatever key it is signed with
+            buildConfigField("String", "COMMIT", "\"${"1".repeat(40)}\"")
+            buildConfigField("String", "COMMITTED", "\"2026-01-01T00:00:00+00:00\"")
+            buildConfigField("String", "UPDATE_API", "\"https://localhost:8445/api\"")
+            buildConfigField("String", "UPDATE_FILES", "\"https://localhost:8445/files\"")
+            buildConfigField("String", "CERTIFICATE", "\"\"")
         }
     }
     // Its unit tests are the ones that the CI runs; without this there are only those of the debug build
@@ -78,6 +99,9 @@ dependencies {
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.browser:browser:1.9.0")
     implementation("androidx.webkit:webkit:1.15.0")
+    // Updates without a question, for who has it
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")
     // Android's own is empty in unit tests
     testImplementation("org.json:json:20250517")

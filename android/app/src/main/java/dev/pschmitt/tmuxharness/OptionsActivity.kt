@@ -32,6 +32,7 @@ class OptionsActivity : LockedActivity() {
         }
         findViewById<TextView>(R.id.version).text = getString(R.string.version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
         findViewById<View>(R.id.server).setOnClickListener { startActivity(Intent(this, ServerActivity::class.java)) }
+        findViewById<View>(R.id.updates).setOnClickListener { startActivity(Intent(this, UpdatesActivity::class.java)) }
         findViewById<View>(R.id.sounds).setOnClickListener {
             startActivity(Intent(ACTION_APP_NOTIFICATION_SETTINGS).putExtra(EXTRA_APP_PACKAGE, packageName))
         }
@@ -94,6 +95,13 @@ class OptionsActivity : LockedActivity() {
 
     private fun draw() {
         findViewById<TextView>(R.id.address).text = settings.server?.origin?.removePrefix("https://") ?: getString(R.string.which_server)
+        findViewById<View>(R.id.updates).visibility = if (Updates.possible(this)) View.VISIBLE else View.GONE
+        val found = Updates.Kept(this).found
+        findViewById<TextView>(R.id.updates_now).text = when {
+            found != null -> getString(R.string.update_there, found.code)
+            settings.updateCheck -> getString(R.string.update_looks)
+            else -> getString(R.string.update_asked)
+        }
         val on = Alerts.on(this)
         for ((id, checked) in listOf(
             R.id.notes to on,

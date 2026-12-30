@@ -168,6 +168,31 @@
             android:textSize="15sp"
             android:visibility="gone" />
 
+        <LinearLayout
+            android:id="@+id/updates"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="?android:attr/selectableItemBackground"
+            android:gravity="center_vertical"
+            android:minHeight="56dp"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/updates"
+                android:textColor="@color/text"
+                android:textSize="17sp" />
+
+            <TextView
+                android:id="@+id/updates_now"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="@color/act"
+                android:textSize="15sp" />
+        </LinearLayout>
+
         <TextView
             android:id="@+id/version"
             style="@style/Words"

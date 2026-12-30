@@ -33,6 +33,9 @@ sealed interface Message {
     /** A terminal is shown, or not any more. */
     data class Awake(val on: Boolean) : Message
 
+    /** Its answer to [Told.busy]: something is open that would be lost with the page. */
+    data class Busy(val on: Boolean) : Message
+
     /** Show the app's own settings. */
     data object Options : Message
 
@@ -56,6 +59,7 @@ sealed interface Message {
                     "hush" -> Hush(json.getBoolean("drop"))
                     "bell" -> Bell(json.getBoolean("on"))
                     "awake" -> Awake(json.getBoolean("on"))
+                    "busy" -> Busy(json.getBoolean("on"))
                     "options" -> Options
                     "talks" -> talks(json.getJSONArray("all"))
                     else -> null
@@ -92,6 +96,7 @@ object Told {
     fun open(id: String?) = say("open", "id" to id)
     fun quote() = say("quote")
     fun back() = say("back")
+    fun busy() = say("busy")
     fun heard(words: String) = say("heard", "words" to words)
 
     /** Of [Message.Listen]; `error`: as the browser's own speech recognition names them. */

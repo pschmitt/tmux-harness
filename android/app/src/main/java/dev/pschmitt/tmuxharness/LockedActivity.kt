@@ -32,6 +32,7 @@ abstract class LockedActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         count++
+        if (count == 1) Updates.seen(this)
         secret(settings.lock)
         if (settings.lock && !open()) cover() else uncover()
     }
@@ -40,6 +41,7 @@ abstract class LockedActivity : ComponentActivity() {
         super.onStop()
         count--
         if (count == 0 && cover == null) leftAt = SystemClock.elapsedRealtime()
+        if (count == 0) Updates.seen(this)
     }
 
     override fun onDestroy() {
@@ -166,7 +168,10 @@ abstract class LockedActivity : ComponentActivity() {
     companion object {
         /** So long the app may be out of sight before it asks again. */
         private const val GRACE = 60_000L
-        private var count = 0
+        @Volatile private var count = 0
+
+        /** Somebody sees one of the app's screens. */
+        val shown get() = count > 0
         private var unlocked = false
         private var leftAt = 0L
     }

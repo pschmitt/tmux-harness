@@ -129,6 +129,9 @@ class FileChooser(private val activity: ComponentActivity, private val around: A
     /** The app is in front again: there may be new photos. */
     fun refresh() = sheet?.refresh()
 
+    /** Something is being chosen, here or in another app. */
+    val busy get() = waiting != null || out
+
     /** The app's lock is over the page. What another app is still asked for goes on. */
     fun covered() = if (out) close() else answer(emptyList())
 

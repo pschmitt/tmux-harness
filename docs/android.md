@@ -11,6 +11,7 @@ without an update of it. The app adds what a browser does not let a page do:
 - **[Attaching](#attaching)** from a sheet with the latest photos and videos and the camera.
 - **Dictation** with the phone's speech recognition, which WebView has none of.
 - **[Notifications](#notifications)** with Allow, Deny and Reply, also while the app is closed.
+- **[Updates](#updates)** of itself from this project's releases, with Shizuku without a question.
 - A [lock](#the-apps-settings), a widget, a tile, and the latest conversations in the launcher and when sharing.
 - Its own window and icon, no address bar, and no browser that forgets the page.
 
@@ -73,8 +74,8 @@ own `Origin`, and a user who is not allowed does not get in.
 
 - The page and the app talk over `window.tmuxHarnessApp`, a line that WebView gives to the server's origin only,
   and of which the app hears the main frame only. A handful of messages go over it (`Message.kt`,
-  `lib/native.svelte.ts`): what is selected, what colour the bars get, Back, dictation, what was shared, the bell, and the
-  latest conversations. None of them reads a file or starts a program. The page knows the app by this line, not by the user agent, and in a
+  `lib/native.svelte.ts`): what is selected, what colour the bars get, Back, dictation, what was shared, the bell, the
+  latest conversations, and whether something is open that an update would end. None of them reads a file or starts a program. The page knows the app by this line, not by the user agent, and in a
   browser nothing changes.
 - Nothing but the server's own origin loads in the app. Other links open in the browser; schemes that are not for
   the web open nothing.
@@ -86,7 +87,8 @@ own `Origin`, and a user who is not allowed does not get in.
 Permissions that Android asks for: the microphone at the first dictation, notifications when they are switched on, and
 photos and videos when somebody presses *Show photos* where files are [attached](#attaching).
 Without a question it has the internet, the state of the network, vibration, a service in the foreground and the
-start with the phone (both only used for notifications), and fingerprint and face for the lock, of which it hears
+start with the phone (both only used for notifications), the wish to install an [update](#updates), for which Android asks
+each time, and fingerprint and face for the lock, of which it hears
 only yes or no. The speech recognition is the phone's own and may send what it hears to its maker.
 
 ## Attaching
@@ -155,12 +157,59 @@ leaves nothing behind:
 | **Conversations outside the app** | no | the latest four, by their titles: hold the app's icon to open one, or choose one as the target when another app shares something. It goes into the prompt of that conversation, unsent |
 | **Screen stays on in a terminal** | yes | |
 | **Photos and camera when attaching** | no | the [sheet](#attaching). Off, there is Android's own chooser, and the app gives back its access to photos (Android 13 and newer; before that, take it back in Android's settings) |
+| **Updates**: look for them by itself | no | asks GitHub twice a day; [more](#updates) |
+| **Updates**: install by itself | yes | needs Shizuku |
 | **Lock the app** | yes | asks for the finger, the face or the phone's lock at the start and after a minute away. No conversations in the launcher and the widget then, notifications that say only that somebody needs you or is done, without answers, and no picture in the list of recent apps |
 
 There is also a **widget** for the home screen, with who needs you, works or is done; it needs
 notifications to be on. A **tile** for the quick settings opens the dialog for a new conversation.
 
 The lock keeps somebody out who has the unlocked phone in the hand.
+
+## Updates
+
+*App settings*, *Updates* shows what is installed, what is newer and what changed in the app since. *Check now* and *Update*
+do what they say, with the steps, a bar with the real share, and *Cancel* until Android begins to install. Out of sight the
+same is a notification.
+
+| | At first | Off |
+|---|---|---|
+| **Look for updates by itself** | on: twice a day, over any network, and a notification for a new build if the app may show any | no request at all until you press *Check now* |
+| **Install by itself** | off | on: through Shizuku only, on a network without a data limit, while the app is out of sight |
+
+- **[Shizuku](https://shizuku.rikka.app/)** lets an app do what `adb` may, if you allow it there. With it an update needs no
+  question, and the app opens again where it was, if it was open. Without it, or while it does not run, Android's own
+  installer asks each time, and at the first time whether this app may install anything.
+- **Nothing gets lost**: while there is a draft, a dialog (a picture being edited, say), an upload, a recording or a
+  sign-in, the app does not update. *Update* says so, and *Install by itself* tries again later. The page answers
+  that, so its server has to be of this version or newer.
+- **What is asked**: GitHub hears the commits that are compared and the phone's address, as with any download. The
+  first request is for the newest commit; only if that is another one, two more tell how much newer it is and what
+  changed. There is no account and no token; without one GitHub answers 60 requests an hour from one address.
+
+### What could go wrong
+
+| Threat | What stands against it |
+|---|---|
+| Somebody gives the app another program | It comes over HTTPS from this repository's releases, whose address is fixed in the app; a redirect goes to GitHub's own hosts only. Its checksum has to be that of `SHA256SUMS`, its name this app's, and its certificate that of the installed app. Android checks the signature once more |
+| Somebody takes over the releases on GitHub | They have the checksums too, but not the key: the certificate does not match, and nothing is installed |
+| An old version with a known fault is offered as new | The version code has to be higher than the installed one |
+| The file is changed after it was checked | It lies in the app's own storage, and what goes to Android is counted again on its way: if one byte differs, the session is dropped before its end |
+| Another app uses the way to Shizuku | What runs there takes orders from this app only, and can put a build in place of this very app and nothing else. Android still wants the same signature |
+| The download breaks off, the phone is full, Shizuku ends, Android refuses | The installed app stays as it is, the file is deleted, and the page says what happened |
+
+A debug build and one that you signed yourself have no updates: nothing published fits their signature.
+
+### Together with F-Droid
+
+Both can be used at once: the build is the same, and each offers only what is newer than what is installed. Android keeps
+who installed an app, and lets only that one update it without a question:
+
+- Through **Shizuku** this record stays as it was. An app from F-Droid stays one of F-Droid's.
+- Through **Android's installer** the app itself is recorded then. F-Droid still shows new builds, but Android asks before
+  F-Droid installs one, and records F-Droid again after that.
+- From Android 14 on a store can also claim to be the *owner* of updates. Android then asks whether another one may
+  update the app; an update through Shizuku is not asked that.
 
 ## Installing
 
@@ -193,6 +242,8 @@ phone in use), against the real gateway with invented conversations and a stand-
 ```sh
 ANDROID_SERIAL=emulator-5554 nix develop .#android-e2e -c scripts/android-e2e/run.sh
 ```
+
+With `SHIZUKU=FILE`, the APK of Shizuku, it also tests updates without a question; without it only those that Android asks about.
 
 It needs a browser with a debugging port there, Chromium by default (`BROWSER=com.android.chrome` for another), and
 a WebView of version 111 or newer.

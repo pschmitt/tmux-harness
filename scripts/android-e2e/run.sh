@@ -2,7 +2,9 @@
 # The Android app on an Android that adb reaches (an emulator or a container; $ANDROID_SERIAL), against the real
 # daemon and gateway with invented data, a stand-in for the OpenID Connect provider, and TLS from a certificate that
 # only this run and its build of the app know. It removes and installs the app's test build, and changes the browser and
-# more on the device; on a phone in use, set PHONE=1 (drive.py). With APK=FILE nothing is built.
+# more on the device; on a phone in use, set PHONE=1 (drive.py). With APK=FILE nothing is built; NEWER=FILE is the build
+# that the app is updated to then. SHIZUKU=FILE is its APK, with which updates without a question are tested too; never
+# on a phone in use.
 # Screenshots land in $OUT (default: ./android-e2e-out). Run it on an rworker:
 #   nix develop .#android-e2e -c scripts/android-e2e/run.sh [TEST...]
 set -euo pipefail
@@ -34,11 +36,16 @@ if [[ ! -f $tls/server.pem || ! -f $raw/test_ca.pem ]]; then
 fi
 
 apk=${APK:-}
+newer=${NEWER:-}
 if [[ -z $apk ]]; then
   (cd "$repo" && cargo build -q -p tmux-harnessd -p tmux-harness-web -p tmux-harness) &
-  gradle -p "$repo/android" --console=plain -q assembleE2e
-  wait $!
   apk=$repo/android/app/build/outputs/apk/e2e/app-e2e.apk
+  newer=$repo/android/app/build/e2e-newer.apk
+  # What the first one is updated to
+  gradle -p "$repo/android" --console=plain -q assembleE2e -PnewerBy=1
+  cp "$apk" "$newer"
+  gradle -p "$repo/android" --console=plain -q assembleE2e
+  wait
 fi
 
 dir=$(mktemp -d /tmp/tmp.XXXXXXXXXX)
@@ -106,4 +113,4 @@ EOF
 nginx -e "$out/nginx.log" -c "$dir/nginx.conf" &
 pids+=($!)
 
-OUT=$out PORT=$port APK=$apk CA=$tls/ca.pem TMUX_SOCKET=$dir/tmux.sock WORK=$dir python3 "$here/drive.py" "$@"
+OUT=$out PORT=$port APK=$apk NEWER=$newer CA=$tls/ca.pem TMUX_SOCKET=$dir/tmux.sock WORK=$dir python3 "$here/drive.py" "$@"

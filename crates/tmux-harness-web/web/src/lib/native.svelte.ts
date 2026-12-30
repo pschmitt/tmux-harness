@@ -31,6 +31,8 @@ export class Native {
   opens?: (id?: string) => void
   /** What Quote in the menu of selected text does, while there is something that can take it. */
   quote?: () => void
+  /** Whether something is open that would be lost with the page. */
+  busy: () => boolean = () => false
   #hearing?: Hearing
   /** A share whose files are still to come. */
   #ringing?: (what: Belled) => void
@@ -140,6 +142,7 @@ export class Native {
     } else if (said.type === 'open') this.opens?.(said.id ?? undefined)
     else if (said.type === 'quote') this.quote?.()
     else if (said.type === 'back') this.#say('back', { taken: closeTop() })
+    else if (said.type === 'busy') this.#say('busy', { on: !!this.#hearing || !!this.#share || this.busy() })
     else if (said.type === 'heard') this.#hearing?.heard(said.words)
     else if (said.type === 'silence') {
       const hearing = this.#hearing
