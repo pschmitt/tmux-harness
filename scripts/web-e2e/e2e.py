@@ -4064,7 +4064,7 @@ def controls(url):
         step("starts offline, and comes back")
 
         # As the system does it for the installed app: a POST that only the service worker sees
-        share = """async (kind) => { const form = new FormData(); form.append('title', 'Seen'); form.append('text', kind === 'text' ? 'see https://example.org' : '')
+        share = """async (kind) => { const form = new FormData(); if (kind !== 'passage') form.append('title', 'Seen'); form.append('text', { text: 'see https://example.org', passage: 'One\\nTwo' }[kind] ?? '')
             if (kind === 'image') { const c = new OffscreenCanvas(40, 30); c.getContext('2d').fillRect(0, 0, 40, 30); form.append('files', new File([await c.convertToBlob()], 'Schöner Schirm.png', { type: 'image/png' })) }
             return (await fetch('/share', { method: 'POST', body: form })).redirected }"""
         p1 = c.new_page()
@@ -4094,6 +4094,14 @@ def controls(url):
         sheet.locator(".talks button").first.click()
         assert p1.url == picked, "the one that was open last comes first"
         expect(p1.locator("footer .prompt-field")).to_have_value("Seen\nsee https://example.org")
+        # Text without a link is something to answer
+        p1.evaluate(share, "passage")
+        p1.reload()
+        expect(sheet.get_by_role("checkbox", name="As a quote")).to_be_checked()
+        time.sleep(0.5)
+        p1.screenshot(path="controls-share-text.png")
+        sheet.locator(".talks button").first.click()
+        expect(p1.locator("footer .prompt-field")).to_have_value("Seen\nsee https://example.org\n\n> One\n> Two\n\n")
         p1.close()
         step("shared from another app")
         print("console errors:", errs)
@@ -4921,6 +4929,12 @@ def menus(url):
         said.locator("[data-text]").evaluate("e => { const t = e.firstChild; getSelection().setBaseAndExtent(t, 0, t, 3) }")
         time.sleep(0.3)
         shot("menus-selected.png", phone)
+        # At the text, but clear of what the system draws there: its menu above, the handles below
+        spot = bar.bounding_box()
+        text = phone.evaluate("(({ top, bottom }) => ({ top, bottom }))(getSelection().getRangeAt(0).getBoundingClientRect())")
+        gap = spot["y"] - text["bottom"] if spot["y"] > text["top"] else text["top"] - spot["y"] - spot["height"]
+        assert (30 if spot["y"] > text["top"] else 64) <= gap <= 90, (spot, text)
+        assert spot["x"] >= 0 and spot["x"] + spot["width"] <= 390, spot
         bar.get_by_role("button", name="Quote").tap()
         expect(bar).to_have_count(0)
         field = phone.get_by_label("Prompt", exact=True)

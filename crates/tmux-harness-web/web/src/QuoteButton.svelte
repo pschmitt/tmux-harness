@@ -3,8 +3,9 @@
   import { tick } from 'svelte'
   import { itemsFor, menu } from './lib/menu.svelte'
   import { composer } from './lib/menus'
+  import { placeAt } from './lib/quote'
 
-  /** Stands at the text that is selected in `within`; on a touch screen above `foot`, out of the way of the system's own menu. */
+  /** Stands at the text that is selected in `within`, above `foot`; on a touch screen out of the way of the system's own menu. */
   let { within, foot }: { within?: HTMLElement; foot?: HTMLElement } = $props()
 
   let button = $state<HTMLElement>()
@@ -26,17 +27,14 @@
     await tick()
     const page = button?.offsetParent?.getBoundingClientRect()
     if (!button || !page) return
-    const end = foot.getBoundingClientRect().top - button.offsetHeight - 8
-    if (touch.matches) return void (at = { x: page.width / 2, y: end - page.top })
     const lines = [...chosen.getClientRects()].filter((r) => r.width)
     const first = lines[0]
     const last = lines.at(-1)
-    const top = within!.getBoundingClientRect().top
-    if (!first || !last || last.bottom < top || first.top > end) return void (at = undefined)
-    const below = last.bottom + 8
-    const y = below <= end ? below : Math.max(top + 8, Math.min(end, first.top - button.offsetHeight - 8))
+    const room = { top: within!.getBoundingClientRect().top, end: foot.getBoundingClientRect().top }
+    const y = first && last && placeAt(first, last, room, button.offsetHeight, touch.matches)
+    if (y === undefined) return void (at = undefined)
     const half = button.offsetWidth / 2 + 8
-    at = { x: Math.max(half, Math.min(page.width - half, (last.left + last.right) / 2 - page.left)), y: y - page.top }
+    at = { x: Math.max(half, Math.min(page.width - half, (last!.left + last!.right) / 2 - page.left)), y: y - page.top }
   }
   function later() {
     clearTimeout(soon)

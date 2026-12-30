@@ -661,8 +661,10 @@ Right click, the Menu key or `Shift` `F10`, or a long press on a touch screen
 
 The browser's own menu stays in text fields, on a selection ours has nothing
 for, in a terminal without one, and always with `Shift` held. On a touch screen
-holding the text of a message (`data-text`) selects it, as anywhere else; above the
-prompt box then stand *Quote* and *More*, which opens the menu of the message.
+holding the text of a message (`data-text`) selects it, as anywhere else. The
+menu that comes with it is the system's, which a page cannot add to; so *Quote* and
+*More*, which opens the menu of the message, stand below the selected text, past
+the handles, or above that menu where there is no room.
 *Quote* puts the paragraph that was pressed into the prompt as a Markdown quote,
 or what is selected (`QuoteButton.svelte`, `Alt` `Q`).
 A finger's menu is shorter: no *Open* (a tap does that), and what copies is
@@ -754,8 +756,8 @@ an app* in the palette where the browser offers it. It needs HTTPS (or
   the page is closed: see [Notifications](#notifications).
 - **From other apps**: on Android the installed app is in the share menu, for
   files (a screenshot, say) and text. The page asks for the conversation and
-  puts it into its prompt; nothing is sent. The service worker keeps it until
-  then. An app installed before this gets the entry when Chrome updates it,
+  puts it into its prompt; nothing is sent. Text goes in as a quote, a link as it is;
+  *As a quote* switches that. The service worker keeps it until then. An app installed before this gets the entry when Chrome updates it,
   which can take a day, or when it is installed anew.
 - **The icon** carries the number of conversations that need the user, where
   the system shows badges, and has shortcuts to a new conversation and the
