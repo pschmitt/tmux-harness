@@ -14,7 +14,7 @@
   import { app, type Part } from './lib/menus'
   import { LARGEST, SMALLEST, STEP } from './lib/pinch'
   import { push } from './lib/push.svelte'
-  import { prefs, promptBoxes, promptBoxNames, schemes, setPromptBox, setScheme, setSwipe, setTextSize, setTheme, setUsage, themeNames, themes, type SwipeName } from './lib/prefs.svelte'
+  import { prefs, promptBoxes, promptBoxNames, schemes, setCleanPhotos, setPromptBox, setScheme, setSwipe, setTextSize, setTheme, setUsage, themeNames, themes, type SwipeName } from './lib/prefs.svelte'
 
   /** `part`: the one to begin with. */
   let { part, onclose }: { part?: Part; onclose: () => void } = $props()
@@ -149,6 +149,7 @@
               {/each}
             </fieldset>
             <p class="note">Traditional has the buttons and the agent's settings inside the box, Compact around it.</p>
+            <div class="card">{@render toggle('Remove place, time and camera from photos', '', prefs.cleanPhotos, setCleanPhotos)}</div>
           {:else if shown.key === 'gestures'}
             <div class="card">
               {#each swipes as { name, icon, title, text } (name)}{@render toggle(title, text, prefs[name], (on) => setSwipe(name, on), icon)}{/each}

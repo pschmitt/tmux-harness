@@ -1,16 +1,19 @@
 <script lang="ts">
   import { MessagesSquare, SquareTerminal } from '@lucide/svelte'
   import { windowKey } from './lib/hosts'
+  import { native } from './lib/native.svelte'
   import type { Session } from './lib/types'
 
   // Two views of one tmux window; the button has the icon of the other one. They replace each other in the history, so
   // that Back leaves both
   let { session, view }: { session: Session; view: 'chat' | 'terminal' } = $props()
 
-  function swap(event: MouseEvent & { currentTarget: HTMLAnchorElement }) {
+  async function swap(event: MouseEvent & { currentTarget: HTMLAnchorElement }) {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.button) return
     event.preventDefault()
-    location.replace(event.currentTarget.href)
+    const { href } = event.currentTarget
+    if (view === 'chat' && (await native.terminal(session.windowId!))) return
+    location.replace(href)
   }
 </script>
 

@@ -66,6 +66,7 @@ export function ring(all: Session[], looking: string, open: (id: string) => void
     const asks = s.state === 'waiting' || s.state === 'error'
     if (!asks && !(s.state === 'done' && was === 'working')) continue
     if (!document.hidden && s.id === looking) continue
+    if (native.rings) continue
     // Out of sight the app tells of it, with a sound of its own
     if (native.notes && document.hidden) continue
     chime(asks)

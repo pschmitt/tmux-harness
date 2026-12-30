@@ -1,4 +1,5 @@
 import { tick } from 'svelte'
+import { split } from './hosts'
 
 /**
  * The Android app around the page (`android/`), where there is one. It is known by the line that it gives to the
@@ -29,6 +30,16 @@ export class Native {
   belled?: (on: boolean) => void
   /** Opens a conversation, or without an id the dialog for a new one: from a notification, the launcher or a tile. */
   opens?: (id?: string) => void
+  /** The app tells of all agents itself, so the page does not ring. */
+  rings = $state(false)
+  /** The app may have a terminal of its own for a tmux window. */
+  terminals = $state(false)
+  /** Shows the list of conversations. */
+  menu?: () => void
+  /** What the app's settings say of the page (`wishes.svelte.ts`). */
+  wishes?: (all: object) => void
+  #taking?: (taken: boolean) => void
+  #waits = 0
   /** What Quote in the menu of selected text does, while there is something that can take it. */
   quote?: () => void
   /** Whether something is open that would be lost with the page. */
@@ -58,6 +69,8 @@ export class Native {
     this.look()
     this.#sayEdge()
     if (this.#awake) this.awake(true)
+    // Also that there are none any more
+    this.#say('waiting', { prompts: this.#waits })
     const all = document.getElementsByTagName('dialog')
     new MutationObserver(() => {
       const open = [...all].some((box) => box.open)
@@ -112,6 +125,23 @@ export class Native {
     this.#talks = now
     this.#say('talks', { all })
   }
+  /** Shows the app's own terminal of the tmux window with this id; false when it has none. */
+  terminal(id: string): Promise<boolean> {
+    this.#taking?.(false)
+    this.#taking = undefined
+    if (!this.terminals) return Promise.resolve(false)
+    const [host, window] = split(id)
+    return new Promise((done) => {
+      this.#taking = done
+      this.#say('terminal', { host, window })
+    })
+  }
+  /** So many prompts have not reached their agent: the app keeps the page for them. */
+  waiting(prompts: number) {
+    if (prompts === this.#waits) return
+    this.#waits = prompts
+    this.#say('waiting', { prompts })
+  }
   listen(language: string, hearing: Hearing) {
     this.#hearing = hearing
     this.#say('listen', { language })
@@ -133,6 +163,9 @@ export class Native {
     if (said.type === 'app') {
       this.listens = said.listens
       this.options = !!said.options
+      this.rings = !!said.rings
+      this.terminals = !!said.terminals
+      if (said.wishes) this.wishes?.(said.wishes)
       this.#bell(!!said.bell)
     } else if (said.type === 'bell') {
       this.#bell(said.on)
@@ -141,6 +174,11 @@ export class Native {
       ringing?.(said)
     } else if (said.type === 'open') this.opens?.(said.id ?? undefined)
     else if (said.type === 'quote') this.quote?.()
+    else if (said.type === 'menu') this.menu?.()
+    else if (said.type === 'terminal') {
+      this.#taking?.(!!said.taken)
+      this.#taking = undefined
+    }
     else if (said.type === 'back') this.#say('back', { taken: closeTop() })
     else if (said.type === 'busy') this.#say('busy', { on: !!this.#hearing || !!this.#share || this.busy() })
     else if (said.type === 'heard') this.#hearing?.heard(said.words)

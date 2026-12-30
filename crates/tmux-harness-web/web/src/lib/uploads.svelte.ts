@@ -5,6 +5,8 @@ import { account } from './account.svelte'
 import { BACK, session } from './api'
 import { MAX_UPLOAD, failure, headerName, refusal, size, unwanted } from './attachment'
 import type { Kept } from './deliver'
+import { cleaned } from './photo'
+import { prefs } from './prefs.svelte'
 import { toast } from './toasts.svelte'
 
 const AT_A_TIME = 3
@@ -146,8 +148,16 @@ function upload(conversation: string, a: Attachment) {
     }
     pump()
   }
-  xhr.send(a.file)
+  void toSend(a.file).then((file) => {
+    // Meanwhile it may have been removed, or gone with its prompt: ending a request that has not begun does nothing
+    if (tray(conversation).items.some((one) => one.key === a.key)) return xhr.send(file)
+    requests.delete(a.key)
+    pump()
+  })
 }
+
+/** What of a chosen file leaves this browser. */
+export const toSend = (file: File) => (prefs.cleanPhotos ? cleaned(file).catch(() => file) : Promise.resolve(file))
 
 /** Decoded from the file itself, so the policy needs no blob: images. */
 export async function thumbOf(file: Blob): Promise<string> {

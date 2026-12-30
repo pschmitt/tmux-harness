@@ -861,6 +861,9 @@ is uploaded in its place, in the image's own size. *Edit* on any other image of 
 conversation (`E`) leaves that one as it is and attaches the result to the prompt being written,
 without sending it. They stay with their conversation while
 others are shown, but not over a reload, which the text of the prompt does.
+From a JPEG the page takes out where, when and with which camera it was taken before it uploads it
+(`lib/photo.ts`); the picture itself stays as it is, bit for bit, and which way up it goes.
+*Remove place, time and camera from photos* in the settings (*Prompt box*) turns that off.
 Thumbnails are `data:` URLs drawn in the page, so the policy is as before.
 The gateway streams an upload through and holds it to the same limit; a reverse
 proxy in front must allow that too (nginx: `client_max_body_size 250m`, and

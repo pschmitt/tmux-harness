@@ -96,6 +96,7 @@
 
   $effect(() => native.edge(phone.current && !drawer))
   $effect(() => native.awake(!!terminal))
+  $effect(() => native.waiting(outbox.entries.length))
 
   /** `agent`: for a new conversation; `part`: of the settings. */
   function start(what: 'new' | 'history' | 'settings', on?: string, agent = '', part?: Part) {
@@ -359,6 +360,7 @@
     void shared.look()
     native.opens = (id) => (id ? open(id) : start('new'))
     native.busy = unfinished
+    native.menu = () => (drawer = phone.current)
     native.start(shared)
     const wake = () => { if (!document.hidden) void outbox.load().then(() => outbox.wake()) }
     wake()

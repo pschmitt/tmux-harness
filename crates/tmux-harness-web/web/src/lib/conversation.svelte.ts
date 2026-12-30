@@ -10,7 +10,7 @@ import { sessions } from './sessions.svelte'
 import { near } from './near.svelte'
 import { merge, samePrompt } from './timeline'
 import type { Delivery, Dialog, Item, Page, State } from './types'
-import type { Attachment } from './uploads.svelte'
+import { type Attachment, toSend } from './uploads.svelte'
 
 const COMPACT = 'compact=1&maxBody=600'
 /** How often to ask again for a conversation that is listed and yet unknown. */
@@ -348,7 +348,7 @@ export class Conversation {
   async send(text: string, replaces?: string, files: Attachment[] = [], now?: boolean, force?: boolean): Promise<Refusal | undefined> {
     const kept: Kept[] = []
     for (const { name, file, thumb, id, path } of files) {
-      const data = await file.arrayBuffer().catch(() => undefined)
+      const data = await toSend(file).then((f) => f.arrayBuffer()).catch(() => undefined)
       if (!data) return { note: `Not sent: ${name} cannot be read any more. Attach it again.` }
       kept.push({ name, type: file.type, data, thumb, id, path, up: id ? Date.now() : undefined })
     }

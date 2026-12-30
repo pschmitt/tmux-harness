@@ -38,7 +38,7 @@ describe('the line to the Android app', () => {
     native.edge(true)
     expect(said).toEqual([])
     native.start(shares)
-    expect(said).toEqual([{ type: 'ready' }, { type: 'look', color: '#e6ebf3' }, { type: 'edge', on: true }])
+    expect(said).toEqual([{ type: 'ready' }, { type: 'look', color: '#e6ebf3' }, { type: 'edge', on: true }, { type: 'waiting', prompts: 0 }])
     native.accent = () => '#1f62a8'
     native.look()
     expect(said.at(-1)).toEqual({ type: 'look', color: '#e6ebf3', act: '#1f62a8' })
@@ -132,5 +132,30 @@ describe('the line to the Android app', () => {
     // One too many belongs to nothing
     await tell(bytes('three'))
     expect(shares.files).toHaveLength(2)
+  })
+})
+
+describe('an app that has terminals and settings of its own', () => {
+  it('shows its terminal of a window, or says that it has none', async () => {
+    const { native, said, shares, tell } = app()
+    native.start(shares)
+    expect(await native.terminal('@3')).toBe(false)
+    await tell({ type: 'app', terminals: true, rings: true })
+    expect(native.rings).toBe(true)
+    const taken = native.terminal('lap/@3')
+    expect(said.at(-1)).toEqual({ type: 'terminal', host: 'lap', window: '@3' })
+    await tell({ type: 'terminal', taken: true })
+    expect(await taken).toBe(true)
+  })
+  it('opens the list and tells what waits', async () => {
+    const { native, said, shares, tell } = app()
+    native.menu = vi.fn()
+    native.start(shares)
+    expect(said.at(-1)).toEqual({ type: 'waiting', prompts: 0 })
+    await tell({ type: 'menu' })
+    expect(native.menu).toHaveBeenCalledOnce()
+    native.waiting(2)
+    native.waiting(2)
+    expect(said.filter((s) => s.type === 'waiting')).toHaveLength(2)
   })
 })

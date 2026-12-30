@@ -7,8 +7,10 @@ import { restorePlace } from './lib/account.svelte'
 import App from './App.svelte'
 import { applyLook } from './lib/prefs.svelte'
 import { keepShell } from './lib/pwa.svelte'
+import { dressAgain } from './lib/wishes.svelte'
 
 applyLook()
+dressAgain()
 restorePlace()
 
 mount(App, { target: document.getElementById('app')! })

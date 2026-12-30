@@ -38,6 +38,8 @@ class Prefs {
   swipeSides = $state(localStorage.getItem('swipe-sides') !== 'off')
   /** A swipe up from the prompt box shows the conversations. */
   swipeUp = $state(localStorage.getItem('swipe-up') !== 'off')
+  /** Photos lose what they say of the place, the time and the camera before they are sent. */
+  cleanPhotos = $state(localStorage.getItem('clean-photos') !== 'off')
   bell = $state(localStorage.getItem('bell') === 'on')
   /** Conversations are kept in this browser, to read without a network. */
   offline = $state(localStorage.getItem('offline') !== 'off')
@@ -101,6 +103,10 @@ export type SwipeName = keyof typeof swipes
 export function setSwipe(name: SwipeName, on: boolean) {
   prefs[name] = on
   localStorage.setItem(swipes[name], on ? 'on' : 'off')
+}
+export function setCleanPhotos(on: boolean) {
+  prefs.cleanPhotos = on
+  localStorage.setItem('clean-photos', on ? 'on' : 'off')
 }
 export function setScheme(scheme: Scheme) {
   prefs.scheme = scheme
