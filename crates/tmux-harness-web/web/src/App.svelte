@@ -518,6 +518,8 @@
   .keys dd { margin: 0; }
   :global(:root[data-phone]) .app { grid-template-columns: minmax(0, 1fr); }
   :global(:root[data-phone]) .app:not(.reading) main, :global(:root[data-phone]) .app.reading > :global(nav) { display: none; }
+  /* Of the glow, only what is behind the system's bars would show around a conversation: those go with it instead */
+  :global(:root[data-phone]) .app.reading { background: var(--page); }
   /* The start page's header and bar take the safe area themselves */
   :global(:root[data-phone]) .app:not(.reading) { padding-block: 0; }
   :global(:root[data-phone]) .toasts { bottom: var(--below, calc(6rem + env(safe-area-inset-bottom))); }

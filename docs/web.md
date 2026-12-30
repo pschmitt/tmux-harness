@@ -770,6 +770,11 @@ an app* in the palette where the browser offers it. It needs HTTPS (or
   see [Without a network](#without-a-network). The service worker (`src/sw.js`)
   keeps the page and the files its last load used. The page itself comes from
   the network first, for updates and for the sign-in.
+- **After an update** a page that stayed open goes on. The terminal, a file of
+  its own (`lib/ahead.ts`), is loaded with the page, as a server only has the
+  files of its own version. When it is missing all the same, an old page loads
+  anew by itself, unless something unfinished is open; then it offers a
+  *Reload*.
 - **Notifications** go through the service worker, the only way on Android, and
   a click opens the conversation. They need the bell on, and also come while
   the page is closed: see [Notifications](#notifications).

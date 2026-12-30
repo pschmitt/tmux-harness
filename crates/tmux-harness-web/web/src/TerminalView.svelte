@@ -9,6 +9,8 @@
   import MenuButton from './MenuButton.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import ViewSwitch from './ViewSwitch.svelte'
+  import { renew, terminalCode } from './lib/ahead'
+  import { unfinished } from './lib/unfinished'
   import { at, hostOf, windowId, windowKey, windowPlace } from './lib/hosts'
   import { closing } from './lib/closing.svelte'
   import { context } from './lib/menu.svelte'
@@ -85,7 +87,7 @@
     })
     // A slow font must not hold the terminal up
     const font = Promise.race([ownFont(), pause(2500, new AbortController().signal).then(() => '')])
-    void Promise.all([import('./lib/terminal'), font, document.fonts.load("14px 'Atkinson Hyperlegible Mono Variable'").catch(() => [])]).then(([{ WindowTerminal }, font]) => {
+    void Promise.all([terminalCode(), font, document.fonts.load("14px 'Atkinson Hyperlegible Mono Variable'").catch(() => [])]).then(([{ WindowTerminal }, font]) => {
       if (gone) return
       terminal = new WindowTerminal(box, untrack(() => key), untrack(() => ({ size, font, fit, gpu: !plain })), (now) => {
         link = now
@@ -109,7 +111,9 @@
       // A phone brings up its keyboard with it, but only soon after a tap. Without one the field would have the focus
       // and no keyboard, and the key for the keyboard would take two taps
       if (fine() || (tapped && navigator.userActivation.isActive)) terminal.focus()
-    }, () => { if (!gone) problem = 'The terminal did not load. Reload the page.' })
+    }, async () => {
+      if (!gone && (unfinished() || !(await renew()))) problem = 'The terminal did not load.'
+    })
     return () => {
       gone = true
       terminal?.dispose()
@@ -219,6 +223,7 @@
       <div class={['over', { lost: problem || link === 'lost' }]} role="alert">
         {#if problem || link === 'lost'}<CloudOff />{/if}
         <p>{problem || (link === 'lost' ? 'Connection lost. Trying again. If it stays away, reload to sign in.' : 'This terminal has ended or was detached.')}</p>
+        {#if problem}<button class="plain" onclick={() => location.reload()}><RotateCw />Reload</button>{/if}
         {#if link === 'ended'}<button class="primary" onclick={() => round++}><RotateCw />Open it again</button>{/if}
       </div>
     {/if}

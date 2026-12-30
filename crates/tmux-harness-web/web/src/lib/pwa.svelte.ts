@@ -1,15 +1,20 @@
 /** What the browser offers an installed page: a start without network, notifications, an install button. */
 
+import { terminalCode } from './ahead'
+
 const worker = () => ('serviceWorker' in navigator ? navigator.serviceWorker : undefined)
 
 /** Has the service worker keep what this load of the page needed, and nothing of an older one. */
 export async function keepShell() {
-  if (!import.meta.env.PROD || !worker()) return
+  if (!import.meta.env.PROD) return
+  if (document.readyState !== 'complete') await new Promise((done) => addEventListener('load', done, { once: true }))
+  await document.fonts.ready
+  // While the server still has it; and then it is among what is kept
+  await terminalCode().catch(() => undefined)
+  if (!worker()) return
   try {
     await navigator.serviceWorker.register('/sw.js')
     const { active } = await navigator.serviceWorker.ready
-    if (document.readyState !== 'complete') await new Promise((done) => addEventListener('load', done, { once: true }))
-    await document.fonts.ready
     const loaded = performance.getEntriesByType('resource').map((e) => new URL(e.name))
     const files = loaded.filter((u) => u.origin === location.origin && (u.pathname.startsWith('/assets/') || u.pathname === '/logo.svg'))
     active?.postMessage({ keep: [...new Set(files.map((u) => u.pathname))] })

@@ -529,6 +529,7 @@ def layouts(b, url, errs):
     expect(g.locator("dialog[open]")).to_have_count(0)
     done(g)
     text_size(b, url, errs)
+    system_bars(b, url, errs)
 
 
 def test(url):
@@ -1389,6 +1390,34 @@ def terminal_keys(phone, touch, tmux, soon, pane, docs):
     sheet.get_by_role("button", name="Close", exact=True).tap()
     expect(key("Run")).to_have_count(0)
     expect(key("End")).to_be_visible()
+
+
+def system_bars(b, url, errs):
+    """Behind the system's bars, a conversation on a phone goes on in its own colour."""
+    from playwright.sync_api import expect
+
+    c = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
+    g = c.new_page()
+    g.on("pageerror", lambda e: errs.append(str(e)))
+    # One that works, whose light would be the brightest
+    s = {"id": "claude:bars", "agent": "claude", "paneId": "%1", "tmuxSession": "$1", "windowId": "@1", "windowName": "bars", "title": "Paint the bars", "cwd": "/srv/app", "state": "working", "since": time.time() - 60}
+    g.route_web_socket(re.compile("/v1/events"), lambda ws: ws.send(json.dumps({"type": "snapshot", "sessions": [s]})))
+    c.new_cdp_session(g).send("Emulation.setSafeAreaInsetsOverride", {"insets": {"top": 50, "bottom": 30}})
+    g.goto(f"{url}#/s/claude%3Abars")
+    expect(g.locator(".app.reading main header").first).to_be_visible()
+    # The light takes a while to change
+    time.sleep(1.5)
+    shot = base64.b64encode(g.screenshot(path="system-bars.png")).decode()
+    seen = g.evaluate("""async ([shot, spots]) => {
+      const picture = new Image()
+      picture.src = 'data:image/png;base64,' + shot
+      await picture.decode()
+      const c = new OffscreenCanvas(picture.width, picture.height).getContext('2d')
+      c.drawImage(picture, 0, 0)
+      return spots.map(([x, y]) => [...c.getImageData(x, y, 1, 1).data])
+    }""", [shot, [[195, 56], [5, 5], [385, 5], [195, 45], [5, 775], [385, 775]]])
+    assert all(colour == seen[0] for colour in seen), seen
+    c.close()
 
 
 def text_size(b, url, errs):
@@ -5998,6 +6027,51 @@ def clear_of_prompt(g, shot):
     assert abs(middle(note) - middle(main)) < 2, (note, main)
 
 
+def updated(b, url, errs):
+    """A page that stayed open over an update still opens a terminal."""
+    from playwright.sync_api import expect
+
+    code = re.compile(r"/assets/terminal-[^/]+\.js$")
+    shown = lambda g: expect(g.locator(".xterm-screen").first).to_be_visible()
+
+    def page():
+        # The worker would answer from what it keeps
+        g = b.new_context(viewport={"width": 1100, "height": 700}, service_workers="block").new_page()
+        g.on("pageerror", lambda e: errs.append(str(e)))
+        return g
+
+    # Loaded ahead, so that nothing is missing when the files are gone
+    g = page()
+    with g.expect_response(code):
+        g.goto(url)
+    g.wait_for_load_state("networkidle")
+    g.route("**/assets/**", lambda r: r.fulfill(status=404))
+    g.evaluate("location.hash = '#/t/0'")
+    shown(g)
+    g.context.close()
+    print("ok blank: the terminal is there before it is asked for", flush=True)
+
+    # Gone before that: the page is an old one, and loads anew by itself
+    g = page()
+    loads = []
+    g.on("request", lambda r: r.resource_type == "document" and loads.append(1))
+    g.route(code, lambda r: r.fulfill(status=404) if len(loads) < 2 else r.continue_())
+    g.route(re.compile(r"^https?://[^/]+/$"), lambda r: r.fulfill(body='<script type="module" src="/assets/index-newer.js"></script>') if r.request.resource_type == "fetch" else r.continue_())
+    g.goto(f"{url}#/t/0")
+    shown(g)
+    assert len(loads) == 2, loads
+    # Not again and again
+    g.route(code, lambda r: r.fulfill(status=404))
+    g.reload()
+    said = g.get_by_role("alert").filter(has_text="The terminal did not load.")
+    expect(said.get_by_role("button", name="Reload")).to_be_visible()
+    g.screenshot(path="terminal-gone.png")
+    g.wait_for_timeout(500)
+    assert len(loads) == 3, loads
+    g.context.close()
+    print("ok blank: an old page loads anew, once", flush=True)
+
+
 def blank(url):
     """A terminal whose GPU draws nothing is noticed, and drawn without it."""
     from playwright.sync_api import expect, sync_playwright
@@ -6034,6 +6108,7 @@ def blank(url):
         expect(well.locator(gpu)).to_have_count(1)
         assert well.evaluate("!!document.querySelector('.xterm-screen .pictures').getContext('2d')"), "images have no layer to draw on"
         print("ok blank: one that is drawn stays as it is", flush=True)
+        updated(b, url, errs)
         print("blank page errors:", errs)
         b.close()
         sys.exit(bool(errs))
