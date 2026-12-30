@@ -23,6 +23,10 @@ before changing anything; update it when a decision changes.
   resort, see below). Where an agent cannot do
   it, document why in docs/design.md and degrade cleanly; never leave it out
   silently.
+- The page is the Chat View of TermuxPP too (`sessions.chat.engine: web` there, by the library `android/shell`), and
+  TermuxPP's native one gets repairs only from now on. New features are built once, here. A change to the
+  library or to what page and app say to each other (`Message.kt`, `lib/native.svelte.ts`) has to work with both apps, and
+  with a page or an app that is older.
 - Reading the pane is the last resort. Every piece of information (state,
   dialogs and questions, drafts, errors and retries, compaction, background
   jobs, model, usage) comes first from the agent's structured channels: its
