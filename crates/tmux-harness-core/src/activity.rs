@@ -1042,7 +1042,14 @@ impl ActivityFold {
             // Only the part before the result: an agent's result is free text.
             let head = block.split("<result>").next().unwrap_or(block);
             let Some(status) = tag(head, "status") else {
-                // A monitor's event: the task goes on.
+                // A monitor's event: the task goes on. An agent that had ended may do so too
+                if tag(head, "summary").is_some_and(|s| s.contains(" is working again"))
+                    && let Some(id) = tag(head, "task-id").map(|t| self.resolve(t))
+                    && let Some(task) = self.activity.tasks.iter_mut().find(|t| t.id == id)
+                {
+                    task.status = TaskStatus::Running;
+                    task.ended_at = None;
+                }
                 continue;
             };
             let by_tool = tag(head, "tool-use-id");
@@ -1396,6 +1403,28 @@ mod tests {
             "2026-01-01T00:02:00Z",
         ));
         assert_eq!(f.activity().tasks[0].status, TaskStatus::Completed);
+    }
+
+    #[test]
+    fn an_agent_that_goes_on_runs_again() {
+        let mut f = ActivityFold::default();
+        let call = json!([{"type": "tool_use", "id": "tu_a", "name": "Agent",
+            "input": {"description": "Survey", "run_in_background": true}}]);
+        f.observe_claude(&assistant("m", call, "2026-01-01T00:00:00Z"));
+        let launched = json!({"status": "async_launched", "agentId": "a1"});
+        f.observe_claude(&result("tu_a", launched, "2026-01-01T00:00:01Z"));
+        f.observe_claude(&notification(
+            "a1",
+            "tu_a",
+            "completed",
+            "2026-01-01T00:01:00Z",
+        ));
+        assert_eq!(f.activity().tasks[0].status, TaskStatus::Completed);
+        f.observe_claude(&json!({"type": "user", "timestamp": "2026-01-01T00:02:00Z",
+            "origin": {"kind": "task-notification"}, "message": {"role": "user", "content":
+                "<task-notification>\n<task-id>a1</task-id>\n<summary>Agent \"Survey\" is working again: another agent sent it a message</summary>\n</task-notification>"}}));
+        let t = &f.activity().tasks[0];
+        assert_eq!((t.status, t.ended_at), (TaskStatus::Running, None));
     }
 
     #[test]

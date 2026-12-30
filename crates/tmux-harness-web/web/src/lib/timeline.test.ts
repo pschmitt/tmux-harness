@@ -34,6 +34,7 @@ describe('timeline', () => {
     expect(task('Background command "Run the tests" completed (exit code 0)', 'ok')).toEqual({ title: 'Run the tests', how: '' })
     expect(task('Background command "echo "a" b" failed with exit code 1', 'failed')).toEqual({ title: 'echo "a" b', how: 'failed with exit code 1' })
     expect(task('Background task stopped', 'stopped')).toEqual({ title: 'Background task stopped', how: '' })
+    expect(task('Agent "Survey" is working again: another agent (a1) sent it a message', 'running')).toEqual({ title: 'Survey', how: 'working again' })
     expect(task('Conversation compacted', 'compacted')).toBeUndefined()
     expect(task('Overloaded', 'error')).toBeUndefined()
   })

@@ -6203,6 +6203,13 @@ def tasks(url):
         expect(drawer).to_have_count(0)
         step("what ended stays and opens from its step")
 
+        # One that goes on has not failed, and however long what is said of it is, it stays on its line
+        record("user", "<task-notification>\n<task-id>a1</task-id>\n<summary>Agent \"Survey the parser and all that calls it, wherever it is\" is working again: another agent (a5325b8bf7047492c) sent it a message after it had stopped</summary>\n</task-notification>", origin={"kind": "task-notification"})
+        expect(button).to_have_accessible_name("Panels and background tasks: 1 running")
+        ended("a1", "ag1", "completed")
+        expect(button).to_have_text("")
+        record("user", "<task-notification>\n<task-id>b9</task-id>\n<status>failed</status>\n<summary>Background command \"Build it\" failed because the machine it ran on went away in the middle of the night and nobody noticed</summary>\n</task-notification>", origin={"kind": "task-notification"})
+
         phone = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
         m = phone.new_page()
         watch(m)
@@ -6217,6 +6224,16 @@ def tasks(url):
         aside = m.get_by_role("button", name="Panels and background tasks: 1 running")
         expect(aside).to_be_visible()
         expect(m.locator(".answer").last).to_be_visible()
+        again = m.locator(".task.running")
+        expect(again.locator("small")).to_have_text("working again")
+        for note in [again, m.locator(".task.failed").last]:
+            note.scroll_into_view_if_needed()
+            inside = note.evaluate("e => [e, ...e.children].map(c => c.getBoundingClientRect()).every(r => r.left >= 0 && r.right <= innerWidth)")
+            assert inside, ("over the edge", note.inner_text())
+        dots = m.locator(".task i").evaluate_all("all => all.map(i => Math.round(i.getBoundingClientRect().left))")
+        assert len(set(dots)) == 1, ("not in line", dots)
+        shot("tasks-phone-notes.png", m)
+        m.locator(".answer").last.scroll_into_view_if_needed()
         shot("tasks-phone.png", m)
         aside.tap()
         sheet = m.locator("section.drawer")
@@ -6622,6 +6639,22 @@ def start(url):
         assert arrived("tidy up the login") == 1, arrived("tidy up the login")
         assert g.evaluate("Object.keys(localStorage).filter(k => /^first:|^new message/.test(k))") == []
         step("the first message goes out once")
+
+        # A long one is cut at the edge of the box, which does not grow with it
+        # (one line in the stub's terminal, which does not wrap as a real one does)
+        long = "tidy up " + "every corner of the login page and " * 3 + "stop"
+        begin(g, "app", long)
+        g.keyboard.press("Control+Enter")
+        expect(waits).to_contain_text("tidy up every corner")
+        g.set_viewport_size({"width": 390, "height": 780})
+        g.wait_for_timeout(500)
+        wide = [(r["x"], r["x"] + r["width"]) for r in [waits.bounding_box(), waits.locator("span").bounding_box(), waits.get_by_role("button").bounding_box(), g.get_by_label("Prompt", exact=True).bounding_box()]]
+        g.screenshot(path="start-waits-long.png")
+        assert all(left >= 0 and right <= 390 for left, right in wide), wide
+        assert g.evaluate("document.documentElement.scrollWidth") <= 390
+        g.set_viewport_size({"width": 1280, "height": 860})
+        expect(waits).to_have_count(0, timeout=30000)
+        step("a long first message stays in its box")
 
         begin(g, "asks", "what is in here")
         g.get_by_role("button", name="Start", exact=True).click()

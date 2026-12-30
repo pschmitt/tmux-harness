@@ -27,10 +27,12 @@ export const failed = (item: Note) => ['error', 'failed', 'retrying'].includes(i
 
 /** The end of a background task: what it was, and how it ended unless well. */
 export function outcome(item: Note): { title: string; how: string } | undefined {
-  if (!['ok', 'stopped', 'failed'].includes(item.status ?? '')) return
+  if (!['ok', 'stopped', 'failed', 'running'].includes(item.status ?? '')) return
   // Claude's: Background command "Run the tests" failed (exit code 1)
   const parts = /^[A-Z][a-z]+(?: [a-z]+)* "(.+)" (.+)$/s.exec(item.text)
-  return { title: parts?.[1] ?? item.text, how: parts && item.status !== 'ok' ? parts[2]! : '' }
+  // Agent "Survey" is working again: another agent sent it a message
+  const how = item.status === 'running' ? 'working again' : parts?.[2]
+  return { title: parts?.[1] ?? item.text, how: parts && item.status !== 'ok' ? how! : '' }
 }
 
 /** A compaction: `Conversation compacted · auto · 444k tokens`. */

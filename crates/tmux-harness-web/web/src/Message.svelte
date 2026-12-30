@@ -116,16 +116,19 @@
   .compacted small { font-size: inherit; }
   .compacted::after { content: ''; flex: 1; min-width: 1rem; border-top: 1px solid var(--edge); }
   .system { justify-self: start; color: var(--quiet); font-size: 0.85rem; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .task { --state: var(--quiet); position: relative; justify-self: start; display: flex; align-items: baseline; gap: 0.6rem; max-width: 100%; min-height: 0; padding: 0.1rem 0; color: var(--quiet); font-size: 0.9rem; font-weight: 400; line-height: 1.4; text-align: left; }
+  .task { --state: var(--quiet); position: relative; justify-self: start; display: flex; align-items: baseline; justify-content: flex-start; gap: 0.6rem; max-width: 100%; min-height: 0; padding: 0.1rem 0; color: var(--quiet); font-size: 0.9rem; font-weight: 400; line-height: 1.4; text-align: left; }
   .task::after { content: ''; position: absolute; inset: -0.25rem 0; }
   .task:hover { color: var(--text); }
   .task.ok { --state: var(--done); }
   .task.failed { --state: var(--failed); }
+  .task.running { --state: var(--running); }
   .task i { flex: none; width: 0.5rem; height: 0.5rem; margin-inline: 0.35rem 0.1rem; border-radius: 50%; background: var(--state); translate: 0 -0.05rem; }
   .task span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .task small { flex: none; color: var(--state); font-size: inherit; }
+  /* Mostly a word or two, but it is what an agent says: never wider than the line */
+  .task small { flex: none; max-width: 60%; overflow: hidden; color: var(--state); font-size: inherit; text-overflow: ellipsis; white-space: nowrap; }
   .task.all { flex-wrap: wrap; }
   .task.all span { flex: 1; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .task.all small { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
   .system.problem { color: var(--failed); }
   .images { display: flex; flex-wrap: wrap; gap: 0.5rem; }
   .user .images { justify-content: flex-end; margin-block: 0.25rem; }

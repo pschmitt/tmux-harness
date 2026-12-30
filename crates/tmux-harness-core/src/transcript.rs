@@ -720,18 +720,21 @@ impl TranscriptParser {
         let Some(summary) = task_notice_summary(text) else {
             return;
         };
-        let key = (
-            tag_body(text, "task-id")
-                .unwrap_or_default()
-                .trim()
-                .to_string(),
-            tag_body(text, "status")
-                .unwrap_or_default()
-                .trim()
-                .to_string(),
-        );
-        if !key.0.is_empty() && !self.task_notices.insert(key) {
-            return;
+        let status = task_notice_status(text);
+        let task = tag_body(text, "task-id").unwrap_or_default().trim();
+        if !task.is_empty() {
+            // One that goes on can end the same way again, and go on again after that
+            let again = status == "running";
+            self.task_notices
+                .retain(|(t, s)| t != task || (s == "running") == again);
+            let said = if again {
+                "running"
+            } else {
+                tag_body(text, "status").unwrap_or_default().trim()
+            };
+            if !self.task_notices.insert((task.into(), said.into())) {
+                return;
+            }
         }
         let id = self.next_id("sys");
         self.push_item(
@@ -739,7 +742,7 @@ impl TranscriptParser {
                 id,
                 timestamp: ts,
                 text: summary,
-                status: Some(task_notice_status(text)),
+                status: Some(status),
                 code: None,
                 http_status: None,
             },
@@ -1839,13 +1842,17 @@ fn task_notice_summary(text: &str) -> Option<String> {
 }
 
 /// `ok` for a task that completed with exit code 0 (or none), `stopped` for one that was stopped,
-/// `failed` otherwise.
+/// `running` for an agent that goes on after its end, `failed` otherwise.
 fn task_notice_status(text: &str) -> String {
     let status = tag_body(text, "status")
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
     let summary = tag_body(text, "summary").unwrap_or_default();
+    // An agent that goes on after its end has no status: `Agent "x" is working again: …`
+    if status.is_empty() && summary.contains(" is working again") {
+        return "running".into();
+    }
     let exit_ok = summary
         .rfind("exit code ")
         .map(|i| {
@@ -2965,6 +2972,46 @@ mod tests {
                 ("It asked to be told.", Some("notice")),
             ]
         );
+    }
+
+    #[test]
+    fn an_agent_can_end_again_after_it_went_on() {
+        let images = ImageStore::new(std::env::temp_dir().join("th-again-test"));
+        let mut p = TranscriptParser::new(AgentKind::Claude, images);
+        let mut out = Vec::new();
+        let mut say = |status: &str, summary: &str| {
+            let notice = format!(
+                "<task-notification>\n<task-id>a1</task-id>\n{status}<summary>{summary}</summary>\n</task-notification>"
+            );
+            p.push_task_notice(&notice, None, &mut out);
+        };
+        let done = "<status>completed</status>\n";
+        let again = "Agent \"Survey\" is working again: another agent sent it a message";
+        for _ in 0..2 {
+            // Each is recorded twice, and shown once
+            for _ in 0..2 {
+                say(done, "Agent \"Survey\" finished");
+            }
+            for _ in 0..2 {
+                say("", again);
+            }
+        }
+        let shown: Vec<_> = out
+            .iter()
+            .filter_map(|i| match i {
+                ChatItem::System { status, .. } => status.as_deref(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, ["ok", "running", "ok", "running"]);
+    }
+
+    #[test]
+    fn an_agent_that_goes_on_has_not_failed() {
+        let status = |s: &str| task_notice_status(&format!("<summary>{s}</summary>"));
+        let again = "Agent \"Survey\" is working again: another agent (a1) sent it a message";
+        assert_eq!(status(again), "running");
+        assert_eq!(status("Agent \"Survey\" finished"), "failed");
     }
 
     #[test]

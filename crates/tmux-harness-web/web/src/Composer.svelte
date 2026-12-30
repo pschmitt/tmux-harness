@@ -373,7 +373,8 @@
   .refused p { flex: 1 1 14rem; min-width: 0; margin: 0; }
   .refused q { display: block; overflow: hidden; color: var(--quiet); text-overflow: ellipsis; white-space: nowrap; }
   .refused button { flex: none; }
-  .draft { display: flex; align-items: center; gap: 0.5rem; color: var(--quiet); font-size: 0.92rem; }
-  .draft span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* As wide as the box, not as its line */
+  .draft { display: flex; min-width: 0; max-width: 100%; align-items: center; gap: 0.5rem; color: var(--quiet); font-size: 0.92rem; }
+  .draft span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .draft button { color: var(--link); white-space: nowrap; }
 </style>
