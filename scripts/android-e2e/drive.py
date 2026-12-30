@@ -10,6 +10,7 @@ its own alone, puts the rotation back, and signs in without the browser.
 
 import base64
 import hashlib
+import html
 import http.client
 import http.cookiejar
 import http.server
@@ -19,6 +20,7 @@ import os
 import pathlib
 import re
 import secrets
+import signal
 import socket
 import ssl
 import struct
@@ -285,11 +287,148 @@ def test_unreachable():
     sh(f"am force-stop {APP}")
     nginx(False)
     sh(f"am start -W -n {MAIN}")
-    until(lambda: seen("The server is not there"), "nothing tells of it")
+    until(lambda: seen(said("not_there")), "nothing tells of it")
     shot("04-unreachable")
     nginx(True)
     tap("Try again")
     until(lambda: seen("You are signed out"), "it did not try again")
+
+
+class Mute:
+    """In place of the server: takes connections and never says a word, as a network may that drops what it does not like."""
+
+    def __enter__(self):
+        nginx(False)
+        self.ear = socket.create_server(("127.0.0.1", PORT))
+
+    def __exit__(self, *_):
+        self.ear.close()
+        nginx(True)
+
+
+class Held:
+    """The daemon stops answering; the gateway in front of it goes on."""
+
+    def __enter__(self):
+        self.pid = next(int(p.parent.name) for p in pathlib.Path("/proc").glob("[0-9]*/cmdline") if f"{os.environ['WORK']}/d.sock\0--".encode() in p.read_bytes() + b"--" and b"tmux-harnessd\0" in p.read_bytes())
+        os.kill(self.pid, signal.SIGSTOP)
+
+    def __exit__(self, *_):
+        os.kill(self.pid, signal.SIGCONT)
+
+
+def forget_lists():
+    """What the page kept of the conversations: it would show that."""
+    ask("""new Promise((done) => {
+        const asked = indexedDB.open('tmux-harness', 1)
+        asked.onsuccess = () => {
+            const all = asked.result.transaction(['lists', 'talks'], 'readwrite')
+            all.objectStore('lists').clear()
+            all.objectStore('talks').clear()
+            all.oncomplete = () => { asked.result.close(); done(true) }
+        }
+    })""")
+
+
+def said(name):
+    """One of the shell's own texts, as a pattern."""
+    texts = (pathlib.Path(__file__).resolve().parents[2] / "android/shell/src/main/res/values/strings.xml").read_text()
+    return re.escape(html.unescape(re.search(rf'name="shell_{name}">([^<]*)<', texts)[1]).replace("\\'", "'"))
+
+
+def middle():
+    """The part of the screen that has the logo while the page loads: some of its rows, four bytes a pixel."""
+    raw = adb("exec-out", "screencap", binary=True)
+    wide, high = struct.unpack_from("<II", raw)
+    body = raw[len(raw) - wide * high * 4 :]
+    return [body[(y * wide + wide // 3) * 4 : (y * wide + wide * 2 // 3) * 4] for y in range(high * 43 // 100, high * 57 // 100, 4)]
+
+
+def lit(rows):
+    """How much of it is not the ground."""
+    ground = rows[0][:4]
+    dots = [row[i : i + 4] for row in rows for i in range(0, len(row), 16)]
+    return sum(dot != ground for dot in dots) / len(dots)
+
+
+def test_mute():
+    """A server that does not even refuse: the logo, then in words what is waited for, then that it is not there."""
+    sh(f"am force-stop {APP}")
+    with Mute():
+        sh(f"am start -W -n {MAIN}")
+        began = time.time()
+        until(lambda: there("Loading"), "no logo while it connects", 6)
+        until(lambda: there(said("connecting")), "it does not say what it waits for", 10)
+        assert time.time() - began > 2, "it says so at once"
+        shot("04b-connecting")
+        until(lambda: there(said("not_there")), "it goes on for ever", 25)
+        assert not there("Loading"), "the logo is still there"
+        tap("Try again")
+        until(lambda: there("Loading"), "no logo while it tries again", 6)
+    tap("Try again", 30)
+    until(lambda: there("You are signed out"), "it did not try again")
+    assert not there("Loading"), "the logo is over the sign-in"
+
+
+def test_loading():
+    """The logo is over the page until that has drawn something, moves, and stays away while the page lives."""
+    wait("!!document.querySelector(\"a[href^='#/s/']\")", "no list")
+    until(lambda: not there("Loading"), "the logo stays")
+    forget_lists()
+    with Held():
+        sh(f"am force-stop {APP}; am start -W -n {MAIN}")
+        # Away and back: it goes on. The page itself says after 8 s that nobody answers
+        sh("input keyevent HOME; sleep 0.5")
+        sh(f"am start -W -n {MAIN}")
+        until(lambda: there(said("fetching")), "it does not say what it waits for", 6)
+        shot("07b-loading")
+        first = middle()
+        assert lit(first) > 0.05, f"no logo: {lit(first)}"
+        assert any(middle() != first for _ in range(4)), "nothing moves"
+        until(lambda: there("Connecting.*"), "the page never says itself that nobody answers", 15)
+    wait("!!document.querySelector(\"a[href^='#/s/']\")", "no list once the daemon answers", 30)
+    until(lambda: not there("Loading"), "the logo stays over the list", 5)
+    before = pid()
+    sh("input keyevent HOME; sleep 1")
+    sh(f"am start -W -n {MAIN}")
+    assert pid() == before and not there("Loading"), "the logo comes although the page is alive"
+    # Without motion it only stands there
+    forget_lists()
+    scale = sh("settings get global animator_duration_scale")
+    sh("settings put global animator_duration_scale 0")
+    try:
+        with Held():
+            sh(f"am force-stop {APP}; am start -W -n {MAIN}")
+            until(lambda: there(said("fetching")), "no words without motion", 12)
+            first = middle()
+            assert lit(first) > 0.05, "no logo without motion"
+            for _ in range(4):
+                time.sleep(0.7)
+                assert middle() == first, "it moves"
+        until(lambda: not there("Loading"), "it stays without motion", 30)
+    finally:
+        # Android does not notice when it is deleted
+        sh(f"settings put global animator_duration_scale {1 if scale == 'null' else scale}")
+
+
+def times():
+    """How long a start took, in ms since Android began it: until the page began, until it ran, and until it had drawn something."""
+    wait("!!performance.getEntriesByName('drawn').length", "the page does not say that it has drawn something", 30)
+    at, begun, ran, drawn = ask("""(() => {
+        const [page] = performance.getEntriesByType('navigation')
+        return [performance.timeOrigin, page.responseEnd, page.domInteractive, performance.getEntriesByName('drawn')[0].startTime]
+    })()""")
+    launch = sh("logcat -d -b events -v epoch | grep -E 'wm_create_activity|wm_restart_activity' | tail -1")
+    origin = at - float(launch.split()[0]) * 1000
+    return [round(origin + part) for part in (0, begun, ran, drawn)]
+
+
+def test_times():
+    """Not a test: prints how long cold starts take, page and conversations from the server each time."""
+    for _ in range(6):
+        sh(f"am force-stop {APP}; sleep 1; am start -W -n {MAIN}")
+        print("start: page asked for, there, run, drawn (ms):", *times(), flush=True)
+        time.sleep(1)
 
 
 def test_signin():
@@ -1851,7 +1990,7 @@ def main():
     if PHONE:
         chosen = [name for name in chosen if name not in CONTAINER_ONLY]
     if not sys.argv[1:]:
-        chosen = [name for name in chosen if name != "hold" and (PHONE or name != "session")]
+        chosen = [name for name in chosen if name not in ("hold", "times") and (PHONE or name != "session")]
     failed = []
     sh("cmd statusbar collapse", check=False)
     began = sh("date '+%m-%d %H:%M:%S.000'")

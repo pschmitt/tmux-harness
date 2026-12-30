@@ -7,6 +7,8 @@
         <item name="android:colorBackground">@color/ground</item>
         <item name="android:colorAccent">@color/act</item>
     </style>
+    <!-- Of the page's activity; values-v31 has more of it -->
+    <style name="Start" parent="App" />
     <style name="Title">
         <item name="android:textColor">@color/text</item>
         <item name="android:textSize">24sp</item>

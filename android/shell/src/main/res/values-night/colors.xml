@@ -5,4 +5,7 @@
     <color name="shell_quiet">#a4afc4</color>
     <color name="shell_act">#93bcff</color>
     <color name="shell_on_act">#141b2e</color>
+    <color name="shell_mark_clip">#93bcff</color>
+    <color name="shell_mark_gate">#6fd391</color>
+    <color name="shell_mark_prompt">#eef3ff</color>
 </resources>

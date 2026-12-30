@@ -8,6 +8,39 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
+    <!-- Over the page until it has drawn something (Loading.kt). Clickable: nothing under it is to be pressed -->
+    <FrameLayout
+        android:id="@+id/shell_loading"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/shell_ground"
+        android:clickable="true"
+        android:focusable="false"
+        android:importantForAccessibility="yes"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/shell_mark"
+            android:layout_width="288dp"
+            android:layout_height="288dp"
+            android:layout_gravity="center"
+            android:contentDescription="@string/shell_loading"
+            android:visibility="invisible" />
+
+        <TextView
+            android:id="@+id/shell_words"
+            style="@style/shell_words"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:layout_marginHorizontal="28dp"
+            android:accessibilityLiveRegion="polite"
+            android:gravity="center"
+            android:maxWidth="320dp"
+            android:translationY="104dp"
+            android:visibility="invisible" />
+    </FrameLayout>
+
     <!-- Instead of a page: signed out, or no server -->
     <ScrollView
         android:id="@+id/shell_panel"

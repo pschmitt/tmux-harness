@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- shell_loading from where the mark is drawn: after Android's splash screen, and when the page is shown again before it has loaded -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt" android:drawable="@drawable/shell_mark">
+    <target android:name="gate">
+        <aapt:attr name="android:animation">
+            <set>
+                <objectAnimator android:propertyName="rotation" android:valueFrom="0" android:valueTo="-26" android:valueType="floatType" android:startOffset="120" android:duration="260" android:interpolator="@android:interpolator/accelerate_decelerate" />
+                <objectAnimator android:propertyName="rotation" android:valueFrom="-26" android:valueTo="3" android:valueType="floatType" android:startOffset="380" android:duration="240" android:interpolator="@android:interpolator/accelerate_decelerate" />
+                <objectAnimator android:propertyName="rotation" android:valueFrom="3" android:valueTo="0" android:valueType="floatType" android:startOffset="620" android:duration="110" android:interpolator="@android:interpolator/accelerate_decelerate" />
+            </set>
+        </aapt:attr>
+    </target>
+    <target android:name="prompt">
+        <aapt:attr name="android:animation">
+            <set>
+                <objectAnimator android:propertyName="strokeAlpha" android:valueFrom="1" android:valueTo="0" android:valueType="floatType" android:startOffset="600" android:duration="20" android:interpolator="@android:interpolator/linear" />
+                <objectAnimator android:propertyName="strokeAlpha" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" android:startOffset="910" android:duration="20" android:interpolator="@android:interpolator/linear" />
+                <objectAnimator android:propertyName="strokeAlpha" android:valueFrom="1" android:valueTo="0" android:valueType="floatType" android:startOffset="1200" android:duration="20" android:interpolator="@android:interpolator/linear" />
+                <objectAnimator android:propertyName="strokeAlpha" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" android:startOffset="1510" android:duration="20" android:interpolator="@android:interpolator/linear" />
+                <objectAnimator android:propertyName="strokeAlpha" android:valueFrom="1" android:valueTo="0.72" android:valueType="floatType" android:startOffset="1830" android:duration="2400" android:interpolator="@android:interpolator/accelerate_decelerate" android:repeatCount="infinite" android:repeatMode="reverse" />
+            </set>
+        </aapt:attr>
+    </target>
+    <target android:name="clip">
+        <aapt:attr name="android:animation">
+            <set>
+                <objectAnimator android:propertyName="strokeAlpha" android:valueFrom="1" android:valueTo="0.72" android:valueType="floatType" android:startOffset="1650" android:duration="2400" android:interpolator="@android:interpolator/accelerate_decelerate" android:repeatCount="infinite" android:repeatMode="reverse" />
+            </set>
+        </aapt:attr>
+    </target>
+    <target android:name="bar">
+        <aapt:attr name="android:animation">
+            <set>
+                <objectAnimator android:propertyName="fillAlpha" android:valueFrom="1" android:valueTo="0.72" android:valueType="floatType" android:startOffset="1650" android:duration="2400" android:interpolator="@android:interpolator/accelerate_decelerate" android:repeatCount="infinite" android:repeatMode="reverse" />
+            </set>
+        </aapt:attr>
+    </target>
+    <target android:name="all">
+        <aapt:attr name="android:animation">
+            <set>
+                <objectAnimator android:propertyName="scaleX" android:valueFrom="1" android:valueTo="1.05" android:valueType="floatType" android:startOffset="1650" android:duration="2400" android:interpolator="@android:interpolator/accelerate_decelerate" android:repeatCount="infinite" android:repeatMode="reverse" />
+                <objectAnimator android:propertyName="scaleY" android:valueFrom="1" android:valueTo="1.05" android:valueType="floatType" android:startOffset="1650" android:duration="2400" android:interpolator="@android:interpolator/accelerate_decelerate" android:repeatCount="infinite" android:repeatMode="reverse" />
+            </set>
+        </aapt:attr>
+    </target>
+</animated-vector>

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- assets/logo.svg without its tile, to be shown at 288dp, as the icon of the splash screen is, of which Android shows the middle -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="200dp" android:height="200dp" android:viewportWidth="520" android:viewportHeight="520">
+    <group android:name="all" android:pivotX="260" android:pivotY="260">
+        <group android:translateX="132" android:translateY="132">
+            <path android:name="clip" android:pathData="@string/shell_mark_clip" android:strokeWidth="26" android:strokeColor="@color/shell_mark_clip" android:strokeLineCap="round" />
+            <group android:name="gate" android:pivotX="186" android:pivotY="158">
+                <path android:name="bar" android:fillColor="@color/shell_mark_gate" android:pathData="@string/shell_mark_gate" />
+            </group>
+            <group android:name="push">
+                <path android:name="prompt" android:pathData="@string/shell_mark_prompt" android:strokeWidth="20" android:strokeColor="@color/shell_mark_prompt" android:strokeLineCap="round" android:strokeLineJoin="round" />
+            </group>
+        </group>
+    </group>
+</vector>

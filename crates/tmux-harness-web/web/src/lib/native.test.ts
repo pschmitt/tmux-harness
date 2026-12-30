@@ -38,10 +38,24 @@ describe('the line to the Android app', () => {
     native.edge(true)
     expect(said).toEqual([])
     native.start(shares)
-    expect(said).toEqual([{ type: 'ready' }, { type: 'look', color: '#e6ebf3' }, { type: 'edge', on: true }, { type: 'waiting', prompts: 0 }])
+    expect(said).toEqual([{ type: 'ready', draws: true }, { type: 'look', color: '#e6ebf3' }, { type: 'edge', on: true }, { type: 'waiting', prompts: 0 }])
     native.accent = () => '#1f62a8'
     native.look()
     expect(said.at(-1)).toEqual({ type: 'look', color: '#e6ebf3', act: '#1f62a8' })
+  })
+  it('says once that there is something to look at, after it is painted', () => {
+    const frames: (() => void)[] = []
+    vi.stubGlobal('requestAnimationFrame', (frame: () => void) => frames.push(frame))
+    const { native, said, shares } = app()
+    // The views are there before the page has started
+    native.drawn()
+    native.start(shares)
+    native.drawn()
+    frames.shift()!()
+    expect(said.some((s) => s.type === 'drawn')).toBe(false)
+    frames.shift()!()
+    expect(said.filter((s) => s.type === 'drawn')).toHaveLength(1)
+    expect(frames).toEqual([])
   })
   it('says whether something would be lost with it', async () => {
     const { native, said, shares, tell } = app()

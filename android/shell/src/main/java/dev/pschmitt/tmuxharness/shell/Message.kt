@@ -6,8 +6,11 @@ import org.json.JSONObject
 
 /** What the page may say to the app (`lib/native.svelte.ts`). Anything else is dropped. */
 sealed interface Message {
-    /** It is there, and can be told things. */
-    data object Ready : Message
+    /** It is there, and can be told things. [draws]: it says [Drawn] too, which older pages do not. */
+    data class Ready(val draws: Boolean) : Message
+
+    /** There is something to look at: a list, a conversation, a terminal, or why there is none. */
+    data object Drawn : Message
 
     /** Text is selected that it can quote. */
     data class Quotable(val on: Boolean) : Message
@@ -67,7 +70,8 @@ sealed interface Message {
             return try {
                 val json = JSONObject(text)
                 when (json.getString("type")) {
-                    "ready" -> Ready
+                    "ready" -> Ready(json.optBoolean("draws"))
+                    "drawn" -> Drawn
                     "quotable" -> Quotable(json.getBoolean("on"))
                     "edge" -> Edge(json.getBoolean("on"))
                     "takes" -> Takes(json.getString("to").takeIf { it.length in 1..300 && it.none(Char::isISOControl) })

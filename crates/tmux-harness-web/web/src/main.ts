@@ -16,4 +16,10 @@ dressAgain()
 restorePlace()
 
 mount(App, { target: document.getElementById('app')! })
+// It fades (app.css) over the page, which is there by then
+const start = document.getElementById('start')
+start?.addEventListener('animationend', ({ target }) => { if (target === start) start.remove() })
+start?.classList.add('over')
+// Without motion, and in the app, there is nothing to wait for
+if (!start?.getAnimations().length) start?.remove()
 void keepShell()

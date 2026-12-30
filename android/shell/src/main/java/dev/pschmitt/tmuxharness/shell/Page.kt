@@ -33,7 +33,7 @@ class Page(private val server: Server, private val heard: (Message) -> Unit) : W
     override fun onPostMessage(view: WebView, message: WebMessageCompat, from: Uri, main: Boolean, reply: JavaScriptReplyProxy) {
         if (!main || !server.owns(from.toString()) || message.type != WebMessageCompat.TYPE_STRING) return
         val said = Message.parse(message.data) ?: return
-        if (said == Message.Ready) line = reply else if (line == null) return
+        if (said is Message.Ready) line = reply else if (line == null) return
         heard(said)
     }
 

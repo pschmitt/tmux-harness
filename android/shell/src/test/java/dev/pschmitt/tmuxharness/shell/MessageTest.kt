@@ -8,7 +8,9 @@ import org.junit.Test
 
 class MessageTest {
     @Test fun takesWhatThePageSays() {
-        assertEquals(Message.Ready, Message.parse("""{"type":"ready"}"""))
+        assertEquals(Message.Ready(false), Message.parse("""{"type":"ready"}"""))
+        assertEquals(Message.Ready(true), Message.parse("""{"type":"ready","draws":true}"""))
+        assertEquals(Message.Drawn, Message.parse("""{"type":"drawn"}"""))
         assertEquals(Message.Quotable(true), Message.parse("""{"type":"quotable","on":true}"""))
         assertEquals(Message.Edge(false), Message.parse("""{"type":"edge","on":false}"""))
         assertEquals(Message.Look(0xff1b2029.toInt(), dark = true, act = null), Message.parse("""{"type":"look","color":"#1b2029"}"""))

@@ -1,11 +1,20 @@
 // Keeps the page itself, so that the installed app starts without a network, and serves the images that
 // the page has put aside (lib/offline.svelte.ts). Other requests to the daemon are not touched here.
 import { alone, deliver, settle } from './lib/deliver'
+import { assetsOf, firstOf } from './lib/shell'
 import { IMAGES, all, get, put } from './lib/store'
 
 const SHELL = 'shell'
 
-self.addEventListener('install', () => self.skipWaiting())
+self.addEventListener('install', (event) => {
+  self.skipWaiting()
+  // A phone takes 150 ms to start this worker. Where the browser can (Chromium), it gets the page's files without it,
+  // and asks the server for the page meanwhile; what is below is for when that fails, and for the others
+  event.waitUntil(event.addRoutes?.([
+    { condition: { urlPattern: new URLPattern({ pathname: '/assets/*', baseURL: location.origin }) }, source: { cacheName: SHELL } },
+    { condition: { urlPattern: new URLPattern({ pathname: '/', baseURL: location.origin }), requestMode: 'navigate', requestMethod: 'GET' }, source: 'race-network-and-fetch-handler' },
+  ]).catch(() => {}))
+})
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()))
 
 self.addEventListener('fetch', (event) => {
@@ -14,13 +23,34 @@ self.addEventListener('fetch', (event) => {
   if (request.method === 'POST' && url.origin === location.origin && url.pathname === '/share') return event.respondWith(share(request))
   if (request.method !== 'GET' || url.origin !== location.origin) return
   // The network first: it has the newest page, and the sign-in
-  if (url.pathname === '/' && request.mode === 'navigate') event.respondWith(live(request, '/'))
+  if (url.pathname === '/' && request.mode === 'navigate') event.respondWith(page(event))
   // Named by their content
   else if (/^(\/h\/[^/]+)?\/v1\/images\//.test(url.pathname)) event.respondWith(caches.match(request, { cacheName: IMAGES, ignoreVary: true }).then((hit) => hit ?? fetch(request)))
   // Their names change with their content
   else if (url.pathname.startsWith('/assets/')) event.respondWith(caches.match(url.pathname).then((hit) => hit ?? fetch(request)))
   else if (url.pathname === '/logo.svg') event.respondWith(live(request, '/logo.svg'))
 })
+
+/** How long the page waits for the server once it was here before: a VPN that is off or a bad line would keep it for minutes. */
+const PATIENCE = 400
+
+/** The page from the server if it is quick, else the one that is kept. A newer one that comes later is there the next time. */
+async function page(event) {
+  const kept = await caches.match('/')
+  if (!kept) return fetch(event.request)
+  const live = fetch(event.request).then((response) => (response.status < 500 ? response : undefined), () => undefined)
+  const first = await firstOf(live, PATIENCE)
+  if (first) return first
+  event.waitUntil(live.then((late) => late?.ok && adopt(late)))
+  return kept
+}
+
+/** Keeps this page with what it names; the rest it asks for when it runs, and then it is kept too. */
+async function adopt(page) {
+  const cache = await caches.open(SHELL)
+  await Promise.all(assetsOf(await page.clone().text()).map(async (file) => (await cache.match(file)) ?? cache.add(file)))
+  await cache.put('/', page)
+}
 
 /** From the server, else what is kept: without a network, and when a proxy says that the server is down. */
 async function live(request, path) {
@@ -55,6 +85,8 @@ async function keep(files) {
   const page = await fetch('/', { redirect: 'manual' })
   // Signed out meanwhile
   if (!page.ok) return
+  // The one that runs was kept, and the server has a newer one by now
+  if (assetsOf(await page.clone().text()).some((file) => !files.includes(file))) return adopt(page)
   const cache = await caches.open(SHELL)
   await Promise.all(files.map(async (file) => (await cache.match(file)) ?? cache.add(file)))
   await cache.put('/', page)

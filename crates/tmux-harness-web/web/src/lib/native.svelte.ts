@@ -60,6 +60,7 @@ export class Native {
   #edge = false
   #dialogs = false
   #awake = false
+  #drawn = false
 
   constructor(line?: Line) {
     this.#line = line
@@ -72,7 +73,8 @@ export class Native {
     this.#started = true
     this.#shares = shares
     this.#line.onmessage = ({ data }) => void this.#told(data)
-    this.#say('ready')
+    // `draws`: it tells as well when there is something to look at
+    this.#say('ready', { draws: true })
     this.look()
     this.#sayEdge()
     if (this.#awake) this.awake(true)
@@ -89,6 +91,17 @@ export class Native {
     matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => this.look())
   }
 
+  /** The list, the conversation or the terminal is on the screen: what the app shows while the page loads can go. */
+  drawn() {
+    if (!this.#line || this.#drawn) return
+    this.#drawn = true
+    // Not before it is painted, and `start` has been then. A hidden page is not painted, but nobody waits for it
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      this.#say('drawn')
+      // For who measures the start: scripts/android-e2e/drive.py
+      performance.mark('drawn')
+    }))
+  }
   /** Text is selected that can be quoted. */
   quotable(on: boolean) {
     this.#say('quotable', { on })

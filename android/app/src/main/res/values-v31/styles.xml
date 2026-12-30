@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- With the logo that the page's loading screen has, in the same size and place -->
+    <style name="Start" parent="App">
+        <item name="android:windowSplashScreenBackground">@color/ground</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/shell_mark</item>
+    </style>
+</resources>

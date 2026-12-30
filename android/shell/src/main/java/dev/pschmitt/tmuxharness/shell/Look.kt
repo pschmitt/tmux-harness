@@ -3,7 +3,7 @@ package dev.pschmitt.tmuxharness.shell
 import kotlin.math.pow
 
 /** The colours of what the app shows over the page: its ground and accent are the page's, the others come from them. */
-class Look(ground: Int, val dark: Boolean, val act: Int) {
+class Look(val ground: Int, val dark: Boolean, val act: Int) {
     private val ink = if (dark) WHITE else BLACK
     val sheet = mix(ground, ink, if (dark) 0.05 else 0.0)
 

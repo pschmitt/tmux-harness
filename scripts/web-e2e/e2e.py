@@ -12,6 +12,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import zlib
 
 CONVERSATION = "0b6d4a52-1111-4222-8333-444455556666"
@@ -6573,6 +6575,124 @@ def blank(url):
         sys.exit(bool(errs))
 
 
+class Slow:
+    """The gateway behind a line that can be slow, and a page that can be a newer one."""
+
+    def __init__(self, url):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        slow = self
+        self.wait, self.broken, self.more = 0, False, ""
+
+        class Pass(BaseHTTPRequestHandler):
+            def do_GET(self):
+                page = self.path == "/"
+                if page:
+                    time.sleep(slow.wait)
+                if self.path == "/assets/newer.js":
+                    status, kind, body = 200, "text/javascript", b""
+                elif page and slow.broken:
+                    status, kind, body = 502, "text/html", b"<title>502</title>"
+                else:
+                    try:
+                        with urllib.request.urlopen(url.rstrip("/") + self.path) as got:
+                            status, kind, body = got.status, got.headers["content-type"], got.read()
+                    except urllib.error.HTTPError as e:
+                        status, kind, body = e.code, "text/plain", b""
+                if page and not slow.broken:
+                    body = body.replace(b"</head>", slow.more.encode() + b"</head>")
+                try:
+                    self.send_response(status)
+                    self.send_header("content-type", kind or "text/plain")
+                    self.send_header("content-length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except OSError:
+                    pass  # The browser took the kept one
+
+            def log_message(self, *_):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Pass)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://localhost:{self.server.server_address[1]}/"
+
+
+def opening(b, url, errs):
+    """What is there before the page is, and the kept page when the server is slow."""
+    from playwright.sync_api import expect
+
+    def there(what):
+        for _ in range(200):
+            if g.evaluate(what):
+                return
+            g.wait_for_timeout(50)
+        raise AssertionError(what)
+
+    for motion in ("no-preference", "reduce"):
+        c = b.new_context(viewport={"width": 390, "height": 780}, color_scheme="dark", reduced_motion=motion, service_workers="block")
+        g = c.new_page()
+        g.on("pageerror", lambda e: errs.append(str(e)))
+        held = []
+        g.route(re.compile("/assets/index-.*js"), lambda r: held.append(r))
+        g.goto(url, wait_until="commit")
+        logo = g.get_by_role("status", name="Loading")
+        expect(logo).to_be_visible()
+        g.wait_for_timeout(800)
+        box = g.locator("#start svg").bounding_box()
+        assert abs(box["x"] + box["width"] / 2 - 195) < 2 and abs(box["y"] + box["height"] / 2 - 390) < 2, box
+        ground = "getComputedStyle(document.querySelector('#start')).backgroundColor"
+        assert g.evaluate(ground) == "oklch(0.245 0.024 258)", g.evaluate(ground)
+        moving = g.evaluate("document.getAnimations().filter((a) => a.playState === 'running').length")
+        assert (moving > 0) == (motion != "reduce"), (motion, moving)
+        g.screenshot(path=f"opening-{motion}.png")
+        while not held:
+            g.wait_for_timeout(50)
+        held[0].continue_()
+        expect(g.locator("#start")).to_have_count(0)
+        expect(g.locator("a[href^='#/s/']:visible").first).to_be_visible()
+        # The colours that were chosen are there from the start
+        g.evaluate("localStorage.setItem('theme', 'termuxpp'); localStorage.setItem('scheme', 'light')")
+        held.clear()
+        g.reload(wait_until="commit")
+        expect(logo).to_be_visible()
+        there(ground + " === 'rgb(252, 248, 255)'")
+        c.close()
+    print("ok opening: the logo until the page is there", flush=True)
+
+    line = Slow(url)
+    c = b.new_context(viewport={"width": 1100, "height": 700})
+    g = c.new_page()
+    g.on("pageerror", lambda e: errs.append(str(e)))
+    g.goto(line.url)
+
+    there("caches.open('shell').then((c) => c.match('/')).then((r) => !!r && !!navigator.serviceWorker.controller)")
+    line.wait, line.more = 5, '<meta name="newer"><script src="/assets/newer.js"></script>'
+    began = time.time()
+    g.goto(line.url, wait_until="commit")
+    there("!document.querySelector('#start') && !!document.querySelector('#app').firstElementChild")
+    took = time.time() - began
+    assert took < 3, f"it waits for a slow server: {took:.1f} s"
+    assert not g.locator("meta[name=newer]").count()
+    there("caches.open('shell').then((c) => Promise.all([c.match('/').then((r) => r.text()), c.match('/assets/newer.js')])).then(([t, f]) => t.includes('newer') && !!f)")
+    line.more = ""
+    g.goto(line.url, wait_until="commit")
+    there("!document.querySelector('#start')")
+    assert g.locator("meta[name=newer]").count(), "what came late is not there the next time"
+    # Chromium asks for one address once at a time: until the slow answers are through
+    g.wait_for_timeout(11000)
+    line.wait, line.broken = 0, True
+    g.goto(line.url)
+    there("!document.querySelector('#start')")
+    assert g.title() != "502", "the proxy's error page"
+    line.broken = False
+    g.goto(line.url)
+    assert not g.locator("meta[name=newer]").count(), "a quick server's page is not taken"
+    c.close()
+    line.server.shutdown()
+
+
 def alone(part, says):
     """A part of its own that only looks, and what it says when it is through."""
 
@@ -6600,4 +6720,5 @@ if __name__ == "__main__":
      "talk": alone(talk, "the open conversation, on three screens"),
      "layouts": alone(layouts, "dense list, bar, sheets, keys, tablet and landscape"),
      "reading": alone(reading, "fonts, the buttons and long answers"),
+     "opening": alone(opening, "the kept page when the server is slow"),
      "finding": alone(finding, "text is found in the open conversation, and the next that asks is a tap away")}[sys.argv[1]](sys.argv[2])

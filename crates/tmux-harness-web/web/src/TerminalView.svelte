@@ -27,6 +27,7 @@
   import { sessions } from './lib/sessions.svelte'
   import { sizing } from './lib/sizing.svelte'
   import { shortPath } from './lib/timeline'
+  import { native } from './lib/native.svelte'
   import { prefs } from './lib/prefs.svelte'
   import { windows } from './lib/windows.svelte'
 
@@ -121,6 +122,7 @@
     }
   })
   onMount(() => { void windows.refresh(); void extraKeys.load() })
+  $effect(() => { if (link !== 'connecting' || problem) native.drawn() })
 
   const fine = () => matchMedia('(pointer: fine)').matches
   function sized(to: number) {

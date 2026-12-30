@@ -391,6 +391,12 @@
   let held = $derived([...sessions.all.map((s) => `${s.windowId} ${s.tmuxSession} ${s.windowIndex}`), ...sessions.hosts.map((h) => h.link)].join())
   $effect(() => { void [held, terminal, sheet === 'palette']; void windows.refresh() })
 
+  // The views tell of themselves; what takes longer than this has words of its own for it
+  $effect(() => { if (account.out || (!current && !terminal && (sessions.all.length || sessions.link !== 'connecting'))) native.drawn() })
+  onMount(() => {
+    const late = setTimeout(() => native.drawn(), 8000)
+    return () => clearTimeout(late)
+  })
   $effect(() => { if (current) remember(current) })
   // For the Android app, once the conversations are known
   $effect(() => {

@@ -30,7 +30,7 @@ interface Hosts { here: string; hosts: ({ name: string; label: string } & Look)[
 /** A connection that comes back within this was never gone. A phone drops it whenever the page is left. */
 const GRACE = 10_000
 /** After this long without a word what was kept is shown. */
-const PATIENCE = 3000
+const PATIENCE = 1500
 /** All streams come back at about the same time. */
 const TOGETHER = 1000
 

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The parts of assets/logo.svg -->
+<resources>
+    <string name="shell_mark_clip" translatable="false">M186,74a42,42 0,0 0,-42 -38h-28a48,48 0,0 0,-48 48v88a48,48 0,0 0,48 48h28a42,42 0,0 0,42 -38</string>
+    <string name="shell_mark_gate" translatable="false">M177,98h18a6,6 0,0 1,6 6v48a6,6 0,0 1,-6 6h-18a6,6 0,0 1,-6 -6v-48a6,6 0,0 1,6 -6z</string>
+    <string name="shell_mark_prompt" translatable="false">M108,100l28,28l-28,28</string>
+</resources>

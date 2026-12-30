@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- shell_mark before it is drawn -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="200dp" android:height="200dp" android:viewportWidth="520" android:viewportHeight="520">
+    <group android:name="all" android:pivotX="260" android:pivotY="260">
+        <group android:translateX="132" android:translateY="132">
+            <path android:name="clip" android:pathData="@string/shell_mark_clip" android:strokeWidth="26" android:strokeColor="@color/shell_mark_clip" android:strokeLineCap="round" android:trimPathEnd="0" android:strokeAlpha="0" />
+            <group android:name="gate" android:pivotX="186" android:pivotY="158" android:scaleY="0">
+                <path android:name="bar" android:fillColor="@color/shell_mark_gate" android:pathData="@string/shell_mark_gate" />
+            </group>
+            <group android:name="push" android:translateX="-22">
+                <path android:name="prompt" android:pathData="@string/shell_mark_prompt" android:strokeWidth="20" android:strokeColor="@color/shell_mark_prompt" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeAlpha="0" />
+            </group>
+        </group>
+    </group>
+</vector>

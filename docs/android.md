@@ -109,6 +109,13 @@ page with the same library.
 - Where the wishes say `own` for a font, the page asks for its file (`font`, for conversations or for panels and nothing else).
   Where they say `app` for a swipe, the app hears of it (`swiped`) and does what it wants.
 - The page says how many prompts wait in it (`waiting`), so that the app does not drop it before they are sent.
+- **While the page loads** the shell shows the logo on the page's last ground (`Loading.kt`): nothing for the first 150 ms,
+  then for 400 ms at least, until the page says that it has drawn a list, a conversation or a terminal (`drawn`). After 3 s it
+  says what it waits for, after 15 s without a page that the server is not there. It moves on Android's render thread,
+  stands still where animations are off, and does not come when the page is alive. `takeOver()` begins with the
+  logo where Android's splash screen left it.
+- An app that shows something else first can call `HarnessShell.prepare()` when it is idle. It starts the WebView, but loads no
+  page: that would take memory and hold a connection for somebody who may not want it.
 - An app is known to the gateway by its name (`APPS` in `auth.rs`), and with it the only address that a sign-in
   goes back to. A new one has to be added there.
 

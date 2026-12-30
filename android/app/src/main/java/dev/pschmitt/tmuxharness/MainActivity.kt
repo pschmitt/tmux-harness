@@ -2,6 +2,7 @@ package dev.pschmitt.tmuxharness
 
 import android.app.NotificationManager
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
@@ -43,6 +44,7 @@ class MainActivity : LockedActivity() {
         val shell = HarnessShell(this, findViewById<ViewGroup>(R.id.root), server, Here())
         this.shell = shell
         makeRoom(shell)
+        followSplash(shell)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = shell.back()
         })
@@ -154,6 +156,17 @@ class MainActivity : LockedActivity() {
 
     private fun awake() {
         findViewById<View>(R.id.root)?.keepScreenOn = terminal && settings.awake
+    }
+
+    /** The same logo is under Android's splash screen, so that nothing changes when that goes; from then on it moves. */
+    private fun followSplash(shell: HarnessShell) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        splashScreen.setOnExitAnimationListener { splash ->
+            // Android shows it without the logo at times, after a notification say
+            if (splash.iconView != null) shell.takeOver()
+            // Once the logo below is drawn
+            splash.postOnAnimation { splash.postOnAnimation(splash::remove) }
+        }
     }
 
     /**

@@ -38,6 +38,7 @@
   import { below } from './lib/below'
   import { composer, conversationMenu } from './lib/menus'
   import { touch } from './lib/layout'
+  import { native } from './lib/native.svelte'
   import { near } from './lib/near.svelte'
   import { ABOVE, haveRead, opensAt } from './lib/reading'
   import { outbox } from './lib/outbox.svelte'
@@ -161,6 +162,7 @@
 
   // The parent makes a new view for each id
   const talk = untrack(() => new Conversation(id, (now) => onreplaced(now)))
+  $effect(() => { if (!talk.loading) native.drawn() })
   onMount(() => {
     return () => talk.close()
   })

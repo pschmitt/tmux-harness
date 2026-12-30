@@ -7,6 +7,9 @@
     <string name="shell_signing_in">Signing in…</string>
     <string name="shell_expired">This sign-in has expired. Try again.</string>
     <string name="shell_no_browser">There is no browser to sign in with.</string>
+    <string name="shell_loading">Loading</string>
+    <string name="shell_connecting">Connecting…</string>
+    <string name="shell_fetching">Loading conversations…</string>
     <string name="shell_not_there">The server is not there</string>
     <string name="shell_unknown_host">There is no such server, or this phone has no network.</string>
     <string name="shell_no_answer">It does not answer. Is the phone in the right network or VPN?</string>

@@ -40,10 +40,13 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
 import androidx.browser.auth.AuthTabIntent
 import androidx.core.net.toUri
 import androidx.core.view.updatePadding
+import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import androidx.webkit.WebViewStartUpConfig
 import java.io.IOException
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -60,6 +63,9 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
     private val root: View = plainInflater(activity, R.style.shell_theme).inflate(R.layout.shell_page, frame, false)
     private val view: HarnessView = root.findViewById(R.id.shell_view)
     private val cover: View = root.findViewById(R.id.shell_panel)
+    private val loading = Loading(root.findViewById(R.id.shell_loading)) {
+        activity.getString(if (page.listens) R.string.shell_fetching else R.string.shell_connecting)
+    }
     private val worker = Executors.newSingleThreadExecutor()
     private val page = Page(server, ::heard)
     private val ear = Ear(activity, { page.tell(Told.heard(it)) }, { page.tell(Told.heardAll(it)) })
@@ -142,6 +148,9 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
     /** Loads the page: where it was, if [saved] has that, else [url], if it is one of the server's. */
     @JvmOverloads
     fun start(saved: Bundle? = null, url: String? = null) {
+        look = Kept.look(activity)?.also(around::look)
+        dress()
+        load()
         signIn = saved?.getString("verifier")?.let(::SignIn)
         saved?.let(files::restore)
         val before = saved?.getBundle("page")
@@ -171,6 +180,7 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
 
     /** The app is in front again. */
     fun resume() {
+        loading.resume()
         tellApp()
         files.refresh()
     }
@@ -189,6 +199,8 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
         over = true
         files.covered()
         ear.drop()
+        loading.drop()
+        view.removeCallbacks(silent)
         launchers.forEach { it.unregister() }
         worker.shutdown()
         page.left()
@@ -199,6 +211,7 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
     /** The whole of it, page and panel. */
     fun setVisible(on: Boolean) {
         root.visibility = if (on) View.VISIBLE else View.GONE
+        loading.setVisible(on)
         if (!on) ear.stop()
     }
 
@@ -344,18 +357,25 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
 
     private fun heard(message: Message) {
         when (message) {
-            Message.Ready -> {
+            is Message.Ready -> {
                 view.quotable = false
                 view.takes = null
                 view.edge = false
                 listCloses = false
                 listOpen = false
+                // It was signed out, or the server was not there, until now
+                if (panel != null) load()
                 show(null)
+                view.removeCallbacks(silent)
+                loading.say()
+                // An older page does not tell when it has drawn itself, but does so soon
+                if (!message.draws) view.postDelayed(shown, 300)
                 around.awake(false)
                 tellApp()
                 handOn()
             }
 
+            Message.Drawn -> loading.end()
             is Message.Quotable -> view.quotable = message.on
             is Message.Takes -> view.takes = message.to
             is Message.Edge -> {
@@ -366,8 +386,9 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
 
             is Message.Waiting -> around.waiting(message.prompts)
             is Message.Look -> {
+                if (look != message) Kept.look(activity, message)
                 look = message
-                root.setBackgroundColor(message.color)
+                dress()
                 around.look(message)
             }
 
@@ -422,6 +443,7 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
             failed = false
             page.left()
             this@HarnessShell.view.takes = null
+            if (panel == null) load()
         }
 
         override fun onPageFinished(view: WebView, url: String) {
@@ -536,15 +558,42 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
     }
 
     fun retry() {
+        show(null)
+        load()
         val url = view.url
         if (url != null && server.owns(url)) view.reload() else view.loadUrl(server.at("/"))
     }
 
     // --- over the page
 
+    /** The logo, until the page has drawn itself. */
+    private fun load() {
+        loading.begin()
+        view.removeCallbacks(silent)
+        view.postDelayed(silent, SILENT)
+    }
+
+    private val shown = Runnable { loading.end() }
+
+    /** The WebView itself gives up after minutes only. If the page comes after all, it takes the panel's place. */
+    private val silent = Runnable { if (loading.on && !page.listens) show(Panel.PROBLEM, activity.getString(R.string.shell_no_answer)) }
+
+    /** Android's splash screen shows [R.drawable.shell_mark] and is about to go. */
+    fun takeOver() = loading.takeOver()
+
+    private fun dress() {
+        val now = colors()
+        root.setBackgroundColor(now.ground)
+        loading.dress(now.ground, own(now.dark))
+    }
+
     private fun show(what: Panel?, text: String? = null) {
         val covered = panel != null
         panel = what
+        if (what != null) {
+            loading.drop()
+            view.removeCallbacks(silent)
+        }
         cover.visibility = if (what == null) View.GONE else View.VISIBLE
         view.visibility = if (what == null) View.VISIBLE else View.INVISIBLE
         if (what == null) {
@@ -564,11 +613,15 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
     /** The page's colours, and the shell's own for what it does not tell: dark or light as the page is, whatever Android is. */
     private fun colors(): Look {
         val page = look
-        val now = Configuration(activity.resources.configuration)
-        val dark = page?.dark ?: (now.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
-        now.uiMode = now.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv() or if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
-        val own = activity.createConfigurationContext(now)
+        val dark = page?.dark ?: (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
+        val own = own(dark)
         return Look(page?.color ?: own.getColor(R.color.shell_ground), dark, page?.act ?: own.getColor(R.color.shell_act))
+    }
+
+    private fun own(dark: Boolean): Context {
+        val now = Configuration(activity.resources.configuration)
+        now.uiMode = now.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv() or if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+        return activity.createConfigurationContext(now)
     }
 
     // --- Back
@@ -603,6 +656,9 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
     }
 
     companion object {
+        /** How long a page may say nothing. */
+        private const val SILENT = 15_000L
+
         /** Whether this phone's WebView can give the line to one origin only. Without that there is no shell. */
         @JvmStatic
         fun works(): Boolean = try {
@@ -610,6 +666,23 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
         } catch (_: RuntimeException) {
             // No WebView, or one that is being updated right now
             false
+        }
+
+        /**
+         * Starts Android's WebView, and nothing in it, so that a shell that is made later is there sooner. For an app
+         * that has something else to show first; at a moment when it is not busy.
+         */
+        @JvmStatic
+        @OptIn(WebViewCompat.ExperimentalAsyncStartUp::class)
+        fun prepare(context: Context) {
+            val background = Executors.newSingleThreadExecutor()
+            try {
+                val how = WebViewStartUpConfig.Builder(background).setShouldRunUiThreadStartUpTasks(true).build()
+                WebViewCompat.startUpWebView(context.applicationContext, how) { background.shutdown() }
+            } catch (_: RuntimeException) {
+                // As in works(); the shell itself will tell
+                background.shutdown()
+            }
         }
 
         /** The id of the conversation that an address of the page shows. */

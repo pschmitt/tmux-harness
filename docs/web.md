@@ -805,7 +805,12 @@ an app* in the palette where the browser offers it. It needs HTTPS (or
 - **Without a network** it still starts, shows what it kept and takes prompts:
   see [Without a network](#without-a-network). The service worker (`src/sw.js`)
   keeps the page and the files its last load used. The page itself comes from
-  the network first, for updates and for the sign-in.
+  the network first, for updates and for the sign-in. When that takes longer than
+  400 ms, the kept page comes up, and what the server sends later is kept for
+  the next time. Chromium gets the kept files without waking the worker.
+- **While it loads** the logo is there (`index.html`), in the colours chosen last
+  (`src/look.js`), and fades once the page runs. The list kept last is shown when the
+  server has not sent one after 1.5 s.
 - **After an update** a page that stayed open goes on. The terminal, a file of
   its own (`lib/ahead.ts`), is loaded with the page, as a server only has the
   files of its own version. When it is missing all the same, an old page loads

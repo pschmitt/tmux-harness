@@ -276,3 +276,20 @@ input[role='switch']::before { content: ''; position: absolute; z-index: 1; top:
 input[role='switch']:checked::before { opacity: 1; }
 input[role='switch']:active:not(:disabled)::after { scale: 1.1; }
 @media (prefers-reduced-motion: reduce) { input[role='switch'], input[role='switch']::after { transition: none; } }
+
+/* The logo while the page loads (index.html): it draws itself, the gate swings, the prompt blinks, and then it breathes.
+   What loads at once shows none of it. android/shell has the same in its drawables */
+#start { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; background: var(--ground); }
+#start svg { width: 142px; fill: none; stroke-linecap: round; stroke-linejoin: round; animation: start-come 0.2s 0.15s backwards, start-breathe 2.4s ease-in-out 2.2s infinite alternate; }
+#start .clip { stroke: var(--link); stroke-width: 26; stroke-dasharray: 1; animation: start-draw 0.42s cubic-bezier(0.4, 0, 0.2, 1) 0.15s backwards; }
+#start .gate { fill: var(--done); transform-origin: 186px 158px; animation: start-gate 0.95s ease-in-out 0.4s backwards; }
+#start .prompt { stroke: var(--text); stroke-width: 20; animation: start-prompt 1.9s 0.3s backwards; }
+#start.over { pointer-events: none; animation: start-over 0.22s ease-out forwards; }
+@media (max-width: 50rem) { #start { background: var(--page); } }
+[data-app] #start { display: none; }
+@keyframes start-come { from { opacity: 0; } }
+@keyframes start-draw { from { stroke-dashoffset: 1; } }
+@keyframes start-gate { 0% { transform: scaleY(0); } 22%, 34% { transform: none; } 62% { transform: rotate(-26deg); } 88% { transform: rotate(3deg); } }
+@keyframes start-prompt { 0% { opacity: 0; transform: translateX(-22px); } 12%, 44.9% { opacity: 1; transform: none; } 45%, 61.9% { opacity: 0; } 62%, 78.9% { opacity: 1; } 79%, 95.9% { opacity: 0; } 96% { opacity: 1; } }
+@keyframes start-breathe { to { transform: scale(1.05); opacity: 0.72; } }
+@keyframes start-over { to { opacity: 0; transform: scale(1.06); } }
