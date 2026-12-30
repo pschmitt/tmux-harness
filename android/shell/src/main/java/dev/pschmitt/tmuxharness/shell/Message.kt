@@ -53,6 +53,14 @@ sealed interface Message {
     /** The terminal of a tmux window is wanted. [host]: the gateway's name of it, empty for its own; [window]: tmux's id. */
     data class Terminal(val host: String, val window: String) : Message
 
+    /** The file of a font that the app's settings name is wanted. */
+    data class Font(val of: Use) : Message
+
+    enum class Use(val word: String) { Chat("chat"), Panels("panels") }
+
+    /** A swipe over a conversation that is the app's. */
+    data class Swiped(val right: Boolean) : Message
+
     companion object {
         fun parse(text: String?): Message? {
             if (text == null || text.length > 4096) return null
@@ -73,6 +81,8 @@ sealed interface Message {
                     "options" -> Options
                     "waiting" -> Waiting(json.getInt("prompts"))
                     "terminal" -> Terminal(json.getString("host"), json.getString("window")).takeIf { it.host.length <= 253 && it.host.none(Char::isISOControl) && it.window.matches(Regex("@[0-9]{1,9}")) }
+                    "font" -> json.getString("of").let { of -> Use.entries.find { it.word == of } }?.let(::Font)
+                    "swipe" -> Swiped(json.getBoolean("right"))
                     "talks" -> talks(json.getJSONArray("all"))
                     else -> null
                 }
@@ -111,6 +121,9 @@ object Told {
 
     /** Of [Message.Terminal]: whether the app shows it. */
     fun terminal(taken: Boolean) = say("terminal", "taken" to taken)
+
+    /** Of [Message.Font]: the file's name, and its bytes come next; null: there is none. */
+    fun font(of: Message.Use, name: String?) = say("font", "of" to of.word, "name" to name)
 
     /** Open the list of conversations. */
     fun menu() = say("menu")

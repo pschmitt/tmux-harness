@@ -26,6 +26,14 @@ abstract class Around {
     /** What the app's own settings say of the page's look, as JSON: `lib/wishes.svelte.ts`. */
     open val wishes: String? get() = null
 
+    /** The font file that the wishes call `own`, for conversations or for panels. Not called on the main thread. */
+    open fun font(of: Message.Use): Font? = null
+
+    class Font(val name: String, val bytes: ByteArray)
+
+    /** A swipe over a conversation for which the wishes say `app`: a finger that went to the right, or to the left. */
+    open fun swiped(right: Boolean) = Unit
+
     /** The second button of the panel for problems. */
     open val other: String? get() = null
 

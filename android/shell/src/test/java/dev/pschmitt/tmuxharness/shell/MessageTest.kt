@@ -57,6 +57,13 @@ class MessageTest {
         assertNull(Message.parse("""{"type":"terminal","host":"a\nb","window":"@1"}"""))
     }
 
+    @Test fun takesFontsAndSwipes() {
+        assertEquals(Message.Font(Message.Use.Panels), Message.parse("""{"type":"font","of":"panels"}"""))
+        assertNull(Message.parse("""{"type":"font","of":"/etc/hosts"}"""))
+        assertEquals(Message.Swiped(true), Message.parse("""{"type":"swipe","right":true}"""))
+        assertFalse(JSONObject(Told.font(Message.Use.Chat, null)).has("name"))
+    }
+
     @Test fun dropsAnythingElse() {
         for (text in listOf(
             null, "", "x", "[]", "{}", """{"type":"open","url":"https://evil.example"}""", """{"type":"edge"}""", """{"type":"edge","on":"maybe"}""",

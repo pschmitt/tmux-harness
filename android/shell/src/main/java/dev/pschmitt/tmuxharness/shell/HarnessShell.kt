@@ -288,6 +288,15 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
         files.forEach { page.tell(it.bytes) }
     }
 
+    private fun font(of: Message.Use) = worker.execute {
+        val font = if (page.files) around.font(of) else null
+        ui {
+            // One after the other: the page takes the bytes that follow for this font
+            page.tell(Told.font(of, font?.name))
+            font?.let { page.tell(it.bytes) }
+        }
+    }
+
     /** Something that [Around] says has changed. */
     fun tellApp() {
         if (page.listens) page.tell(Told.app(Ear.works(activity), page.files, around))
@@ -378,6 +387,8 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
             is Message.Awake -> around.awake(message.on)
             Message.Options -> around.options()
             is Message.Talks -> around.talks(message.all)
+            is Message.Font -> font(message.of)
+            is Message.Swiped -> around.swiped(message.right)
             is Message.Terminal -> page.tell(Told.terminal(around.terminal(message.host, message.window)))
         }
     }
