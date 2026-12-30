@@ -358,7 +358,12 @@
     mark(null)
     shortcut()
     void shared.look()
-    native.opens = (id) => (id ? open(id) : start('new'))
+    native.opens = (id) => {
+      // Over the one that is wanted and shown already, too
+      drawer = switcher = false
+      if (id) void open(id)
+      else start('new')
+    }
     native.busy = unfinished
     native.menu = () => (drawer = phone.current)
     native.start(shared)
