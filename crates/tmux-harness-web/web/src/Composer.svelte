@@ -253,7 +253,7 @@
     role="combobox" aria-autocomplete="list" aria-expanded={completer.open} aria-controls={completer.open ? listId : undefined}
     aria-activedescendant={completer.open ? `${listId}-${completer.active}` : undefined}
     aria-label="Prompt" placeholder={voice.on ? 'Listening…' : blocked ? 'Answer the question first' : `Message ${session.label ?? session.agent}…`} />
-  {#if canDictate && (voice.on || (!filled && !armed && !stopping))}
+  {#if canDictate() && (voice.on || (!filled && !armed && !stopping))}
     <button type="button" class={['icon', 'mic', { hearing: voice.on }]} aria-label={voice.on ? 'Stop listening' : 'Voice input'} title={voice.on ? 'Stop listening' : 'Voice input'} aria-pressed={voice.on} disabled={blocked} onclick={dictate}><Mic /></button>
   {/if}
   {#if working && !filled}

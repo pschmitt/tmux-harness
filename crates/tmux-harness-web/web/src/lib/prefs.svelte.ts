@@ -1,5 +1,6 @@
 import { tick } from 'svelte'
 import { phone, tablet } from './layout'
+import { native } from './native.svelte'
 import { textSizeOf } from './pinch'
 import { usageStyles, type UsageStyle } from './usage'
 
@@ -52,6 +53,7 @@ export function applyLook() {
     const own = meta.media.includes('light') ? 'light' : 'dark'
     meta.content = (ownBars[prefs.theme] ?? barColors)[prefs.scheme === 'system' ? own : prefs.scheme]
   }
+  native.look()
 }
 export function setTheme(theme: Theme) {
   prefs.theme = theme

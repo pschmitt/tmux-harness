@@ -19,6 +19,7 @@ import { hops } from './hop.svelte'
 import { manage, managing } from './manage.svelte'
 import { join, type MenuItem } from './menu'
 import { menu, type At } from './menu.svelte'
+import { native } from './native.svelte'
 import { folded, prefs, setSlim } from './prefs.svelte'
 import { unarrange } from './reorder.svelte'
 import { sessions, verdicts } from './sessions.svelte'
@@ -82,7 +83,7 @@ export function conversationMenu(s: Session, { phase = s.state as string | undef
     [
       // A tap on the thing opens it
       !coarse() && location.hash !== chat(s.id) && { label: 'Open', icon: MessageSquare, run: () => go(chat(s.id)) },
-      !coarse() && { label: 'Open in a new tab', icon: ExternalLink, run: () => tab(chat(s.id)) },
+      !coarse() && !native.on && { label: 'Open in a new tab', icon: ExternalLink, run: () => tab(chat(s.id)) },
       !!s.windowId && { label: 'Open terminal', icon: SquareTerminal, run: () => go(shell(s.windowId!)) },
       location.hash === chat(s.id) && { label: 'Find in it', icon: Search, keys: 'Ctrl F', run: () => (finding.asked = { id: s.id, text: '' }) },
     ],
@@ -132,7 +133,7 @@ export function terminalMenu(w: TmuxWindow): MenuItem[] {
     [{ heading: title }],
     !coarse() && [
       location.hash !== hash && { label: 'Open', icon: SquareTerminal, run: () => go(hash) },
-      { label: 'Open in a new tab', icon: ExternalLink, run: () => tab(hash) },
+      !native.on && { label: 'Open in a new tab', icon: ExternalLink, run: () => tab(hash) },
     ],
     copies(title, [copying('Copy working directory', () => w.cwd, Folder), copying('Copy link', () => linkTo(hash), Link)]),
     [{ label: 'New terminal', icon: Plus, run: () => app.newTerminal(w.host) }],
@@ -243,8 +244,8 @@ export function messageMenu(item: Exclude<Item, ToolItem>, { target, selection }
 
 export function imageMenu(url: string, view?: () => void): MenuItem[] {
   return join(
-    [!!view && { label: 'Open in viewer', icon: Maximize, run: view! }, // Browsers open no data: address in a tab
-      !url.startsWith('data:') && { label: 'Open in a new tab', icon: ExternalLink, run: () => void window.open(url, '_blank', 'noopener') }],
+    [!!view && { label: 'Open in viewer', icon: Maximize, run: view! }, // Browsers open no data: address in a tab, and the app has no tabs
+      !url.startsWith('data:') && !native.on && { label: 'Open in a new tab', icon: ExternalLink, run: () => void window.open(url, '_blank', 'noopener') }],
     [
       { label: 'Copy image', icon: Copy, run: () => void copyImage(url) },
       {

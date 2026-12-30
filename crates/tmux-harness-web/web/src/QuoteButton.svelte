@@ -3,6 +3,7 @@
   import { tick } from 'svelte'
   import { itemsFor, menu } from './lib/menu.svelte'
   import { composer } from './lib/menus'
+  import { native } from './lib/native.svelte'
   import { placeAt } from './lib/quote'
 
   /** Stands at the text that is selected in `within`, above `foot`; on a touch screen out of the way of the system's own menu. */
@@ -20,6 +21,13 @@
     if (!now?.rangeCount || now.isCollapsed || !within?.contains(now.anchorNode) || !within.contains(now.focusNode) || !now.toString().trim()) return
     return now.getRangeAt(0)
   }
+  // The app has Quote in the system's own menu
+  native.quote = quote
+  $effect(() => () => {
+    if (native.quote === quote) native.quote = undefined
+    native.quotable(false)
+  })
+
   async function look() {
     const chosen = composer.quote && !pressed ? range() : undefined
     if (!chosen || !foot) return void (at = undefined)
@@ -37,6 +45,7 @@
     at = { x: Math.max(half, Math.min(page.width - half, (last!.left + last!.right) / 2 - page.left)), y: y - page.top }
   }
   function later() {
+    if (native.on) native.quotable(!!composer.quote && !!range())
     clearTimeout(soon)
     soon = setTimeout(() => void look(), 120) as unknown as number
   }
@@ -77,7 +86,7 @@
 {#if at}
   <!-- Pressing it must not take the selection away -->
   <div bind:this={button} class="quote" role="toolbar" tabindex="-1" aria-label="Selected text" style:left="{at.x}px" style:top="{at.y}px" onpointerdown={(e) => e.preventDefault()} onmousedown={(e) => e.preventDefault()}>
-    <button title="Answer this part (Alt Q)" onclick={quote}><TextQuote />Quote</button>
+    {#if !native.on}<button title="Answer this part (Alt Q)" onclick={quote}><TextQuote />Quote</button>{/if}
     {#if touch.matches}<button class="icon" aria-label="More" title="More" onclick={more}><Ellipsis /></button>{/if}
   </div>
 {/if}

@@ -24,6 +24,7 @@
   import { copyImage } from './lib/copy'
   import { context } from './lib/menu.svelte'
   import { composer, imageMenu } from './lib/menus'
+  import { native } from './lib/native.svelte'
 
   let { images, first, onclose }: { images: ImageRef[]; first: string; onclose: () => void } = $props()
 
@@ -171,7 +172,7 @@
     <button class="plain icon" aria-label="Copy image" title="Copy image" onclick={() => copyImage(image!.url)}><Copy /></button>
     {#if image}
       <a class="icon" href={image.url} download={image.url.startsWith('data:') ? image.alt : ''} aria-label="Download" title="Download"><Download /></a>
-      {#if !image.url.startsWith('data:')}<a class="icon wide" href={image.url} target="_blank" rel="noopener" aria-label="Open in a new tab" title="Open in a new tab"><ExternalLink /></a>{/if}
+      {#if !image.url.startsWith('data:') && !native.on}<a class="icon wide" href={image.url} target="_blank" rel="noopener" aria-label="Open in a new tab" title="Open in a new tab"><ExternalLink /></a>{/if}
     {/if}
     <CloseButton label="Close images" />
   </header>

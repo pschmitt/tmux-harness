@@ -40,6 +40,7 @@
   import { pinching } from './lib/pinch'
   import { grouped, needsYou, sessions } from './lib/sessions.svelte'
   import { seen } from './lib/seen.svelte'
+  import { native } from './lib/native.svelte'
   import { remember, shared } from './lib/shared.svelte'
   import { shortPath } from './lib/timeline'
   import { installing, watchClicks } from './lib/pwa.svelte'
@@ -84,6 +85,8 @@
   const opening = swipe({ ...pulling, on: opens, corner: true })
   /** Any swipe to the right as well, but in a conversation that goes to the one before. Held first, a finger means something else. */
   const openingToo = swipe({ ...pulling, on: (target) => opens(target) && !current, within: 350 })
+
+  $effect(() => native.edge(phone.current && !drawer))
 
   function start(what: 'new' | 'history' | 'settings', on?: string, agent = '') {
     place = on ?? here
@@ -342,6 +345,7 @@
     mark(null)
     shortcut()
     void shared.look()
+    native.start(shared)
     const wake = () => { if (!document.hidden) void outbox.load().then(() => outbox.wake()) }
     wake()
     addEventListener('online', wake, { signal: stop.signal })

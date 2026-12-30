@@ -1,3 +1,4 @@
+import { native } from './native.svelte'
 import { prefs } from './prefs.svelte'
 import { push } from './push.svelte'
 import { notify } from './pwa.svelte'
@@ -35,6 +36,7 @@ export async function toggleBell(): Promise<string> {
     return 'Bell off'
   }
   chime(true)
+  if (native.on) return 'Bell on: a sound only, as the app has no notifications yet'
   const allowed = 'Notification' in window && (await Notification.requestPermission()) === 'granted'
   if (allowed) await push.join()
   if (push.on) return 'Bell on: a sound, and a notification while the page is hidden or closed'
