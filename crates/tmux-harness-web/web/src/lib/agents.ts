@@ -43,7 +43,8 @@ export function ownAgents(given: unknown): OwnAgent[] {
 
 /** `all`: also those that were taken out, for the settings. */
 export function offered(host: Agent[], own: OwnAgent[], all = false): Agent[] {
-  const list = new Map(host.map((a) => [a.id, a]))
+  // A host may name a character of an icon font there, for its own menus; here it is the name of a logo or nothing
+  const list = new Map(host.map((a) => [a.id, { ...a, icon: known(a.icon) }]))
   for (const { id, enabled, label, kind, icon, command, color } of own) {
     const there = list.get(id)
     if (enabled === false && !(all && there)) {

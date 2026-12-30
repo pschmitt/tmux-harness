@@ -48,6 +48,13 @@ before changing anything; update it when a decision changes.
   - No native dropdowns: never `<select>` or `<datalist>`, whose lists ignore
     the theme. Use `Select.svelte`, with icons for its options where there are
     any (an agent's logo in its colour, a folder, a computer).
+  - Texts use the standard short terms of Android's settings and well-known apps:
+    "Default", "Position", "Check for updates automatically", never phrasings
+    of one's own ("Usual", "Place", "Look for updates by itself"). A noun phrase or
+    an imperative; a hint of one short line, only where it is needed. The same
+    thing has the same name in the page, the app and the docs.
+  - Settings have an icon in each row, an agent its logo, and what changes the look or
+    a gesture a live preview (`SettingsPreview.svelte`).
   - Buttons have an icon before their label, above all those that act (Start,
     Resume, Save, Cancel, Close). The same action has the same icon
     everywhere. Exceptions: numbered answers, breadcrumbs and pieces of text.

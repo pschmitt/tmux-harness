@@ -1,9 +1,10 @@
 <!-- A size to slide, with a button for one step at either end, as Android has for its text. It counts once it is let go:
      what it changes would move it away from under the finger. -->
 <script lang="ts">
-  import { Minus, Plus } from '@lucide/svelte'
+  import { Minus, Plus, type Type } from '@lucide/svelte'
 
-  let { label, hint, less, more, value, min, max, step, says, onchange, onreset }: {
+  let { icon: Icon, label, hint, less, more, value, min, max, step, says, onslide, onchange, onreset }: {
+    icon: typeof Type
     label: string
     hint: string
     /** What the two buttons do. */
@@ -14,6 +15,8 @@
     max: number
     step: number
     says: (value: number) => string
+    /** Where it is while it is moved, for a preview; undefined once it is let go. */
+    onslide?: (value: number | undefined) => void
     onchange: (value: number) => void
     onreset: () => void
   } = $props()
@@ -25,12 +28,12 @@
 </script>
 
 <div class="range" role="group" aria-labelledby={id}>
-  <p><span><b {id}>{label}</b><small>{hint}</small></span><button class="plain" title="Back to the usual size" onclick={onreset}>{says(now)}</button></p>
+  <p><Icon /><span><b {id}>{label}</b><small>{hint}</small></span><button class="plain" title="Reset to default" onclick={onreset}>{says(now)}</button></p>
   <div>
     <button class="plain icon" aria-label={less} title="Smaller" disabled={value <= min} onclick={() => by(-1)}><Minus /></button>
     <input
       type="range" aria-label={label} aria-valuetext={says(now)} {min} {max} {step} value={now} style:--at={(now - min) / (max - min)}
-      oninput={(e) => (slid = e.currentTarget.valueAsNumber)} onchange={(e) => { slid = undefined; onchange(e.currentTarget.valueAsNumber) }}
+      oninput={(e) => onslide?.((slid = e.currentTarget.valueAsNumber))} onchange={(e) => { onslide?.((slid = undefined)); onchange(e.currentTarget.valueAsNumber) }}
     />
     <button class="plain icon" aria-label={more} title="Larger" disabled={value >= max} onclick={() => by(1)}><Plus /></button>
   </div>
@@ -39,6 +42,7 @@
 <style>
   .range { padding: 0.8rem 1.1rem 0.7rem; }
   p { display: flex; align-items: center; gap: 1rem; }
+  p > :global(svg) { width: 1.35rem; height: 1.35rem; color: var(--quiet); }
   p span { display: grid; flex: 1; gap: 0.1rem; line-height: 1.35; }
   b { font-weight: 550; }
   small { color: var(--quiet); font-size: 0.9rem; }

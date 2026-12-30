@@ -824,7 +824,7 @@ def test(url):
         a.screenshot(path="apps.png")
         apps.get_by_role("button", name="Disconnect Pixel").click()
         assert not ended
-        apps.get_by_role("button", name="Really disconnect Pixel").click()
+        apps.get_by_role("button", name="Confirm: disconnect Pixel").click()
         expect(apps.get_by_text("Pixel")).to_have_count(0)
         assert ended[0].endswith("/auth/apps/p1/revoke")
         android.close()
@@ -837,7 +837,7 @@ def test(url):
         look.get_by_text("TermuxPP", exact=True).click()
         time.sleep(0.3)
         shot("theme-picker.png")
-        assert look.get_by_role("heading").all_inner_texts() == ["Settings", "Appearance", "In a conversation"]
+        assert look.get_by_role("heading").all_inner_texts() == ["Settings", "Appearance", "Conversation"]
         parts = look.get_by_role("navigation").get_by_role("button")
         assert parts.all_inner_texts() == ["Appearance", "Prompt box", "New conversations", "Panels", "Usage limits", "Terminal keys", "Notifications", "Offline"]
         # With the arrow keys as well
@@ -1378,7 +1378,7 @@ def terminal_keys(phone, touch, tmux, soon, pane, docs):
     row = sheet.get_by_role("group", name="Row 1")
     row.scroll_into_view_if_needed()
     row.get_by_role("button", name="End", exact=True).tap()
-    one = sheet.get_by_role("group", name="The chosen key")
+    one = sheet.get_by_role("group", name="Selected key")
     one.get_by_label("Key", exact=True).fill("F5")
     one.get_by_label("Label").fill("Run")
     one.get_by_label("Label").press("Enter")
@@ -1396,7 +1396,7 @@ def terminal_keys(phone, touch, tmux, soon, pane, docs):
     expect(key("Run")).to_be_visible()
     phone.get_by_role("button", name="Terminal options").tap()
     phone.get_by_role("button", name="Change the keys").tap()
-    sheet.get_by_role("button", name="Back to the usual keys").tap()
+    sheet.get_by_role("button", name="Reset to default").tap()
     sheet.get_by_role("button", name="Close", exact=True).tap()
     expect(key("Run")).to_have_count(0)
     expect(key("End")).to_be_visible()
@@ -1463,6 +1463,11 @@ def phone_settings(b, url, errs):
             time.sleep(0.5)
             assert scroll.evaluate("e => e.scrollTop") == 0, (name, "does not begin at its top")
             assert scroll.evaluate("e => e.scrollWidth <= e.clientWidth"), (name, "is wider than the screen")
+            if name in ("Appearance", "Panels", "Notifications"):
+                expect(look.get_by_role("img", name="Preview")).to_be_visible()
+            if name == "New conversations":
+                logos = look.locator(".line .mark svg path").evaluate_all("all => all.map(e => e.getAttribute('d'))")
+                assert len(logos) > 2 and len(set(logos)) == len(logos), "each agent has its own logo"
             g.screenshot(path=f"settings-{scheme}-{name.split()[0].lower()}.png")
             look.get_by_role("button", name="All settings").tap()
             expect(look.get_by_role("navigation")).to_be_visible()
@@ -1471,10 +1476,22 @@ def phone_settings(b, url, errs):
         settings_part(look, "Panels")
         # Once it has slid in
         time.sleep(0.6)
-        tile = look.locator(".line", has_text="Place").first.bounding_box()
+        tile = look.locator(".line", has_text="Position").first.bounding_box()
         g.touchscreen.tap(tile["x"] + tile["width"] - 20, tile["y"] + 14)
         g.get_by_role("menuitemradio", name="Above the prompt").tap()
-        expect(look.get_by_role("button", name="Place of an open panel")).to_contain_text("Above the prompt")
+        expect(look.get_by_role("button", name="Panel position")).to_contain_text("Above the prompt")
+        # A swipe that was just set plays
+        if look.get_by_role("button", name="All settings").count():
+            look.get_by_role("button", name="All settings").tap()
+        settings_part(look, "Gestures")
+        time.sleep(0.6)
+        choose(look.get_by_role("button", name=re.compile("^Swipe left")), "Go to latest")
+        again = look.get_by_role("button", name=re.compile("^Preview: Go to latest"))
+        expect(again).to_be_visible()
+        time.sleep(0.75)
+        g.screenshot(path=f"settings-{scheme}-swipe.png")
+        again.tap()
+        choose(look.get_by_role("button", name=re.compile("^Swipe left")), "Next conversation")
         settings_part(look, "Appearance")
         size = look.get_by_role("slider", name="Text size")
         time.sleep(0.6)
@@ -1482,9 +1499,16 @@ def phone_settings(b, url, errs):
         rail = size.bounding_box()
         g.touchscreen.tap(rail["x"] + rail["width"] - 4, rail["y"] + rail["height"] / 2)
         expect(size).to_have_value(size.get_attribute("max"))
+        # The preview stays in view, and has the size of the slider while that moves
+        preview = look.get_by_role("img", name="Preview")
+        expect(preview).to_be_in_viewport()
+        was = preview.locator("p").last.evaluate("e => parseFloat(getComputedStyle(e).fontSize)")
+        size.evaluate("e => { e.value = 75; e.dispatchEvent(new Event('input', { bubbles: true })) }")
+        assert preview.locator("p").last.evaluate("e => parseFloat(getComputedStyle(e).fontSize)") < was * 0.6
+        size.evaluate("e => { e.value = e.max; e.dispatchEvent(new Event('change', { bubbles: true })) }")
         look.get_by_role("button", name="Smaller text").tap()
         expect(size).not_to_have_value(size.get_attribute("max"))
-        look.get_by_title("Back to the usual size").tap()
+        look.get_by_title("Reset to default").tap()
         expect(size).to_have_value("100")
         g.keyboard.press("Escape")
         expect(look.get_by_role("navigation")).to_be_visible()
@@ -2017,9 +2041,9 @@ def reading(b, url, errs):
     g.goto(url)
     expect(g.locator("h2").first).to_be_visible()
     look = settings("Appearance")
-    look.get_by_role("switch", name="Show long answers from their first line").set_checked(True)
-    pick(look, "Button to the latest message", "In the middle")
-    pick(look, "Button to your previous prompt", "At the top")
+    look.get_by_role("switch", name="Start at the top of long answers").set_checked(True)
+    pick(look, "Jump to latest button", "Center")
+    pick(look, "Previous prompt button", "Top")
     g.screenshot(path="reading-settings.png")
     g.keyboard.press("Escape")
     if look.count():
@@ -2089,11 +2113,11 @@ def reading(b, url, errs):
     size.get_by_role("button", name="Larger text in panels").click()
     expect(size).to_contain_text("14 px")
     pick(look, "Font of panels", "Sans serif")
-    pick(look, "Place of an open panel", "Below the header")
+    pick(look, "Panel position", "Below the header")
     g.screenshot(path="reading-panels.png")
     assert g.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--panel-size')") == "14px"
     size.get_by_role("button", name="14 px").click()
-    expect(size).to_contain_text("Usual")
+    expect(size).to_contain_text("Default")
     c.close()
 
     # A swipe shows the next one where it will open: at that answer, or at its end once that is read
@@ -3304,22 +3328,22 @@ def resume(b, url, watch, step):
         time.sleep(0.5)
 
     # Without the swipe between conversations there is only the quote
-    gesture("Swipe to the left", "Nothing")
-    gesture("Swipe to the right", "Nothing")
+    gesture("Swipe left", "Nothing")
+    gesture("Swipe right", "Nothing")
     said.scroll_into_view_if_needed()
     area = said.bounding_box()
     swipe(area["x"] + 20, area["x"] + 130, y=area["y"] + area["height"] / 2)
     swipe(300, 120)
     assert at() == here, (at(), here)
     # Something else than a conversation: it runs, and the page stays where it was
-    gesture("Swipe to the left", "All conversations")
+    gesture("Swipe left", "All conversations")
     swipe(300, 120)
     assert at() == here, (at(), here)
     expect(m.get_by_role("dialog", name="Sidebar")).to_be_visible()
     m.keyboard.press("Escape")
     time.sleep(0.5)
-    gesture("Swipe to the left", "Next conversation")
-    gesture("Swipe to the right", "Previous conversation")
+    gesture("Swipe left", "Next conversation")
+    gesture("Swipe right", "Previous conversation")
     # Up from the prompt box: all conversations, and the finger has them on the way
     box = m.locator("main footer").last.bounding_box()
     low = box["y"] + box["height"] / 2
@@ -3349,7 +3373,7 @@ def resume(b, url, watch, step):
     expect(sheet).to_have_count(0)
     gesture("Swipe up for all conversations", True)
     step("phone: a pull up from the prompt box shows the conversations")
-    gesture("Swipe a message to the right to quote it", True)
+    gesture("Swipe a message right to quote", True)
     m.reload()
     expect(m.locator(".answer").last).to_be_visible()
     time.sleep(1)
@@ -6056,7 +6080,7 @@ def push(url):
         g.get_by_role("button", name="Settings").click()
         look = g.get_by_role("dialog", name="Settings")
         settings_part(look, "Notifications")
-        look.get_by_role("button", name="Send a test").click()
+        look.get_by_role("button", name="Send", exact=True).click()
         expect(look.get_by_role("status")).to_contain_text("Sent")
         look.get_by_role("status").scroll_into_view_if_needed()
         g.screenshot(path="push-settings.png")

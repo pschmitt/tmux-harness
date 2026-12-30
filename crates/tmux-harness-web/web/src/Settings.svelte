@@ -3,12 +3,13 @@
   import Apps from './Apps.svelte'
   import CloseButton from './CloseButton.svelte'
   import KeysEditor from './KeysEditor.svelte'
-  import ProgramIcon from './ProgramIcon.svelte'
+  import AgentMark from './AgentMark.svelte'
   import RangeField from './RangeField.svelte'
   import Select from './Select.svelte'
+  import SettingsPreview, { type Swiped } from './SettingsPreview.svelte'
   import UsageBars from './UsageBars.svelte'
   import { usageNames, usageStyles } from './lib/usage'
-  import { ArrowDown, ArrowLeft, ArrowRight, ArrowUpFromLine, Ban, Bell, BellRing, CloudOff, FolderOpen, Gauge, Hand, Keyboard, List, LogOut, MessageSquare, MessageSquarePlus, Monitor, Moon, Palette, PanelBottom, PanelBottomOpen, PanelTop, Plus, Smartphone, SquareTerminal, Sun, TextQuote, UserRound } from '@lucide/svelte'
+  import { AlignHorizontalJustifyCenter, AlignHorizontalJustifyEnd, AlignHorizontalJustifyStart, AlignVerticalJustifyEnd, AlignVerticalJustifyStart, ALargeSmall, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpFromLine, ArrowUpToLine, Ban, Bell, BellRing, CloudOff, CornerLeftUp, FolderOpen, Gauge, Hand, HardDriveDownload, Hash, ImageDown, Keyboard, List, LogOut, MapPinOff, MessageSquare, MessageSquarePlus, Monitor, Moon, Palette, PanelBottom, PanelBottomOpen, PanelTop, Plus, Send, Smartphone, SquareArrowOutUpRight, SquareTerminal, Sun, TextQuote, Type, UserRound } from '@lucide/svelte'
   import { tick, untrack } from 'svelte'
   import { offered, withAgent } from './lib/agents'
   import { account } from './lib/account.svelte'
@@ -37,16 +38,17 @@
   let agents = $derived(offered(everyAgent(), prefs.agents, true))
   let off = $derived(agents.filter((a) => prefs.agents.some((o) => o.id === a.id && o.enabled === false)))
   let sides = $derived([
-    { side: 'left' as const, icon: ArrowLeft, title: 'Swipe to the left', value: prefs.swipeLeft },
-    { side: 'right' as const, icon: ArrowRight, title: 'Swipe to the right', value: prefs.swipeRight },
+    { side: 'left' as const, icon: ArrowLeft, title: 'Swipe left', value: prefs.swipeLeft },
+    { side: 'right' as const, icon: ArrowRight, title: 'Swipe right', value: prefs.swipeRight },
   ])
   // What an app does can only be chosen in the app
   const sideOptions = (now: SideAction) => sideActions.filter((a) => a !== 'app' || now === 'app').map((a) => ({ value: a, label: sideNames[a], icon: sideIcons[a] }))
   const sideIcons = { next: ArrowRight, previous: ArrowLeft, list: List, latest: ArrowDown, terminal: SquareTerminal, new: Plus, app: Smartphone, off: Ban }
-  const placeNames = { right: 'On the right', center: 'In the middle', left: 'On the left', top: 'At the top', bottom: 'At the bottom', off: 'None' }
-  const panelNames = { sheet: 'Sheet over it', tabs: 'Above the prompt', top: 'Below the header' }
+  const placeNames = { right: 'Right', center: 'Center', left: 'Left', top: 'Top', bottom: 'Bottom', off: 'Hidden' }
+  const placeIcons = { right: AlignHorizontalJustifyEnd, center: AlignHorizontalJustifyCenter, left: AlignHorizontalJustifyStart, top: AlignVerticalJustifyStart, bottom: AlignVerticalJustifyEnd, off: Ban }
+  const panelNames = { sheet: 'Bottom sheet', tabs: 'Above the prompt', top: 'Below the header' }
   const panelIcons = { sheet: PanelBottomOpen, tabs: PanelBottom, top: PanelTop }
-  /** The usual size as a number, to go on from. */
+  /** The default size as a number, to go on from. */
   let panelSize = $derived(fonts.panelSize ?? Math.round((0.82 * 16 * prefs.textSize) / 100))
   let file = $state<HTMLInputElement>()
   let choosing: FontUse = 'chat'
@@ -56,22 +58,34 @@
     if (font) await ownFont(choosing, font.name, await font.arrayBuffer())
   }
   const swipes = [
-    { name: 'swipeUp', icon: ArrowUpFromLine, title: 'Swipe up for all conversations', text: 'From the prompt box, on a phone.' },
-    { name: 'swipeQuote', icon: TextQuote, title: 'Swipe a message to the right to quote it', text: 'Pulled further, it is the swipe to the conversation before.' },
+    { name: 'swipeUp', icon: ArrowUpFromLine, title: 'Swipe up for all conversations', text: 'From the prompt box, on phones' },
+    { name: 'swipeQuote', icon: TextQuote, title: 'Swipe a message right to quote', text: 'Swipe further for the regular swipe action' },
   ] satisfies { name: SwipeName; icon: typeof Hand; title: string; text: string }[]
+
+  /** Of the sliders, while they are moved. */
+  let slid = $state<{ text?: number; panels?: number }>({})
+  /** The swipe that was set last, for the preview. */
+  let last = $state<{ name: 'left' | 'right' | SwipeName; n: number }>({ name: 'left', n: 0 })
+  const plays = (name: 'left' | 'right' | SwipeName) => (last = { name, n: last.n + 1 })
+  let swiped = $derived.by((): Swiped => {
+    if (last.name === 'swipeUp') return { way: 'up', name: prefs.swipeUp ? 'All conversations' : 'Off', icon: prefs.swipeUp ? List : Ban, off: !prefs.swipeUp }
+    if (last.name === 'swipeQuote') return { way: 'quote', name: prefs.swipeQuote ? 'Quote' : 'Off', icon: prefs.swipeQuote ? TextQuote : Ban, off: !prefs.swipeQuote }
+    const does = last.name === 'left' ? prefs.swipeLeft : prefs.swipeRight
+    return { way: last.name, name: sideNames[does], icon: sideIcons[does], off: does === 'off' }
+  })
 
   /** Each with what is set there now, for the list on a phone. */
   let parts = $derived([
     ...(account.user ? [{ key: 'account' as Part, hue: 255, icon: UserRound, name: 'Account and apps', says: account.user }] : []),
-    { key: 'look' as Part, hue: 300, icon: Palette, name: 'Appearance', says: `${themeNames[prefs.theme]}, ${prefs.scheme === 'system' ? 'as the system' : prefs.scheme}, text ${prefs.textSize}%` },
+    { key: 'look' as Part, hue: 300, icon: Palette, name: 'Appearance', says: `${themeNames[prefs.theme]}, ${prefs.scheme === 'system' ? 'system default' : prefs.scheme}, text size ${prefs.textSize}%` },
     { key: 'chat' as Part, hue: 230, icon: MessageSquare, name: 'Prompt box', says: promptBoxNames[prefs.promptBox] },
-    { key: 'new' as Part, hue: 150, icon: MessageSquarePlus, name: 'New conversations', says: off.length ? `${agents.length - off.length} of ${agents.length} agents offered` : 'All agents offered' },
+    { key: 'new' as Part, hue: 150, icon: MessageSquarePlus, name: 'New conversations', says: off.length ? `${agents.length - off.length} of ${agents.length} agents enabled` : 'All agents enabled' },
     { key: 'panels' as Part, hue: 185, icon: PanelBottom, name: 'Panels', says: `${panelNames[prefs.panelPlace]}, ${fontNames[fonts.panels].toLowerCase()}` },
-    ...(fingers ? [{ key: 'gestures' as Part, hue: 60, icon: Hand, name: 'Gestures', says: `Swipes: ${sideNames[prefs.swipeLeft].toLowerCase()}, ${sideNames[prefs.swipeRight].toLowerCase()}` }] : []),
+    ...(fingers ? [{ key: 'gestures' as Part, hue: 60, icon: Hand, name: 'Gestures', says: `Left: ${sideNames[prefs.swipeLeft].toLowerCase()}, right: ${sideNames[prefs.swipeRight].toLowerCase()}` }] : []),
     { key: 'usage' as Part, hue: 95, icon: Gauge, name: 'Usage limits', says: usageNames[prefs.usage] },
-    { key: 'keys' as Part, hue: 265, icon: Keyboard, name: 'Terminal keys', says: 'The rows below a terminal' },
+    { key: 'keys' as Part, hue: 265, icon: Keyboard, name: 'Terminal keys', says: 'Extra keys below the terminal' },
     { key: 'bell' as Part, hue: 25, icon: Bell, name: 'Notifications', says: prefs.bell ? 'On' : 'Off' },
-    { key: 'offline' as Part, hue: 205, icon: CloudOff, name: 'Offline', says: prefs.offline ? 'Recent conversations are kept' : 'Nothing is kept' },
+    { key: 'offline' as Part, hue: 205, icon: CloudOff, name: 'Offline', says: prefs.offline ? 'Recent conversations saved' : 'Off' },
   ])
   /** What belongs together, as tiles that touch. */
   const groups: Part[][] = [['account'], ['look', 'chat', 'new', 'panels', 'gestures'], ['usage', 'keys'], ['bell', 'offline']]
@@ -121,7 +135,7 @@
 
 {#snippet badge(Icon: typeof Hand, hue: number)}<span class="badge" style:--tone={hue}><Icon /></span>{/snippet}
 {#snippet font(use: FontUse, title: string, text: string)}
-  <div class="line"><span><b>{title}</b><small>{fonts[use] === 'own' ? fonts.names[use] : text}</small></span>
+  <div class="line"><Type /><span><b>{title}</b><small>{fonts[use] === 'own' ? fonts.names[use] : text}</small></span>
     <Select
       pill label="Font of {use === 'chat' ? 'conversations' : 'panels'}" value={fonts[use]} options={fontKinds.filter((k) => k !== 'own' || fonts.names[use]).map((k) => ({ value: k, label: fontNames[k] }))}
       more={[{ label: 'Choose a font file', icon: FolderOpen, run: () => { choosing = use; file?.click() } }]} onchange={(to) => setFont(use, to as FontKind)}
@@ -151,7 +165,7 @@
     {#if phone.current}{#key shown?.key}<h2 class={['large', { returned: !shown && returned }]}>{shown?.name ?? 'Settings'}</h2>{/key}{/if}
     {#if !phone.current || !shown}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-      <nav class={{ returned }} aria-label="Parts of the settings" bind:this={list} onkeydown={walk}>
+      <nav class={{ returned }} aria-label="Settings sections" bind:this={list} onkeydown={walk}>
         {#each together as group, n (group[0]!.key)}
           <div class="card">
             {#each group as { key, icon, hue, name, says } (key)}
@@ -160,7 +174,7 @@
               </button>
             {/each}
             {#if native.options && n === together.length - 1}
-              <button class="plain" aria-label="App settings" onclick={() => native.settings()}>{@render badge(Smartphone, 140)}<span><b>App settings</b>{#if phone.current}<small>The app's lock, updates and more</small>{/if}</span></button>
+              <button class="plain" aria-label="App settings" onclick={() => native.settings()}>{@render badge(Smartphone, 140)}<span><b>App settings</b>{#if phone.current}<small>App lock, updates and more</small>{/if}</span></button>
             {/if}
           </div>
         {/each}
@@ -170,9 +184,12 @@
       <div class="page" role="region" aria-label={shown.name} tabindex="-1" bind:this={page}>
         {#key shown.key}<div class="in">
           {#if !phone.current}<h3 class="title">{shown.name}</h3>{/if}
+          {#if shown.key === 'look' || shown.key === 'panels' || shown.key === 'gestures' || shown.key === 'bell'}
+            <SettingsPreview of={shown.key} textSize={slid.text} panelSize={slid.panels} {swiped} again={last.n} />
+          {/if}
           {#if shown.key === 'look'}
             <fieldset class="schemes">
-              <legend class="sr">Light or dark</legend>
+              <legend class="sr">Color scheme</legend>
               {#each schemes as s (s)}
                 {const Icon = $derived(light[s].icon)}
                 <label><input type="radio" name="scheme" checked={prefs.scheme === s} onchange={() => setScheme(s)} /><Icon />{light[s].name}</label>
@@ -194,18 +211,18 @@
             </fieldset>
             <div class="card">
               <RangeField
-                label="Text size" hint={fingers ? 'Two fingers change it too.' : 'Ctrl and the wheel change it too.'} less="Smaller text" more="Larger text"
-                value={prefs.textSize} min={SMALLEST} max={LARGEST} step={STEP} says={(n) => `${n}%`} onchange={setTextSize} onreset={() => setTextSize(100)}
+                icon={ALargeSmall} label="Text size" hint={fingers ? 'You can also pinch to zoom' : 'You can also use Ctrl and the mouse wheel'} less="Smaller text" more="Larger text"
+                value={prefs.textSize} min={SMALLEST} max={LARGEST} step={STEP} says={(n) => `${n}%`} onslide={(n) => (slid.text = n)} onchange={setTextSize} onreset={() => setTextSize(100)}
               />
-              {@render font('chat', 'Font', 'Code keeps its own.')}
+              {@render font('chat', 'Font', 'Does not affect code blocks')}
             </div>
-            <h4>In a conversation</h4>
+            <h4>Conversation</h4>
             <div class="card">
-              {@render toggle('Show long answers from their first line', 'Off: a conversation stays at its end.', prefs.answersFromStart, setAnswersFromStart)}
-              <div class="line"><span><b>Button to the latest message</b><small>While you have scrolled up</small></span>
-                <Select pill label="Button to the latest message" value={prefs.latestButton} options={latestPlaces.map((p) => ({ value: p, label: placeNames[p] }))} onchange={(to) => setLatestButton(to as LatestPlace)} /></div>
-              <div class="line"><span><b>Button to your previous prompt</b><small>And ticks to go through all of them</small></span>
-                <Select pill label="Button to your previous prompt" value={prefs.promptButton} options={promptPlaces.map((p) => ({ value: p, label: placeNames[p] }))} onchange={(to) => setPromptButton(to as PromptPlace)} /></div>
+              {@render toggle('Start at the top of long answers', 'When off, the view stays at the bottom', prefs.answersFromStart, setAnswersFromStart, ArrowUpToLine)}
+              <div class="line"><ArrowDownToLine /><span><b>Jump to latest button</b><small>Shown when you scroll up</small></span>
+                <Select pill label="Jump to latest button" value={prefs.latestButton} options={latestPlaces.map((p) => ({ value: p, label: placeNames[p], icon: placeIcons[p] }))} onchange={(to) => setLatestButton(to as LatestPlace)} /></div>
+              <div class="line"><CornerLeftUp /><span><b>Previous prompt button</b><small>Includes markers for all your prompts</small></span>
+                <Select pill label="Previous prompt button" value={prefs.promptButton} options={promptPlaces.map((p) => ({ value: p, label: placeNames[p], icon: placeIcons[p] }))} onchange={(to) => setPromptButton(to as PromptPlace)} /></div>
             </div>
           {:else if shown.key === 'chat'}
             <fieldset class="styles">
@@ -218,20 +235,20 @@
                 </label>
               {/each}
             </fieldset>
-            <p class="note">Traditional has the buttons and the agent's settings inside the box, Compact around it.</p>
+            <p class="note">Traditional shows the buttons and agent settings inside the box, Compact shows them around it.</p>
             <div class="card">
-              {@render toggle('Remove place, time and camera from photos', '', prefs.cleanPhotos, setCleanPhotos)}
-              {@render toggle('Make large photos smaller', `To ${LONGEST} pixels on the longer side, before they are sent.`, prefs.smallPhotos, setSmallPhotos)}
+              {@render toggle('Remove photo metadata', 'Location, date and camera details', prefs.cleanPhotos, setCleanPhotos, MapPinOff)}
+              {@render toggle('Resize large photos', `To ${LONGEST} px on the longest side before sending`, prefs.smallPhotos, setSmallPhotos, ImageDown)}
             </div>
           {:else if shown.key === 'new'}
-            <div class="card">{@render toggle('Open a new conversation when it starts', 'Off: it starts in the background, as quick chats do.', prefs.openNew, setOpenNew)}</div>
+            <div class="card">{@render toggle('Open new conversations automatically', 'When off, they start in the background', prefs.openNew, setOpenNew, SquareArrowOutUpRight)}</div>
             {#if agents.length}
-              <h4>Agents to choose from</h4>
+              <h4>Enabled agents</h4>
               <div class="card">
                 {#each agents as a (a.id)}
                   {const on = $derived(!off.includes(a))}
-                  <label class="line" style:--agent-ink={a.color && `color-mix(in oklab, ${a.color} 70%, var(--text))`}>
-                    <ProgramIcon of={a.icon ?? a.kind} /><span><b>{a.label}</b></span>
+                  <label class="line">
+                    <AgentMark agent={a.icon ?? a.kind} color={a.color} /><span><b>{a.label}</b></span>
                     <!-- One has to stay -->
                     <input type="checkbox" role="switch" aria-label={a.label} checked={on} disabled={on && agents.length - off.length < 2} onchange={(e) => setAgents(withAgent(prefs.agents, a.id, e.currentTarget.checked))} />
                   </label>
@@ -239,26 +256,27 @@
               </div>
             {/if}
           {:else if shown.key === 'panels'}
+            {const PositionIcon = $derived(panelIcons[prefs.panelPlace])}
             <div class="card">
-              <div class="line"><span><b>Place</b><small>Where there is room, a panel is beside the conversation.</small></span>
-                <Select pill label="Place of an open panel" value={prefs.panelPlace} options={panelPlaces.map((p) => ({ value: p, label: panelNames[p], icon: panelIcons[p] }))} onchange={(to) => setPanelPlace(to as PanelPlace)} /></div>
-              {@render font('panels', 'Font', 'Of logs, diffs and files. A terminal needs a monospace one for its tables.')}
+              <div class="line"><PositionIcon /><span><b>Position</b><small>On wide screens, panels open next to the conversation</small></span>
+                <Select pill label="Panel position" value={prefs.panelPlace} options={panelPlaces.map((p) => ({ value: p, label: panelNames[p], icon: panelIcons[p] }))} onchange={(to) => setPanelPlace(to as PanelPlace)} /></div>
+              {@render font('panels', 'Font', 'For logs, diffs and files. Monospace keeps tables aligned.')}
               <RangeField
-                label="Text size" hint="A log is made smaller where its lines would not fit." less="Smaller text in panels" more="Larger text in panels"
-                value={panelSize} min={SMALLEST_PANEL} max={LARGEST_PANEL} step={1} says={(n) => (fonts.panelSize || n !== panelSize ? `${n} px` : 'Usual')} onchange={setPanelSize} onreset={() => setPanelSize(undefined)}
+                icon={ALargeSmall} label="Text size" hint="Logs shrink automatically to fit long lines" less="Smaller text in panels" more="Larger text in panels"
+                value={panelSize} min={SMALLEST_PANEL} max={LARGEST_PANEL} step={1} says={(n) => (fonts.panelSize || n !== panelSize ? `${n} px` : 'Default')} onslide={(n) => (slid.panels = n)} onchange={setPanelSize} onreset={() => setPanelSize(undefined)}
               />
             </div>
           {:else if shown.key === 'gestures'}
             <div class="card">
               {#each sides as { side, icon: Icon, title, value } (side)}
-                <div class="line"><Icon /><span><b>{title}</b><small>Over a conversation</small></span>
-                  <Select pill label={title} {value} options={sideOptions(value)} onchange={(to) => setSide(side, to as SideAction)} /></div>
+                <div class="line"><Icon /><span><b>{title}</b><small>In a conversation</small></span>
+                  <Select pill label={title} {value} options={sideOptions(value)} onchange={(to) => { setSide(side, to as SideAction); plays(side) }} /></div>
               {/each}
-              {#each swipes as { name, icon, title, text } (name)}{@render toggle(title, text, prefs[name], (on) => setSwipe(name, on), icon)}{/each}
+              {#each swipes as { name, icon, title, text } (name)}{@render toggle(title, text, prefs[name], (on) => { setSwipe(name, on); plays(name) }, icon)}{/each}
             </div>
           {:else if shown.key === 'usage'}
             <fieldset class="usage">
-              <legend class="sr">How they are shown in the list</legend>
+              <legend class="sr">Display style</legend>
               <div class="styles">
                 {#each usageStyles as s (s)}
                   <label>
@@ -269,24 +287,24 @@
                 {/each}
               </div>
             </fieldset>
-            <div class="card">{@render toggle('Numbers beside the bars', '', prefs.usageNumbers, (on) => setUsage(prefs.usage, on), undefined, prefs.usage === 'text')}</div>
+            <div class="card">{@render toggle('Show values', 'Next to the bars', prefs.usageNumbers, (on) => setUsage(prefs.usage, on), Hash, prefs.usage === 'text')}</div>
           {:else if shown.key === 'keys'}
-            <p class="note">The rows below a terminal on a touch screen.</p>
+            <p class="note">Extra keys shown below the terminal on touch screens.</p>
             <KeysEditor />
           {:else if shown.key === 'bell'}
             <div class="card">
-              {@render toggle('Ring when an agent needs you or is done', prefs.bell && push.on ? 'Also while this page is closed.' : prefs.bell && native.notes ? 'Also while the app is closed.' : '', prefs.bell, async (_, box) => { await app.bell(); box.checked = prefs.bell })}
+              {@render toggle('Notify me about agents', `When they need input or finish${prefs.bell && push.on ? ', even when this page is closed' : prefs.bell && native.notes ? ', even when the app is closed' : ''}`, prefs.bell, async (_, box) => { await app.bell(); box.checked = prefs.bell }, Bell)}
               {#if prefs.bell && push.on}
-                <div class="line"><span><b>Try it</b>{#if tested}<small role="status">{tested}</small>{/if}</span><button onclick={async (e) => { const button = e.currentTarget; button.disabled = true; tested = await push.test(); button.disabled = false }}><BellRing />Send a test</button></div>
+                <div class="line"><BellRing /><span><b>Test notification</b>{#if tested}<small role="status">{tested}</small>{/if}</span><button onclick={async (e) => { const button = e.currentTarget; button.disabled = true; tested = await push.test(); button.disabled = false }}><Send />Send</button></div>
               {/if}
             </div>
             {#if prefs.bell && !push.on && push.problem}<p class="note">{push.problem}</p>{/if}
           {:else if shown.key === 'offline'}
-            <div class="card">{@render toggle('Keep recent conversations and their images in this browser', 'To read them without a network.', prefs.offline, (on) => void offline.set(on))}</div>
-            <p class="note">Prompts you write meanwhile are always kept, and go out once there is a connection. Signing out deletes all of it.</p>
+            <div class="card">{@render toggle('Save recent conversations', 'Read them offline, including images', prefs.offline, (on) => void offline.set(on), HardDriveDownload)}</div>
+            <p class="note">Prompts written offline are always saved and sent once you are back online. Signing out deletes all saved data.</p>
           {:else}
             <div class="card">
-              <div class="line"><span><b>{account.user}</b><small>Signed in</small></span><button onclick={() => void account.signOut()}><LogOut />Sign out</button></div>
+              <div class="line"><UserRound /><span><b>{account.user}</b><small>Signed in</small></span><button onclick={() => void account.signOut()}><LogOut />Sign out</button></div>
             </div>
             <h4>Connected apps</h4>
             <Apps />
@@ -316,7 +334,8 @@
   .badge :global(svg) { width: 1.1rem; height: 1.1rem; }
   /* Its scrollbar ends before the round corners, and stands off the edge */
   .page { min-height: 0; margin: 0 -0.9rem 0 -0.35rem; padding: 0.15rem 0.9rem 0.5rem 0.35rem; overflow-y: auto; overscroll-behavior: contain; outline: none; }
-  .in { display: grid; gap: 1.1rem; animation: come 0.35s var(--ease); }
+  /* No grid: the preview has to stay in view beyond its own row */
+  .in { display: flex; flex-direction: column; gap: 1.1rem; --behind-preview: var(--solid); animation: come 0.35s var(--ease); }
   @keyframes come { from { opacity: 0; translate: var(--from, 0) var(--up, 0.4rem); } }
   .title { margin: 0; font-size: 1.05rem; line-height: 2.4rem; }
   h4 { margin: 0.6rem 0 -0.5rem 1rem; color: var(--link); font-size: 0.93rem; font-weight: 600; }
@@ -328,7 +347,7 @@
   .card > :global(:is(button, label):active) { border-radius: 26px; background: color-mix(in oklab, var(--text) 8%, var(--tile)); }
   .line { display: flex; align-items: center; gap: 1rem; min-height: 4rem; padding: 0.7rem 1.1rem; }
   .line > :global(svg) { width: 1.35rem; height: 1.35rem; color: var(--quiet); }
-  .line > span:first-of-type { display: grid; flex: 1; gap: 0.1rem; min-width: 0; line-height: 1.35; }
+  .line > span:has(> b) { display: grid; flex: 1; gap: 0.1rem; min-width: 0; line-height: 1.35; }
   .line b { font-weight: 550; overflow-wrap: anywhere; }
   .line button { flex: none; }
   .line > button:not(:global(.select)) { border: 0; border-radius: 999px; background: color-mix(in oklab, var(--link) 22%, var(--tile)); }
@@ -359,7 +378,7 @@
   :global(:root[data-phone]) nav small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   :global(:root[data-phone]) .badge { width: 2.6rem; height: 2.6rem; }
   :global(:root[data-phone]) .badge :global(svg) { width: 1.35rem; height: 1.35rem; }
-  :global(:root[data-phone]) .in { --from: 2.5rem; --up: 0; }
+  :global(:root[data-phone]) .in { --from: 2.5rem; --up: 0; --behind-preview: var(--well); }
   :global(:root[data-phone]) nav.returned { animation: come 0.35s var(--ease); }
   .returned { --from: -2.5rem; --up: 0; }
   :global(:root[data-phone]) .line { min-height: 4.6rem; }

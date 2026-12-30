@@ -301,7 +301,7 @@ embeds a note instead of the page; the Nix package builds both.
 - *Settings* > *Gestures* says what a swipe to the left and one to the right do (`lib/sides.ts`):
   the next or previous conversation, the list of all, the latest message, the terminal, a new
   conversation, or nothing. The swipe up and the next one can be switched off there.
-- With *Swipe a message to the right to quote it* (off at first, as it is easily
+- With *Swipe a message right to quote* (off at first, as it is easily
   hit instead of the swipe between conversations), a swipe to the right on a message quotes it into
   the prompt (`lib/pull.ts`): a flick, or a
   pull until the icon beside it lights up. Of an answer over 600 characters it is the
@@ -370,7 +370,7 @@ embeds a note instead of the page; the Nix package builds both.
   except those that need the user, which are where all of these are. *Keep*, in
   the header, the menu and Manage, makes one an ordinary conversation. The page
   chooses it again the next time, until a folder is chosen.
-- **Open it when it starts**, off, leaves the page where it is for ordinary
+- **Open automatically**, off, leaves the page where it is for ordinary
   conversations too. The switch is also in *Settings* > *New conversations*.
 - **Which agents** are offered is up to the host. *Settings* > *New conversations* takes single ones
   out in this browser. An app around the page can also rename them, give them another colour,
@@ -465,6 +465,9 @@ in groups, a round icon in a colour for each part, large switches, and sliders f
 (`RangeField.svelte`), which count once they are let go. The parts stand beside the open one; on a
 phone the settings are a page of their own with a list of them first, each with what is set, and
 Back goes there. A press anywhere on a tile there opens its choice (`Settings.svelte`).
+*Appearance*, *Panels*, *Gestures* and *Notifications* begin with a live preview that stays in view
+(`SettingsPreview.svelte`): the text at the size a slider is at, the buttons and the panel in their
+places, and the last swipe that was set, which plays again when pressed.
 What is chosen applies at once, and this browser keeps it. A theme is a block of variables in `app.css`:
 Slate, Violet, Moss and Ember only turn the hue; *TermuxPP* has the app's own
 palette (its `colors_ui.xml`), its accent for what the user wrote, its flat
@@ -478,18 +481,18 @@ fingers stays there. A touchpad's pinch and the wheel with `Ctrl` do the same;
 the browser's own zoom (`Ctrl` `+`) still works. *Settings* has the size as well,
 and this browser keeps it. Terminals have a size of their own, and images zoom.
 While it changes, the size stands at the top for 3 s, with *Reset* unless it is the
-usual one (`SizeHint.svelte`); in a terminal in pixels, 14 being the usual ones.
+default one (`SizeHint.svelte`); in a terminal in pixels, 14 being the default.
 
 **Fonts** (*Settings*, `lib/fonts.svelte.ts`): conversations are in a sans serif, a serif or a monospace font, or in a file of
 your own (`.ttf`, `.otf`, `.woff`, `.woff2`), which stays in this browser. *Panels* has the same choice for logs, diffs and
 files, and a size for their text; without one it goes with the text of the page. Terminals have their own (`--terminal-font`).
 
-**In a conversation** (*Settings* > *Appearance*):
+**Conversation** (*Settings* > *Appearance*):
 
-- *Show long answers from their first line* (off at first): while you are at the end, an answer that does not fit is not
+- *Start at the top of long answers* (off at first): while you are at the end, an answer that does not fit is not
   scrolled past its beginning (`lib/follow.svelte.ts`). *Go to latest* goes on to its end.
-- *Button to the latest message*: on the right, in the middle, on the left or none. It counts what came since you scrolled up.
-- *Button to your previous prompt* (off at first), at the top or above the prompt box: *Your prompt · 3 of 7*. Each press goes one
+- *Jump to latest button*: right, center, left or hidden. It counts what came since you scrolled up.
+- *Previous prompt button* (off at first), at the top or above the prompt box: *Your prompt · 3 of 7*. Each press goes one
   prompt further up, among those that are loaded. For a few seconds after it there are ticks at the right edge, one for
   each prompt, to tap or to run a finger along; a wide screen always has them.
 
@@ -854,7 +857,7 @@ the like) counts as no answer, and is never shown.
   10 MB each, 200 MB together). Those that finish while the page is visible are
   fetched without being opened. A banner (`Away.svelte`) says that the connection
   is gone, and from when the kept state is.
-- *Keep recent conversations and their images in this browser* in the settings
+- *Save recent conversations* in the settings
   turns the second part off and deletes what was kept. Signing out, or signing
   in as somebody else, deletes everything, unsent prompts too; the page asks
   first if there are any.
@@ -901,9 +904,9 @@ without sending it. They stay with their conversation while
 others are shown, but not over a reload, which the text of the prompt does.
 Before the page uploads a photo (`lib/photo.ts`; both can be turned off in the settings, *Prompt box*):
 
-- *Make large photos smaller*: one of more than 2048 pixels a side becomes a JPEG of that size.
+- *Resize large photos*: one of more than 2048 pixels a side becomes a JPEG of that size.
   Screenshots (PNG), GIFs and what the browser cannot read stay as they are.
-- *Remove place, time and camera from photos*: a JPEG loses these. The picture itself stays as it
+- *Remove photo metadata*: a JPEG loses these. The picture itself stays as it
   is, bit for bit, and which way up it goes.
 
 Thumbnails are `data:` URLs drawn in the page, so the policy is as before.
@@ -996,7 +999,7 @@ On a touch screen:
 
 They are described as TermuxPP's `extra-keys.keys`, a list of rows. What
 *Settings* keeps in a browser goes before the file of `--terminal-keys`, and
-that before TermuxPP's usual two rows. *Settings* edits them key by key, or all of
+that before TermuxPP's default two rows. *Settings* edits them key by key, or all of
 them under *JSON*, in colour and with the line that is wrong. The file has that
 list, or an object:
 

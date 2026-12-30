@@ -120,7 +120,7 @@
   {/each}
 </div>
 {#if at && picked !== undefined}
-  <div class="one" role="group" aria-label="The chosen key">
+  <div class="one" role="group" aria-label="Selected key">
     {#each fields as [field, name, example] (field)}
       <label>{name}<input value={shown(picked, field)} placeholder={example} autocapitalize="off" autocomplete="off" spellcheck="false" onchange={(e) => change(field, e.currentTarget.value)} /></label>
     {/each}
@@ -132,16 +132,16 @@
   </div>
 {:else}<p class="quiet">Tap a key to change it.</p>{/if}
 {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
-{#if extraKeys.layout.skipped.length}<p class="quiet">Left out, as this page cannot do it: {extraKeys.layout.skipped.join(', ')}.</p>{/if}
+{#if extraKeys.layout.skipped.length}<p class="quiet">Not supported here: {extraKeys.layout.skipped.join(', ')}.</p>{/if}
 <details ontoggle={(e) => { if (!e.currentTarget.open && text !== undefined) text = wrong = undefined, problem = '' }}>
   <summary>JSON</summary>
   <div class="about">
-    <p class="quiet">The same as <code>extra-keys.keys</code> in TermuxPP.</p>
+    <p class="quiet">Same format as <code>extra-keys.keys</code> in TermuxPP.</p>
     <button class="plain" onclick={() => copyText(written)}><Copy />Copy</button>
   </div>
   <JsonField label="The keys as JSON" value={written} {wrong} oninput={write} />
 </details>
-{#if extraKeys.own !== undefined}<button class="plain" onclick={reset}><RotateCcw />Back to the usual keys</button>{/if}
+{#if extraKeys.own !== undefined}<button class="plain" onclick={reset}><RotateCcw />Reset to default</button>{/if}
 
 <style>
   .rows { display: grid; gap: 6px; padding: 8px 6px; border-radius: 20px; background: var(--tile, var(--side)); }

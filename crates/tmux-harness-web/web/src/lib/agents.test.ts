@@ -42,3 +42,9 @@ test('what was written by hand may be anything', () => {
   expect(ownAgents([null, 3, {}, { id: ' a ', label: 4, color: 'red', command: ' ' }, { id: 'a' }, { id: 'b', color: 'AF87FF', enabled: false, more: 1 }]))
     .toEqual([{ id: 'a' }, { id: 'b', color: '#af87ff', enabled: false }])
 })
+
+test('a character of an icon font is no logo', () => {
+  const [claude, agy] = offered([{ ...host[0]!, icon: '' }, { id: 'agy', kind: 'agy', label: 'Antigravity', icon: '\u{f02ad}' }], [])
+  expect([claude!.icon, agy!.icon]).toEqual([undefined, undefined])
+  expect(offered(host, [{ id: 'codex', icon: 'claude' }])[1]!.icon).toBe('claude')
+})
