@@ -78,6 +78,14 @@ def settings_part(look, name):
     look.get_by_role("navigation").get_by_role("button", name=re.compile(f"^{name}")).click()
 
 
+def close_settings(look):
+    """On a phone Back goes to their list first."""
+    back = look.get_by_role("button", name="All settings")
+    if back.count():
+        back.click()
+    look.get_by_role("button", name="Close", exact=True).click()
+
+
 def choose(field, name):
     """Picks from a list of the page's own: `field` is its button."""
     field.click()
@@ -531,6 +539,7 @@ def layouts(b, url, errs):
     text_size(b, url, errs)
     system_bars(b, url, errs)
     swiped_in(b, url, errs)
+    phone_settings(b, url, errs)
 
 
 def test(url):
@@ -1419,6 +1428,69 @@ def system_bars(b, url, errs):
     }""", [shot, [[195, 56], [5, 5], [385, 5], [195, 45], [5, 775], [385, 775]]])
     assert all(colour == seen[0] for colour in seen), seen
     c.close()
+
+
+def phone_settings(b, url, errs):
+    """The settings on a phone: a page with a list, a page for each part, and Back between them."""
+    from playwright.sync_api import expect
+
+    for scheme in ("dark", "light"):
+        c = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme=scheme, device_scale_factor=2)
+        g = c.new_page()
+        g.on("pageerror", lambda e: errs.append(str(e)))
+        c.new_cdp_session(g).send("Emulation.setSafeAreaInsetsOverride", {"insets": {"top": 40, "bottom": 24}})
+        g.goto(url)
+        sidebar(g).get_by_role("button", name="Settings").tap()
+        look = g.get_by_role("dialog", name="Settings")
+        expect(look.get_by_role("heading", name="Settings")).to_be_visible()
+        time.sleep(0.6)
+        whole = look.bounding_box()
+        assert (whole["x"], whole["y"], whole["width"], whole["height"]) == (0, 0, 390, 780), whole
+        assert look.get_by_role("button", name="Close", exact=True).bounding_box()["y"] >= 40
+        g.screenshot(path=f"settings-{scheme}-list.png")
+        # Down the list, the title goes into the bar
+        scroll = look.locator(".both")
+        scroll.evaluate("e => e.scrollTo(0, 120)")
+        expect(look.locator(".bar span")).to_have_css("opacity", "1")
+        parts = look.get_by_role("navigation").get_by_role("button")
+        names = [t.split("\n")[0] for t in parts.all_inner_texts()]
+        for name in names:
+            row = parts.filter(has_text=re.compile(f"^{name}"))
+            row.scroll_into_view_if_needed()
+            was = scroll.evaluate("e => e.scrollTop")
+            row.tap()
+            expect(look.get_by_role("region", name=name)).to_be_visible()
+            time.sleep(0.5)
+            assert scroll.evaluate("e => e.scrollTop") == 0, (name, "does not begin at its top")
+            assert scroll.evaluate("e => e.scrollWidth <= e.clientWidth"), (name, "is wider than the screen")
+            g.screenshot(path=f"settings-{scheme}-{name.split()[0].lower()}.png")
+            look.get_by_role("button", name="All settings").tap()
+            expect(look.get_by_role("navigation")).to_be_visible()
+            assert abs(scroll.evaluate("e => e.scrollTop") - was) <= 1, (name, was, scroll.evaluate("e => e.scrollTop"), "the list is where it was")
+        # A press anywhere on the tile opens the choice
+        settings_part(look, "Panels")
+        # Once it has slid in
+        time.sleep(0.6)
+        tile = look.locator(".line", has_text="Place").first.bounding_box()
+        g.touchscreen.tap(tile["x"] + tile["width"] - 20, tile["y"] + 14)
+        g.get_by_role("menuitemradio", name="Above the prompt").tap()
+        expect(look.get_by_role("button", name="Place of an open panel")).to_contain_text("Above the prompt")
+        settings_part(look, "Appearance")
+        size = look.get_by_role("slider", name="Text size")
+        time.sleep(0.6)
+        size.scroll_into_view_if_needed()
+        rail = size.bounding_box()
+        g.touchscreen.tap(rail["x"] + rail["width"] - 4, rail["y"] + rail["height"] / 2)
+        expect(size).to_have_value(size.get_attribute("max"))
+        look.get_by_role("button", name="Smaller text").tap()
+        expect(size).not_to_have_value(size.get_attribute("max"))
+        look.get_by_title("Back to the usual size").tap()
+        expect(size).to_have_value("100")
+        g.keyboard.press("Escape")
+        expect(look.get_by_role("navigation")).to_be_visible()
+        g.keyboard.press("Escape")
+        expect(look).to_have_count(0)
+        c.close()
 
 
 def swiped_in(b, url, errs):
@@ -3883,7 +3955,7 @@ def phone_list(b, url, errs):
             look.locator(".usage").scroll_into_view_if_needed()
             time.sleep(0.4)
             m.screenshot(path="usage-settings.png")
-        look.get_by_role("button", name="Close", exact=True).tap()
+        close_settings(look)
         sidebar(m)
         expect(m.locator("dialog.drawer .limits summary").get_by_role("meter")).to_have_count(count)
         time.sleep(0.5)

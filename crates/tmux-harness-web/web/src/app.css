@@ -267,8 +267,12 @@ dialog.sure { width: min(27rem, calc(100vw - 2rem)); }
 .host-icon.coloured { color: light-dark(oklch(from var(--host) min(l, 0.58) c h), oklch(from var(--host) max(l, 0.7) c h)) !important; }
 
 /* On or off */
-input[role='switch'] { appearance: none; position: relative; flex: none; width: 2.9rem; height: 1.7rem; margin: 0; border-radius: 1rem; background: color-mix(in oklab, var(--quiet) 38%, transparent); cursor: pointer; transition: background 0.18s; }
-input[role='switch']::after { content: ''; position: absolute; top: 0.2rem; left: 0.2rem; width: 1.3rem; height: 1.3rem; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #0005; transition: translate 0.22s var(--spring); }
-input[role='switch']:checked { background: var(--link); }
-input[role='switch']:checked::after { background: var(--on-link); translate: 1.2rem; }
+/* As Android draws it: the knob is small while it is off, grows, and gets a tick */
+input[role='switch'] { appearance: none; position: relative; flex: none; width: 3.25rem; height: 2rem; margin: 0; border: 2px solid color-mix(in oklab, var(--quiet) 75%, transparent); border-radius: 1rem; background: color-mix(in oklab, var(--quiet) 16%, transparent); cursor: pointer; transition: background 0.18s, border-color 0.18s; }
+input[role='switch']::after { content: ''; position: absolute; top: calc(50% - 0.75rem); left: 0.15rem; width: 1.5rem; height: 1.5rem; border-radius: 50%; background: var(--quiet); scale: 0.67; transition: translate 0.3s var(--spring), scale 0.3s var(--spring), background 0.18s; }
+input[role='switch']:checked { border-color: var(--link); background: var(--link); }
+input[role='switch']:checked::after { background: var(--on-link); scale: 1; translate: 1.2rem; }
+input[role='switch']::before { content: ''; position: absolute; z-index: 1; top: calc(50% - 0.42rem); left: 1.86rem; width: 0.42rem; height: 0.72rem; border: solid var(--link); border-width: 0 2px 2px 0; rotate: 42deg; opacity: 0; transition: opacity 0.15s; }
+input[role='switch']:checked::before { opacity: 1; }
+input[role='switch']:active:not(:disabled)::after { scale: 1.1; }
 @media (prefers-reduced-motion: reduce) { input[role='switch'], input[role='switch']::after { transition: none; } }

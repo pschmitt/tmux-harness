@@ -74,8 +74,11 @@
 {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
 
 <style>
-  ul { display: grid; gap: 0.25rem; margin: 0 0 0.6rem; padding: 0; list-style: none; }
-  li { display: flex; align-items: center; gap: 0.75rem; min-height: 3rem; }
+  ul { display: grid; gap: 2px; margin: 0 0 0.9rem; padding: 0; list-style: none; }
+  li { display: flex; align-items: center; gap: 1rem; min-height: 4rem; padding: 0.5rem 0.5rem 0.5rem 1.1rem; border-radius: 5px; background: var(--tile); }
+  li:first-child { border-top-left-radius: 20px; border-top-right-radius: 20px; }
+  li:last-child { border-bottom-left-radius: 20px; border-bottom-right-radius: 20px; }
+  .connect { min-height: 3rem; padding-inline: 1.3rem; border: 0; border-radius: 999px; background: color-mix(in oklab, var(--link) 22%, var(--tile)); }
   li > :global(svg) { flex: none; width: 1.25rem; color: var(--quiet); }
   li > span { display: grid; flex: 1; min-width: 0; }
   strong { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }

@@ -144,18 +144,21 @@
 {#if extraKeys.own !== undefined}<button class="plain" onclick={reset}><RotateCcw />Back to the usual keys</button>{/if}
 
 <style>
-  .rows { display: grid; gap: 6px; padding: 8px 6px; border-radius: 14px; background: var(--side); }
+  .rows { display: grid; gap: 6px; padding: 8px 6px; border-radius: 20px; background: var(--tile, var(--side)); }
   .row { display: flex; gap: 5px; }
   .row button { flex: 1 1 0; min-width: 0; min-height: 2.6rem; padding: 0; border: 0; border-radius: 9px; font-size: 0.9rem; font-weight: 500; white-space: nowrap; }
   .row button[aria-pressed='true'] { background: var(--link); color: var(--on-link); }
   .row .add { flex: 0 0 2rem; color: var(--quiet); }
-  .one { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: 0.6rem; margin-top: 0.75rem; }
+  .one { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: 0.6rem; }
   .one label { display: grid; gap: 0.2rem; color: var(--quiet); font-size: 0.88rem; }
   .one input { color: var(--text); font-family: var(--mono); font-size: 1rem; }
   .tools { display: flex; align-items: end; }
-  p { margin-top: 0.5rem; font-size: 0.9rem; }
-  details { margin-top: 0.5rem; }
-  summary { min-height: 2.5rem; line-height: 2.5rem; cursor: pointer; }
+  p { margin: 0 1.1rem; font-size: 0.9rem; }
+  details { padding: 0.4rem 1.1rem; border-radius: 20px; background: var(--tile, var(--well)); }
+  details[open] { padding-bottom: 1rem; }
+  summary { display: flex; align-items: center; justify-content: space-between; min-height: 3rem; font-weight: 550; cursor: pointer; list-style: none; }
+  summary::after { content: ''; width: 0.55rem; height: 0.55rem; margin: 0 0.3rem; border: solid var(--quiet); border-width: 0 2px 2px 0; rotate: 45deg; transition: rotate 0.25s; }
+  details[open] summary::after { rotate: 225deg; }
   .about { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
   .about p { margin: 0; }
 </style>

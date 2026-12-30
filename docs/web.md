@@ -459,8 +459,11 @@ Agents and the programs in terminals have the icons TermuxPP gives them
 `K`) has the themes with a sample of each, and light or dark. Its other parts are
 the prompt box, the gestures (where there is a touch screen), how usage limits are
 shown, the keys below a terminal, notifications, what is kept offline, and the
-account with the connected apps. They stand beside the open one; a phone has a list
-of them first, each with what is set, and Back goes there (`Settings.svelte`).
+account with the connected apps. They look as Android's own settings do (Material 3): tiles
+in groups, a round icon in a colour for each part, large switches, and sliders for sizes
+(`RangeField.svelte`), which count once they are let go. The parts stand beside the open one; on a
+phone the settings are a page of their own with a list of them first, each with what is set, and
+Back goes there. A press anywhere on a tile there opens its choice (`Settings.svelte`).
 What is chosen applies at once, and this browser keeps it. A theme is a block of variables in `app.css`:
 Slate, Violet, Moss and Ember only turn the hue; *TermuxPP* has the app's own
 palette (its `colors_ui.xml`), its accent for what the user wrote, its flat

@@ -1,13 +1,14 @@
-<!-- The settings, in parts: beside each other where there is room, one after the other on a phone. -->
+<!-- The settings, in parts, in the look of Android's own: beside each other where there is room; on a phone a page for the list and one for each part. -->
 <script lang="ts">
   import Apps from './Apps.svelte'
   import CloseButton from './CloseButton.svelte'
   import KeysEditor from './KeysEditor.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
+  import RangeField from './RangeField.svelte'
   import Select from './Select.svelte'
   import UsageBars from './UsageBars.svelte'
   import { usageNames, usageStyles } from './lib/usage'
-  import { ArrowDown, ArrowLeft, ArrowRight, ArrowUpFromLine, Ban, Bell, BellRing, ChevronLeft, ChevronRight, CloudOff, FolderOpen, Gauge, Hand, Keyboard, List, LogOut, MessageSquare, MessageSquarePlus, Minus, Monitor, Moon, Palette, PanelBottom, PanelBottomOpen, PanelTop, Plus, Smartphone, SquareTerminal, Sun, TextQuote, UserRound } from '@lucide/svelte'
+  import { ArrowDown, ArrowLeft, ArrowRight, ArrowUpFromLine, Ban, Bell, BellRing, CloudOff, FolderOpen, Gauge, Hand, Keyboard, List, LogOut, MessageSquare, MessageSquarePlus, Monitor, Moon, Palette, PanelBottom, PanelBottomOpen, PanelTop, Plus, Smartphone, SquareTerminal, Sun, TextQuote, UserRound } from '@lucide/svelte'
   import { tick, untrack } from 'svelte'
   import { offered, withAgent } from './lib/agents'
   import { account } from './lib/account.svelte'
@@ -61,35 +62,53 @@
 
   /** Each with what is set there now, for the list on a phone. */
   let parts = $derived([
-    { key: 'look' as Part, icon: Palette, name: 'Appearance', says: `${themeNames[prefs.theme]}, ${prefs.scheme === 'system' ? 'as the system' : prefs.scheme}, text ${prefs.textSize}%` },
-    { key: 'chat' as Part, icon: MessageSquare, name: 'Prompt box', says: promptBoxNames[prefs.promptBox] },
-    { key: 'new' as Part, icon: MessageSquarePlus, name: 'New conversations', says: off.length ? `${agents.length - off.length} of ${agents.length} agents offered` : 'All agents offered' },
-    { key: 'panels' as Part, icon: PanelBottom, name: 'Panels', says: `${panelNames[prefs.panelPlace]}, ${fontNames[fonts.panels].toLowerCase()}` },
-    ...(fingers ? [{ key: 'gestures' as Part, icon: Hand, name: 'Gestures', says: `Swipes: ${sideNames[prefs.swipeLeft].toLowerCase()}, ${sideNames[prefs.swipeRight].toLowerCase()}` }] : []),
-    { key: 'usage' as Part, icon: Gauge, name: 'Usage limits', says: usageNames[prefs.usage] },
-    { key: 'keys' as Part, icon: Keyboard, name: 'Terminal keys', says: 'The rows below a terminal' },
-    { key: 'bell' as Part, icon: Bell, name: 'Notifications', says: prefs.bell ? 'On' : 'Off' },
-    { key: 'offline' as Part, icon: CloudOff, name: 'Offline', says: prefs.offline ? 'Recent conversations are kept' : 'Nothing is kept' },
-    ...(account.user ? [{ key: 'account' as Part, icon: UserRound, name: 'Account and apps', says: account.user }] : []),
+    ...(account.user ? [{ key: 'account' as Part, hue: 255, icon: UserRound, name: 'Account and apps', says: account.user }] : []),
+    { key: 'look' as Part, hue: 300, icon: Palette, name: 'Appearance', says: `${themeNames[prefs.theme]}, ${prefs.scheme === 'system' ? 'as the system' : prefs.scheme}, text ${prefs.textSize}%` },
+    { key: 'chat' as Part, hue: 230, icon: MessageSquare, name: 'Prompt box', says: promptBoxNames[prefs.promptBox] },
+    { key: 'new' as Part, hue: 150, icon: MessageSquarePlus, name: 'New conversations', says: off.length ? `${agents.length - off.length} of ${agents.length} agents offered` : 'All agents offered' },
+    { key: 'panels' as Part, hue: 185, icon: PanelBottom, name: 'Panels', says: `${panelNames[prefs.panelPlace]}, ${fontNames[fonts.panels].toLowerCase()}` },
+    ...(fingers ? [{ key: 'gestures' as Part, hue: 60, icon: Hand, name: 'Gestures', says: `Swipes: ${sideNames[prefs.swipeLeft].toLowerCase()}, ${sideNames[prefs.swipeRight].toLowerCase()}` }] : []),
+    { key: 'usage' as Part, hue: 95, icon: Gauge, name: 'Usage limits', says: usageNames[prefs.usage] },
+    { key: 'keys' as Part, hue: 265, icon: Keyboard, name: 'Terminal keys', says: 'The rows below a terminal' },
+    { key: 'bell' as Part, hue: 25, icon: Bell, name: 'Notifications', says: prefs.bell ? 'On' : 'Off' },
+    { key: 'offline' as Part, hue: 205, icon: CloudOff, name: 'Offline', says: prefs.offline ? 'Recent conversations are kept' : 'Nothing is kept' },
   ])
+  /** What belongs together, as tiles that touch. */
+  const groups: Part[][] = [['account'], ['look', 'chat', 'new', 'panels', 'gestures'], ['usage', 'keys'], ['bell', 'offline']]
+  let together = $derived(groups.map((keys) => parts.filter((p) => keys.includes(p.key))).filter((g) => g.length))
   /** The open part; on a phone the list comes first. */
   let chosen = $state<Part | undefined>(untrack(() => part))
-  let shown = $derived(parts.find((p) => p.key === chosen) ?? (phone.current ? undefined : parts[0]))
+  let shown = $derived(parts.find((p) => p.key === chosen) ?? (phone.current ? undefined : parts.find((p) => p.key === 'look')))
+  /** It was opened for this part, from elsewhere: Back leaves. */
+  let direct = $derived(!!part && chosen === part)
   let list = $state<HTMLElement>()
   let page = $state<HTMLElement>()
 
+  let box = $state<HTMLDialogElement>()
+  /** On a phone all of it scrolls: the large title goes, and a small one comes into the bar. */
+  let scroller = $state<HTMLElement>()
+  let away = $state(false)
+  /** Where the list was, and whether one comes back to it. */
+  let listAt = 0
+  let returned = $state(false)
+
   async function choose(key: Part) {
+    if (!chosen) listAt = scroller?.scrollTop ?? 0
     chosen = key
     await tick()
     page?.scrollTo(0, 0)
-    if (phone.current) page?.focus()
+    scroller?.scrollTo(0, 0)
+    if (phone.current) page?.focus({ preventScroll: true })
   }
   /** On a phone back to the list, with the focus on where one was. */
   async function back() {
+    if (!shown || direct) return box?.close()
     const was = chosen
+    returned = true
     chosen = undefined
     await tick()
-    list?.querySelector<HTMLElement>(`[data-part="${was}"]`)?.focus()
+    scroller?.scrollTo(0, listAt)
+    list?.querySelector<HTMLElement>(`[data-part="${was}"]`)?.focus({ preventScroll: true })
   }
   function walk(event: KeyboardEvent) {
     const by = { ArrowDown: 1, ArrowUp: -1 }[event.key]
@@ -100,6 +119,7 @@
   }
 </script>
 
+{#snippet badge(Icon: typeof Hand, hue: number)}<span class="badge" style:--tone={hue}><Icon /></span>{/snippet}
 {#snippet font(use: FontUse, title: string, text: string)}
   <div class="line"><span><b>{title}</b><small>{fonts[use] === 'own' ? fonts.names[use] : text}</small></span>
     <Select
@@ -116,25 +136,34 @@
 {/snippet}
 
 <dialog
-  class="window look" aria-label="Settings" tabindex="-1" {@attach (box) => { box.showModal() }} {onclose}
-  oncancel={(e) => { if (phone.current && chosen && !part) { e.preventDefault(); void back() } }}
+  class="window look" aria-label="Settings" tabindex="-1" bind:this={box} {@attach (box) => { box.showModal() }} {onclose}
+  oncancel={(e) => { if (phone.current && shown && !direct) { e.preventDefault(); void back() } }}
 >
-  <div class="head">
-    {#if phone.current && shown}<button class="plain icon back" aria-label="All settings" title="All settings" onclick={back}><ChevronLeft /></button>{/if}
-    <h2>{phone.current && shown ? shown.name : 'Settings'}</h2>
-  </div>
-  <div class="both">
+  {#if phone.current}
+    <div class={['bar', { away }]}>
+      <button class="back" aria-label={shown && !direct ? 'All settings' : 'Close'} title="Back" onclick={back}><ArrowLeft /></button>
+      <span aria-hidden="true">{shown?.name ?? 'Settings'}</span>
+    </div>
+  {:else}
+    <div class="head"><h2>Settings</h2></div>
+  {/if}
+  <div class="both" bind:this={scroller} onscroll={(e) => (away = phone.current && e.currentTarget.scrollTop > 44)}>
+    {#if phone.current}{#key shown?.key}<h2 class={['large', { returned: !shown && returned }]}>{shown?.name ?? 'Settings'}</h2>{/key}{/if}
     {#if !phone.current || !shown}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-      <nav aria-label="Parts of the settings" bind:this={list} onkeydown={walk}>
-        {#each parts as { key, icon: Icon, name, says } (key)}
-          <button class="plain" data-part={key} aria-current={shown?.key === key ? 'true' : undefined} onclick={() => choose(key)}>
-            <Icon /><span><b>{name}</b>{#if phone.current}<small>{says}</small>{/if}</span>{#if phone.current}<ChevronRight />{/if}
-          </button>
+      <nav class={{ returned }} aria-label="Parts of the settings" bind:this={list} onkeydown={walk}>
+        {#each together as group, n (group[0]!.key)}
+          <div class="card">
+            {#each group as { key, icon, hue, name, says } (key)}
+              <button class="plain" data-part={key} aria-current={shown?.key === key ? 'true' : undefined} onclick={() => choose(key)}>
+                {@render badge(icon, hue)}<span><b>{name}</b>{#if phone.current}<small>{says}</small>{/if}</span>
+              </button>
+            {/each}
+            {#if native.options && n === together.length - 1}
+              <button class="plain" aria-label="App settings" onclick={() => native.settings()}>{@render badge(Smartphone, 140)}<span><b>App settings</b>{#if phone.current}<small>The app's lock, updates and more</small>{/if}</span></button>
+            {/if}
+          </div>
         {/each}
-        {#if native.options}
-          <button class="plain" aria-label="App settings" onclick={() => native.settings()}><Smartphone /><span><b>App settings</b>{#if phone.current}<small>The app's lock, updates and more</small>{/if}</span>{#if phone.current}<ChevronRight />{/if}</button>
-        {/if}
       </nav>
     {/if}
     {#if shown}
@@ -164,14 +193,10 @@
               {/each}
             </fieldset>
             <div class="card">
-              <div class="line" role="group" aria-labelledby="text-size">
-                <span><b id="text-size">Text size</b><small>{fingers ? 'Two fingers change it too.' : 'Ctrl and the wheel change it too.'}</small></span>
-                <span class="size">
-                  <button class="plain icon" aria-label="Smaller text" title="Smaller" disabled={prefs.textSize <= SMALLEST} onclick={() => setTextSize(prefs.textSize - STEP)}><Minus /></button>
-                  <button class="plain" title="Back to the usual size" onclick={() => setTextSize(100)}>{prefs.textSize}%</button>
-                  <button class="plain icon" aria-label="Larger text" title="Larger" disabled={prefs.textSize >= LARGEST} onclick={() => setTextSize(prefs.textSize + STEP)}><Plus /></button>
-                </span>
-              </div>
+              <RangeField
+                label="Text size" hint={fingers ? 'Two fingers change it too.' : 'Ctrl and the wheel change it too.'} less="Smaller text" more="Larger text"
+                value={prefs.textSize} min={SMALLEST} max={LARGEST} step={STEP} says={(n) => `${n}%`} onchange={setTextSize} onreset={() => setTextSize(100)}
+              />
               {@render font('chat', 'Font', 'Code keeps its own.')}
             </div>
             <h4>In a conversation</h4>
@@ -218,14 +243,10 @@
               <div class="line"><span><b>Place</b><small>Where there is room, a panel is beside the conversation.</small></span>
                 <Select pill label="Place of an open panel" value={prefs.panelPlace} options={panelPlaces.map((p) => ({ value: p, label: panelNames[p], icon: panelIcons[p] }))} onchange={(to) => setPanelPlace(to as PanelPlace)} /></div>
               {@render font('panels', 'Font', 'Of logs, diffs and files. A terminal needs a monospace one for its tables.')}
-              <div class="line" role="group" aria-labelledby="panel-size">
-                <span><b id="panel-size">Text size</b><small>A log is made smaller where its lines would not fit.</small></span>
-                <span class="size">
-                  <button class="plain icon" aria-label="Smaller text in panels" title="Smaller" disabled={panelSize <= SMALLEST_PANEL} onclick={() => setPanelSize(panelSize - 1)}><Minus /></button>
-                  <button class="plain" title="Back to the usual size" onclick={() => setPanelSize(undefined)}>{fonts.panelSize ? `${fonts.panelSize} px` : 'Usual'}</button>
-                  <button class="plain icon" aria-label="Larger text in panels" title="Larger" disabled={panelSize >= LARGEST_PANEL} onclick={() => setPanelSize(panelSize + 1)}><Plus /></button>
-                </span>
-              </div>
+              <RangeField
+                label="Text size" hint="A log is made smaller where its lines would not fit." less="Smaller text in panels" more="Larger text in panels"
+                value={panelSize} min={SMALLEST_PANEL} max={LARGEST_PANEL} step={1} says={(n) => (fonts.panelSize || n !== panelSize ? `${n} px` : 'Usual')} onchange={setPanelSize} onreset={() => setPanelSize(undefined)}
+              />
             </div>
           {:else if shown.key === 'gestures'}
             <div class="card">
@@ -275,60 +296,101 @@
     {/if}
   </div>
   <input class="sr" type="file" accept=".ttf,.otf,.woff,.woff2" tabindex="-1" aria-label="Font file" bind:this={file} onchange={take} />
-  <CloseButton />
+  {#if !phone.current}<CloseButton />{/if}
 </dialog>
 
 <style>
-  .look { width: min(52rem, calc(100vw - 2rem)); height: min(40rem, calc(100dvh - 2rem)); overflow: hidden; }
+  .look {
+    --tile: light-dark(color-mix(in srgb, var(--text) 4%, var(--solid)), color-mix(in srgb, var(--text) 6%, var(--solid)));
+    --ease: cubic-bezier(0.05, 0.7, 0.1, 1);
+    width: min(54rem, calc(100vw - 2rem)); height: min(42rem, calc(100dvh - 2rem)); overflow: hidden;
+  }
   .look[open] { display: flex; flex-direction: column; }
-  .both { display: grid; flex: 1; grid-template-columns: 13.5rem minmax(0, 1fr); gap: 1.5rem; min-height: 0; }
-  nav { display: grid; align-content: start; gap: 2px; margin: 0 -0.35rem; padding: 0.15rem 0.35rem; overflow-y: auto; overscroll-behavior: contain; }
-  nav button { justify-content: flex-start; gap: 0.75rem; min-height: 2.6rem; padding: 0.4rem 0.75rem; border-radius: 12px; color: var(--quiet); text-align: left; }
+  .both { display: grid; flex: 1; grid-template-columns: 15rem minmax(0, 1fr); gap: 1.5rem; min-height: 0; }
+  nav { display: grid; align-content: start; gap: 0.75rem; margin: 0 -0.35rem; padding: 0.15rem 0.35rem; overflow-y: auto; overscroll-behavior: contain; }
+  nav button { justify-content: flex-start; gap: 0.8rem; min-height: 3rem; padding: 0.4rem 0.7rem; border: 0; color: var(--text); text-align: left; }
+  nav button:active:not(:disabled) { scale: none; }
   nav b { font-weight: 550; }
-  nav button[aria-current] { background: color-mix(in oklab, var(--link) 16%, transparent); color: var(--text); }
-  nav button[aria-current] > :global(svg) { color: var(--link); }
+  nav button.plain[aria-current] { background: color-mix(in oklab, var(--link) 24%, var(--tile)); }
+  .badge { display: grid; flex: none; place-items: center; width: 2rem; height: 2rem; border-radius: 50%; background: oklch(0.83 0.09 var(--tone)); color: oklch(0.32 0.08 var(--tone)); }
+  .badge :global(svg) { width: 1.1rem; height: 1.1rem; }
   /* Its scrollbar ends before the round corners, and stands off the edge */
   .page { min-height: 0; margin: 0 -0.9rem 0 -0.35rem; padding: 0.15rem 0.9rem 0.5rem 0.35rem; overflow-y: auto; overscroll-behavior: contain; outline: none; }
-  .in { display: grid; gap: 1.1rem; animation: come 0.22s var(--glide); }
-  @keyframes come { from { opacity: 0; translate: var(--from, 0) 0.4rem; } }
+  .in { display: grid; gap: 1.1rem; animation: come 0.35s var(--ease); }
+  @keyframes come { from { opacity: 0; translate: var(--from, 0) var(--up, 0.4rem); } }
   .title { margin: 0; font-size: 1.05rem; line-height: 2.4rem; }
-  h4 { margin: 0.5rem 0 -0.5rem; color: var(--quiet); font-size: 0.93rem; font-weight: 600; }
-  /* What belongs together, a line each */
-  .card { border-radius: 16px; background: var(--well); }
-  .line { display: flex; align-items: center; gap: 0.9rem; min-height: 3.5rem; padding: 0.6rem 1rem; }
-  .line + .line { border-top: 1px solid var(--edge); }
-  .line > :global(svg) { width: 1.25rem; height: 1.25rem; color: var(--quiet); }
+  h4 { margin: 0.6rem 0 -0.5rem 1rem; color: var(--link); font-size: 0.93rem; font-weight: 600; }
+  /* What belongs together: tiles that nearly touch, round at both ends */
+  .card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .card > :global(*), nav button.plain { border-radius: 5px; background: var(--tile); transition: border-radius 0.3s var(--spring), background 0.15s; }
+  .card > :global(:first-child) { border-top-left-radius: 20px; border-top-right-radius: 20px; }
+  .card > :global(:last-child) { border-bottom-left-radius: 20px; border-bottom-right-radius: 20px; }
+  .card > :global(:is(button, label):active) { border-radius: 26px; background: color-mix(in oklab, var(--text) 8%, var(--tile)); }
+  .line { display: flex; align-items: center; gap: 1rem; min-height: 4rem; padding: 0.7rem 1.1rem; }
+  .line > :global(svg) { width: 1.35rem; height: 1.35rem; color: var(--quiet); }
   .line > span:first-of-type { display: grid; flex: 1; gap: 0.1rem; min-width: 0; line-height: 1.35; }
   .line b { font-weight: 550; overflow-wrap: anywhere; }
   .line button { flex: none; }
+  .line > button:not(:global(.select)) { border: 0; border-radius: 999px; background: color-mix(in oklab, var(--link) 22%, var(--tile)); }
   .line:has(:disabled) { opacity: 0.5; }
   small, .note { color: var(--quiet); font-size: 0.9rem; font-weight: 400; }
-  .note { margin: 0; }
-  /* On a phone: the list, then the part, each over the whole width */
-  :global(:root[data-phone]) .look { height: 88dvh; }
-  :global(:root[data-phone]) .both { grid-template-columns: minmax(0, 1fr); }
-  :global(:root[data-phone]) nav { gap: 0; margin: 0; padding: 0; border-radius: 16px; background: var(--well); align-self: start; max-height: 100%; }
-  :global(:root[data-phone]) nav button { min-height: 3.7rem; padding: 0.5rem 1rem; border-radius: 0; color: var(--text); }
-  :global(:root[data-phone]) nav button + button { border-top: 1px solid var(--edge); }
-  :global(:root[data-phone]) nav button:focus-visible { border-radius: 16px; outline-offset: -3px; }
-  :global(:root[data-phone]) nav span { display: grid; flex: 1; min-width: 0; line-height: 1.35; }
+  .note { margin: 0 1.1rem; }
+
+  /* On a phone a page of its own, as the settings of Android are: Back, a large title, then the tiles */
+  :global(:root[data-phone]) .look {
+    --tile: light-dark(var(--raised), color-mix(in srgb, var(--text) 9%, var(--well)));
+    width: 100%; max-width: 100%; height: 100dvh; max-height: 100dvh; margin: 0; border: 0; border-radius: 0; background: var(--well);
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+    transition: opacity 0.2s, transform 0.4s var(--ease);
+  }
+  @starting-style { :global(:root[data-phone]) .look[open] { transform: translateX(18%); } }
+  .bar { display: flex; flex: none; align-items: center; gap: 0.9rem; height: 4rem; padding: 0 1rem; font-size: 1.25rem; font-weight: 600; }
+  .bar span { overflow: hidden; opacity: 0; translate: 0 0.5rem; text-overflow: ellipsis; white-space: nowrap; transition: opacity 0.2s, translate 0.3s var(--ease); }
+  .bar.away span { opacity: 1; translate: none; }
+  .back { flex: none; width: 2.75rem; min-height: 2.75rem; padding: 0; border: 0; border-radius: 50%; background: var(--tile); }
+  .back :global(svg) { width: 1.35rem; height: 1.35rem; }
+  .large { margin: 0; padding: 1.6rem 0.6rem 1.3rem; font-size: 2.1rem; font-weight: 550; line-height: 1.15; overflow-wrap: anywhere; animation: come 0.4s var(--ease); --from: 2.5rem; --up: 0; }
+  :global(:root[data-phone]) .both { display: block; padding: 0 1rem max(1.5rem, env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain; }
+  :global(:root[data-phone]) :is(nav, .page) { margin: 0; padding: 0; overflow: visible; }
+  :global(:root[data-phone]) nav { gap: 1rem; }
+  :global(:root[data-phone]) nav button { gap: 1.1rem; min-height: 4.6rem; padding: 0.7rem 1.1rem; }
+  :global(:root[data-phone]) nav b { font-size: 1.08rem; }
+  :global(:root[data-phone]) nav button > span:last-child { display: grid; flex: 1; min-width: 0; line-height: 1.35; }
   :global(:root[data-phone]) nav small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  :global(:root[data-phone]) nav button > :global(svg) { width: 1.25rem; height: 1.25rem; color: var(--link); }
-  :global(:root[data-phone]) nav button > :global(svg:last-child) { width: 1.1rem; color: var(--quiet); }
-  :global(:root[data-phone]) .in { --from: 1.5rem; }
-  .back { margin-left: -0.6rem; }
-  @media (prefers-reduced-motion: reduce) { .in { animation: none; } }
+  :global(:root[data-phone]) .badge { width: 2.6rem; height: 2.6rem; }
+  :global(:root[data-phone]) .badge :global(svg) { width: 1.35rem; height: 1.35rem; }
+  :global(:root[data-phone]) .in { --from: 2.5rem; --up: 0; }
+  :global(:root[data-phone]) nav.returned { animation: come 0.35s var(--ease); }
+  .returned { --from: -2.5rem; --up: 0; }
+  :global(:root[data-phone]) .line { min-height: 4.6rem; }
+  /* What is chosen stands under the title, and all of the tile opens the choice */
+  :global(:root[data-phone]) .line:has(> :global(.select)) { position: relative; flex-wrap: wrap; align-content: center; row-gap: 0; }
+  :global(:root[data-phone]) .line:has(> :global(.select)) > span { flex-basis: 70%; }
+  :global(:root[data-phone]) .line > :global(.select) { flex: 0 1 100%; min-height: 0; padding: 0; border: 0; color: var(--link); scale: none; }
+  :global(:root[data-phone]) .line > :global(svg ~ .select) { padding-left: 2.35rem; }
+  :global(:root[data-phone]) .line > :global(.select > svg:last-child) { display: none; }
+  :global(:root[data-phone]) .line > :global(.select)::after { content: ''; position: absolute; inset: 0; }
+  @media (prefers-reduced-motion: reduce) { .in, .large, :global(:root[data-phone]) nav.returned { animation: none; } :global(:root[data-phone]) .look, .bar span { transition: none; } }
   fieldset { margin: 0; padding: 0; border: 0; }
   .sr, input[type='radio'] { position: absolute; width: 1px; height: 1px; min-height: 0; margin: 0; overflow: hidden; opacity: 0; clip-path: inset(50%); }
   label { position: relative; cursor: pointer; }
-  .schemes { display: flex; gap: 0.25rem; padding: 0.25rem; border-radius: 14px; background: var(--well); }
-  .schemes label { display: flex; flex: 1; align-items: center; justify-content: center; gap: 0.5rem; min-height: 2.75rem; border-radius: 11px; color: var(--quiet); transition: background 0.15s; }
-  .schemes label:has(:checked) { background: var(--raised); color: var(--text); font-weight: 650; }
-  .size { display: flex; flex: none; align-items: center; }
-  .size button:nth-child(2) { min-width: 4.5rem; justify-content: center; font-variant-numeric: tabular-nums; }
+  /* Buttons that belong together; the chosen one is round */
+  .schemes { display: flex; gap: 2px; }
+  .schemes label { display: flex; flex: 1; align-items: center; justify-content: center; gap: 0.5rem; min-height: 3rem; border-radius: 8px; background: var(--tile); transition: background 0.2s, border-radius 0.35s var(--spring); }
+  .schemes label:first-of-type { border-radius: 24px 8px 8px 24px; }
+  .schemes label:last-of-type { border-radius: 8px 24px 24px 8px; }
+  .schemes label:has(:checked) { border-radius: 24px; background: var(--link); color: var(--on-link); font-weight: 650; }
   .styles { display: grid; grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr)); gap: 0.5rem; }
   .styles label { display: grid; gap: 0.2rem; padding: 0.5rem 0.75rem; border: 2px solid var(--edge); border-radius: 14px; }
   .styles label:has(:checked) { border-color: var(--link); font-weight: 650; }
+  /* A list to choose from, with a round mark at the end of each */
+  :global(:root[data-phone]) .styles { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  :global(:root[data-phone]) .styles label { min-height: 4.6rem; padding: 0.7rem 4rem 0.7rem 1.1rem; border: 0; border-radius: 5px; background: var(--tile); transition: background 0.2s, border-radius 0.35s var(--spring); }
+  :global(:root[data-phone]) .styles label:first-of-type { border-top-left-radius: 20px; border-top-right-radius: 20px; }
+  :global(:root[data-phone]) .styles label:last-of-type { border-bottom-left-radius: 20px; border-bottom-right-radius: 20px; }
+  :global(:root[data-phone]) .styles label:has(:checked) { border-radius: 26px; background: color-mix(in oklab, var(--link) 22%, var(--tile)); }
+  :global(:root[data-phone]) .styles label::after { content: ''; position: absolute; top: calc(50% - 0.65rem); right: 1.3rem; width: 1.3rem; height: 1.3rem; border: 2px solid var(--quiet); border-radius: 50%; }
+  :global(:root[data-phone]) .styles label:has(:checked)::after { border-color: var(--link); background: radial-gradient(circle, var(--link) 0 0.33rem, transparent 0.37rem); }
   .drawn { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; align-content: center; gap: 0.3rem; height: 3rem; margin: 0.15rem 0 0.25rem; }
   .drawn :is(i, b, u) { display: block; border-radius: 1rem; }
   .drawn i { opacity: 0.65; z-index: 1; width: 0.7rem; height: 0.7rem; border-radius: 50%; background: var(--quiet); }
