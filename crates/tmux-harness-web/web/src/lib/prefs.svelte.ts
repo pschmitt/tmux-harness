@@ -21,6 +21,9 @@ const stored = <T extends string>(key: string, all: readonly T[], usual = all[0]
 export const latestPlaces = ['right', 'center', 'left', 'off'] as const
 export const promptPlaces = ['top', 'bottom', 'off'] as const
 /** Of an open panel, where there is no room beside the conversation. */
+/** This device, our server, or the server and this device where that is away. */
+export const voiceWheres = ['here', 'server', 'auto'] as const
+export type VoiceWhere = (typeof voiceWheres)[number]
 export const panelPlaces = ['sheet', 'tabs', 'top'] as const
 export type PanelPlace = (typeof panelPlaces)[number]
 export type LatestPlace = (typeof latestPlaces)[number]
@@ -78,6 +81,8 @@ class Prefs {
   voice = $state(localStorage.getItem('voice') !== 'off')
   /** The languages that are spoken, the usual one first; none: those of the browser. */
   voiceLanguages = $state.raw<string[]>(tagged(listed('voice-languages')))
+  /** What turns speech into text. Our own server hears nothing before that was chosen. */
+  voiceWhere = $state<VoiceWhere>(stored('voice-where', voiceWheres))
   /** What is said does not leave a phone that can do it by itself, also where that means that it is not understood. */
   voiceLocal = $state(localStorage.getItem('voice-local') !== 'off')
   /** The recognizer that the app brings along may be used. */
@@ -161,6 +166,10 @@ const voices = { voice: 'voice', voiceLocal: 'voice-local', voiceOwn: 'voice-own
 export function setVoice(name: keyof typeof voices, on: boolean) {
   prefs[name] = on
   localStorage.setItem(voices[name], on ? 'on' : 'off')
+}
+export function setVoiceWhere(where: VoiceWhere) {
+  prefs.voiceWhere = where
+  localStorage.setItem('voice-where', where)
 }
 export function setVoiceLanguages(all: string[]) {
   prefs.voiceLanguages = tagged(all)

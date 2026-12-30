@@ -90,7 +90,8 @@ photos and videos when somebody presses *Allow access* where files are [attached
 Without a question it has the internet, the state of the network, vibration, a service in the foreground and the
 start with the phone (both only used for notifications), the wish to install an [update](#updates), for which Android asks
 each time, and fingerprint and face for the lock, of which it hears
-only yes or no. What is said stays on the phone where the phone can write it down; see [voice typing](#voice-typing).
+only yes or no. The page itself can only have the microphone, for speech recognition [on your own
+server](web.md#voice-typing) if you chose that, and never the camera. What is said stays on the phone where the phone can write it down; see [voice typing](#voice-typing).
 
 ## Voice typing
 

@@ -3724,6 +3724,10 @@ a host is a second, optional way, off by default ([Speech to text](speech.md)):
   at most a third of the time goes into it. A pause of 0.9 seconds ends a sentence; so does the
   next one, once two seconds of it are heard. The cut is where the audio is quietest, since the
   model's words last until the next one begins. Silence is not recognized at all.
+- **The page records by itself** (`earline.ts`): an audio worklet, in the browser and in
+  the app's WebView alike, so the app needs nothing but to let it. It is one more engine of `dictation.svelte.ts`. What is
+  said before the server answers is kept and sent then. Whoever chose the server is never heard by another recognizer
+  instead; only *Automatic* does that, and only before the first word.
 - **The gateway passes it on** (`speech.rs`) and knows nothing of the engine: lines
   of JSON and raw samples over a Unix socket, so another program can take its place. On a
   `--remote` it goes through the SSH connection that is there anyway; the line between two

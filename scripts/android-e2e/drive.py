@@ -642,6 +642,31 @@ def hears(what, said="", who="TestRecognition"):
     until(lambda: tell() == "done", f"nobody listens to {what} {said}")
 
 
+def test_records():
+    """The page may record for our own server's recognizer, once Android was asked, and never gets the camera."""
+    talk()
+    sh(f"pm revoke {APP} android.permission.RECORD_AUDIO", check=False)
+    talk()
+    get = """navigator.mediaDevices.getUserMedia(%s).then((s) => { s.getTracks().forEach((t) => t.stop()); return 'recorded' }, (e) => e.name)"""
+    # A container has neither camera nor microphone, and WebView looks for them first
+    none = ("NotFoundError", "NotReadableError")
+    camera = [ask(get % what) for what in ("{ video: true }", "{ video: true, audio: true }")]
+    print("the page's camera:", camera)
+    assert "recorded" not in camera, "the page can have the camera"
+    assert "MainActivity" in top(), "it asks for the microphone, but gets nothing of what it wanted"
+    ask(f"window.got = ''; {get % '{ audio: true }'}.then((r) => {{ window.got = r }}); 0")
+    time.sleep(2)
+    if ask("window.got") not in none:
+        until(lambda: "GrantPermissions" in top(), "Android does not ask")
+        sh("input keyevent KEYCODE_BACK")
+        wait("window.got === 'NotAllowedError'", "it records without being allowed to")
+    sh(f"pm grant {APP} android.permission.RECORD_AUDIO")
+    talk()
+    got = ask(get % "{ audio: true }")
+    assert got == "recorded" or got in none, f"it does not record: {got}"
+    print("the page's microphone:", got)
+
+
 def own(what, said=""):
     return hears(what, said, "TestOwn")
 

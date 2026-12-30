@@ -455,6 +455,139 @@ def speaking(b, url, errs):
     print("ok voice input by what a phone can do itself", flush=True)
 
 
+def hearing(url, without):
+    """Voice typing with our own server's recognizer: only once it was chosen, and what happens when it is away."""
+    from playwright.sync_api import expect, sync_playwright
+
+    expect.set_options(timeout=20000)
+    errs = []
+    with sync_playwright() as p:
+        # Its microphone beeps once a second
+        b = p.chromium.launch(args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
+
+        def page(at, ears=True, gone=False, **store):
+            c = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, locale="de-DE", color_scheme="dark", service_workers="block")
+            c.add_init_script(EARS if ears else "delete window.SpeechRecognition; delete window.webkitSpeechRecognition")
+            # Every microphone that was opened
+            c.add_init_script("""window.streams = []
+            const get = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+            navigator.mediaDevices.getUserMedia = async (what) => { const s = await get(what); streams.push(s); return s }""")
+            for key, value in store.items():
+                c.add_init_script(f"localStorage.setItem({json.dumps(key.replace('_', '-'))}, {json.dumps(value)})")
+            g = c.new_page()
+            g.on("pageerror", lambda e: errs.append(str(e)))
+            g.lines = []
+            g.on("websocket", lambda w: g.lines.append(w.url) if "/speech/" in w.url else None)
+            if gone:
+                g.route_web_socket("**/speech/ws", lambda w: w.close())
+            g.goto(at)
+            g.locator("nav a[href^='#/s/']").first.tap()
+            field = g.locator("footer [contenteditable]")
+            expect(field).to_be_visible()
+            return g, field, g.get_by_role("button", name="Voice typing", exact=True), g.get_by_role("group", name="Voice typing")
+
+        def settings(g):
+            g.evaluate("location.hash = '#/'")
+            sidebar(g).get_by_role("button", name="Settings").tap()
+            settings_part(g, "Voice typing")
+            return g.get_by_role("dialog").filter(has=g.get_by_role("heading", name="Voice typing"))
+
+        silent = "streams.every((s) => s.getTracks().every((t) => t.readyState === 'ended'))"
+
+        # Without a recognizer nobody hears of it
+        assert b.new_context().request.get(f"{without}speech/ws").status == 404
+        g, _, mic, bar = page(without)
+        box = settings(g)
+        expect(box.get_by_role("switch", name="Voice typing")).to_be_visible()
+        expect(box.get_by_role("button", name="Speech recognition")).to_have_count(0)
+        g.context.close()
+        g, _, mic, bar = page(without, ears=False)
+        expect(mic).to_have_count(0)
+        expect(settings(g)).to_contain_text("This browser doesn't support voice typing.")
+        g.context.close()
+        print("ok no server's recognizer, no word of it", flush=True)
+
+        # With one it is this browser that listens, until somebody says otherwise
+        g, field, mic, bar = page(url)
+        mic.tap()
+        expect(bar).to_be_visible()
+        g.evaluate("hear('from the browser', true)")
+        bar.get_by_role("button", name="Done").tap()
+        expect(field).to_have_text("from the browser")
+        assert not g.lines and not g.evaluate("streams.length")
+        box = settings(g)
+        who = box.get_by_role("button", name="Speech recognition")
+        expect(who).to_have_text("This browser")
+        who.tap()
+        menu = g.get_by_role("menu")
+        expect(menu.get_by_role("menuitemradio")).to_have_text(["This browser", "Your server", "Automatic"])
+        g.wait_for_timeout(400)
+        g.screenshot(path="hearing-choice.png")
+        menu.get_by_role("menuitemradio", name="Your server").tap()
+        expect(box).to_contain_text("Audio is sent only to your server")
+        g.wait_for_timeout(400)
+        g.screenshot(path="hearing-settings.png")
+        assert g.evaluate("localStorage['voice-where']") == "server"
+        g.context.close()
+        print("ok the server only once it is chosen", flush=True)
+
+        # It hears the beeps, also in a browser that has no recognition
+        g, field, mic, bar = page(url, ears=False, voice_where="server")
+        mic.tap()
+        expect(g.locator("footer .heard")).to_contain_text("please check")
+        g.screenshot(path="hearing-bar.png")
+        assert len(g.lines) == 1 and not g.evaluate(silent)
+        bar.get_by_role("button", name="Done").tap()
+        expect(bar).to_have_count(0)
+        expect(field).to_contain_text(re.compile(r"^please check.* de-DE"))
+        assert g.evaluate(silent)
+        # Cancel lets go of the microphone too
+        before = field.inner_text()
+        mic.tap()
+        expect(g.locator("footer .heard")).to_contain_text("please", timeout=15000)
+        bar.get_by_role("button", name="Cancel").tap()
+        expect(field).to_have_text(before)
+        assert g.evaluate(silent)
+        g.context.close()
+        print("ok the server writes down what it hears", flush=True)
+
+        # Away: whoever chose it is not heard by anything else; automatic goes on with the browser
+        g, field, mic, bar = page(url, gone=True, voice_where="server")
+        mic.tap()
+        expect(g.get_by_role("alert")).to_contain_text("Speech recognition on your server isn't available.")
+        assert not g.evaluate("ears.length") and g.evaluate(silent)
+        g.context.close()
+        g, field, mic, bar = page(url, gone=True, voice_where="auto")
+        mic.tap()
+        g.wait_for_function("ears.length === 1")
+        g.evaluate("hear('the browser took over', true)")
+        bar.get_by_role("button", name="Done").tap()
+        expect(field).to_have_text("the browser took over")
+        assert g.evaluate(silent)
+        g.context.close()
+        print("ok the browser listens where the server is away, if that is wanted", flush=True)
+
+        # An app from before cannot record for the page: its phone listens as it did
+        for new in (False, True):
+            c = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, service_workers="block")
+            c.add_init_script("window.app = { said: [] }; window.tmuxHarnessApp = { postMessage: (m) => app.said.push(JSON.parse(m)), onmessage: null }")
+            g = c.new_page()
+            g.on("pageerror", lambda e: errs.append(str(e)))
+            g.goto(url)
+            g.wait_for_function("!!tmuxHarnessApp.onmessage")
+            g.evaluate("m => tmuxHarnessApp.onmessage({ data: JSON.stringify(m) })", {"type": "app", "listens": True, "options": True, "records": new})
+            box = settings(g)
+            who = box.get_by_role("button", name="Speech recognition")
+            expect(who).to_have_count(1 if new else 0)
+            if new:
+                expect(who).to_have_text("This phone")
+            c.close()
+        print("ok in the app, where it lets the page record", flush=True)
+        print("hearing page errors:", errs)
+        b.close()
+    sys.exit(bool(errs))
+
+
 def finding(b, url, errs):
     """The find bar in the seeded conversation, and the way to the next one that asks."""
     from playwright.sync_api import expect
@@ -6992,5 +7125,6 @@ if __name__ == "__main__":
      "layouts": alone(layouts, "dense list, bar, sheets, keys, tablet and landscape"),
      "reading": alone(reading, "fonts, the buttons and long answers"),
      "opening": alone(opening, "the kept page when the server is slow"),
+     "hearing": lambda url: hearing(url, sys.argv[3]),
      "speaking": alone(speaking, "what is said becomes a prompt"),
      "finding": alone(finding, "text is found in the open conversation, and the next that asks is a tap away")}[sys.argv[1]](sys.argv[2])

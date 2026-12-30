@@ -25,7 +25,7 @@ export interface Host extends Look {
 export interface Look { color?: string; icon?: string }
 
 /** What the server says of itself and of the hosts it reaches. */
-interface Hosts { here: string; hosts: ({ name: string; label: string } & Look)[] }
+interface Hosts { here: string; speech?: boolean; hosts: ({ name: string; label: string } & Look)[] }
 
 /** A connection that comes back within this was never gone. A phone drops it whenever the page is left. */
 const GRACE = 10_000
@@ -38,6 +38,8 @@ const TOGETHER = 1000
 class Sessions {
   all = $state.raw<Session[]>([])
   hosts = $state<Host[]>([{ name: '', label: '', link: 'connecting' }])
+  /** The server turns speech into text. */
+  speech = $state(false)
   /** Whether it needs saying which host something is on. */
   several = $derived(this.hosts.length > 1)
   /** When what is shown was kept (Unix milliseconds), as no host has answered yet. */
@@ -112,9 +114,10 @@ class Sessions {
   async #others(signal: AbortSignal) {
     for (let failures = 0; !signal.aborted; await pause(backoff(failures++), signal)) {
       try {
-        const { here, hosts } = await call<Hosts>('GET', '/hosts')
+        const { here, hosts, speech } = await call<Hosts>('GET', '/hosts')
         if (signal.aborted) return
         this.here = here
+        this.speech = !!speech
         // Some may be there from what was kept, or from the server that was asked before
         const there = (name: string) => !name || hosts.some((h) => h.name === name)
         for (const { name } of this.hosts) {

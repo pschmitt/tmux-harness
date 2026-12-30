@@ -1,5 +1,7 @@
 import { native } from './native.svelte'
 import { prefs } from './prefs.svelte'
+import { Either, records, Server } from './server'
+import { sessions } from './sessions.svelte'
 import { languageBase, languagesOf, sameLanguage, withNames } from './speech'
 
 export interface Ask {
@@ -25,7 +27,7 @@ export interface Hearing {
   ended(error?: string): void
 }
 
-/** What turns speech into text: the phone's, the browser's, or one day our own server's. */
+/** What turns speech into text: the phone's, the browser's, or our own server's (`server.ts`). */
 export interface Engine {
   /** How long its last words may take, in ms, where that is longer than usual. */
   patience?: number
@@ -132,11 +134,25 @@ class Browser implements Engine {
   }
 }
 
-/** Not every browser listens. Those that do may send the sound to their maker's servers. */
-export const canDictate = () => prefs.voice && (native.on ? native.listens : !!Recognizer)
+/** What this device has. Not every browser listens, and those that do may send the sound to their maker's servers. */
+export const deviceHears = () => (native.on ? native.listens : !!Recognizer)
+/** The page itself can record here, which an older app does not let it. */
+const canRecord = () => records() && (!native.on || native.records)
+/** Our server has a recognizer, and it can be used from here. */
+export const serverHears = () => sessions.speech && canRecord()
 
-/** The only place that knows which engines there are. */
-const engineOf = (): Engine => (native.on ? new Phone() : new Browser())
+export function canDictate() {
+  if (!prefs.voice) return false
+  return prefs.voiceWhere === 'server' ? canRecord() : deviceHears() || (prefs.voiceWhere === 'auto' && serverHears())
+}
+
+/** The only place that knows which engines there are. Whoever chose the server is not heard by anything else instead. */
+function engineOf(): Engine {
+  const device = () => (native.on ? new Phone() : new Browser())
+  if (prefs.voiceWhere === 'server') return new Server()
+  if (prefs.voiceWhere === 'here' || !serverHears()) return device()
+  return deviceHears() ? new Either(device) : new Server()
+}
 
 /** Those that the user speaks, the one spoken last first. */
 export function spoken(): string[] {
@@ -152,6 +168,9 @@ const reasons: Record<string, () => string> = {
   'audio-capture': () => "Microphone isn't available.",
   'no-speech': () => 'No speech detected.',
   'language-not-supported': () => 'Language not supported.',
+  unavailable: () => "Speech recognition on your server isn't available.",
+  busy: () => 'Speech recognition on your server is busy. Try again.',
+  ...Object.fromEntries(['failed', 'gone', 'silent', 'bad_request'].map((code) => [code, () => 'Speech recognition on your server failed.'])),
 }
 
 /** What came of it, besides words. */
@@ -200,7 +219,7 @@ export class Dictation {
   /** `done`: once, with all that was said. `anywhere`: this time not only on the phone. */
   start(names: string[], done: (words: string, trouble?: Trouble) => void, anywhere = false) {
     this.drop()
-    this.#stays = native.on && prefs.voiceLocal && !anywhere
+    this.#stays = native.on && prefs.voiceLocal && prefs.voiceWhere !== 'server' && !anywhere
     this.languages = spoken()
     this.kept = this.running = this.#before = ''
     this.#names = names

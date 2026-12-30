@@ -87,6 +87,9 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
     private var count = 0
     private var look: Message.Look? = null
     private var listen: Message.Listen? = null
+
+    /** The page's own wish for the microphone, while Android asks. */
+    private var recording: PermissionRequest? = null
     private var wanted = emptyList<String>()
     private var idle: Consumer<Boolean>? = null
     private var over = false
@@ -144,6 +147,8 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
         microphone = registry.register("shell-microphone", ActivityResultContracts.RequestPermission()) { granted ->
             listen?.let { if (granted) ear.start(it) else page.tell(Told.heardAll("not-allowed")) }
             listen = null
+            recording?.let { if (granted) it.grant(it.resources) else it.deny() }
+            recording = null
         }.also(launchers::add)
     }
 
@@ -500,8 +505,19 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
             return true
         }
 
-        /** Camera and microphone of the page itself: it uses neither. */
-        override fun onPermissionRequest(request: PermissionRequest) = request.deny()
+        /** The page records for our own server's recognizer, where that was chosen. It never gets the camera. */
+        override fun onPermissionRequest(request: PermissionRequest) {
+            val sound = request.resources.all { it == PermissionRequest.RESOURCE_AUDIO_CAPTURE }
+            if (!sound || !server.owns(request.origin.toString())) return request.deny()
+            if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return request.grant(request.resources)
+            recording?.deny()
+            recording = request
+            microphone.launch(Manifest.permission.RECORD_AUDIO)
+        }
+
+        override fun onPermissionRequestCanceled(request: PermissionRequest) {
+            if (recording === request) recording = null
+        }
     }
 
     private fun leave(url: String) {

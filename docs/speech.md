@@ -53,8 +53,8 @@ Measured on a server processor of 2024 (AMD EPYC 9005):
 
 ## What happens to the audio
 
-The page records only while its bar is open, and only when the setting says that
-the server may listen. The audio goes over the page's own connection to the
+The page records only while its bar is open, and only after *Your server* or *Automatic* was chosen
+in *Settings* (*Voice typing*, *Speech recognition*). Until then no audio is sent to your server. The audio goes over the page's own connection to the
 gateway and from there through a Unix socket to the program. Nobody writes it or the text to a disk or
 a log: the module gives the program no network, no home, no swap and no core dumps.
 

@@ -9,7 +9,7 @@
   import SettingsPreview, { type Swiped } from './SettingsPreview.svelte'
   import UsageBars from './UsageBars.svelte'
   import { usageNames, usageStyles } from './lib/usage'
-  import { ALargeSmall, AlignHorizontalJustifyCenter, AlignHorizontalJustifyEnd, AlignHorizontalJustifyStart, AlignVerticalJustifyEnd, AlignVerticalJustifyStart, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUp, ArrowUpFromLine, ArrowUpToLine, Ban, Bell, BellRing, CloudOff, CornerLeftUp, Download, FolderOpen, Gauge, Globe, Hand, HardDriveDownload, Hash, ImageDown, Keyboard, Languages, List, LogOut, MapPinOff, MessageSquare, MessageSquarePlus, Mic, Monitor, Moon, Palette, PanelBottom, PanelBottomOpen, PanelTop, Pause, Plus, Send, Smartphone, Sparkles, SpellCheck, SquareArrowOutUpRight, SquareTerminal, Sun, TextQuote, Type, UserRound } from '@lucide/svelte'
+  import { ALargeSmall, AlignHorizontalJustifyCenter, AlignHorizontalJustifyEnd, AlignHorizontalJustifyStart, AlignVerticalJustifyEnd, AlignVerticalJustifyStart, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUp, ArrowUpFromLine, ArrowUpToLine, AudioLines, Ban, Bell, BellRing, CloudOff, CornerLeftUp, Download, FolderOpen, Gauge, Globe, Hand, HardDriveDownload, Hash, ImageDown, Keyboard, Languages, List, LogOut, MapPinOff, MessageSquare, MessageSquarePlus, Mic, Monitor, Moon, Palette, PanelBottom, PanelBottomOpen, PanelTop, Pause, Plus, Send, Server, Shuffle, Smartphone, Sparkles, SpellCheck, SquareArrowOutUpRight, SquareTerminal, Sun, TextQuote, Type, UserRound } from '@lucide/svelte'
   import { tick, untrack } from 'svelte'
   import { offered, withAgent } from './lib/agents'
   import { account } from './lib/account.svelte'
@@ -23,8 +23,9 @@
   import { LARGEST, SMALLEST, STEP } from './lib/pinch'
   import { push } from './lib/push.svelte'
   import { allOf, languageBase, languageName, languagesOf, onPhone, placeOf, sameLanguage, usualLanguages } from './lib/speech'
+  import { deviceHears, serverHears } from './lib/dictation.svelte'
   import { everyAgent } from './lib/start.svelte'
-  import { latestPlaces, type LatestPlace, type PanelPlace, panelPlaces, prefs, promptPlaces, type PromptPlace, promptBoxes, promptBoxNames, schemes, setAgents, setAnswersFromStart, setCleanPhotos, setLatestButton, setOpenNew, setPanelPlace, setPromptBox, setPromptButton, setScheme, setSide, setSmallPhotos, setSwipe, setTextSize, setTheme, setVoice, setVoiceLanguages, setUsage, themeNames, themes, type SwipeName } from './lib/prefs.svelte'
+  import { latestPlaces, type LatestPlace, type PanelPlace, panelPlaces, prefs, promptPlaces, type PromptPlace, promptBoxes, promptBoxNames, schemes, setAgents, setAnswersFromStart, setCleanPhotos, setLatestButton, setOpenNew, setPanelPlace, setPromptBox, setPromptButton, setScheme, setSide, setSmallPhotos, setSwipe, setTextSize, setTheme, setVoice, setVoiceLanguages, setVoiceWhere, setUsage, themeNames, themes, type SwipeName, type VoiceWhere } from './lib/prefs.svelte'
 
   /** `part`: the one to begin with. */
   let { part, onclose }: { part?: Part; onclose: () => void } = $props()
@@ -76,7 +77,19 @@
   })
 
   /** This browser, or the app, can write down speech at all. */
-  let hears = $derived(native.on ? native.listens : 'SpeechRecognition' in window || 'webkitSpeechRecognition' in window)
+  let hears = $derived(deviceHears())
+  /** Our server is a choice, or was one when it was chosen. */
+  let served = $derived(serverHears() || prefs.voiceWhere !== 'here')
+  let ears = $derived([
+    { value: 'here', label: native.on ? 'This phone' : 'This browser', icon: native.on ? Smartphone : Globe },
+    { value: 'server', label: 'Your server', icon: Server },
+    { value: 'auto', label: 'Automatic', icon: Shuffle },
+  ])
+  let earSays = $derived({
+    here: hears ? '' : 'Not supported',
+    server: 'Audio is sent only to your server',
+    auto: hears ? `Uses this ${native.on ? 'phone' : 'browser'} if your server isn't available` : '',
+  }[prefs.voiceWhere])
   let tongues = $derived(prefs.voiceLanguages.length ? prefs.voiceLanguages : languagesOf(navigator.languages))
   let allTongues = $derived([...new Set([...prefs.voiceLanguages, ...allOf(native.tongues), ...usualLanguages])].map((tag) => ({ value: tag, label: languageName(tag) })).sort((a, b) => a.label.localeCompare(b.label)))
   let here = $derived(native.tongues && onPhone(native.tongues) ? tongues.map((tag) => ({ tag, ...placeOf(native.tongues!, tag, prefs.voiceOwn) })) : undefined)
@@ -88,7 +101,7 @@
     ...(account.user ? [{ key: 'account' as Part, hue: 255, icon: UserRound, name: 'Account and apps', says: account.user }] : []),
     { key: 'look' as Part, hue: 300, icon: Palette, name: 'Appearance', says: `${themeNames[prefs.theme]}, ${prefs.scheme === 'system' ? 'system default' : prefs.scheme}, text size ${prefs.textSize}%` },
     { key: 'chat' as Part, hue: 230, icon: MessageSquare, name: 'Prompt box', says: promptBoxNames[prefs.promptBox] },
-    { key: 'voice' as Part, hue: 330, icon: Mic, name: 'Voice typing', says: !hears ? 'Not supported' : prefs.voice ? tongues.map(languageBase).join(', ') : 'Off' },
+    { key: 'voice' as Part, hue: 330, icon: Mic, name: 'Voice typing', says: !hears && !served ? 'Not supported' : prefs.voice ? tongues.map(languageBase).join(', ') : 'Off' },
     { key: 'new' as Part, hue: 150, icon: MessageSquarePlus, name: 'New conversations', says: off.length ? `${agents.length - off.length} of ${agents.length} agents enabled` : 'All agents enabled' },
     { key: 'panels' as Part, hue: 185, icon: PanelBottom, name: 'Panels', says: `${panelNames[prefs.panelPlace]}, ${fontNames[fonts.panels].toLowerCase()}` },
     ...(fingers ? [{ key: 'gestures' as Part, hue: 60, icon: Hand, name: 'Gestures', says: `Left: ${sideNames[prefs.swipeLeft].toLowerCase()}, right: ${sideNames[prefs.swipeRight].toLowerCase()}` }] : []),
@@ -195,7 +208,7 @@
       <div class="page" role="region" aria-label={shown.name} tabindex="-1" bind:this={page}>
         {#key shown.key}<div class="in">
           {#if !phone.current}<h3 class="title">{shown.name}</h3>{/if}
-          {#if shown.key === 'look' || shown.key === 'panels' || shown.key === 'gestures' || shown.key === 'bell' || (shown.key === 'voice' && hears && prefs.voice)}
+          {#if shown.key === 'look' || shown.key === 'panels' || shown.key === 'gestures' || shown.key === 'bell' || (shown.key === 'voice' && (hears || served) && prefs.voice)}
             <SettingsPreview of={shown.key} textSize={slid.text} panelSize={slid.panels} {swiped} again={last.n} />
           {/if}
           {#if shown.key === 'look'}
@@ -252,10 +265,14 @@
               {@render toggle('Resize large photos', `To ${LONGEST} px on the longest side before sending`, prefs.smallPhotos, setSmallPhotos, ImageDown)}
             </div>
           {:else if shown.key === 'voice'}
-            {#if !hears}<p class="note">{native.on ? "Speech recognition isn't available on this phone." : "This browser doesn't support voice typing."}</p>
+            {#if !hears && !served}<p class="note">{native.on ? "Speech recognition isn't available on this phone." : "This browser doesn't support voice typing."}</p>
             {:else}
               <div class="card">{@render toggle('Voice typing', 'Tap or hold the microphone', prefs.voice, (on) => setVoice('voice', on), Mic)}</div>
               {#if prefs.voice}
+                {#if served}
+                  <div class="card"><div class="line"><AudioLines /><span><b>Speech recognition</b>{#if earSays}<small>{earSays}</small>{/if}</span>
+                    <Select pill label="Speech recognition" value={prefs.voiceWhere} options={ears} onchange={(to) => setVoiceWhere(to as VoiceWhere)} /></div></div>
+                {/if}
                 <h4>Languages</h4>
                 <div class="card">
                   <div class="line"><Languages /><span><b>Primary language</b></span>
@@ -265,7 +282,8 @@
                       <Select pill label="Second language" value={prefs.voiceLanguages[1] ?? ''} options={[{ value: '', label: 'None' }, ...allTongues.filter((t) => t.value !== prefs.voiceLanguages[0])]} onchange={(to) => setVoiceLanguages([prefs.voiceLanguages[0]!, ...(to ? [to] : [])])} /></div>
                   {/if}
                 </div>
-                {#if here}
+                {#if prefs.voiceWhere === 'server' || !hears}<!-- Nothing here listens -->
+                {:else if here}
                   <h4>Recognition</h4>
                   <div class="card">
                     {@render toggle('On-device recognition', prefs.voiceLocal ? 'Audio stays on this phone' : 'Off. Audio may be sent to Google', prefs.voiceLocal, (on) => setVoice('voiceLocal', on), Smartphone)}
@@ -290,7 +308,7 @@
                 <h4>Behavior</h4>
                 <div class="card">
                   {@render toggle('Send automatically', 'After hold to talk', prefs.voiceSends, (on) => setVoice('voiceSends', on), ArrowUp)}
-                  {#if native.on}{@render toggle('Pause media', 'While listening', prefs.voiceQuiet, (on) => setVoice('voiceQuiet', on), Pause)}{/if}
+                  {#if native.on && prefs.voiceWhere !== 'server'}{@render toggle('Pause media', 'While listening', prefs.voiceQuiet, (on) => setVoice('voiceQuiet', on), Pause)}{/if}
                 </div>
               {/if}
             {/if}

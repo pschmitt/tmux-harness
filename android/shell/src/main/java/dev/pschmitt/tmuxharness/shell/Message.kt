@@ -139,6 +139,8 @@ object Told {
     fun app(listens: Boolean, files: Boolean, around: Around) = say(
         "app",
         "listens" to listens,
+        // The page itself may use the microphone
+        "records" to true,
         "files" to files,
         "options" to around.options,
         "bell" to around.notes,

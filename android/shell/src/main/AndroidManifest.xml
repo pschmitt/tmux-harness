@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The permissions are for each app to have in its own: the network, the microphone for dictation, the latest photos -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Without it a WebView records nothing. Android does not ask for it -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
     <application>
         <!-- Where the camera app puts a photo -->
         <provider

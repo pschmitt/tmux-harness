@@ -943,6 +943,14 @@ languages (those of the device, if nothing is chosen) and a switch for all of it
 In a browser it is the browser's speech recognition, where there is one (Chrome sends the sound to Google; Firefox has none). The
 [Android app](android.md#voice-typing) has more: it can stay on the phone.
 
+A server with [speech to text](speech.md) of its own adds a choice to the settings, *Speech recognition*:
+
+- **This browser** (*This phone* in the app), the default: nothing is sent to your server.
+- **Your server**, and nothing else. Works in Firefox too. If it is not available, voice typing says so.
+- **Automatic**: your server, or this browser or phone if it does not answer within 2.5 seconds.
+
+Your server detects which of your languages you speak, and gets names from the conversation for their spelling.
+
 ## Terminals
 
 ![A tmux window as a terminal](images/terminal.png)

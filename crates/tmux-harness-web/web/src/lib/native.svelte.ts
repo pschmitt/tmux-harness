@@ -23,6 +23,8 @@ export class Native {
   #started = false
   /** The phone can write down what is said. */
   listens = $state(false)
+  /** The page may use the microphone itself. */
+  records = $state(false)
   /** Of the recognition on the phone itself; none: the app did not say, or it is an older one. */
   tongues = $state.raw<Tongues>()
   /** The app has settings of its own, and with them notifications while it is closed. */
@@ -218,6 +220,7 @@ export class Native {
     const said = JSON.parse(data)
     if (said.type === 'app') {
       this.listens = said.listens
+      this.records = !!said.records
       this.options = !!said.options
       this.rings = !!said.rings
       this.terminals = !!said.terminals
