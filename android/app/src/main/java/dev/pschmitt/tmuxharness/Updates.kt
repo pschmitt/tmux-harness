@@ -174,9 +174,10 @@ object Updates {
             // Android's own installer goes on when this is over
             if (asked == null) {
                 val put = now.step != Step.CHECKING
+                val told = problem?.takeUnless { alone && it.passes }
                 Kept(app).stay()
-                show(app, Now(problem = problem?.text))
-                if (put && problem != null && !(alone && problem.passes)) failed(app, problem.text, alone)
+                show(app, Now(problem = told?.text))
+                if (put && told != null) failed(app, told.text, alone)
             }
             done(fine)
         }
@@ -245,8 +246,8 @@ object Updates {
                 when (val code = connection.responseCode) {
                     200, 304 -> return read(connection)
                     301, 302, 303, 307, 308 -> url = URL(url, connection.getHeaderField("Location") ?: throw Problem(context.getString(R.string.update_strange)))
-                    403, 429 -> throw Problem(context.getString(R.string.update_enough, again(context, connection)))
-                    else -> throw Problem(context.getString(R.string.update_answer, code))
+                    403, 429 -> throw Problem(context.getString(R.string.update_enough, again(context, connection)), passes = true)
+                    else -> throw Problem(context.getString(R.string.update_answer, code), passes = code >= 500)
                 }
             } finally {
                 line = null
@@ -348,7 +349,8 @@ object Updates {
             if (hex(digest) != sum) throw Problem(context.getString(R.string.update_damaged))
             step()
             wantsNothing(context)
-            Kept(context).leave(MainActivity.lastUrl, LockedActivity.shown)
+            // Android's own installer opens nothing again
+            Kept(context).leave(MainActivity.lastUrl, shell == Shell.State.READY && LockedActivity.shown)
         }
         try {
             if (shell == Shell.State.READY) Shell.install(context, from, file.length(), installer(context), LockedActivity.shown) {
@@ -448,7 +450,9 @@ object Updates {
         jobs.schedule(job(context, LOOK).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(TimeUnit.HOURS.toMillis(12)).setPersisted(true).build())
     }
 
+    /** One that did not work comes again after a while: right after an update, say, Android may not let it to the network yet. */
     private fun job(context: Context, id: Int) = JobInfo.Builder(id, ComponentName(context, Job::class.java))
+        .setBackoffCriteria(TimeUnit.MINUTES.toMillis(15), JobInfo.BACKOFF_POLICY_LINEAR)
 
     class Job : JobService() {
         override fun onStartJob(params: JobParameters): Boolean {
@@ -457,12 +461,11 @@ object Updates {
             if (params.jobId == LOOK) check(this, alone = true) { fine ->
                 if (fine && Kept(this).found != null) {
                     if (settings.updateInstall) getSystemService(JobScheduler::class.java).schedule(
-                        job(this, PUT).setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
-                            .setBackoffCriteria(TimeUnit.MINUTES.toMillis(15), JobInfo.BACKOFF_POLICY_LINEAR).build(),
+                        job(this, PUT).setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED).build(),
                     )
                     else offer(this)
                 }
-                jobFinished(params, false)
+                jobFinished(params, !fine)
             }
             else {
                 if (!settings.updateInstall || Kept(this).found == null) return false

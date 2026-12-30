@@ -179,13 +179,15 @@ same is a notification.
 
 - **[Shizuku](https://shizuku.rikka.app/)** lets an app do what `adb` may, if you allow it there. With it an update needs no
   question, and the app opens again where it was, if it was open. Without it, or while it does not run, Android's own
-  installer asks each time, and at the first time whether this app may install anything.
+  installer asks each time, and at the first time whether this app may install anything. Play Protect may want to scan the
+  new build before. A notification says when it is done.
 - **Nothing gets lost**: while there is a draft, a dialog (a picture being edited, say), an upload, a recording or a
   sign-in, the app does not update. *Update* says so, and *Install by itself* tries again later. The page answers
   that, so its server has to be of this version or newer.
 - **What is asked**: GitHub hears the commits that are compared and the phone's address, as with any download. The
   first request is for the newest commit; only if that is another one, two more tell how much newer it is and what
-  changed. There is no account and no token; without one GitHub answers 60 requests an hour from one address.
+  changed. There is no account and no token; without one GitHub answers 60 requests an hour from one address. If a
+  look by itself fails, the next one comes after a quarter of an hour and not after twelve.
 
 ### What could go wrong
 

@@ -2,6 +2,7 @@ package dev.pschmitt.tmuxharness
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -111,7 +112,12 @@ class MainActivity : LockedActivity() {
         val kept = Updates.Kept(this)
         val left = kept.url()?.takeIf(server::owns)
         if (kept.arrived()) {
-            if (kept.shown) Toast.makeText(this, getString(R.string.update_done, BuildConfig.VERSION_CODE), Toast.LENGTH_LONG).show()
+            val notes = getSystemService(NotificationManager::class.java)
+            // Else a notification has said it
+            if (kept.shown || !notes.areNotificationsEnabled()) {
+                Toast.makeText(this, getString(R.string.update_done, BuildConfig.VERSION_CODE), Toast.LENGTH_LONG).show()
+            }
+            notes.cancel(Updates.WORDS)
             kept.stay()
         }
         val before = savedInstanceState?.getBundle("page")

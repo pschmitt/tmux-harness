@@ -1422,8 +1422,9 @@ def update(github):
     time.sleep(1)
     tap("Update")
     until(lambda: build() == first + 1, "Android does not install it", 60)
-    time.sleep(3)
+    until(lambda: any(f"Updated to build {first + 1}" in n for n in update_notes()), "nothing says that it is done")
     talk()
+    assert not update_notes(), "the notification stays"
     assert ask("location.hash") == was, "it comes back elsewhere"
     updates()
     until(lambda: there(f"Installed: .*build {first + 1} .*"), "it does not say what is installed")
@@ -1490,6 +1491,16 @@ def silent(github, first, was):
     sh("pkill -f shizuku_server", check=False)
     updates()
     until(lambda: there("Shizuku is not running.*"), "it does not say that Shizuku has ended", 30)
+
+    # What fails without anybody asking for it bothers nobody
+    sh("input keyevent KEYCODE_HOME")
+    github.fault, asked = "enough", len(github.asked)
+    sh(f"cmd jobscheduler run -f {APP} 1")
+    until(lambda: len(github.asked) > asked, "it does not look by itself", 30)
+    updates()
+    assert there("Check now") and not there("GitHub takes no more.*"), "it complains of what nobody asked for"
+    assert 1 in planned(), f"planned: {planned()}"
+    github.fault = None
 
     # Off is off
     to_bottom()
