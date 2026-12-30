@@ -306,7 +306,7 @@ python3 "$here/recognizer.py" "$look/speech.sock" &
 pids+=($!)
 "$target/debug/tmux-harness-web" --daemon "$look/d.sock" --tmux "$look/tmux.sock" --socket "$look/hears.sock" --speech "$look/speech.sock" 2>"$out/hears-web.log" &
 pids+=($!)
-socat "TCP-LISTEN:$((port + 16)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$look/hears.sock" &
+socat "TCP-LISTEN:$((port + 13)),bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$look/hears.sock" &
 pids+=($!)
 
 cd "$out"
@@ -320,7 +320,7 @@ for part in talk layouts finding opening reading speaking; do
   run 150 "$part" "http://127.0.0.1:$((port + 12))/" &
   looks+=($!)
 done
-run 100 hearing "http://127.0.0.1:$((port + 16))/" "http://127.0.0.1:$((port + 12))/" &
+run 100 hearing "http://127.0.0.1:$((port + 13))/" "http://127.0.0.1:$((port + 12))/" &
 looks+=($!)
 run 90 push "http://127.0.0.1:$((port + 10))/" "$ps" &
 pushed=$!

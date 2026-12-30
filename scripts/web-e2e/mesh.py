@@ -97,6 +97,7 @@ SetEnv PATH={os.environ['PATH']} XDG_RUNTIME_DIR={self.run} __NIXOS_SET_ENVIRONM
         until("the daemon", lambda: listens(self.run / "tmux-harness/default.sock"))
         self.start("sshd", os.path.realpath(shutil.which("sshd")), "-D", "-e", "-f", base / f"{self.name}.sshd")
         until("the sshd", lambda: listens(("127.0.0.1", self.ssh)))
+        assert self.running["sshd"].poll() is None, f"something else has port {self.ssh}"
         self.serve()
 
     def serve(self):
