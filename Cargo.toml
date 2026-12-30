@@ -11,6 +11,6 @@ publish = false
 
 [profile.release]
 opt-level = "s"
-lto = true
-codegen-units = 1
+# Of the whole at once (`true`, one unit) it takes five times as long, on one core, for a quarter less in size
+lto = "thin"
 strip = true

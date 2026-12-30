@@ -4,6 +4,8 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
+    # Builds the dependencies on their own, so that a change of ours does not compile them again
+    crane.url = "github:ipetkov/crane";
   };
 
   outputs =
@@ -11,6 +13,7 @@
       self,
       nixpkgs,
       flake-utils,
+      crane,
     }:
     flake-utils.lib.eachDefaultSystem (
       system:
@@ -44,6 +47,26 @@
             cp -r dist $out
             runHook postInstall
           '';
+        };
+        craneLib = crane.mkLib pkgs;
+        # What the package, its dependencies and its tests have in common
+        rust = {
+          pname = "tmux-harness";
+          inherit version;
+          src = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.difference (pkgs.lib.fileset.unions [
+              ./Cargo.toml
+              ./Cargo.lock
+              ./crates
+              # A test compares it with what `doctor` checks
+              ./docs/claude-hooks.md
+            ]) ./crates/tmux-harness-web/web;
+          };
+          strictDeps = true;
+          nativeBuildInputs = [ pkgs.pkg-config ];
+          buildInputs = [ pkgs.sqlite ];
+          cargoExtraArgs = "--locked --workspace";
         };
         # Google's SDK has a licence of its own; nothing else here needs it
         androidPkgs = import nixpkgs {
@@ -84,53 +107,26 @@
       in
       {
         packages = {
-          default = pkgs.rustPlatform.buildRustPackage {
-            pname = "tmux-harness";
-            inherit version;
-            src = pkgs.lib.fileset.toSource {
-              root = ./.;
-              fileset = pkgs.lib.fileset.unions [
-                ./Cargo.toml
-                ./Cargo.lock
-                ./crates
-                # A test compares it with what `doctor` checks
-                ./docs/claude-hooks.md
-              ];
-            };
-            cargoLock.lockFile = ./Cargo.lock;
-            env = {
-              TMUX_HARNESS_REV = self.shortRev or self.dirtyShortRev or "unknown";
-              TMUX_HARNESS_WEB_DIST = webPage;
-            };
-            nativeBuildInputs = [ pkgs.pkg-config ];
-            buildInputs = [ pkgs.sqlite ];
-            # No tests under QEMU's user emulation (some ARM builders in CI):
-            # /proc shows QEMU instead of the program there, and a missing
-            # program starts. `readlink` looks at its parent, since QEMU makes
-            # up what a process reads about itself.
-            postBuild = ''
-              if [[ "$(readlink "/proc/$$/exe")" == *qemu* ]]; then
-                echo "emulated builder: skipping the tests"
-                doCheck=
-              fi
-            '';
-            # The integration tests drive isolated tmux servers; the completion
-            # tests build git repositories
-            nativeCheckInputs = [
-              pkgs.tmux
-              pkgs.util-linux
-              pkgs.git
-            ];
-
-            meta = {
-              description = "Structured access to the coding agents running in your tmux panes";
-              homepage = "https://github.com/pschmitt/tmux-harness";
-              license = pkgs.lib.licenses.gpl3Only;
-              maintainers = with pkgs.lib.maintainers; [ pschmitt ];
-              mainProgram = "tmux-harnessd";
-              platforms = pkgs.lib.platforms.linux;
-            };
-          };
+          default = craneLib.buildPackage (
+            rust
+            // {
+              cargoArtifacts = craneLib.buildDepsOnly rust;
+              env = {
+                TMUX_HARNESS_REV = self.shortRev or self.dirtyShortRev or "unknown";
+                TMUX_HARNESS_WEB_DIST = webPage;
+              };
+              # `checks.tests`, so that a host does not wait for them
+              doCheck = false;
+              meta = {
+                description = "Structured access to the coding agents running in your tmux panes";
+                homepage = "https://github.com/pschmitt/tmux-harness";
+                license = pkgs.lib.licenses.gpl3Only;
+                maintainers = with pkgs.lib.maintainers; [ pschmitt ];
+                mainProgram = "tmux-harnessd";
+                platforms = pkgs.lib.platforms.linux;
+              };
+            }
+          );
           tmux-harness = self.packages.${system}.default;
 
           # Speech to text for the web UI's dictation (docs/speech.md). On its own: it
@@ -175,7 +171,40 @@
         };
 
         # Of the modules. `nixos` boots machines: a few minutes, many without KVM
-        checks = pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+        checks = {
+          # In the sandbox and with the selection of files the package is built from
+          tests =
+            let
+              dev = rust // {
+                CARGO_PROFILE = "dev";
+              };
+            in
+            craneLib.cargoTest (
+              dev
+              // {
+                cargoArtifacts = craneLib.buildDepsOnly dev;
+                # The integration tests drive isolated tmux servers; the completion
+                # tests build git repositories
+                nativeBuildInputs = rust.nativeBuildInputs ++ [
+                  pkgs.tmux
+                  pkgs.util-linux
+                  pkgs.git
+                ];
+                # No tests under QEMU's user emulation (some ARM builders in CI):
+                # /proc shows QEMU instead of the program there, and a missing
+                # program starts. `readlink` looks at its parent, since QEMU makes
+                # up what a process reads about itself.
+                preCheck = ''
+                  if [[ "$(readlink "/proc/$$/exe")" == *qemu* ]]; then
+                    echo "emulated builder: skipping the tests"
+                    mkdir -p "$out"
+                    exit 0
+                  fi
+                '';
+              }
+            );
+        }
+        // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
           modules = import ./nix/eval-test.nix { inherit self pkgs nixpkgs; };
           integrations = import ./nix/integrations-test.nix { inherit self pkgs; };
           nixos = import ./nix/test.nix { inherit self pkgs; };

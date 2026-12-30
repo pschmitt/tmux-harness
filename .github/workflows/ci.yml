@@ -95,15 +95,15 @@ jobs:
       - run: nix develop --accept-flake-config -c cargo clippy --manifest-path speech/Cargo.toml --locked --no-default-features --all-targets -- -D warnings
       - run: nix build --accept-flake-config -L --no-link .#tmux-harness-speech
 
-  # What the hosts build: its source is a selection of files, and its tests run
-  # in the sandbox
+  # What the hosts build: its source is a selection of files, and the tests run
+  # in the sandbox with the same one
   package:
     name: Nix package
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: pschmitt/ci-workflows/.github/actions/nix-setup@main
-      - run: nix build --accept-flake-config -L --no-link .
+      - run: nix build --accept-flake-config -L --no-link . .#checks.x86_64-linux.tests
       # The NixOS and Home Manager modules; the virtual machines use the package from above
       - run: sudo chmod 666 /dev/kvm
       - run: nix build --accept-flake-config -L --no-link .#checks.x86_64-linux.modules .#checks.x86_64-linux.integrations .#checks.x86_64-linux.nixos
