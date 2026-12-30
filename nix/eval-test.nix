@@ -201,6 +201,13 @@ let
       (web { oidc.issuer = null; })
       "somebody has to sign people in"
     ];
+    app-behind-proxy = [
+      (web {
+        auth = "proxy";
+        appSignIn = true;
+      })
+      "appSignIn needs"
+    ];
     no-group = [
       (web { oidc.group = null; })
       "somebody has to sign people in"
@@ -335,6 +342,13 @@ assert (home typed).xdg.configFile ? "tmux-harness/config.toml";
 assert (home { agents.codex.enable = false; }).xdg.configFile == { };
 assert !((nixos { }).environment.sessionVariables ? TMUX_HARNESS_CONFIG);
 assert (nixos typed).environment.sessionVariables ? TMUX_HARNESS_CONFIG;
+assert
+  let
+    start =
+      appSignIn:
+      (webWith { inherit appSignIn; }).systemd.services.tmux-harness-web.serviceConfig.ExecStart;
+  in
+  lib.hasInfix "--app-sign-in" (start true) && !lib.hasInfix "--app-sign-in" (start false);
 # Keys: as before without `from`, and nothing gets in with either
 assert keysOf [ ] == [ ];
 assert

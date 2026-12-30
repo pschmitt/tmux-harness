@@ -82,6 +82,10 @@ struct Args {
     /// {"NAME": {"color": "#ff8800", "icon": "laptop"}}
     #[arg(long, value_name = "PATH")]
     host_looks: Option<PathBuf>,
+    /// Let the Android app sign in through the phone's browser. Whoever uses it there
+    /// gets the whole page, like in a browser
+    #[arg(long, requires = "oidc_issuer")]
+    app_sign_in: bool,
     /// The key that signs the sessions, made if missing [default: $STATE_DIRECTORY/session.key]
     #[arg(long, value_name = "PATH")]
     session_key: Option<PathBuf>,
@@ -213,6 +217,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         hosts: args.hosts,
         users: args.users,
         login,
+        app_sign_in: args.app_sign_in,
         apps,
         push,
         remotes,

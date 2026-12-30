@@ -107,6 +107,7 @@ let
       "--oidc-group-scope"
       web.oidc.groupScope
     ]
+    ++ lib.optional web.appSignIn "--app-sign-in"
     ++ flag "--name" web.name
     ++ flag "--unnamed" web.unnamed
     ++ flag "--peer" web.peer
@@ -275,6 +276,15 @@ in
           default = "groups";
           description = "The scope that puts the groups into the ID token (Kanidm's short names: `groups_name`).";
         };
+      };
+
+      appSignIn = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Whether the Android app (docs/android.md) may sign in, through the phone's browser and
+          the provider. It gets the whole page, terminals included. Needs `auth = "oidc"`.
+        '';
       };
 
       sessionKeyFile = secret ''
@@ -474,6 +484,10 @@ in
             message = ''
               services.tmux-harness.web: whoever reaches the page can run commands as `${cfg.user}`, so somebody has to sign people in.
               Set web.oidc.issuer and web.oidc.group. With a login proxy of your own in front use web.auth = "proxy"; for yourself alone, over the Unix socket, web.auth = "none".'';
+          }
+          {
+            assertion = web.appSignIn -> oidc;
+            message = "services.tmux-harness.web.appSignIn needs web.auth = \"oidc\".";
           }
           {
             assertion = oidc && web.oidc.issuer != null -> lib.hasPrefix "https://" web.oidc.issuer;

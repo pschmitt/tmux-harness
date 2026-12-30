@@ -316,6 +316,7 @@ descriptions.
 | `web.auth` | `"oidc"` | `"oidc"`, `"proxy"` (a login proxy sets `Remote-User`) or `"none"` |
 | `web.oidc.issuer`, `.group` | | needed with `"oidc"` |
 | `web.oidc.clientId`, `.groupScope` | `"tmux-harness"`, `"groups"` | |
+| `web.appSignIn` | `false` | whether the [Android app](android.md) may sign in |
 | `web.allowedUsers` | `[ user ]` | who is let in; empty: the whole group |
 | `web.socket`, `web.socketUser` | `/run/tmux-harness-web.sock`, nginx or `user` | where it listens, and who may open it |
 | `web.sessionKeyFile` | made at the first start | the key that signs the sessions |

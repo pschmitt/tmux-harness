@@ -175,6 +175,15 @@ impl Gateway {
 
     /// `push`: where a push service of the test listens.
     fn build(daemon: Option<Router>, login: Option<Arc<Login>>, push: Option<String>) -> Self {
+        Self::build_with(daemon, login, push, true)
+    }
+
+    fn build_with(
+        daemon: Option<Router>,
+        login: Option<Arc<Login>>,
+        push: Option<String>,
+        app_sign_in: bool,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("daemon.sock");
         if let Some(daemon) = daemon {
@@ -189,6 +198,7 @@ impl Gateway {
             apps: login
                 .is_some()
                 .then(|| Apps::new(dir.path().join("apps.json")).unwrap()),
+            app_sign_in,
             login,
             push: push
                 .is_some()
@@ -936,22 +946,127 @@ async fn session(g: &Gateway, provider: &provider::Provider) -> String {
         let head = format!("GET {path} HTTP/1.1\r\nX-Forwarded-Proto: https\r\nCookie: {cookie}");
         g.ask(&head, "").await
     };
-    let answer = get("/auth/login", "").await;
-    let to = header(&answer, "location")[0];
-    let query = to.split_once('?').unwrap().1;
+    let (state, flow) = sent_off(provider, &get("/auth/login", "").await);
+    let answer = get(&format!("/auth/callback?code=good&state={state}"), &flow).await;
+    header(&answer, "set-cookie")[0]
+        .split_once(';')
+        .unwrap()
+        .0
+        .to_string()
+}
+
+/// What the provider was asked for, and the cookie of the sign-in.
+fn sent_off(provider: &provider::Provider, answer: &str) -> (String, String) {
+    let query = header(answer, "location")[0].split_once('?').unwrap().1;
     let asked: std::collections::HashMap<String, String> =
         openidconnect::url::form_urlencoded::parse(query.as_bytes())
             .into_owned()
             .collect();
     let state = asked["state"].clone();
     *provider.asked.lock().unwrap() = asked;
-    let flow = header(&answer, "set-cookie")[0].split_once(';').unwrap().0;
-    let answer = get(&format!("/auth/callback?code=good&state={state}"), flow).await;
-    header(&answer, "set-cookie")[0]
-        .split_once(';')
-        .unwrap()
-        .0
-        .to_string()
+    let cookie = header(answer, "set-cookie")[0].split_once(';').unwrap().0;
+    (state, cookie.into())
+}
+
+#[tokio::test]
+async fn the_android_app_signs_in_through_the_browser() {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use sha2::{Digest, Sha256};
+
+    let (g, provider, _keys) = with_login().await;
+    let get = async |path: &str, cookie: &str| {
+        let head = format!("GET {path} HTTP/1.1\r\nX-Forwarded-Proto: https\r\nCookie: {cookie}");
+        g.ask(&head, "").await
+    };
+    let fetch = async |code: &str, verifier: &str, origin: &str| {
+        let head = format!(
+            "POST /auth/app/session HTTP/1.1\r\nX-Forwarded-Proto: https\r\nContent-Type: application/json{origin}"
+        );
+        let ask = serde_json::json!({ "code": code, "verifier": verifier });
+        g.ask(&head, &ask.to_string()).await
+    };
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest("secret"));
+    let ask = format!("/auth/app?challenge={challenge}");
+    for wrong in ["/auth/app", "/auth/app?challenge=x", &format!("{ask}x")] {
+        let answer = get(wrong, "").await;
+        assert!(answer.starts_with("HTTP/1.1 400"), "{wrong}: {answer}");
+    }
+
+    // The same checks as in a browser
+    for (wrong, status) in [("user", "403"), ("group", "403"), ("nonce", "502")] {
+        let (state, cookie) = sent_off(&provider, &get(&ask, "").await);
+        let answer = get(
+            &format!("/auth/callback?code={wrong}&state={state}"),
+            &cookie,
+        )
+        .await;
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status}")),
+            "{answer}"
+        );
+        assert!(!answer.contains("tmuxharness:"), "{answer}");
+    }
+
+    // Also where the browser is signed in: a session makes no new one by itself
+    let browser = session(&g, &provider).await;
+    let (state, cookie) = sent_off(&provider, &get(&ask, &browser).await);
+    let answer = get(&format!("/auth/callback?code=good&state={state}"), &cookie).await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "asks first: {answer}");
+    let cookies = header(&answer, "set-cookie");
+    assert!(
+        cookies.iter().all(|c| c.contains("=; Max-Age=0;")),
+        "the browser gets no session: {answer}"
+    );
+    let link = answer
+        .split_once("dev.pschmitt.tmuxharness:/signed-in?code=")
+        .unwrap();
+    let code = link.1.split_once('"').unwrap().0;
+
+    assert!(fetch(code, "secret", "").await.starts_with("HTTP/1.1 403"));
+    let evil = "\r\nOrigin: https://evil.example";
+    assert!(
+        fetch(code, "secret", evil)
+            .await
+            .starts_with("HTTP/1.1 403")
+    );
+    for (code, verifier) in [(code, "guess"), (code, &challenge), ("x.y", "secret")] {
+        let answer = fetch(code, verifier, OURS).await;
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+        assert!(header(&answer, "set-cookie").is_empty(), "{answer}");
+    }
+    // It is no session itself
+    let as_session = format!("__Host-tmux-harness-session={code}");
+    assert!(
+        get("/v1/health", &as_session)
+            .await
+            .starts_with("HTTP/1.1 401")
+    );
+
+    let answer = fetch(code, "secret", OURS).await;
+    assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+    let cookie = header(&answer, "set-cookie")[0];
+    assert!(
+        cookie.ends_with("; HttpOnly; SameSite=Lax; Secure"),
+        "{cookie}"
+    );
+    let own = cookie.split_once(';').unwrap().0;
+    assert_ne!(own, browser);
+    assert!(get("/v1/health", own).await.starts_with("HTTP/1.1 200"));
+    let again = fetch(code, "secret", OURS).await;
+    assert!(again.starts_with("HTTP/1.1 403"), "works once: {again}");
+}
+
+#[tokio::test]
+async fn the_android_app_signs_in_only_where_that_is_allowed() {
+    let (login, _provider, _keys) = login().await;
+    let g = Gateway::build_with(Some(daemon()), Some(login), None, false);
+    let ask = format!("GET /auth/app?challenge={} HTTP/1.1", "A".repeat(43));
+    let answer = g.ask(&ask, "").await;
+    assert!(answer.starts_with("HTTP/1.1 404"), "{answer}");
+    let head = format!("POST /auth/app/session HTTP/1.1\r\nContent-Type: application/json{OURS}");
+    let answer = g.ask(&head, r#"{"code":"a.b","verifier":"c"}"#).await;
+    assert!(answer.starts_with("HTTP/1.1 404"), "{answer}");
 }
 
 async fn with_login() -> (Gateway, Arc<provider::Provider>, tempfile::TempDir) {
@@ -1736,6 +1851,7 @@ exec sh -c "$1"
                 users: vec!["alice".into()],
                 apps: Some(Apps::new(dir.join("apps.json")).unwrap()),
                 login: Some(self.login(name)),
+                app_sign_in: true,
                 push: push
                     .is_some()
                     .then(|| Push::new(dir.join("push.json"), push).unwrap()),

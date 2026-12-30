@@ -28,12 +28,19 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 use crate::Config;
+use crate::apps::hash;
 
 const CALLBACK: &str = "/auth/callback";
 const SESSION: &str = "tmux-harness-session";
 const FLOW: &str = "tmux-harness-sign-in";
 const SESSION_AGE: u64 = 7 * 24 * 3600;
 const FLOW_AGE: u64 = 600;
+/// What the app is given to fetch its session with.
+const HANDOFF: &str = "tmux-harness-app-sign-in";
+/// For the tap that hands it over, and the way to the app.
+const HANDOFF_AGE: u64 = 120;
+/// Where the Android app listens (`android/`).
+const APP: &str = "dev.pschmitt.tmuxharness:/signed-in";
 /// How long the provider's endpoints and keys are taken as known.
 const PROVIDER_AGE: Duration = Duration::from_secs(600);
 
@@ -45,6 +52,8 @@ pub struct Login {
     key: [u8; 32],
     http: reqwest::Client,
     provider: Mutex<Option<(CoreProviderMetadata, Instant)>>,
+    /// The handoffs that were used, until they would have expired anyway.
+    used: std::sync::Mutex<Vec<(String, u64)>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -75,6 +84,19 @@ struct Flow {
     nonce: String,
     verifier: String,
     expires: u64,
+    /// It is the app that signs in: its own challenge.
+    #[serde(default)]
+    app: Option<String>,
+}
+
+/// Stands for a finished sign-in, for the app that began it.
+#[derive(Serialize, Deserialize)]
+struct Handoff {
+    user: String,
+    /// The hash of a secret that only this app knows.
+    challenge: String,
+    id: String,
+    expires: u64,
 }
 
 trait Expires {
@@ -86,6 +108,11 @@ impl Expires for Session {
     }
 }
 impl Expires for Flow {
+    fn expires(&self) -> u64 {
+        self.expires
+    }
+}
+impl Expires for Handoff {
     fn expires(&self) -> u64 {
         self.expires
     }
@@ -123,6 +150,7 @@ impl Login {
                 .timeout(Duration::from_secs(15))
                 .build()?,
             provider: Mutex::new(None),
+            used: Default::default(),
         }))
     }
 
@@ -211,8 +239,32 @@ impl Login {
             nonce: nonce.secret().clone(),
             verifier: verifier.into_secret(),
             expires: now() + FLOW_AGE,
+            app: None,
         };
         Ok((url.into(), flow))
+    }
+
+    /// The user of a handoff, once, and only for the one with the secret.
+    fn redeem(&self, code: &str, verifier: &str) -> Option<String> {
+        let handoff: Handoff = self.unseal(HANDOFF, code)?;
+        if hash(verifier) != handoff.challenge {
+            return None;
+        }
+        let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        used.retain(|(_, expires)| *expires > now());
+        if used.iter().any(|(id, _)| *id == handoff.id) {
+            return None;
+        }
+        used.push((handoff.id, handoff.expires));
+        Some(handoff.user)
+    }
+
+    /// The cookie of a new session.
+    fn start(&self, user: String, headers: &HeaderMap) -> HeaderValue {
+        let expires = now() + SESSION_AGE;
+        let id = crate::apps::random::<9>().unwrap_or_default();
+        let sealed = self.seal(SESSION, &Session { user, expires, id });
+        set_cookie(SESSION, &sealed, SESSION_AGE, headers)
     }
 
     /// The user the code stands for, and their groups.
@@ -296,14 +348,52 @@ pub async fn login(State(config): State<Arc<Config>>, headers: HeaderMap) -> Res
     if session(&config, &headers).is_some() {
         return go("/", []);
     }
-    let started = match callback_url(&headers) {
+    begin(login, &headers, None).await
+}
+
+#[derive(Deserialize)]
+pub struct FromApp {
+    #[serde(default)]
+    challenge: String,
+}
+
+/// The sign-in of the Android app, in the phone's browser: a WebView has none of its
+/// passwords and passkeys. It always goes to the provider, whoever is signed in here,
+/// so that no session can prolong itself this way.
+pub async fn app(
+    State(config): State<Arc<Config>>,
+    Query(FromApp { challenge }): Query<FromApp>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(login) = config.login.as_ref().filter(|_| config.app_sign_in) else {
+        return page(
+            StatusCode::NOT_FOUND,
+            "The app cannot sign in here",
+            "Its server has to allow that first: start tmux-harness-web with --app-sign-in.",
+        );
+    };
+    // 32 bytes, as `hash` writes them
+    let fine = challenge.len() == 43 && URL_SAFE_NO_PAD.decode(&challenge).is_ok();
+    if !fine {
+        return page(
+            StatusCode::BAD_REQUEST,
+            "This is not how the app signs in",
+            "Start again in the app.",
+        );
+    }
+    begin(login, &headers, Some(challenge)).await
+}
+
+async fn begin(login: &Login, headers: &HeaderMap, app: Option<String>) -> Response {
+    let started = match callback_url(headers) {
         Ok(url) => login.begin(url).await,
         Err(e) => Err(e),
     };
     match started {
-        Ok((url, flow)) => {
+        Ok((url, mut flow)) => {
+            flow.app = app;
             let sealed = login.seal(FLOW, &flow);
-            go(&url, [set_cookie(FLOW, &sealed, FLOW_AGE, &headers)])
+            go(&url, [set_cookie(FLOW, &sealed, FLOW_AGE, headers)])
         }
         Err(error) => {
             tracing::warn!(%error, "sign-in could not start");
@@ -352,6 +442,7 @@ pub async fn callback(
             "Whoever gets in can run commands on this machine, so only its owner may.",
         )
     };
+    let app = flow.app.clone();
     let code = match (answer.code, answer.error) {
         (Some(code), None) => code,
         (_, error) => {
@@ -378,17 +469,68 @@ pub async fn callback(
         tracing::warn!(user, ?groups, "sign-in refused");
         return refused();
     }
+    let over = set_cookie(FLOW, "", 0, &headers);
+    if let Some(challenge) = app {
+        return hand_over(login, user, challenge, over);
+    }
     tracing::info!(user, "signed in");
-    let expires = now() + SESSION_AGE;
-    let id = crate::apps::random::<9>().unwrap_or_default();
-    let sealed = login.seal(SESSION, &Session { user, expires, id });
-    go(
-        "/",
-        [
-            set_cookie(SESSION, &sealed, SESSION_AGE, &headers),
-            set_cookie(FLOW, "", 0, &headers),
-        ],
-    )
+    let session = login.start(user, &headers);
+    go("/", [session, over])
+}
+
+/// Asks before the app gets in: with a session at the provider all before this happens
+/// without a tap, and another app could have started it. The browser itself stays as it is.
+fn hand_over(login: &Login, user: String, challenge: String, over: HeaderValue) -> Response {
+    let Ok(id) = crate::apps::random::<16>() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let handoff = Handoff {
+        user,
+        challenge,
+        id,
+        expires: now() + HANDOFF_AGE,
+    };
+    let to = format!("{APP}?code={}", login.seal(HANDOFF, &handoff));
+    let mut response = page_with(
+        StatusCode::OK,
+        "Sign in to the app?",
+        "Go on only if you have just started this in the tmux-harness app. It can then do all that this page can, and run commands on your computers.",
+        (&to, "Continue in the app"),
+    );
+    response.headers_mut().append(header::SET_COOKIE, over);
+    response
+}
+
+#[derive(Deserialize)]
+pub struct Redeem {
+    code: String,
+    verifier: String,
+}
+
+/// The app fetches its session: with the code that came through the browser, and the
+/// secret that never left the app.
+pub async fn app_session(
+    State(config): State<Arc<Config>>,
+    headers: HeaderMap,
+    axum::Json(ask): axum::Json<Redeem>,
+) -> Response {
+    let Some(login) = config.login.as_ref().filter(|_| config.app_sign_in) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let user = login
+        .redeem(&ask.code, &ask.verifier)
+        .filter(|user| allowed(&config, user));
+    let Some(user) = user else {
+        tracing::warn!("an app's sign-in was refused");
+        return (StatusCode::FORBIDDEN, "This sign-in has expired.").into_response();
+    };
+    tracing::info!(user, "signed in to the app");
+    let cookie = login.start(user, &headers);
+    let headers = [
+        (header::SET_COOKIE, cookie),
+        (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+    ];
+    (StatusCode::NO_CONTENT, headers).into_response()
 }
 
 /// Who is signed in, for the page. 204: there is no sign-in here.
@@ -421,12 +563,16 @@ pub async fn style() -> Response {
 }
 
 fn page(status: StatusCode, title: &str, text: &str) -> Response {
+    page_with(status, title, text, ("/auth/login", "Sign in"))
+}
+
+fn page_with(status: StatusCode, title: &str, text: &str, (to, act): (&str, &str)) -> Response {
     let html = format!(
         "<!doctype html><html lang=en><meta charset=utf-8>\
          <meta name=viewport content=\"width=device-width,initial-scale=1\">\
          <title>{title}</title><link rel=icon href=/favicon.svg?3><link rel=stylesheet href=/auth/style.css>\
          <main><img src=/logo.svg alt=\"\" width=72 height=72><h1>{title}</h1><p>{text}</p>\
-         <a href=/auth/login>Sign in</a></main>"
+         <a href=\"{to}\">{act}</a></main>"
     );
     let headers = [
         (header::CONTENT_TYPE, "text/html; charset=utf-8"),

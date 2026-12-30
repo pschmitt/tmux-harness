@@ -43,6 +43,8 @@ pub struct Config {
     /// `login`, a login proxy names them in `Remote-User`.
     pub users: Vec<String>,
     pub login: Option<Arc<auth::Login>>,
+    /// The Android app may sign in through the phone's browser. Needs `login`.
+    pub app_sign_in: bool,
     /// Apps that signed in with a code; none without `login`.
     pub apps: Option<Arc<apps::Apps>>,
     /// Notifications for browsers whose page is closed; `None`: there are none.
@@ -99,6 +101,8 @@ pub fn router(config: Config) -> Router {
         .route("/auth/login", get(auth::login))
         .route("/auth/callback", get(auth::callback))
         .route("/auth/session", get(auth::who))
+        .route("/auth/app", get(auth::app))
+        .route("/auth/app/session", post(auth::app_session))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/signed-out", get(auth::signed_out))
         .route("/auth/style.css", get(auth::style))

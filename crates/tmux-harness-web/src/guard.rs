@@ -139,6 +139,7 @@ mod tests {
             hosts: vec!["agents.example.org".into()],
             users: users.iter().map(|u| u.to_string()).collect(),
             login: None,
+            app_sign_in: false,
             apps: None,
             push: None,
             remotes: Vec::new(),

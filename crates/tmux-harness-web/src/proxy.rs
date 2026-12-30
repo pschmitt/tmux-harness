@@ -358,6 +358,7 @@ mod tests {
             hosts: Vec::new(),
             users: Vec::new(),
             login: None,
+            app_sign_in: false,
             apps: None,
             push: None,
             remotes: Vec::new(),
