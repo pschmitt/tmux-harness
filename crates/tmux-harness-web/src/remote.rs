@@ -34,6 +34,15 @@ const LOOK: Duration = Duration::from_secs(60);
 /// Tells our line from what a login shell may print.
 const HELLO: &str = "tmux-harness-web ";
 
+/// Sockets over there that are wanted besides the daemon's.
+#[derive(Clone, Default)]
+pub struct Wants {
+    /// A gateway like this one runs there too.
+    pub peer: bool,
+    /// Where it turns speech into text.
+    pub speech: Option<PathBuf>,
+}
+
 pub struct Remote {
     pub name: String,
     destination: String,
@@ -41,8 +50,7 @@ pub struct Remote {
     /// Its terminals come through mosh, which bears a bad line better.
     pub mosh: bool,
     dir: PathBuf,
-    /// A gateway like this one runs there too, and its socket is wanted.
-    peer: bool,
+    wants: Wants,
     state: Mutex<Link>,
 }
 
@@ -171,7 +179,8 @@ pub async fn route(State(config): State<Arc<Config>>, mut req: Request, next: Ne
     next.run(req).await
 }
 
-/// `GET /hosts`: all of them, and which one this gateway runs on.
+/// `GET /hosts`: all of them, which one this gateway runs on, and whether it
+/// takes dictation.
 pub async fn list(State(config): State<Arc<Config>>) -> Response {
     let hosts: Vec<_> = config
         .everywhere()
@@ -186,22 +195,26 @@ pub async fn list(State(config): State<Arc<Config>>) -> Response {
             host
         })
         .collect();
-    Json(serde_json::json!({ "here": config.own(), "hosts": hosts })).into_response()
+    let mut all = serde_json::json!({ "here": config.own(), "hosts": hosts });
+    if config.speech.is_some() {
+        all["speech"] = true.into();
+    }
+    Json(all).into_response()
 }
 
 impl Remote {
     /// `spec`: `NAME` or `NAME=DESTINATION`. `ssh`: the program and its first
     /// arguments. `dir`: where the sockets go, ours alone.
     pub fn new(spec: &str, ssh: &[String], mosh: bool, dir: PathBuf) -> Result<Arc<Self>, String> {
-        Self::with_peer(spec, ssh, mosh, dir, false)
+        Self::with(spec, ssh, mosh, dir, Wants::default())
     }
 
-    pub fn with_peer(
+    pub fn with(
         spec: &str,
         ssh: &[String],
         mosh: bool,
         dir: PathBuf,
-        peer: bool,
+        wants: Wants,
     ) -> Result<Arc<Self>, String> {
         let (name, destination) = spec.split_once('=').unwrap_or((spec, spec));
         let plain = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
@@ -219,7 +232,7 @@ impl Remote {
             ssh: ssh.to_vec(),
             mosh,
             dir,
-            peer,
+            wants,
             state: Mutex::default(),
         }))
     }
@@ -233,6 +246,11 @@ impl Remote {
     /// system service, and where when its user runs it.
     pub fn peer_sockets(&self) -> [PathBuf; 2] {
         ["peer", "peer-user"].map(|end| self.dir.join(format!("{}.{end}", self.name)))
+    }
+
+    /// The socket for speech over there, once `ready`.
+    pub fn speech_socket(&self) -> PathBuf {
+        self.dir.join(format!("{}.speech", self.name))
     }
 
     fn control(&self) -> PathBuf {
@@ -371,6 +389,7 @@ impl Remote {
             self.socket(),
             by_service.clone(),
             by_user.clone(),
+            self.speech_socket(),
         ] {
             match std::fs::remove_file(&old) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => {
@@ -418,7 +437,10 @@ impl Remote {
             self.socket(),
             format!("{runtime}/tmux-harness/default.sock"),
         )];
-        if self.peer {
+        if let Some(speech) = &self.wants.speech {
+            forwards.push((self.speech_socket(), speech.display().to_string()));
+        }
+        if self.wants.peer {
             // As a system service it has a directory of its own, else one of its user's
             let there = |run: &str| format!("{run}/tmux-harness-web/{}", crate::peer::SOCKET);
             forwards.push((by_service, there("/run")));

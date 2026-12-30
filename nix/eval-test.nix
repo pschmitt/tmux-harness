@@ -297,6 +297,18 @@ let
       (web (peer // { sessionKeyFile = null; }))
       "needs web.sessionKeyFile"
     ];
+    speech-elsewhere = [
+      (web {
+        remotes.build = { };
+        ssh.keyFile = "/run/secrets/ssh-key";
+        speechHost = "build";
+      })
+      null
+    ];
+    speech-nowhere = [
+      (web { speechHost = "build"; })
+      "one of web.remotes"
+    ];
     home = [
       (refusals (home { }))
       null
@@ -360,6 +372,43 @@ assert
   && !lib.hasInfix "--session-days" (start {
     auth = "proxy";
   });
+# Speech: nothing of it unless it is wanted, and then with a sandbox
+assert
+  let
+    off = webWith { };
+    here = nixos {
+      package = pkgs.hello;
+      speech = {
+        enable = true;
+        package = pkgs.hello;
+        model = "/var/lib/model.gguf";
+        languages = [ "de" ];
+      };
+    };
+    own = nixos {
+      speech = {
+        enable = true;
+        command = [ "/opt/recognizer" ];
+      };
+    };
+    there = webWith {
+      remotes.build = { };
+      ssh.keyFile = "/run/secrets/ssh-key";
+      speechHost = "build";
+    };
+    start = config: config.systemd.services.tmux-harness-web.serviceConfig.ExecStart;
+    serve = config: config.systemd.services.tmux-harness-speech.serviceConfig;
+  in
+  !lib.hasInfix "--speech" (start off)
+  && !(off.systemd.services ? tmux-harness-speech)
+  && !(off.systemd.sockets ? tmux-harness-speech)
+  && !(there.systemd.services ? tmux-harness-speech)
+  && lib.hasInfix "--speech build:/run/tmux-harness-speech.sock" (start there)
+  && lib.hasInfix "--model /var/lib/model.gguf --threads 4 --idle 10 --language de" (serve here)
+  .ExecStart
+  && (serve here).CPUQuota == "400%"
+  && here.systemd.sockets.tmux-harness-speech.socketConfig.SocketUser == "alice"
+  && (serve own).ExecStart == "/opt/recognizer";
 # Keys: as before without `from`, and nothing gets in with either
 assert keysOf [ ] == [ ];
 assert

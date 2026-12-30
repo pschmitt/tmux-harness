@@ -109,6 +109,7 @@ To reach it from another machine, forward the socket over SSH
 | [Web UI](docs/web.md) | `tmux-harness-web`: running it behind a proxy, what it checks, how the page works |
 | [Android app](docs/android.md) | The web UI as an app: what it adds, how it signs in, building it |
 | [API for apps](docs/app-api.md) | Pairing an app with the web UI, and the one connection it holds |
+| [Speech to text](docs/speech.md) | Optional: dictation with a recognizer of your own |
 | [Session picker](docs/pick.md) | `tmux-harness pick`: layout, keys, agent icons and the tmux binding |
 
 ## License

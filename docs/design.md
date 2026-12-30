@@ -3700,6 +3700,32 @@ then come as the JSON above: 400 when nothing was started, 502 with
 a second one. The outcomes are in `starts.json`, for an hour as well. Without an
 `operationId` nothing has changed.
 
+## Speech to text
+
+Dictation is the page's, with what the phone or the browser has. A recognizer on
+a host is a second, optional way, off by default ([Speech to text](speech.md)):
+
+- **A program of its own**, `tmux-harness-speech` in `speech/`, a separate Cargo
+  workspace. The daemon and the gateway get no engine, no model and no C++; without the option
+  there is no process, no socket and no route.
+- **It lives as long as somebody speaks.** systemd's socket starts it, and it ends
+  ten minutes after the last one, which gives back all its memory (1.2 GB). Loading
+  takes less than half a second, so nothing has to stay for that.
+- **Engine and model** were chosen by measuring on a processor alone, with
+  generated speech. Parakeet Ultra made no mistake in plain English and German; the
+  streaming Nemotron 3.5 made 3 and 6 % at the same speed, and Whisper large v3 turbo took
+  seven times as long. Technical English has 13 % wrong words, 8.5 % with the
+  terms of the conversation, which Parakeet takes as hints.
+- **Live words** although the model does not stream: the open sentence is
+  recognized again every 0.6 seconds of audio, or later on a slow machine, so that
+  at most a third of the time goes into it. A pause of 0.9 seconds ends a sentence; so does the
+  next one, once two seconds of it are heard. The cut is where the audio is quietest, since the
+  model's words last until the next one begins. Silence is not recognized at all.
+- **The gateway passes it on** (`speech.rs`) and knows nothing of the engine: lines
+  of JSON and raw samples over a Unix socket, so another program can take its place. On a
+  `--remote` it goes through the SSH connection that is there anyway; the line between two
+  gateways would hold up their other messages.
+
 ## Order and identity
 
 Everything that changes an agent's terminal goes through one queue per pane

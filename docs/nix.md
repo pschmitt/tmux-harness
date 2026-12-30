@@ -215,6 +215,10 @@ both hosts, `web.peer`, the same `web.unnamed` and the same
 `web.sessionKeyFile` (`head -c 32 /dev/urandom`). The nginx virtual host then
 answers 504 when its gateway is gone.
 
+**Speech to text** for the page's dictation, on a processor of yours instead of the
+phone's service: `speech.enable = true`. It is off by default, and then nothing of it is fetched. See
+[Speech to text](speech.md).
+
 ## Integrations
 
 The Home Manager module connects the agents and tmux to the daemon. It touches
@@ -311,6 +315,11 @@ descriptions.
 | `integrations` | see [above](#integrations) | hooks, wrappers and tmux settings (Home Manager only) |
 | `gatewayKeys` | `[ ]` | SSH keys of web UIs elsewhere that show this host: a string, or `{ key; from; }` (NixOS only, as all below) |
 | `gatewayKeys.*.from` | `[ ]` | addresses the key is limited to; empty: none |
+| `speech.enable` | `false` | [speech to text](speech.md) on this host, for dictation; fetches a model of 740 MB |
+| `speech.threads`, `.memoryMax`, `.idleMinutes` | `4`, `"3G"`, `10` | the most it takes, and for how long after the last dictation |
+| `speech.languages` | `[ ]` | the language when the page names none |
+| `speech.package`, `.model`, `.command` | the flake's, Parakeet Ultra, `null` | another build, another model, or another program instead |
+| `speech.socket` | `/run/tmux-harness-speech.sock` | where it listens, for `user` alone |
 | `web.enable` | `false` | the web UI |
 | `web.hostNames` | `[ ]` | names the page is opened under |
 | `web.auth` | `"oidc"` | `"oidc"`, `"proxy"` (a login proxy sets `Remote-User`) or `"none"` |
@@ -325,6 +334,7 @@ descriptions.
 | `web.remotes.NAME.fallbacks` | `[ ]` | other addresses of the host, for when `destination` does not answer |
 | `web.ssh.keyFile`, `web.ssh.extraConfig` | | how it reaches them |
 | `web.name`, `web.unnamed`, `web.peer` | the host name | names, and two gateways |
+| `web.speechHost` | `null` | the one of `web.remotes` that has `speech.enable`; not needed for this host |
 | `web.looks.NAME.color`, `.icon` | | how the hosts look |
 | `web.terminal.fonts.STYLE`, `web.terminal.keys` | | `regular`, `bold`, `italic`, `bold-italic`; the keys on a touch screen |
 | `web.nginx.enable` | `false` | an HTTPS virtual host for `hostNames` |

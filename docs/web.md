@@ -41,6 +41,7 @@ could open:
 | `--mosh NAME` | open the terminals of this remote host with mosh; repeatable |
 | `--terminal-font STYLE=PATH` | a file of the font for [terminals](#terminals): `regular`, `bold`, `italic` or `bold-italic`; repeatable |
 | `--terminal-keys PATH` | a JSON file with the [keys below a terminal](#keys-on-a-touch-screen) on a touch screen |
+| `--speech [NAME:]PATH` | offer [speech to text](speech.md) for dictation: the socket of its program, here or on a remote; without it there is none |
 | `--ssh COMMAND` | the ssh command, split at spaces (default `ssh`) |
 | `--host NAME` | a host name the page is opened under; repeatable. Loopback names always work |
 | `--user NAME` | let in only this user; repeatable |

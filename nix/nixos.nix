@@ -10,7 +10,7 @@ self:
 let
   inherit (lib) mkOption types;
   cfg = config.services.tmux-harness;
-  inherit (cfg) web;
+  inherit (cfg) web speech;
   common = import ./options.nix { inherit self lib pkgs; };
   json = pkgs.formats.json { };
 
@@ -137,6 +137,14 @@ let
       "--terminal-keys"
       "${json.generate "tmux-harness-web-keys.json" web.terminal.keys}"
     ]
+    ++ flag "--speech" (
+      if web.speechHost != null then
+        "${web.speechHost}:${speech.socket}"
+      else if speech.enable then
+        speech.socket
+      else
+        null
+    )
     ++ web.extraArgs;
 
   # The user's id may only be known once it runs
@@ -201,6 +209,72 @@ in
         Public SSH keys of the web UIs on other hosts that show this one too. Each may open
         terminals and reach the daemon as `user`, which is as much as a login.
       '';
+    };
+
+    speech = {
+      enable = lib.mkEnableOption ''
+        speech to text on this host, for dictation in the web UI (docs/speech.md). It fetches a
+        model of 740 MB, and takes no memory while nobody speaks. The web UI of this host offers it;
+        that of another one does with its `web.speechHost`'';
+
+      package = mkOption {
+        type = types.package;
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.tmux-harness-speech;
+        defaultText = lib.literalMD "the flake's `tmux-harness-speech`";
+        description = "The program that runs the model.";
+      };
+
+      model = mkOption {
+        type = types.path;
+        default = pkgs.fetchurl {
+          url = "https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/39eeb55181f0d354fd934f06e92fd8d5037fed8e/parakeet-ultra-Q8_0.gguf";
+          hash = "sha256-AHpZdh6SWHefGJ3zlrUNErg7tbeeZt9LlVwjDS8qClk=";
+          meta.license = lib.licenses.cc-by-40;
+        };
+        defaultText = lib.literalMD "Parakeet Ultra with 8 bits (CC BY 4.0), 25 European languages";
+        description = "A GGUF file for transcribe.cpp, of a model that gives words their times.";
+      };
+
+      threads = mkOption {
+        type = types.ints.between 1 256;
+        default = 4;
+        description = "How many processors it may use while somebody speaks, and no more.";
+      };
+
+      languages = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [ "de" ];
+        description = "The language when the page names none. Several, or none: the model finds out.";
+      };
+
+      idleMinutes = mkOption {
+        type = types.ints.between 1 1440;
+        default = 10;
+        description = "It ends after so long without anybody, and starts again with the next one.";
+      };
+
+      memoryMax = mkOption {
+        type = types.str;
+        default = "3G";
+        description = "The most memory it may take (`MemoryMax` of systemd).";
+      };
+
+      command = mkOption {
+        type = types.nullOr (types.listOf types.str);
+        default = null;
+        example = lib.literalExpression ''[ "''${pkgs.my-recognizer}/bin/serve" ]'';
+        description = ''
+          Another program instead, which speaks the protocol of docs/speech.md on the socket that
+          systemd passes. `package`, `model`, `languages` and `idleMinutes` are not used then.
+        '';
+      };
+
+      socket = mkOption {
+        type = types.str;
+        default = "/run/tmux-harness-speech.sock";
+        description = "Where it listens, for `user` alone; the same on this host and `web.speechHost`.";
+      };
     };
 
     web = {
@@ -368,6 +442,13 @@ in
         description = "With two gateways: the one of `remotes` that has the other.";
       };
 
+      speechHost = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "build";
+        description = "The one of `remotes` that turns speech into text, with `speech.enable` there. Not needed for this host.";
+      };
+
       looks = mkOption {
         type = types.attrsOf (
           types.submodule {
@@ -490,8 +571,79 @@ in
         };
       }
 
+      (lib.mkIf speech.enable {
+        systemd = {
+          sockets.tmux-harness-speech = {
+            description = "Speech to text for tmux-harness, socket";
+            wantedBy = [ "sockets.target" ];
+            socketConfig = {
+              ListenStream = speech.socket;
+              SocketUser = cfg.user;
+              SocketMode = "0600";
+            };
+          };
+          # Started by the socket, and gone again when nobody speaks
+          services.tmux-harness-speech = {
+            description = "Speech to text for tmux-harness";
+            requires = [ "tmux-harness-speech.socket" ];
+            after = [ "tmux-harness-speech.socket" ];
+            serviceConfig = {
+              ExecStart = lib.escapeShellArgs (
+                if speech.command != null then
+                  speech.command
+                else
+                  [
+                    (lib.getExe speech.package)
+                    "--model"
+                    "${speech.model}"
+                    "--threads"
+                    (toString speech.threads)
+                    "--idle"
+                    (toString speech.idleMinutes)
+                  ]
+                  ++ flags "--language" speech.languages
+              );
+              # All else on the host comes first
+              Nice = 10;
+              CPUWeight = 20;
+              CPUQuota = "${toString (speech.threads * 100)}%";
+              MemoryMax = speech.memoryMax;
+              # What is said must not get to a disk
+              MemorySwapMax = 0;
+              LimitCORE = 0;
+              DynamicUser = true;
+              PrivateNetwork = true;
+              RestrictAddressFamilies = [ "AF_UNIX" ];
+              ProtectSystem = "strict";
+              ProtectHome = true;
+              PrivateTmp = true;
+              PrivateDevices = true;
+              ProtectProc = "invisible";
+              ProtectClock = true;
+              ProtectHostname = true;
+              ProtectKernelLogs = true;
+              ProtectKernelTunables = true;
+              ProtectKernelModules = true;
+              ProtectControlGroups = true;
+              RestrictNamespaces = true;
+              RestrictRealtime = true;
+              NoNewPrivileges = true;
+              CapabilityBoundingSet = "";
+              LockPersonality = true;
+              MemoryDenyWriteExecute = true;
+              SystemCallArchitectures = "native";
+              SystemCallFilter = [ "@system-service" ];
+            };
+          };
+        };
+      })
+
       (lib.mkIf web.enable {
         assertions = [
+          {
+            assertion = web.speechHost != null -> lib.elem web.speechHost remotes;
+            message = "services.tmux-harness.web.speechHost has to be one of web.remotes. For this host set speech.enable.";
+          }
           {
             assertion = oidc -> web.oidc.issuer != null && web.oidc.group != null;
             message = ''

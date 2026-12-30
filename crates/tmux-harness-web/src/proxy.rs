@@ -367,6 +367,7 @@ mod tests {
             font: Vec::new(),
             keys: None,
             moves: None,
+            speech: None,
             name: None,
             unnamed: None,
             looks: Default::default(),

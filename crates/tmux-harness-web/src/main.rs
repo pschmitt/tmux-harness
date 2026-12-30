@@ -9,7 +9,8 @@ use tmux_harness_web::auth::Login;
 use tmux_harness_web::font::Face;
 use tmux_harness_web::peer::{Peer, SOCKET};
 use tmux_harness_web::push::Push;
-use tmux_harness_web::remote::Remote;
+use tmux_harness_web::remote::{Remote, Wants};
+use tmux_harness_web::speech::{Source, Speech};
 use tmux_harness_web::{Config, listen, looks, router};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
@@ -64,6 +65,10 @@ struct Args {
     /// `extra-keys.keys`, or an object with `keys` and `swipe`
     #[arg(long, value_name = "PATH")]
     terminal_keys: Option<PathBuf>,
+    /// Offer dictation: the Unix socket of tmux-harness-speech, or of another program
+    /// that speaks its protocol (docs/speech.md), here or on a --remote
+    #[arg(long, value_name = "[NAME:]PATH")]
+    speech: Option<Source>,
     /// The ssh program for them, with arguments, split at spaces
     #[arg(long, value_name = "COMMAND", default_value = "ssh")]
     ssh: String,
@@ -158,8 +163,13 @@ async fn run() -> Result<(), Box<dyn Error>> {
         std::fs::set_permissions(&dir, Permissions::from_mode(0o700))?;
         for spec in &args.remotes {
             let mosh = args.mosh.iter().any(|m| spec.split('=').next() == Some(m));
-            let peer = args.peer.as_deref() == spec.split('=').next();
-            remotes.push(Remote::with_peer(spec, &ssh, mosh, dir.clone(), peer)?);
+            let wants = Wants {
+                peer: args.peer.as_deref() == spec.split('=').next(),
+                speech: (args.speech.as_ref())
+                    .filter(|s| s.host.as_deref() == spec.split('=').next())
+                    .map(|s| s.path.clone()),
+            };
+            remotes.push(Remote::with(spec, &ssh, mosh, dir.clone(), wants)?);
         }
         own = dir;
         if let Some(name) = args
@@ -210,6 +220,18 @@ async fn run() -> Result<(), Box<dyn Error>> {
         }
         None => None,
     };
+    let speech = match args.speech {
+        Some(Source { host: None, path }) => Some(Speech::new(path, None)),
+        Some(Source {
+            host: Some(name), ..
+        }) => {
+            let Some(remote) = remote(&name) else {
+                return Err(format!("--speech {name}: there is no such --remote").into());
+            };
+            Some(Speech::new(remote.speech_socket(), Some(remote)))
+        }
+        None => None,
+    };
     let looks = match &args.host_looks {
         Some(path) => looks::read(path)?,
         None => Default::default(),
@@ -230,6 +252,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         peer,
         font: args.font,
         keys,
+        speech,
         moves,
     };
     let listener = match listen::from_systemd()? {

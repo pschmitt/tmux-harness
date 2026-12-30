@@ -132,6 +132,43 @@
             };
           };
           tmux-harness = self.packages.${system}.default;
+
+          # Speech to text for the web UI's dictation (docs/speech.md). On its own: it
+          # brings a C++ library along that nothing else needs
+          tmux-harness-speech = pkgs.rustPlatform.buildRustPackage {
+            pname = "tmux-harness-speech";
+            inherit ((builtins.fromTOML (builtins.readFile ./speech/Cargo.toml)).package) version;
+            src = pkgs.lib.fileset.toSource {
+              root = ./speech;
+              fileset = pkgs.lib.fileset.unions [
+                ./speech/Cargo.toml
+                ./speech/Cargo.lock
+                ./speech/src
+              ];
+            };
+            cargoLock.lockFile = ./speech/Cargo.lock;
+            buildFeatures = [ "portable" ];
+            nativeBuildInputs = [
+              pkgs.cmake
+              pkgs.autoPatchelfHook
+            ];
+            buildInputs = [ pkgs.stdenv.cc.cc.lib ];
+            # Cargo runs it
+            dontUseCmakeConfigure = true;
+            # The library, and beside it one module for each kind of processor
+            postInstall = ''
+              mkdir -p $out/lib
+              find target -path '*transcribe-cpp-sys*/out/*' -name '*.so*' -exec cp -Pnt $out/lib {} +
+              ls $out/lib/libtranscribe.so* $out/lib/*cpu*.so >/dev/null
+            '';
+            meta = {
+              description = "Speech to text over a Unix socket, for tmux-harness-web";
+              homepage = "https://github.com/pschmitt/tmux-harness";
+              license = pkgs.lib.licenses.gpl3Only;
+              mainProgram = "tmux-harness-speech";
+              platforms = pkgs.lib.platforms.linux;
+            };
+          };
         };
 
         # Of the modules. `nixos` boots machines: a few minutes, many without KVM

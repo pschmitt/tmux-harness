@@ -13,7 +13,8 @@ use futures_util::{SinkExt, StreamExt};
 use tmux_harness_web::apps::Apps;
 use tmux_harness_web::auth::Login;
 use tmux_harness_web::push::Push;
-use tmux_harness_web::remote::Remote;
+use tmux_harness_web::remote::{Remote, Wants};
+use tmux_harness_web::speech::Speech;
 use tmux_harness_web::{Config, listen, looks, router};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -111,7 +112,10 @@ fn remotes(dir: &Path) -> Vec<Arc<Remote>> {
     let text = format!(
         r#"case "$*" in *asleep*) echo "No route to host" >&2; exit 255;; esac
 while [ $# -gt 1 ]; do
-  [ "$1" = -L ] && {{ ln -s {}/daemon.sock "${{2%%:*}}"; exit; }}
+  case "$1 $2" in
+    "-L "*.speech:*) ln -s "${{2#*:}}" "${{2%%:*}}"; exit;;
+    "-L "*) ln -s {}/daemon.sock "${{2%%:*}}"; exit;;
+  esac
   shift
 done
 echo "Welcome!"
@@ -121,8 +125,12 @@ exec sh -c "$1"
     );
     std::fs::write(&script, text).unwrap();
     let ssh = ["sh".to_string(), script.display().to_string()];
+    let wants = Wants {
+        speech: Some(dir.join("speech.sock")),
+        ..Wants::default()
+    };
     ["other", "asleep"]
-        .map(|name| Remote::new(name, &ssh, false, dir.into()).unwrap())
+        .map(|name| Remote::with(name, &ssh, false, dir.into(), wants.clone()).unwrap())
         .into()
 }
 
@@ -184,14 +192,37 @@ impl Gateway {
         push: Option<String>,
         app_sign_in: bool,
     ) -> Self {
+        Self::build_with_speech(daemon, login, push, app_sign_in, None)
+    }
+
+    /// With dictation on this host (empty) or a remote.
+    fn speaking(host: &str) -> Self {
+        Self::build_with_speech(None, None, None, true, Some(host))
+    }
+
+    fn build_with_speech(
+        daemon: Option<Router>,
+        login: Option<Arc<Login>>,
+        push: Option<String>,
+        app_sign_in: bool,
+        speech: Option<&str>,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("daemon.sock");
         if let Some(daemon) = daemon {
             let listener = listen::bind(&socket).unwrap();
             tokio::spawn(async { axum::serve(listener, daemon).await });
         }
+        let remotes = remotes(dir.path());
+        let speech = speech.map(|host| {
+            let remote = remotes.iter().find(|r| r.name == host).cloned();
+            let own = dir.path().join("speech.sock");
+            let socket = remote.as_ref().map_or(own, |r| r.speech_socket());
+            Speech::new(socket, remote)
+        });
         let config = Config {
             daemon: socket,
+            speech,
             tmux: Some(dir.path().join("tmux.sock")),
             hosts: vec!["agents.example.org".into()],
             users: vec!["alice".into()],
@@ -203,7 +234,7 @@ impl Gateway {
             push: push
                 .is_some()
                 .then(|| Push::new(dir.path().join("push.json"), push).unwrap()),
-            remotes: remotes(dir.path()),
+            remotes,
             keys: Some(serde_json::json!([["ESC"]])),
             moves: None,
             name: None,
@@ -349,6 +380,121 @@ impl Drop for Tmux {
             .arg("kill-server")
             .output();
     }
+}
+
+/// A stand-in for tmux-harness-speech: says what it was asked and how much it got.
+fn recognizer(dir: &Path) {
+    let listener = tokio::net::UnixListener::bind(dir.join("speech.sock")).unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let (from, mut to) = stream.split();
+                let mut from = tokio::io::BufReader::new(from);
+                let mut ask = String::new();
+                tokio::io::AsyncBufReadExt::read_line(&mut from, &mut ask)
+                    .await
+                    .unwrap();
+                to.write_all(b"{\"type\":\"ready\"}\n").await.unwrap();
+                let mut audio = Vec::new();
+                from.read_to_end(&mut audio).await.unwrap();
+                let said = serde_json::json!({ "type": "final", "text": format!("{} {}", ask.trim(), audio.len()) });
+                to.write_all(format!("{said}\n{{\"type\": \"end\"}}\n").as_bytes())
+                    .await
+                    .unwrap();
+            });
+        }
+    });
+}
+
+async fn dictate(
+    g: &Gateway,
+    origin: &str,
+) -> Result<tokio_tungstenite::WebSocketStream<UnixStream>, tungstenite::Error> {
+    let stream = UnixStream::connect(g.socket()).await.unwrap();
+    let request = tungstenite::ClientRequestBuilder::new(
+        "ws://agents.example.org/speech/ws".parse().unwrap(),
+    )
+    .with_header("Origin", origin)
+    .with_header("Remote-User", "alice");
+    let (ws, _) = tokio_tungstenite::client_async(request, stream).await?;
+    Ok(ws)
+}
+
+/// All it says until it ends.
+async fn heard(mut ws: tokio_tungstenite::WebSocketStream<UnixStream>) -> Vec<String> {
+    let mut all = Vec::new();
+    while let Some(Ok(message)) = ws.next().await {
+        if let tungstenite::Message::Text(text) = message {
+            all.push(text.to_string());
+        }
+    }
+    all
+}
+
+#[tokio::test]
+async fn audio_becomes_text_here_and_on_a_remote() {
+    for host in ["", "other"] {
+        let g = Gateway::speaking(host);
+        recognizer(&g.dir);
+        let hosts = g.ask(&format!("GET /hosts HTTP/1.1{ALICE}"), "").await;
+        assert!(hosts.contains(r#""speech":true"#), "{hosts}");
+        let mut ws = dictate(&g, "https://agents.example.org").await.unwrap();
+        for message in [
+            tungstenite::Message::text("{\"terms\":\n[\"tmux\"]}"),
+            tungstenite::Message::binary(vec![1; 3200]),
+            tungstenite::Message::binary(vec![1; 3200]),
+            tungstenite::Message::text("stop"),
+        ] {
+            ws.send(message).await.unwrap();
+        }
+        let said = heard(ws).await;
+        assert_eq!(
+            said,
+            [
+                r#"{"type":"ready"}"#,
+                r#"{"text":"{\"terms\":[\"tmux\"]} 6400","type":"final"}"#,
+                r#"{"type": "end"}"#
+            ],
+            "{host}"
+        );
+        assert!(dictate(&g, "https://evil.example").await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn dictation_says_when_it_cannot() {
+    let one = |code: &str| [format!(r#"{{"code":"{code}","type":"error"}}"#)];
+    // Nobody listens there, and a host that is off
+    for host in ["", "other", "asleep"] {
+        let g = Gateway::speaking(host);
+        let mut ws = dictate(&g, "https://agents.example.org").await.unwrap();
+        ws.send(tungstenite::Message::text("{}")).await.unwrap();
+        assert_eq!(heard(ws).await, one("unavailable"), "{host}");
+    }
+    let g = Gateway::speaking("");
+    recognizer(&g.dir);
+    let mut ws = dictate(&g, "https://agents.example.org").await.unwrap();
+    ws.send(tungstenite::Message::text("no JSON"))
+        .await
+        .unwrap();
+    assert_eq!(heard(ws).await, one("bad_request"));
+
+    let mut open = Vec::new();
+    for _ in 0..4 {
+        let mut ws = dictate(&g, "https://agents.example.org").await.unwrap();
+        ws.send(tungstenite::Message::text("{}")).await.unwrap();
+        ws.next().await.unwrap().unwrap();
+        open.push(ws);
+    }
+    let ws = dictate(&g, "https://agents.example.org").await.unwrap();
+    assert_eq!(heard(ws).await, one("busy"));
+
+    // Not offered: nothing tells of it, and nothing answers
+    let g = Gateway::start(false);
+    recognizer(&g.dir);
+    let hosts = g.ask(&format!("GET /hosts HTTP/1.1{ALICE}"), "").await;
+    assert!(!hosts.contains("speech"), "{hosts}");
+    assert!(dictate(&g, "https://agents.example.org").await.is_err());
 }
 
 /// Reads terminal output until `text` shows up in it.
@@ -1851,8 +1997,9 @@ exec sh -c "$1"
                 "desk" => ("build", true),
                 _ => ("desk", false),
             };
-            let remote =
-                |name, peer| Remote::with_peer(name, &ssh, false, dir.clone(), peer).unwrap();
+            let remote = |name, peer| {
+                Remote::with(name, &ssh, false, dir.clone(), Wants { peer, speech: None }).unwrap()
+            };
             let runs = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
@@ -1878,6 +2025,7 @@ exec sh -c "$1"
                 remotes,
                 keys: None,
                 moves: Some(dir.join("moves.json")),
+                speech: None,
                 name: Some(name.into()),
                 unnamed: Some("desk".into()),
                 looks: [("desk", "home"), ("asleep", "laptop")]

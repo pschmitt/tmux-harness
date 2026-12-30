@@ -14,6 +14,39 @@ let
     mode = "0400";
     source = keys.snakeOilEd25519PrivateKey;
   };
+  # Stands in for the recognizer, on systemd's socket: says how much audio it got, and as whom
+  recognizer = pkgs.writers.writePython3 "recognizer" { flakeIgnore = [ "E501" ]; } ''
+    import json
+    import os
+    import socket
+
+    listener = socket.socket(fileno=3)
+    while True:
+        connection, _ = listener.accept()
+        with connection, connection.makefile("rwb") as stream:
+            ask = json.loads(stream.readline())
+            stream.write(b'{"type":"ready"}\n')
+            stream.flush()
+            text = f"{ask['terms'][0]} {len(stream.read())} {os.getuid() != 0} {os.path.exists('/home/alice')}"
+            for line in {"type": "final", "text": text}, {"type": "end"}:
+                stream.write(json.dumps(line).encode() + b"\n")
+  '';
+  dictate =
+    pkgs.writers.writePython3Bin "dictate"
+      {
+        libraries = [ pkgs.python3Packages.websockets ];
+        flakeIgnore = [ "E501" ];
+      }
+      ''
+        from websockets.sync.client import unix_connect
+
+        with unix_connect("/run/tmux-harness-web.sock", "ws://localhost/speech/ws", origin="http://localhost") as ws:
+            ws.send('{"terms": ["tmux"]}')
+            ws.send(bytes(32000))
+            ws.send("stop")
+            for line in ws:
+                print(line)
+      '';
   common = {
     imports = [ self.nixosModules.default ];
     users.users.alice = {
@@ -55,6 +88,10 @@ pkgs.testers.runNixOSTest {
               ];
             }
           ];
+          speech = {
+            enable = true;
+            command = [ "${recognizer}" ];
+          };
           agents.claude-team = {
             kind = "claude";
             label = "Claude Team";
@@ -81,7 +118,10 @@ pkgs.testers.runNixOSTest {
 
     build = {
       imports = [ common ];
-      environment.etc."gateway-key" = key;
+      environment = {
+        etc."gateway-key" = key;
+        systemPackages = [ dictate ];
+      };
       programs.ssh.knownHosts = {
         desk.publicKey = keys.snakeOilEd25519PublicKey;
         "gone.example.org".publicKey = keys.snakeOilEd25519PublicKey;
@@ -89,6 +129,7 @@ pkgs.testers.runNixOSTest {
       services.tmux-harness.web = {
         enable = true;
         auth = "none";
+        speechHost = "desk";
         remotes = {
           desk = { };
           # The same one, by a way that is not there
@@ -150,6 +191,14 @@ pkgs.testers.runNixOSTest {
     with subtest("the other host by its second address"):
         got = build.wait_until_succeeds(f"su -l alice -c '{web} -f http://localhost/h/far/term/windows'", timeout=120)
         assert "here-desk" in got, got
+
+    with subtest("speech becomes text on the other host"):
+        assert '"speech":true' in build.succeed(f"su -l alice -c '{web} -f http://localhost/hosts'")
+        desk.succeed("systemctl is-active tmux-harness-speech.socket")
+        desk.fail("systemctl is-active tmux-harness-speech.service")
+        got = build.succeed("su -l alice -c dictate")
+        assert '"text": "tmux 32000 True False"' in got and '"end"' in got and "error" not in got, got
+        build.fail("systemctl cat tmux-harness-speech.service")
 
     with subtest("health"):
         for machine in desk, build:

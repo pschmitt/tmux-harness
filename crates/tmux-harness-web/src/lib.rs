@@ -18,6 +18,7 @@ pub mod peer;
 mod proxy;
 pub mod push;
 pub mod remote;
+pub mod speech;
 mod stream;
 mod term;
 mod transfer;
@@ -65,6 +66,8 @@ pub struct Config {
     /// The keys below a terminal on a touch screen, as TermuxPP's
     /// `extra-keys`; `None`: the page's own.
     pub keys: Option<serde_json::Value>,
+    /// Turns speech into text; `None`: that is not offered, and has no route.
+    pub speech: Option<Arc<speech::Speech>>,
     /// Where the moves to other hosts are noted; `None`: they end with us.
     pub moves: Option<PathBuf>,
 }
@@ -80,7 +83,11 @@ pub fn router(config: Config) -> Router {
         tokio::spawn(peer::run(config.clone(), moves.clone()));
     }
     transfer::take_up(&config, &moves);
-    let routes = Router::new()
+    let speech = match config.speech {
+        Some(_) => Router::new().route("/speech/ws", any(speech::open)),
+        None => Router::new(),
+    };
+    let routes = speech
         .route("/hosts", get(remote::list))
         .route("/v1/{*rest}", any(proxy::forward))
         .route("/term/windows", get(term::list).post(term::create))

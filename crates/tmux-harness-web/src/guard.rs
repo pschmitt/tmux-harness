@@ -145,6 +145,7 @@ mod tests {
             remotes: Vec::new(),
             font: Vec::new(),
             keys: None,
+            speech: None,
             moves: None,
             name: None,
             unnamed: None,
