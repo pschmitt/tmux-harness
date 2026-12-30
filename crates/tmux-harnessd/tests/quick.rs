@@ -104,8 +104,8 @@ sleep 600
                 .arg("--socket")
                 .arg(&sock)
                 .env("TMUX", format!("{},0,0", self.at("tmux.sock").display()))
-                .stdout(log)
-                .stderr(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(log)
                 .spawn()
                 .unwrap(),
         );

@@ -9,11 +9,15 @@
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use crate::config::{self, QuickConfig};
 use crate::model::AgentKind;
 use crate::run::{Tmux, TmuxError, failed};
 use crate::window_move::{self, MoveError};
+
+/// How long a folder may be empty and unused before it counts as left over.
+const STARTING: Duration = Duration::from_secs(600);
 
 /// The kernel takes 128 KiB as one argument.
 const LONGEST_PROMPT: usize = 100_000;
@@ -82,17 +86,22 @@ pub fn tidy(path: &Path) {
     }
 }
 
-/// Removes the empty scratch folders that nobody uses.
+/// Removes the empty folders that no pane is `used` in. A new one is left alone:
+/// its chat may just be starting.
 pub fn tidy_all(used: &[PathBuf]) {
-    let Ok(entries) = std::fs::read_dir(root(config::current().quick())) else {
+    let before = SystemTime::now() - STARTING;
+    tidy_in(&root(config::current().quick()), used, before);
+}
+
+fn tidy_in(root: &Path, used: &[PathBuf], before: SystemTime) {
+    let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
     for path in entries.flatten().map(|e| e.path()) {
         let real = path.canonicalize().unwrap_or_else(|_| path.clone());
-        if !used
-            .iter()
-            .any(|u| u.starts_with(&path) || u.starts_with(&real))
-        {
+        let in_use = |u: &PathBuf| u.starts_with(&path) || u.starts_with(&real);
+        let changed = path.metadata().and_then(|m| m.modified());
+        if changed.is_ok_and(|at| at < before) && !used.iter().any(in_use) {
             let _ = std::fs::remove_dir(&path);
         }
     }
@@ -365,6 +374,23 @@ mod tests {
         let one = scratch(&root, "x").unwrap();
         let two = scratch(&root, "x").unwrap();
         assert_eq!((one, two), (root.join("x"), root.join("x-2")));
+    }
+
+    #[test]
+    fn only_folders_that_are_left_over_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for name in ["empty", "used", "full"] {
+            std::fs::create_dir(at(name)).unwrap();
+        }
+        std::fs::write(at("full/notes.md"), "x").unwrap();
+        let there = || ["empty", "used", "full"].map(|name| at(name).exists());
+        let now = SystemTime::now();
+        // Made just now: its chat has no window yet
+        tidy_in(dir.path(), &[at("used")], now - STARTING);
+        assert_eq!(there(), [true, true, true]);
+        tidy_in(dir.path(), &[at("used")], now + STARTING);
+        assert_eq!(there(), [false, true, true]);
     }
 
     #[test]
