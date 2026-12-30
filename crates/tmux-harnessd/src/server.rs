@@ -107,10 +107,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/queue/take", post(take_queued))
         .route("/v1/sessions/{id}/model", post(set_model))
         .route("/v1/sessions/{id}/effort", post(set_effort))
-        .route(
-            "/v1/sessions/{id}/tasks/{transcript}/items",
-            get(get_task_items),
-        )
+        .route("/v1/sessions/{id}/tasks/{task}/items", get(get_task_items))
         .route("/v1/sessions/{id}/focus", post(focus_session))
         .route("/v1/sessions/{id}/file", get(get_session_file))
         .route("/v1/sessions/{id}/complete", get(complete_session))
@@ -2961,33 +2958,50 @@ struct TaskItemsResponse {
     total: usize,
 }
 
+/// How long a subagent's transcript stays followed after a page of it: its
+/// stream and the pages before are asked for next, and need not read it again.
+const TASK_KEPT: Duration = Duration::from_secs(60);
+
 /// The transcript of a subagent, read-only, paged like `/messages`. Where it
-/// lives is [`crate::tasks::transcript`]'s business.
+/// lives is [`crate::tasks::conversation`]'s business.
 async fn get_task_items(
     State(state): State<AppState>,
-    AxumPath((id, transcript)): AxumPath<(String, String)>,
+    AxumPath((id, task)): AxumPath<(String, String)>,
     Query(query): Query<MessagesQuery>,
 ) -> Result<Json<TaskItemsResponse>, StatusCode> {
     let session = lookup_session(&state.hub, &id).await?;
-    let found =
-        tokio::task::spawn_blocking(move || crate::tasks::transcript(&session, &transcript));
+    let max_body = resolve_max_body(query.max_body, query.compact.as_deref())
+        .unwrap_or(crate::tasks::MAX_BODY);
+    let found = tokio::task::spawn_blocking(move || crate::tasks::conversation(&session, &task));
     let from = found.await.ok().flatten().ok_or(StatusCode::NOT_FOUND)?;
-    let images = state.images.clone();
-    let response = tokio::task::spawn_blocking(move || {
-        let mut parser = crate::followers::parser(from.agent, &from.path, &from.session, &images);
-        parser.read_new(&from.path).ok()?;
-        Some(query.range(&parser.items).map(|range| TaskItemsResponse {
-            next_cursor: (range.start > 0).then_some(range.start),
-            total: parser.items.len(),
-            items: parser.items[range].to_vec(),
-        }))
-    })
-    .await
-    .ok()
-    .flatten()
-    .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
-    .ok_or(StatusCode::GONE)?;
-    Ok(Json(response))
+    let nothing = crate::followers::Replay::Nothing;
+    let followed = state
+        .followers
+        .follow(from.agent, &from.path, &from.session, nothing);
+    let followed = followed.await.ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+    let response = state
+        .followers
+        .snapshot(from.agent, &from.path, &from.session, move |all, _| {
+            let range = query.range(all)?;
+            let mut items = all[range.clone()].to_vec();
+            for item in &mut items {
+                item.compact(max_body);
+            }
+            Some(TaskItemsResponse {
+                next_cursor: (range.start > 0).then_some(range.start),
+                total: all.len(),
+                items,
+            })
+        })
+        .await;
+    tokio::spawn(async move {
+        tokio::time::sleep(TASK_KEPT).await;
+        drop(followed);
+    });
+    response
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+        .map(Json)
+        .ok_or(StatusCode::GONE)
 }
 
 /// The most a client may upload to a session, in bytes (axum's default of 2 MB
@@ -4473,6 +4487,8 @@ pub(crate) mod activity_tests {
                 r#"{"type":"assistant","isSidechain":true,"message":{"role":"assistant","model":"m","content":[{"type":"text","text":"Second."}]}}"#,
             ],
         );
+        let meta = dir.path().join("proj/sess/subagents/agent-ag1.meta.json");
+        std::fs::write(meta, r#"{"toolUseId":"call1"}"#).unwrap();
         let s = session(AgentKind::Claude, "%80", &main.to_string_lossy());
         let id = s.id.clone();
         state.hub.upsert_session(s);
@@ -4498,6 +4514,13 @@ pub(crate) mod activity_tests {
         let Json(head) = get("ag1", Some(2), Some(1)).await.unwrap();
         assert_eq!((head.items.len(), head.next_cursor), (1, None));
         assert!(matches!(&head.items[0], ChatItem::User { text, .. } if text == "Do the task"));
+        // By the call that started it as well, and what was added since is there
+        // although the transcript is still followed from the page before.
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().append(true).open(&sub).unwrap();
+        writeln!(file, r#"{{"type":"assistant","isSidechain":true,"message":{{"role":"assistant","model":"m","content":[{{"type":"text","text":"Third."}}]}}}}"#).unwrap();
+        let Json(news) = get("call1", Some(1), None).await.unwrap();
+        assert_eq!((news.total, news.next_cursor), (4, Some(3)));
         // Unknown agents and path tricks are not found.
         assert_eq!(
             get("nope", None, None).await.unwrap_err(),

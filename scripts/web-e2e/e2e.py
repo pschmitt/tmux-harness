@@ -2587,6 +2587,32 @@ def hosts(url):
         g.screenshot(path="hosts-board.png")
         step("listed, and the one that does not answer")
 
+        # Browsers let one WebSocket at a time wait for its server: a host that is off must not hold up the others
+        hang = far.parent / "hang"
+        hang.touch()
+        opens = """async (first) => {
+          const at = performance.now(), own = location.origin.replace('http', 'ws')
+          const opened = (path) => new Promise((done) => {
+            const s = new WebSocket(own + path)
+            s.onopen = () => { s.close(); done(performance.now() - at) }
+            s.onerror = () => done(-1)
+          })
+          if (first) void opened(first)
+          return await opened('/v1/events')
+        }"""
+        time.sleep(3.5)
+        off = b.new_page(viewport={"width": 1280, "height": 860})
+        off.on("pageerror", lambda e: errs.append(str(e)))
+        off.goto(url)
+        expect(off.locator("nav a.row[href^='#/s/']")).to_have_count(3)
+        took = off.evaluate(opens, None)
+        assert 0 <= took < 1200, ("the page asks by a plain request first", took)
+        took = off.evaluate(opens, "/h/asleep/v1/events")
+        assert 0 <= took < 5000, ("and the gateway does not let one wait", took)
+        off.close()
+        hang.unlink()
+        step("one that is off holds up no other")
+
         # On a phone that is one line at the end of the list
         phone = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
         m = phone.new_page()
@@ -5720,41 +5746,65 @@ def tasks(url):
         assert talk.evaluate("e=>e.scrollTop") < 100, "stays where one reads"
         step("a subagent's conversation, live")
 
-        # On a slow line: its shape until it is there, and what was seen before at once
+        # On a slow line: its shape until it is there, a page at a time, and never waiting for the live stream
         slow = b.new_context(viewport={"width": 390, "height": 780}, color_scheme="dark", has_touch=True, is_mobile=True).new_page()
         watch(slow)
-        held = [True]
-        asked = []
+        stuck, held, streams, pages = [True], [], [], []
 
         def stalls(ws):
-            asked.append(ws.url)
-            if not held[0]:
+            streams.append(ws.url)
+            if not stuck[0]:
                 ws.connect_to_server()
 
+        def first(route):
+            pages.append(route.request.url)
+            if len(pages) == 1:
+                return held.append(route)
+            route.continue_()
+
         slow.route_web_socket(re.compile("/tasks/.*/stream"), stalls)
+        slow.route(re.compile("/tasks/.*/items"), first)
         slow.goto(g.url)
         sheet = slow.locator("section.drawer")
         survey = sheet.locator("li:has(.label)").filter(has_text="Survey the parser").get_by_role("button")
         background(slow).click()
+        expect(survey).to_be_visible()
+        for _ in range(50):
+            if pages:
+                break
+            slow.wait_for_timeout(100)
+        assert len(pages) == 1 and "limit=20" in pages[0], ("read ahead by the list", pages)
         survey.click()
         soon = sheet.get_by_role("status").filter(has_text="Loading activity")
         expect(soon).to_be_visible()
-        expect(soon).not_to_contain_text("slow")
+        expect(soon).not_to_contain_text("Slow")
         shot("tasks-agent-loading.png", slow)
         expect(soon).to_contain_text("Loading. Slow connection")
         shot("tasks-agent-slow.png", slow)
-        assert "last=60" in asked[0], asked
+        assert len(pages) == 1, ("the one that is on its way is the one", pages)
+        held[0].continue_()
+        read = sheet.get_by_role("log")
+        expect(read).to_contain_text("One more.")
+        expect(soon).to_have_count(0)
+        expect(read).not_to_contain_text("I will search for it.")
+        assert "last=20" in streams[0], streams
+        # What was before comes by itself, and what one reads stays in place
+        read.evaluate("e => { e.dispatchEvent(new WheelEvent('wheel')); e.scrollTop = 5 }")
+        expect(read).to_contain_text("I will search for it.")
+        assert any("before=" in p for p in pages), pages
+        assert read.evaluate("e => e.scrollTop") > 300, "what one reads stays"
+        expect(read.get_by_text("Caller 14 is", exact=False)).to_have_count(1)
+        expect(sheet.get_by_role("button", name="Show earlier messages")).to_have_count(0)
         back = sheet.get_by_role("button", name="All panels and tasks")
         back.click()
-        held[0] = False
+        # Again: at once, and live as soon as the stream is there
+        stuck[0] = False
         survey.click()
-        expect(sheet.get_by_role("log")).to_contain_text("One more.")
+        expect(read).to_contain_text("One more.", timeout=2000)
         expect(soon).to_have_count(0)
-        back.click()
-        held[0] = True
-        survey.click()
-        expect(sheet.get_by_role("log")).to_contain_text("One more.", timeout=2000)
-        expect(soon).to_have_count(0)
+        says([{"type": "text", "text": "And another."}])
+        expect(read).to_contain_text("And another.")
+        expect(read.get_by_text("One more.")).to_have_count(1)
         slow.context.close()
         step("a subagent on a slow line")
 
@@ -5873,6 +5923,7 @@ def look_at_board(b, url, errs, expect):
         g.route_web_socket(re.compile("/v1/events"), events)
         if hosts:
             g.route("**/hosts", lambda r: r.fulfill(json={"here": "", "hosts": [{"name": h, "label": h} for h in ["", *hosts]]}))
+            g.route("**/h/far/v1/health", lambda r: r.fulfill(json={}))
             g.route("**/h/asleep/**", lambda r: r.fulfill(status=502, body="No route to host"))
         g.goto(url)
         expect(g.locator("main :is(.ask, .item, .answer)").first).to_be_visible()

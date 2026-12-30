@@ -378,7 +378,7 @@
       {#key shown}
         {#if !panel}
           {#if !dock.task}
-            <TaskList panels={dock.list(session)} {tasks} bind:finished onopen={(id) => dock.show(id)} onpanel={(pane) => dock.look(pane)} onact={(pane, what) => void dock.act(session!.id, pane, what)} />
+            <TaskList conversation={session!.id} panels={dock.list(session)} {tasks} bind:finished onopen={(id) => dock.show(id)} onpanel={(pane) => dock.look(pane)} onact={(pane, what) => void dock.act(session!.id, pane, what)} />
           {:else if talks}
             <TaskItems conversation={session!.id} id={dock.task} {task} onlink={(l) => (link = l)} />
           {:else}

@@ -110,11 +110,11 @@ impl Drop for Gateway {
 fn remotes(dir: &Path) -> Vec<Arc<Remote>> {
     let script = dir.join("ssh");
     let text = format!(
-        r#"case "$*" in *asleep*) echo "No route to host" >&2; exit 255;; esac
+        r#"case "$*" in *asleep*) [ ! -e {0}/hang ] || exec sleep 30; echo "No route to host" >&2; exit 255;; esac
 while [ $# -gt 1 ]; do
   case "$1 $2" in
     "-L "*.speech:*) ln -s "${{2#*:}}" "${{2%%:*}}"; exit;;
-    "-L "*) ln -s {}/daemon.sock "${{2%%:*}}"; exit;;
+    "-L "*) ln -s {0}/daemon.sock "${{2%%:*}}"; exit;;
   esac
   shift
 done
@@ -1055,6 +1055,18 @@ async fn reaches_other_hosts() {
     assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
     assert!(answer.contains("host_unreachable"), "{answer}");
     assert!(answer.contains("No route to host"), "{answer}");
+
+    // A WebSocket does not wait for it: the browser would hold back all others
+    std::fs::write(g.dir.join("hang"), "").unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(3100)).await;
+    let asked = std::time::Instant::now();
+    let head = format!(
+        "GET /h/asleep/v1/events HTTP/1.1{ALICE}{OURS}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="
+    );
+    let answer = g.ask(&head, "").await;
+    assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
+    assert!(answer.contains("still connecting"), "{answer}");
+    assert!(asked.elapsed().as_secs() < 5, "{:?}", asked.elapsed());
 
     // The same checks as here
     for path in [

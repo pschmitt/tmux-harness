@@ -152,7 +152,11 @@ class Sessions {
     let failures = 0
     let known = false
     while (!signal.aborted) {
-      const { opened } = await listen(daemon(name, 'events?steps=1&windows=1'), (frame) => {
+      const health = () => call('GET', daemon(name, 'health'), undefined, signal).then(() => undefined, (error) => error)
+      // Browsers let only one WebSocket at a time wait for its server. One for a host that is off would hold up all
+      // the others, for a conversation that is there too, so a plain request finds out first
+      let problem = name ? await health() : undefined
+      const { opened } = problem ? { opened: false } : await listen(daemon(name, 'events?steps=1&windows=1'), (frame) => {
         failures = 0
         if (known && frame.type === 'snapshot') this.#again()
         known = true
@@ -164,7 +168,7 @@ class Sessions {
       let off = false
       if (!opened) {
         // A refused socket does not say why
-        const problem = await call('GET', daemon(name, 'health')).then(() => undefined, (error) => error)
+        problem ??= await health()
         // For the unnamed one it is mostly the server itself that is not well
         if (problem instanceof ApiError && problem.status !== 401 && (name || away(problem))) {
           off = true

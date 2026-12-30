@@ -5,11 +5,14 @@
   import { context } from './lib/menu.svelte'
   import { panelMenu } from './lib/menus'
   import { finished as steps, status } from './lib/panels'
+  import { ahead } from './lib/subagents'
   import { duration, openable, ordered, outcome } from './lib/tasks'
   import type { Panel, Task } from './lib/types'
+  import { untrack } from 'svelte'
 
   /** The panels of the agent and what it runs in the background, as one list. */
-  let { panels, tasks, finished = $bindable(false), onopen, onpanel, onact }: {
+  let { conversation, panels, tasks, finished = $bindable(false), onopen, onpanel, onact }: {
+    conversation: string
     panels: Panel[]
     tasks: Task[]
     /** Those that ended are shown too; else they are folded, as in TermuxPP. */
@@ -38,6 +41,13 @@
     return [word[status(p)], p.kind === 'progress' ? '' : kinds[p.kind], progress && `${steps(progress)} of ${progress.steps.length}`, step].filter(Boolean).join(' · ')
   }
   let live = $derived(runs.length > 0)
+
+  // One of them is likely to be opened next
+  $effect(() => {
+    const [of, stop] = [conversation, new AbortController()]
+    void ahead(of, untrack(() => tasks), stop.signal)
+    return () => stop.abort()
+  })
 
   let now = $state(Date.now())
   $effect(() => {

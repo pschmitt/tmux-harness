@@ -485,7 +485,7 @@ pub async fn attach(
     upgrade: WebSocketUpgrade,
 ) -> Response {
     let id = format!("@{window}");
-    let lease = match at.ready().await {
+    let lease = match at.ready_soon().await {
         Ok(lease) => lease,
         Err(answer) => return answer,
     };

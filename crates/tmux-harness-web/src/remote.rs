@@ -24,6 +24,8 @@ use crate::Config;
 use crate::looks::Look;
 
 const CONNECT: Duration = Duration::from_secs(20);
+/// How long a WebSocket waits for that.
+const SOON: Duration = Duration::from_millis(1500);
 /// Requests that come together fail together, not one timeout after the other.
 const RETRY: Duration = Duration::from_secs(3);
 /// Long enough to put the phone away and come back to a host that is there.
@@ -88,10 +90,33 @@ impl At {
     }
 
     pub async fn ready(&self) -> Result<Option<Lease>, Response> {
+        self.ready_within(None).await
+    }
+
+    /// For a WebSocket, which must not wait long: a browser opens the next one
+    /// to this server only when this one is answered, so a host that is off
+    /// would hold up those for all the others.
+    pub async fn ready_soon(&self) -> Result<Option<Lease>, Response> {
+        self.ready_within(Some(SOON)).await
+    }
+
+    async fn ready_within(&self, longest: Option<Duration>) -> Result<Option<Lease>, Response> {
         let Some(remote) = &self.0 else {
             return Ok(None);
         };
-        remote.ready().await.map(Some).map_err(|why| {
+        let ready = match longest {
+            None => remote.ready().await,
+            Some(longest) => {
+                let remote = remote.clone();
+                // Goes on by itself, so that the next attempt finds it open
+                let connecting = tokio::spawn(async move { remote.ready().await });
+                match timeout(longest, connecting).await {
+                    Ok(done) => done.unwrap_or_else(|e| Err(e.to_string())),
+                    Err(_) => Err("still connecting".into()),
+                }
+            }
+        };
+        ready.map(Some).map_err(|why| {
             let message = format!("{} is not responding: {why}", remote.name);
             let body = serde_json::json!({ "code": "host_unreachable", "message": message });
             (StatusCode::BAD_GATEWAY, Json(body)).into_response()

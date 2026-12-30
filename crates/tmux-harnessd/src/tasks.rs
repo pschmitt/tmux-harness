@@ -32,7 +32,7 @@ use crate::server::{AppState, lookup_session};
 /// A subagent's messages in the first frame, unless the client asks for more.
 const FIRST_ITEMS: usize = 300;
 /// The longest body of a tool call, in characters.
-const MAX_BODY: usize = 20_000;
+pub(crate) const MAX_BODY: usize = 20_000;
 /// How much of an output that is already long is shown.
 const TAIL: u64 = 256 * 1024;
 const KEEP_LINES: usize = 5000;
@@ -159,6 +159,15 @@ fn source(session: &SessionInfo, id: &str) -> Option<Source> {
         .and_then(|t| t.transcript.clone())
         .or_else(|| started_by(session, id))?;
     transcript(session, &named).map(Source::Items)
+}
+
+/// The conversation of a subagent by its transcript, its task or the call that
+/// started it. Blocking.
+pub fn conversation(session: &SessionInfo, id: &str) -> Option<Transcript> {
+    transcript(session, id).or_else(|| match source(session, id)? {
+        Source::Items(from) => Some(from),
+        Source::Output(_) => None,
+    })
 }
 
 #[derive(Debug, Default, serde::Deserialize)]

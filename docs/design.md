@@ -1517,7 +1517,7 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   shortened; `detail` a subagent's type and model (`explorer · model-x`);
   `status` `running`, `completed`, `failed` or `killed`; times are Unix
   milliseconds; `transcript` names the subagent's transcript for
-  `GET /v1/sessions/{id}/tasks/{transcript}/items`; `stream` is true when what
+  `GET /v1/sessions/{id}/tasks/{task}/items`; `stream` is true when what
   the task does can be followed (`GET /v1/sessions/{id}/tasks/{task}/stream`),
   the file it is read from stays inside the daemon. All running tasks and the
   latest 20 finished ones are kept. The parser's `ActivityFold` (core crate,
@@ -1688,14 +1688,17 @@ agy tries to save the choice in its `settings.json`, and records the command in
   stays refused while the agent works. The session's
   `permissionMode` is updated at once. Switching goes over HTTP only: the
   WebSocket takes no model switch either.
-- **`GET /v1/sessions/{id}/tasks/{transcript}/items`**, implemented: the
-  transcript of a subagent (a task's `transcript`), read-only, as
+- **`GET /v1/sessions/{id}/tasks/{task}/items`**, implemented: the
+  transcript of a subagent, read-only, by a task's `transcript` or `id` or by the
+  tool call that started it, as
   `{"items": [...], "nextCursor": n, "total": n}` with the items of
   `/messages` and the same paging parameters (the newest page
   first). Claude Code: `<session>/subagents/agent-<id>.jsonl` next to the
   session's transcript; Codex: the child thread's rollout; OpenCode: the child
-  session in the database; agy: the subagent conversation's transcript. Parsed
-  per request. `404` for anything else.
+  session in the database; agy: the subagent conversation's transcript. Bodies of
+  tool calls are cut at 20,000 characters, or at `maxBody`. The transcript stays
+  followed for a minute after a request, so that the stream and the pages before
+  need not read it again. `404` for anything else.
 - **`GET /v1/sessions/{id}/tasks/{task}/stream`**, implemented: a WebSocket
   with what a task does, live. `{task}` is the id of a task, or of the Claude
   tool call that started a subagent: `agent-<id>.meta.json` names that call

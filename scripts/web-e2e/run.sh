@@ -113,7 +113,7 @@ Host far*
   IdentityFile $dir/key
   IdentitiesOnly yes
 Host asleep
-  ProxyCommand sh -c 'echo "No route to host" >&2; exit 1'
+  ProxyCommand sh -c 'while [ -e $dir/hang ]; do sleep 0.2; done; echo "No route to host" >&2; exit 1'
 Host *
   StrictHostKeyChecking no
   UserKnownHostsFile $dir/known_hosts

@@ -128,7 +128,12 @@ pub async fn forward(
         Ok(req) => req,
         Err(answer) => return answer,
     };
-    let lease = match at.ready().await {
+    let ready = if req.headers().contains_key(header::UPGRADE) {
+        at.ready_soon().await
+    } else {
+        at.ready().await
+    };
+    let lease = match ready {
         Ok(lease) => lease,
         Err(answer) => return answer,
     };

@@ -552,15 +552,24 @@ only one panel, it opens at once. On a phone the button goes ten minutes
 after the last task has ended, unless there are panels.
 
 - **A subagent** opens as a conversation of its own, live and read-only. It
-  starts with the latest 60 messages; one that was open before shows what it had
-  until the news is in.
+  starts with the latest 20 messages, and those before come as one scrolls up. The
+  open list reads those ahead that are likely to be opened next (what runs, then
+  the latest that ended), and one that was open before shows what it had until the
+  news is in (`lib/subagents.ts`).
 - **A command** opens as a log, like a panel's.
 - *Open* on the step that started one leads to the same place, also when the
   list has forgotten a subagent of Claude's.
 
 Which agents offer what is in [design.md](design.md) ("Activity"). What cannot
 be opened is listed without a button. A host whose daemon has no `stream` yet
-shows a subagent as it was when it was opened, once it has ended.
+shows a subagent as it was when it was opened.
+
+**Pages by requests, news by a stream.** A browser lets only one WebSocket at a
+time wait for its server, and all others to that server wait behind it. What is
+to be seen at once therefore comes by a plain request, and nothing opens a
+WebSocket for a host before a plain request has found it there. The gateway also
+refuses one after 1.5 seconds if that host is not connected yet, and goes on
+connecting.
 
 ### Saved resets
 
