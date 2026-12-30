@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The Android app on an Android that adb reaches (an emulator or a container; $ANDROID_SERIAL), against the real
 # daemon and gateway with invented data, a stand-in for the OpenID Connect provider, and TLS from a certificate that
-# only this run and its build of the app know. Never on a phone in use: it removes and installs the app's test build.
+# only this run and its build of the app know. It removes and installs the app's test build, and changes the browser and
+# more on the device; on a phone in use, set PHONE=1 (drive.py). With APK=FILE nothing is built.
 # Screenshots land in $OUT (default: ./android-e2e-out). Run it on an rworker:
 #   nix develop .#android-e2e -c scripts/android-e2e/run.sh [TEST...]
 set -euo pipefail
@@ -12,7 +13,7 @@ out=${OUT:-$PWD/android-e2e-out}
 target=${CARGO_TARGET_DIR:-$repo/target}
 port=${PORT:-8443}
 
-[[ -f $repo/crates/tmux-harness-web/web/dist/index.html ]] || {
+[[ -n ${APK:-} || -f $repo/crates/tmux-harness-web/web/dist/index.html ]] || {
   echo "build the page first: npm ci && npm run build in crates/tmux-harness-web/web" >&2
   exit 1
 }
@@ -32,10 +33,13 @@ if [[ ! -f $tls/server.pem || ! -f $raw/test_ca.pem ]]; then
   cp "$tls/ca.pem" "$raw/test_ca.pem"
 fi
 
-(cd "$repo" && cargo build -q -p tmux-harnessd -p tmux-harness-web -p tmux-harness) &
-gradle -p "$repo/android" --console=plain -q assembleE2e
-wait $!
-apk=$repo/android/app/build/outputs/apk/e2e/app-e2e.apk
+apk=${APK:-}
+if [[ -z $apk ]]; then
+  (cd "$repo" && cargo build -q -p tmux-harnessd -p tmux-harness-web -p tmux-harness) &
+  gradle -p "$repo/android" --console=plain -q assembleE2e
+  wait $!
+  apk=$repo/android/app/build/outputs/apk/e2e/app-e2e.apk
+fi
 
 dir=$(mktemp -d /tmp/tmp.XXXXXXXXXX)
 pids=()
@@ -52,6 +56,10 @@ mkdir -p "$dir"/{bin,run,work/app}
 { echo "#!$(readlink -f "$(command -v bash)")"; tail -n +2 "$repo/scripts/web-e2e/claude"; } >"$dir/bin/claude"
 chmod +x "$dir/bin/claude"
 (
+  # Nothing of whoever runs this: their agents' folders and settings would show up on the phone
+  while read -r name; do
+    [[ $name == PATH ]] || unset "$name"
+  done < <(compgen -e)
   export HOME=$dir PATH=$dir/bin:$PATH SHELL=/bin/sh LANG=C.UTF-8 XDG_RUNTIME_DIR=$dir/run
   export XDG_STATE_HOME=$dir/state XDG_DATA_HOME=$dir/data XDG_CACHE_HOME=$dir/cache
   python3 "$repo/scripts/web-e2e/e2e.py" seed "$dir/work/app" >"$dir/seed.jsonl"
@@ -96,4 +104,4 @@ EOF
 nginx -e "$out/nginx.log" -c "$dir/nginx.conf" &
 pids+=($!)
 
-OUT=$out PORT=$port APK=$apk TMUX_SOCKET=$dir/tmux.sock WORK=$dir python3 "$here/drive.py" "$@"
+OUT=$out PORT=$port APK=$apk CA=$tls/ca.pem TMUX_SOCKET=$dir/tmux.sock WORK=$dir python3 "$here/drive.py" "$@"

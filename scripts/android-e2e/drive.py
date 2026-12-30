@@ -3,15 +3,24 @@
 the WebView's debugging port, which only the test's build of the app has.
 
 usage: drive.py [TEST...]   (without one: all, in their order; each goes on where the one before it left the app)
+
+With PHONE=1 it is careful with a phone that somebody uses: it leaves the browser, the log and all files that are not
+its own alone, puts the rotation back, and signs in without the browser.
 """
 
+import base64
+import hashlib
+import http.cookiejar
 import json
 import os
 import pathlib
 import re
+import secrets
+import ssl
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
@@ -23,6 +32,10 @@ BROWSER = os.environ.get("BROWSER", "org.chromium.chrome")
 OUT = pathlib.Path(os.environ["OUT"])
 PORT = int(os.environ["PORT"])
 SERVER = f"localhost:{PORT}"
+PHONE = os.environ.get("PHONE") == "1"
+# What a phone in use is spared: they show its files, or open or change its browser
+CONTAINER_ONLY = {"signin", "files", "outside"}
+PICTURE = "tmux-harness-e2e.png"
 
 
 def adb(*args, check=True, binary=False):
@@ -44,7 +57,7 @@ def until(what, tell, seconds=20):
         try:
             got = what()
             # A node without others in it counts as false
-            if got or isinstance(got, ET.Element):
+            if isinstance(got, ET.Element) or got:
                 return got
             trouble = got
         except (OSError, RuntimeError, KeyError, ValueError, IndexError, ET.ParseError, websocket.WebSocketException) as e:
@@ -108,16 +121,19 @@ class Web:
         self.line = websocket.create_connection(found[0]["webSocketDebuggerUrl"], timeout=15, suppress_origin=True)
         self.n = 0
 
-    def ask(self, script):
+    def call(self, method, **params):
         self.n += 1
-        params = {"expression": script, "returnByValue": True, "awaitPromise": True, "userGesture": True}
-        self.line.send(json.dumps({"id": self.n, "method": "Runtime.evaluate", "params": params}))
+        self.line.send(json.dumps({"id": self.n, "method": method, "params": params}))
         while True:
             said = json.loads(self.line.recv())
             if said.get("id") == self.n:
-                if "exceptionDetails" in said.get("result", {}):
-                    raise RuntimeError(json.dumps(said["result"]["exceptionDetails"])[:500])
-                return said["result"]["result"].get("value")
+                return said.get("result", {})
+
+    def ask(self, script):
+        said = self.call("Runtime.evaluate", expression=script, returnByValue=True, awaitPromise=True, userGesture=True)
+        if "exceptionDetails" in said:
+            raise RuntimeError(json.dumps(said["exceptionDetails"])[:500])
+        return said["result"].get("value")
 
     def close(self):
         self.line.close()
@@ -272,6 +288,38 @@ def test_signin():
     assert not leaks, f"in the log: {leaks[:3]}"
 
 
+def test_session():
+    """On a phone in use: a session as the browser would hand it over, but fetched here and put into the WebView."""
+    trust = ssl.create_default_context(cafile=os.environ["CA"])
+    # The test's own authority is a plain one
+    trust.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    keep = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=trust), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
+    )
+    verifier = secrets.token_urlsafe(32)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    page = keep.open(f"https://{SERVER}/auth/app?challenge={challenge}")
+    go = re.search(r"href='(/yes[^']*)'", page.read().decode())[1].replace("&amp;", "&")
+    handed = keep.open(urllib.parse.urljoin(page.url, go)).read().decode()
+    code = re.search(r'signed-in\?code=([^"]+)"', handed)[1]
+    body = json.dumps({"code": code, "verifier": verifier}).encode()
+    asked = urllib.request.Request(
+        f"https://{SERVER}/auth/app/session", body, {"Content-Type": "application/json", "Origin": f"https://{SERVER}"}
+    )
+    name, value = keep.open(asked).headers["Set-Cookie"].split(";")[0].split("=", 1)
+    web = app("")
+    try:
+        put = {"name": name, "value": value, "url": f"https://{SERVER}/", "path": "/", "secure": True, "httpOnly": True, "expires": time.time() + 3600}
+        assert web.call("Network.setCookie", **put).get("success"), "the WebView does not take the session"
+    finally:
+        web.close()
+    # It writes the cookies down when it leaves the screen
+    sh("input keyevent KEYCODE_HOME")
+    time.sleep(2)
+    sh(f"am force-stop {APP}; am start -W -n {MAIN}")
+    wait("!!document.querySelector(\"a[href^='#/s/']\")", "the page is not signed in", 40)
+
+
 def test_keyboard():
     """The keyboard takes its room from the page, and nothing is below the bars."""
     talk()
@@ -280,8 +328,9 @@ def test_keyboard():
     press(PROMPT)
     until(lambda: "mInputShown=true" in sh("dumpsys input_method | grep -m1 mInputShown=", check=False), "no keyboard")
     wait(f"innerHeight < {before} - 100", "the keyboard covers the page")
+    # Some keyboards make its first letter a capital
     write("typed here")
-    wait(f"{TOLD}.includes('typed here')", "it does not arrive in the prompt")
+    wait(f"/typed here/i.test({TOLD})", "it does not arrive in the prompt")
     time.sleep(1)
     shot("09-keyboard")
     bottom = ask(f"{PROMPT}.getBoundingClientRect().bottom <= innerHeight")
@@ -295,14 +344,19 @@ def test_rotation():
     """Turning the phone keeps the page as it is."""
     talk()
     ask("window.kept = 1")
-    sh("settings put system accelerometer_rotation 0; settings put system user_rotation 1")
-    wait("innerWidth > innerHeight", "it does not turn")
-    time.sleep(1)
-    shot("10-landscape")
-    assert ask("window.kept") == 1, "the page was loaded again"
-    assert "typed here" in ask(TOLD), "the draft is gone"
-    sh("settings put system user_rotation 0")
-    wait("innerWidth < innerHeight", "it does not turn back")
+    was = {key: sh(f"settings get system {key}") for key in ("accelerometer_rotation", "user_rotation")}
+    try:
+        sh("settings put system accelerometer_rotation 0; settings put system user_rotation 1")
+        wait("innerWidth > innerHeight", "it does not turn")
+        time.sleep(1)
+        shot("10-landscape")
+        assert ask("window.kept") == 1, "the page was loaded again"
+        assert "typed here" in ask(TOLD).lower(), "the draft is gone"
+        sh("settings put system user_rotation 0")
+        wait("innerWidth < innerHeight", "it does not turn back")
+    finally:
+        for key, value in was.items():
+            sh(f"settings delete system {key}" if value == "null" else f"settings put system {key} {value}")
 
 
 def test_death():
@@ -318,7 +372,7 @@ def test_death():
     sh(f"am start -W -n {MAIN}")
     wait(f"location.hash === {json.dumps(was)} && !!{PROMPT}", "it comes back elsewhere", 30)
     assert pid() != old
-    wait(f"{TOLD}.includes('typed here')", "the draft is gone")
+    wait(f"/typed here/i.test({TOLD})", "the draft is gone")
     clear()
 
 
@@ -365,10 +419,10 @@ def test_share():
     clear()
 
     shot("share")
-    adb("push", OUT / "share.png", "/sdcard/Pictures/a picture.png")
-    sh("content call --uri content://media --method scan_volume --arg external_primary >/dev/null 2>&1; am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file:///sdcard/Pictures/a%20picture.png' >/dev/null", check=False)
+    adb("push", OUT / "share.png", f"/sdcard/Pictures/{PICTURE}")
+    sh(f"am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file:///sdcard/Pictures/{PICTURE}' >/dev/null", check=False)
     row = until(
-        lambda: re.search(r"_id=(\d+)", sh("content query --uri content://media/external/images/media --projection _id:_display_name | grep 'a picture'", check=False)),
+        lambda: re.search(r"_id=(\d+)", sh(f"content query --uri content://media/external/images/media --projection _id --where \"_display_name=\'{PICTURE}\'\"", check=False)),
         "Android does not list the picture",
     )
     uri = f"content://media/external/images/media/{row[1]}"
@@ -378,10 +432,11 @@ def test_share():
     time.sleep(1)
     shot("14-share-picture")
     press("document.querySelector('dialog[open] .talks button')")
-    wait("document.querySelector('[aria-label=Attachments]')?.innerText.includes('a picture') || !!document.querySelector('[aria-label=Attachments] img')", "the picture is not attached", 30)
+    wait("document.querySelector('[aria-label=Attachments]')?.innerText.includes('tmux-harness-e2e') || !!document.querySelector('[aria-label=Attachments] img')", "the picture is not attached", 30)
     time.sleep(1)
     shot("15-attached")
     ask("document.querySelectorAll('[aria-label=Attachments] button').forEach((b) => /Remove/.test(b.ariaLabel || b.title) && b.click())")
+    sh(f"content delete --uri {uri}; rm -f /sdcard/Pictures/{PICTURE}", check=False)
 
 
 def test_back():
@@ -500,10 +555,23 @@ def test_signout():
     shot("20-signed-out")
 
 
+def test_hold():
+    """Not a test: leaves all as it is, for a look by hand, until the file $OUT/go is there."""
+    talk()
+    print("holds", flush=True)
+    until((OUT / "go").exists, "nobody let go", 3600)
+    (OUT / "go").unlink()
+
+
 def main():
     tests = {name[5:]: test for name, test in globals().items() if name.startswith("test_")}
     chosen = sys.argv[1:] or list(tests)
+    if PHONE:
+        chosen = [name for name in chosen if name not in CONTAINER_ONLY]
+    if not sys.argv[1:]:
+        chosen = [name for name in chosen if name != "hold" and (PHONE or name != "session")]
     failed = []
+    began = sh("date '+%m-%d %H:%M:%S.000'")
     for name in chosen:
         start = time.time()
         try:
@@ -516,11 +584,12 @@ def main():
                 shot(f"failed-{name}")
             except Exception:  # noqa: BLE001
                 pass
-    (OUT / "logcat.txt").write_text(adb("logcat", "-d", check=False))
-    crashes = adb("logcat", "-d", "-b", "crash", check=False)
+    if not PHONE:
+        (OUT / "logcat.txt").write_text(adb("logcat", "-d", check=False))
+    crashes = adb("logcat", "-d", "-b", "crash", "-T", began, check=False)
     if APP in crashes:
         failed.append("crash")
-        print(crashes[-3000:])
+        print("\n".join(line for line in crashes.splitlines() if "AndroidRuntime" in line)[-3000:])
     sys.exit(f"failed: {', '.join(failed)}" if failed else 0)
 
 

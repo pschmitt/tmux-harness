@@ -97,7 +97,8 @@ Each change of the app on `main` is built by the CI and published as the
 permanent key, so one installs over the other. `SHA256SUMS` and a build attestation are next to it:
 
 ```sh
-gh attestation verify tmux-harness-android-latest-app-release.apk --repo pschmitt/tmux-harness
+gh attestation verify tmux-harness-android-latest-app-release.apk --repo pschmitt/tmux-harness \
+  --signer-repo pschmitt/ci-workflows
 ```
 
 An F-Droid repository can take it from there; name, description and icon for it are in `android/fdroid/`.
