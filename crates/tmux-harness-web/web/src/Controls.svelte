@@ -9,8 +9,8 @@
   import { level, meters } from './lib/usage'
   import { usage } from './lib/usage.svelte'
 
-  /** `inside`: in the prompt box, with less room; what is not usual shows below it. */
-  let { session, phase, inside = false }: { session: Session; phase?: string; inside?: boolean } = $props()
+  /** `inside`: in the prompt box, with less room; what is not usual shows below it. `still`: only to look at, while a swipe pulls it in. */
+  let { session, phase, inside = false, still = false }: { session: Session; phase?: string; inside?: boolean; still?: boolean } = $props()
 
   let can = $derived(choices(session.agent))
   let model = $derived(controls.get(session.id, 'model'))
@@ -21,7 +21,7 @@
   let asked = $derived(`${session.host} ${session.agentId ?? session.agent} ${session.model}`)
   $effect(() => {
     void asked
-    untrack(() => models(session)).then((all) => (list = all), () => (list = []))
+    if (!still) untrack(() => models(session)).then((all) => (list = all), () => (list = []))
   })
   let levels = $derived(can.effort ? efforts(list, session.model) : [])
   let effort = $derived(controls.get(session.id, 'effort'))
@@ -34,7 +34,7 @@
   let numbers = $derived(!inside ? shown.slice(0, 2) : worst && level(worst.percent) !== 'done' ? [worst] : [])
 
   const open = (what: What | 'usage') => (controls.picking = { id: session.id, what })
-  $effect(() => () => (controls.picking = undefined))
+  $effect(() => () => { if (!still) controls.picking = undefined })
 </script>
 
 <div class={["controls", { inside }]} role="group" aria-label="Agent settings">
@@ -74,7 +74,7 @@
   {/if}
 </div>
 
-{#if controls.picking?.id === session.id}
+{#if !still && controls.picking?.id === session.id}
   {#key controls.picking.what}<Picker {session} {phase} what={controls.picking.what} />{/key}
 {/if}
 

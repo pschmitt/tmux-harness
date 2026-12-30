@@ -5,7 +5,8 @@
   import { motion } from './lib/prefs.svelte'
   import type { Dialog } from './lib/types'
 
-  let { dialog, onrespond }: { dialog: Dialog; onrespond: (action: string, more?: object) => Promise<boolean> } = $props()
+  /** `still`: it was seen already, or is only to look at, so it does not fly in. */
+  let { dialog, still = false, onrespond }: { dialog: Dialog; still?: boolean; onrespond: (action: string, more?: object) => Promise<boolean> } = $props()
 
   let busy = $state(false)
   /** As for the rows of the list: a double press meant for the question before must not answer this one. */
@@ -76,7 +77,7 @@
 
 <svelte:window onkeydown={digit} />
 
-<section bind:this={box} data-question aria-label="The agent asks" in:fly={{ y: 30, duration: motion(320) }}>
+<section bind:this={box} data-question aria-label="The agent asks" in:fly={{ y: 30, duration: still ? 0 : motion(320) }}>
   {#if questions.length}
     <form onsubmit={submit}>
       {#each questions as q, i}

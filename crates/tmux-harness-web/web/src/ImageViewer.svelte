@@ -205,7 +205,7 @@
 <style>
   dialog { width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; padding: 0; overflow: hidden; border: 0; border-radius: 0; background: color-mix(in oklab, var(--ground) 93%, transparent); }
   /* A long name must not make it wider than the screen */
-  .viewer { position: relative; display: grid; height: 100%; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; }
+  .viewer { position: relative; display: grid; height: 100%; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; }
   header { display: flex; align-items: center; gap: 0.25rem; padding: 0.6rem 0.75rem 0.6rem 1.25rem; }
   header p { display: flex; flex: 1; gap: 1rem; min-width: 0; color: var(--quiet); white-space: nowrap; }
   header p b { color: var(--text); }
@@ -226,7 +226,7 @@
   .turn:disabled { visibility: hidden; }
   .before { left: 1rem; }
   .after { right: 1rem; }
-  .strip { display: flex; gap: 0.4rem; padding: 0.25rem 1rem max(0.75rem, env(safe-area-inset-bottom)); overflow-x: auto; }
+  .strip { display: flex; gap: 0.4rem; padding: 0.25rem 1rem 0.75rem; overflow-x: auto; }
   .strip button { flex: none; width: 4rem; height: 3.2rem; padding: 0; overflow: hidden; border: 2px solid transparent; border-radius: 10px; opacity: 0.6; }
   .strip button:first-child { margin-left: auto; }
   .strip button:last-child { margin-right: auto; }

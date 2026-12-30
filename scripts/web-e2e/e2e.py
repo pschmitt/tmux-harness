@@ -530,6 +530,7 @@ def layouts(b, url, errs):
     done(g)
     text_size(b, url, errs)
     system_bars(b, url, errs)
+    swiped_in(b, url, errs)
 
 
 def test(url):
@@ -1420,6 +1421,74 @@ def system_bars(b, url, errs):
     c.close()
 
 
+def swiped_in(b, url, errs):
+    """What a swipe pulls in has its whole header and prompt from the start, and they stay as they are."""
+    from playwright.sync_api import expect
+
+    def one(n, title, **more):
+        return {"id": f"claude:in{n}", "agent": "claude", "paneId": f"%{n}", "tmuxSession": "$1", "tmuxSessionName": "work", "windowId": f"@{n}", "windowIndex": n,
+                "windowName": f"in{n}", "title": title, "cwd": "/srv/app", "state": "idle", "since": 1000 - n, "rank": n, "model": "claude-opus-4-8", "effort": "high",
+                "tokens": {"contextPercent": 66}, **more}
+
+    ask = {"id": "q", "question": "Go on?", "options": [{"key": "1", "label": "Yes"}, {"key": "2", "label": "No"}]}
+    all_of = [one(1, "The first"), one(2, "At rest"), one(3, "At work", state="working"), one(4, "With a draft"), one(5, "Asks", state="waiting", dialog=ask)]
+    # Where each part is and what it says, within its conversation
+    parts = """(root) => {
+      const at = root.getBoundingClientRect(), seen = {}
+      const all = { field: '.prompt-field', attach: 'button.attach', mic: '.mic', go: '.send, .stop', model: '.model', effort: '.effort', context: '.numbers',
+        terminal: 'header a[aria-label=Terminal]', menu: 'header .menu', title: 'header .about', window: 'header .window', question: '[data-question]' }
+      for (const [name, css] of Object.entries(all)) {
+        const e = [...root.querySelectorAll(css)].find((e) => (root.matches('.beside') || !e.closest('.beside')) && e.offsetWidth)
+        if (!e) continue
+        const r = e.getBoundingClientRect(), look = getComputedStyle(e)
+        seen[name] = [Math.round(r.x - at.x), Math.round(r.y - at.y), Math.round(r.width), Math.round(r.height), look.color, look.backgroundColor, e.innerText.trim() || e.dataset.placeholder || e.placeholder || '']
+      }
+      return seen
+    }"""
+    for kind in ("traditional", "compact"):
+        c = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark", reduced_motion="reduce")
+        c.add_init_script(f"localStorage.setItem('prompt-box', '{kind}'); localStorage.setItem('draft:claude:in4', 'Half a thought')")
+        g = c.new_page()
+        g.on("pageerror", lambda e: errs.append(str(e)))
+        g.route_web_socket(re.compile("/v1/events"), lambda ws: ws.send(json.dumps({"type": "snapshot", "sessions": all_of})))
+        cdp = c.new_cdp_session(g)
+        g.goto(f"{url}#/s/claude%3Ain1")
+        expect(g.locator("footer .prompt-field")).to_be_visible()
+        time.sleep(1)
+        there = {o["id"]: o for o in all_of}
+        met = []
+        # Through all of them, whichever way they are in the list
+        for way in (-1, 1):
+            for _ in all_of:
+                start = 300 if way < 0 else 90
+                cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": start, "y": 300}]})
+                for i in range(1, 11):
+                    cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": start + way * 20 * i, "y": 300}]})
+                    time.sleep(0.02)
+                time.sleep(0.3)
+                came = g.locator(".beside")
+                seen = came.evaluate(parts) if came.count() else None
+                title = came.locator("header .about > b").inner_text() if came.count() else ""
+                if seen:
+                    g.screenshot(path=f"swiped-in-{kind}-{title.split()[-1]}.png")
+                cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+                time.sleep(1.2)
+                if not seen:
+                    continue
+                expect(g.locator("article header h2")).to_have_text(title)
+                real = g.locator("article:has(> header)").evaluate(parts)
+                assert set(seen) == set(real), (kind, title, set(seen) ^ set(real))
+                for part, was in seen.items():
+                    now = real[part]
+                    assert all(abs(p - q) <= 1 for p, q in zip(was[:4], now[:4])) and was[4:] == now[4:], (kind, title, part, was, now)
+                assert ("question" if title == "Asks" else "go") in seen, (title, seen)
+                if title == "With a draft":
+                    assert seen["field"][-1] == "Half a thought", seen
+                met.append(title)
+        assert {o["title"] for o in there.values()} <= set(met), met
+        c.close()
+
+
 def text_size(b, url, errs):
     """Two fingers change the size of the text and leave the page as wide as it is."""
     from playwright.sync_api import expect
@@ -1563,6 +1632,15 @@ def zoom_by_finger(b, url, errs):
     assert abs(box()["x"] - near["x"] + 80) < 16, (near, box())
     double(200, 400)
     assert abs(box()["width"] - whole["width"]) < 2, box()
+    # Nothing is behind the bars of the system
+    cdp.send("Emulation.setSafeAreaInsetsOverride", {"insets": {"top": 50, "bottom": 30}})
+    time.sleep(0.4)
+    tops = head.locator("p, button, a").evaluate_all("all => all.filter(e => e.offsetWidth).map(e => e.getBoundingClientRect().top)")
+    assert len(tops) >= 4 and min(tops) >= 50, tops
+    assert viewer.locator(".viewer > :last-child").evaluate("e => [...e.children].every(c => c.getBoundingClientRect().bottom <= innerHeight - 30)")
+    m.screenshot(path="viewer-phone-bars.png")
+    cdp.send("Emulation.setSafeAreaInsetsOverride", {"insets": {}})
+    time.sleep(0.4)
     # Two fingers, from 100 px apart to 200
     y = 400
     touch("touchStart", (145, y), (245, y))

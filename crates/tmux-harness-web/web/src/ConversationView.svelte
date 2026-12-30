@@ -378,8 +378,8 @@
 
 {#if viewed}<ImageViewer {images} first={viewed.url} onclose={() => (viewed = undefined)} />{/if}
 
-<article class={{ sliding: slide, settling: slide?.then }} style:translate={slide ? shift : undefined} style:--head={slide ? `${head.offsetHeight}px` : undefined} style:--foot={slide ? `${foot?.offsetHeight ?? 0}px` : undefined}>
-  {#if slide?.to}<Beside s={slide.to} before={slide.dx > 0} />{/if}
+<article class={{ sliding: slide, settling: slide?.then }} style:translate={slide ? shift : undefined} style:--head={slide ? `${head.offsetHeight}px` : undefined}>
+  {#if slide?.to}<Beside s={slide.to} before={slide.dx > 0} dock={panels} />{/if}
   {#if session}<DropTarget tray={tray(id)} />{/if}
   <header bind:this={head} class={phase} {@attach context(() => session && conversationMenu(session, { phase }))}>
     <MenuButton current={id} />
@@ -507,7 +507,7 @@
       {#if !follow.atEnd}<button class="latest icon" aria-label="Go to latest" title="Go to latest" onclick={toEnd}><ArrowDown /></button>{/if}
       {#if dialog && (moving?.phase ?? 'waiting') === 'waiting'}
         {#key dialog.id ?? dialog.question}
-          <DialogCard {dialog} onrespond={answer} />
+          <DialogCard {dialog} still={!!arrived && !talk.pane} onrespond={answer} />
         {/key}
       {:else if talk.pane?.modal && !moving}
         <div class="modal">

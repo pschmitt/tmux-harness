@@ -287,7 +287,8 @@ embeds a note instead of the page; the Nix package builds both.
   (`lib/swipetoast.ts`).
 - On a touch screen, a swipe to the side in a conversation goes to the one before or after it in
   the list, in place (`lib/swipe.ts`). The page follows the finger with the next
-  one beside it (`Beside.svelte`) and settles or goes back when it is let go. What scrolls to
+  one beside it (`Beside.svelte`) and settles or goes back when it is let go. That one has the
+  same header, question and prompt box (`PromptBox.svelte`) as it will have then, with its draft. What scrolls to
   the side itself, and the edges, where the system's back gesture begins, are left out.
   On a touch screen the end of both neighbours is loaded once the open one is there, and again
   when their state changes (`lib/near.svelte.ts`); a conversation begins with that, or with

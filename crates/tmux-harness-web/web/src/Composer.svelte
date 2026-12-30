@@ -4,6 +4,7 @@
   import Attachments from './Attachments.svelte'
   import { pastedImages } from './lib/paste'
   import Controls from './Controls.svelte'
+  import PromptBox from './PromptBox.svelte'
   import Completions from './Completions.svelte'
   import { complete, edit as insertion, type Choice } from './lib/completion'
   import { Completer } from './lib/completions.svelte'
@@ -12,10 +13,8 @@
   import Field from './Field.svelte'
   import { callOff, firstOf, taken as firstTaken } from './lib/first.svelte'
   import { composer } from './lib/menus'
-  import { prefs } from './lib/prefs.svelte'
   import { withQuote } from './lib/quote'
   import type { QuickOption, Session } from './lib/types'
-  import { program } from './lib/programs'
   import { tray as trayOf } from './lib/uploads.svelte'
 
   let { talk, session, phase, working, blocked, answered, onrespond, onsend, onback }: {
@@ -66,7 +65,6 @@
   let armed = $state(false)
   let attachments: Attachments
   let disarm: ReturnType<typeof setTimeout>
-  let tall = $derived(prefs.promptBox === 'traditional')
   let filled = $derived(!!text.trim() || tray.items.length > 0)
   $effect(() => { if (!working || filled) armed = false })
   function press() {
@@ -251,10 +249,7 @@
   </div>
 {/if}
 <!-- A press on a button leaves the focus, and with it a phone's keyboard, where it is -->
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class={['pill', { tall }]} onmousedown={(event) => { if (!field.contains(event.target) && field.focused()) event.preventDefault() }}>
-<form style:--agent={session.color ?? program(session.agent)?.color} onsubmit={(event) => { event.preventDefault(); void send() }}>
+<PromptBox {session} onsubmit={() => void send()} onmousedown={(event) => { if (!field.contains(event.target) && field.focused()) event.preventDefault() }}>
   <Completions {completer} id={listId} onchoose={choose_completion} />
   <Attachments bind:this={attachments} {tray} />
   <Field bind:this={field} bind:value={text} {onkeydown} {onpaste} onlook={look} onblur={() => completer.close()}
@@ -269,52 +264,10 @@
   {:else}
     <button class="icon send" aria-label={working ? 'Queue' : 'Send'} title={tray.failed ? 'Remove or retry the failed upload first' : working ? 'Send once this turn is over (Alt M: now)' : 'Send'} disabled={!ready}><ArrowUp /></button>
   {/if}
-</form>
-<!-- Not in the form: its buttons are none of the form's, and the pickers have forms of their own -->
-{#if tall}<Controls {session} {phase} inside />{/if}
-</div>
+  {#snippet row()}<Controls {session} {phase} inside />{/snippet}
+</PromptBox>
 
 <style>
-  /* TermuxPP's prompt, with its measures: a flat pill, a tone above the page */
-  .pill {
-    --fill: light-dark(color-mix(in srgb, var(--text) 5%, var(--page)), color-mix(in srgb, var(--text) 7%, var(--page)));
-    --knob: light-dark(color-mix(in srgb, var(--text) 12%, var(--page)), color-mix(in srgb, var(--text) 16%, var(--page)));
-    --tone: light-dark(color-mix(in srgb, var(--link) 14%, var(--page)), color-mix(in srgb, var(--link) 24%, var(--page)));
-    position: relative; display: grid; min-width: 0;
-  }
-  form { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; padding: 4px 4px 4px 6px; border-radius: 1.5rem; background: var(--fill); }
-  form > :global(button.icon) { position: relative; width: 2.5rem; min-height: 2.5rem; padding: 0; border: 0; border-radius: 1.25rem; }
-  form > :global(button.icon)::after { content: ''; position: absolute; inset: -0.25rem 0; }
-  /* Smaller than the others, as it is there all the time */
-  form > :global(button.attach) { width: 2.25rem; min-height: 2.25rem; margin: 0.125rem 0.375rem 0.125rem 0.125rem; }
-  form > .mic { background: none; color: var(--quiet); }
-  form > .mic:hover:not(:disabled) { color: var(--text); }
-  form > .mic.hearing { background: var(--tone); color: var(--link); animation: hear 1.4s ease-in-out infinite alternate; }
-  @keyframes hear { to { box-shadow: 0 0 0 0.3rem color-mix(in oklab, var(--link) 22%, transparent); } }
-  form > :is(.send, .stop) { margin-left: 2px; }
-  form > .send { --on: var(--agent, var(--link)); background: var(--on); color: oklch(from var(--on) clamp(0, (0.72 - l) * 1000, 1) 0 h); }
-  form > :is(.send, .mic) :global(svg) { width: 1.3rem; height: 1.3rem; }
-  form > .send:disabled { opacity: 0.4; }
-  form > .stop { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; background: #d9534f; color: #fff; font-weight: 650; transition: width 0.16s ease-out; }
-  form > .stop :global(svg) { width: 0.95rem; height: 0.95rem; }
-  form > .stop.armed { width: 6.5rem; }
-  form > .stop.stopping { width: 7.5rem; opacity: 0.6; }
-  @media (pointer: coarse) {
-    form > :global(button.icon) { margin-bottom: 2px; }
-    form > :global(button.attach) { margin: 0.25rem 0.375rem 0.25rem 0.125rem; }
-  }
-  @media (forced-colors: active) { .pill:not(.tall) form { border: 1px solid; } }
-
-  /* The text on top and a row of buttons below it, as in the box of the start page */
-  .tall { display: flex; flex-wrap: wrap; align-items: center; padding: 0.45rem; border: 1px solid var(--prompt-edge); border-radius: var(--prompt-round); background: var(--prompt); box-shadow: var(--prompt-shadow); transition: border-color 0.15s; }
-  .tall:focus-within { border-color: var(--prompt-focus); }
-  .tall form { display: contents; }
-  .tall form > :global(.prompt-field) { order: 1; flex: 1 0 100%; padding-inline: 0.5rem; }
-  .tall form > :global(.prompt-field)::before { right: 0.5rem; left: 0.5rem; }
-  .tall form > :global(button.icon) { order: 4; flex: none; margin-block: 0; }
-  .tall form > :global(button.attach) { order: 2; width: 2.5rem; min-height: 2.5rem; margin: 0; background: var(--prompt-knob); }
-  .tall form > :global(button.attach:hover) { background: color-mix(in oklab, var(--text) 12%, var(--prompt-knob)); }
-  .tall > :global(.controls) { order: 3; margin-left: 0.25rem; }
   .quick { display: flex; flex-wrap: wrap; gap: 0.45rem; }
   .quick button { border-radius: 999px; }
   @media (max-width: 50rem) {
