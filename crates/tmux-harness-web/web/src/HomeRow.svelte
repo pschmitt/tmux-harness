@@ -13,7 +13,7 @@
   import { clock } from './lib/offline.svelte'
   import { outbox } from './lib/outbox.svelte'
   import { seen } from './lib/seen.svelte'
-  import { sessions } from './lib/sessions.svelte'
+  import { needsYou, sessions } from './lib/sessions.svelte'
   import { swipeAway } from './lib/swipeaway'
   import { ago, lasting } from './lib/timeline'
   import type { Session } from './lib/types'
@@ -23,12 +23,14 @@
 
   let what = $derived(says(s))
   let line = $derived([what.lead, what.text].filter(Boolean).join(', '))
-  let idle = $derived((s.state ?? 'idle') === 'idle')
+  // The answer is all one wants of a quick chat, however old
+  let idle = $derived((s.state ?? 'idle') === 'idle' && !s.quick)
 </script>
 
-<div class={["slot", s.state ?? 'idle']} {@attach context(() => conversationMenu(s))} {@attach swipeAway(() => s)}>
+<div class={["slot", idle ? 'idle' : s.state === 'idle' ? 'done' : s.state]} {@attach context(() => conversationMenu(s))} {@attach swipeAway(() => s)}>
   <a href="#/s/{encodeURIComponent(s.id)}" aria-current={current ? 'page' : undefined} class={{ stale: sessions.stale(s) }} {@attach movable(() => s, touch)} {@attach takesFiles(() => s.id)}>
-    <AgentMark agent={s.agent} color={s.color} />
+    <!-- Their group says it for all others -->
+    <AgentMark agent={s.agent} color={s.color} state={s.quick && !needsYou(s) ? s.state : undefined} />
     <span class="title">{s.title || s.windowName}</span>
     <span class="when">
       {#if s.pinned}<Pin aria-label="Pinned" />{/if}

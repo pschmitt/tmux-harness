@@ -957,6 +957,7 @@ impl Hub {
         }
         self.labels.apply(session, renamed);
         session.live.moving = self.moves.of(session);
+        session.live.quick = tmux_harness_core::quick::holds(&session.tmux_session_name);
     }
 
     /// Notes the name of the session's window, and says whether `title` is one
@@ -1299,6 +1300,7 @@ impl Hub {
             // The user's, not the pane's
             (live.pinned, live.renamed) = (s.live.pinned, s.live.renamed);
             live.rank = s.live.rank;
+            live.quick = s.live.quick;
             // The conversation's
             live.topic.clone_from(&s.live.topic);
             // The transcript's, which may have moved on since the caller read them

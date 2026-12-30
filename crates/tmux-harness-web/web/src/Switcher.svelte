@@ -4,10 +4,10 @@
   import type { Snippet } from 'svelte'
   import CloseButton from './CloseButton.svelte'
   import HomeRow from './HomeRow.svelte'
-  import StateIcon from './StateIcon.svelte'
+  import PartIcon from './PartIcon.svelte'
   import { lift } from './lib/lift'
   import { motion } from './lib/prefs.svelte'
-  import { grouped, sessions, stateLabel } from './lib/sessions.svelte'
+  import { grouped, partLabel, sessions } from './lib/sessions.svelte'
 
   let { open = $bindable(), current, onnew, children }: { open: boolean; current: string; onnew: () => void; children?: Snippet } = $props()
 
@@ -71,9 +71,9 @@
     <span class="grip" aria-hidden="true"></span>
     <div class="head"><h2 id="switcher">Conversations</h2><button class="plain" onclick={() => { open = false; onnew() }}><Plus />New</button></div>
     <div class="all">
-      {#each groups as { state, sessions: list } (state)}
-        <section class={state} aria-label={stateLabel[state]}>
-          <h3><StateIcon {state} label="" />{stateLabel[state]}</h3>
+      {#each groups as { part, sessions: list } (part)}
+        <section class={part} aria-label={partLabel[part]}>
+          <h3><PartIcon {part} />{partLabel[part]}</h3>
           {#each list as s (s.id)}<HomeRow {s} {now} touch={false} current={s.id === current} />{/each}
         </section>
       {:else}<p class="quiet">No agent is running in tmux.</p>{/each}

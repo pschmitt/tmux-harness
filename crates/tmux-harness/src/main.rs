@@ -4,6 +4,7 @@
 //! `respond` are thin wrappers of the daemon's endpoints; `kitty-mark` tags a
 //! kitty window with the host whose tmux it shows.
 
+mod ask;
 mod cli;
 mod doctor;
 mod health;
@@ -84,6 +85,9 @@ enum Command {
     Doctor(cli::DoctorArgs),
     /// Send a line of text to a session, as `pick`'s `s` does.
     Send(cli::SendArgs),
+    /// Start a quick chat and leave: the agent answers in the background, in a scratch folder of
+    /// its own. Prints the id of the session.
+    Ask(ask::Args),
     /// Answer a session's approval or dialog.
     Respond(cli::RespondArgs),
     /// The panel of the agent in this pane (`$TMUX_PANE`): a pane next to it
@@ -128,6 +132,7 @@ fn main() {
         Command::Status(args) => std::process::exit(cli::status(args)),
         Command::Health(args) => std::process::exit(health::run(args)),
         Command::Doctor(args) => std::process::exit(cli::doctor(args)),
+        Command::Ask(args) => std::process::exit(ask::run(args)),
         Command::Send(args) => std::process::exit(cli::send(args)),
         Command::Respond(args) => std::process::exit(cli::respond(args)),
         Command::Panel { action } => std::process::exit(panel::run(action)),

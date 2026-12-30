@@ -358,7 +358,17 @@ embeds a note instead of the page; the Nix package builds both.
   where an agent did something last. The field filters, or takes a
   path (`~/src/ap`). By keyboard: the arrows and `Enter` go into a folder,
   `Backspace` goes up, `Ctrl` `Enter` uses the one that is shown.
-- Its **prompt** is optional. The conversation opens at once and says above
+- **Quick chat** takes the place of a folder, there and in the box of the start
+  page, for hosts whose daemon knows them: the conversation runs in the
+  background in a scratch folder, and closes a day after it is finished (see
+  [Quick chats](design.md#quick-chats)). The page stays where it is and says that
+  it has started, with *Open*. They are a group of their own in the lists,
+  except those that need the user, which are where all of these are. *Keep*, in
+  the header, the menu and Manage, makes one an ordinary conversation. The page
+  chooses it again the next time, until a folder is chosen.
+- **Open it when it starts**, off, leaves the page where it is for ordinary
+  conversations too. The switch is also in *Settings* > *Prompt box*.
+- Its **prompt** is optional, except for a quick chat. The conversation opens at once and says above
   the prompt what waits; `lib/first.svelte.ts` sends it with `whenReady`, over and
   over until the agent takes input (90 s at most), whatever is shown meanwhile. It
   goes into the prompt instead, with the reason, when the agent asks something

@@ -21,7 +21,7 @@ const dialog = (more: Partial<Dialog> = {}): Dialog => ({
 
 test('groups by state, what needs the user first', () => {
   const all = [session('a', 'idle'), session('b', 'error'), session('c'), session('d', 'done'), session('e', 'working'), session('f', 'waiting')]
-  expect(grouped(all).map((g) => [g.state, g.sessions.map((s) => s.id).join('')])).toEqual([['waiting', 'f'], ['error', 'b'], ['working', 'e'], ['done', 'd'], ['idle', 'ac']])
+  expect(grouped(all).map((g) => [g.part, g.sessions.map((s) => s.id).join('')])).toEqual([['waiting', 'f'], ['error', 'b'], ['working', 'e'], ['done', 'd'], ['idle', 'ac']])
 })
 test('a new question goes below those that wait already, a finished one on top', () => {
   expect(grouped([session('new', 'waiting', 9), session('old', 'waiting', 5)])[0]!.sessions.map((s) => s.id)).toEqual(['old', 'new'])
@@ -55,4 +55,10 @@ test('the start page answers one question with one choice, and names the choice'
   expect(answers(ask({ detail: ['More to read'] }))).toEqual([])
   expect(answers(dialog({ detail: ['rm -rf …'] }))).toEqual([])
   expect(answers(undefined)).toEqual([])
+})
+
+test('quick chats have a group of their own, unless they need you', () => {
+  const quick = (id: string, state: State) => ({ ...session(id, state, 5), quick: true })
+  const all = [quick('a', 'waiting'), quick('b', 'working'), quick('c', 'done'), session('d', 'working', 5), session('e', 'idle', 5)]
+  expect(grouped(all).map((g) => [g.part, g.sessions.map((s) => s.id).join('')])).toEqual([['waiting', 'a'], ['working', 'd'], ['quick', 'bc'], ['idle', 'e']])
 })

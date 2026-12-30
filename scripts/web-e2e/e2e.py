@@ -5871,7 +5871,7 @@ def start(url):
         # The folder of the newest conversation leads
         g.get_by_role("button", name="New", exact=True).click()
         folders = g.get_by_role("group", name="Folders in use").get_by_role("button")
-        expect(folders).to_have_text(["app", "asks"])
+        expect(folders).to_have_text(["Quick chat", "app", "asks"])
         g.get_by_role("dialog").get_by_label("Prompt", exact=True).fill("kept for later")
         g.keyboard.press("Escape")
         g.get_by_role("button", name="New", exact=True).click()
@@ -5898,6 +5898,9 @@ def start(url):
             m.screenshot(path=f"start-phone-{width}.png")
             m.context.close()
         step("on a phone")
+
+        quick_chats(page, home, arrived)
+        step("quick chats run aside, and can be kept")
 
         # What waits in the agent's queue comes back into the prompt, with its files
         subprocess.run(["tmux", "-S", str(home / "tmux.sock"), "new-window", "-d", "-t", "main:", "-n", "queues", "-c", str(home / "work/queues"), "claude"], check=True)
@@ -6015,6 +6018,85 @@ def start(url):
         print("start page errors:", errs)
         b.close()
         sys.exit(bool(errs))
+
+
+def quick_chats(page, home, arrived):
+    """A question in between: no folder to choose, and the page stays where it is."""
+    from playwright.sync_api import expect
+
+    def tmux(*args):
+        return subprocess.run(["tmux", "-S", str(home / "tmux.sock"), *args], check=True, capture_output=True, text=True).stdout
+
+    g = page(1280, 860)
+    box = g.locator("main form.start")
+    box.get_by_role("button", name="Folder").click()
+    g.get_by_role("menuitemradio", name=re.compile("^Quick chat")).click()
+    expect(box.get_by_role("button", name="Folder")).to_contain_text("Quick chat")
+    box.get_by_role("textbox").fill("why is the sky blue?")
+    before = g.url
+    g.screenshot(path="quick-box.png")
+    g.keyboard.press("Enter")
+    expect(g.locator(".toasts")).to_contain_text("Quick chat started.")
+    expect(box.get_by_role("textbox")).to_have_value("")
+    # The agent asked whether to trust its folder, which nobody had to answer
+    listed = g.locator("nav .slot", has_text="why is the sky blue?")
+    expect(listed).to_contain_text("Echo: why is the sky blue?")
+    assert g.url == before and arrived("why is the sky blue?") == 1, g.url
+    expect(g.locator("nav").get_by_role("button", name="Quick chats")).to_be_visible()
+    expect(g.locator("main section[aria-label='Quick chats']")).to_contain_text("why is the sky blue?")
+    assert "adhoc" in tmux("list-sessions")
+    g.wait_for_timeout(400)
+    g.screenshot(path="quick-list.png")
+
+    # From the dialog, which has chosen it again
+    g.get_by_role("button", name="New", exact=True).click()
+    sheet = g.get_by_role("dialog", name="New conversation")
+    expect(sheet.locator(".where b")).to_have_text("Quick chat")
+    go = sheet.get_by_role("button", name="Start", exact=True)
+    expect(go).to_be_disabled()
+    sheet.get_by_label("Prompt", exact=True).fill("and at night?")
+    g.wait_for_timeout(300)
+    g.screenshot(path="quick-new.png")
+    go.click()
+    expect(sheet).to_have_count(0)
+    expect(g.locator("nav .slot", has_text="and at night?")).to_contain_text("Echo")
+    assert g.url == before
+
+    # Kept, it is among the others, and so is its window
+    listed.locator("a").click()
+    expect(g.locator(".user", has_text="why is the sky blue?")).to_be_visible()
+    keep = g.locator("main header").get_by_role("button", name="Keep")
+    g.wait_for_timeout(500)
+    g.screenshot(path="quick-open.png")
+    keep.click()
+    expect(keep).to_have_count(0)
+    expect(g.locator(".toasts")).to_contain_text("Kept.")
+    assert "why is the sky blue?" in tmux("list-windows", "-t", "=main:")
+    g.context.close()
+
+    # On a phone
+    m = page(390, 844, True)
+    expect(m.locator("nav.phone section[aria-label='Quick chats']")).to_contain_text("and at night?")
+    m.screenshot(path="quick-phone.png")
+    m.locator("nav.phone a", has_text="and at night?").click()
+    expect(m.locator("main header").get_by_role("button", name="Keep")).to_be_visible()
+    assert m.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    m.wait_for_timeout(500)
+    m.screenshot(path="quick-phone-open.png")
+    m.context.close()
+
+    # An ordinary one can start aside too
+    g = page(1280, 860)
+    g.get_by_role("button", name="New", exact=True).click()
+    sheet = g.get_by_role("dialog", name="New conversation")
+    sheet.get_by_role("group", name="Folders in use").get_by_role("button", name="app").click()
+    sheet.get_by_label("Open it when it starts").uncheck()
+    sheet.get_by_label("Prompt", exact=True).fill("tidy up aside")
+    sheet.get_by_role("button", name="Start", exact=True).click()
+    expect(g.locator(".toasts")).to_contain_text("has started.")
+    expect(g.locator("nav .slot", has_text="tidy up aside")).to_contain_text("Echo")
+    assert g.url == before and arrived("tidy up aside") == 1
+    g.context.close()
 
 
 def clear_of_prompt(g, shot):

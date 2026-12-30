@@ -123,6 +123,17 @@ impl Client {
         path: &str,
         body: Option<&Value>,
     ) -> io::Result<(u16, Vec<u8>)> {
+        self.request_within(TIMEOUT, method, path, body)
+    }
+
+    /// For what takes the daemon a while.
+    pub fn request_within(
+        &self,
+        limit: Duration,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> io::Result<(u16, Vec<u8>)> {
         let body = body.map(Value::to_string);
         let mut req = format!(
             "{method} {path} HTTP/1.1\r\nHost: tmux-harness\r\nConnection: close\r\nAccept: application/json\r\n"
@@ -136,6 +147,7 @@ impl Client {
         req.push_str("\r\n");
         req.push_str(body.as_deref().unwrap_or(""));
         let mut s = self.connect()?;
+        s.set_read_timeout(Some(limit))?;
         s.write_all(req.as_bytes())?;
         let mut raw = Vec::new();
         s.read_to_end(&mut raw)?;

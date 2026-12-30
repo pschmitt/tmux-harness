@@ -274,17 +274,24 @@ export const stateLabel: Record<State, string> = {
   error: 'Failed',
 }
 
-export interface Group { state: State; sessions: Session[] }
+/** A group of the lists: a state, or the quick chats. */
+export type Part = State | 'quick'
+export const partLabel: Record<Part, string> = { ...stateLabel, quick: 'Quick chats' }
 
-const states: State[] = ['waiting', 'error', 'working', 'done', 'idle']
+export interface Group { part: Part; sessions: Session[] }
+
+const parts: Part[] = ['waiting', 'error', 'working', 'quick', 'done', 'idle']
+
+/** A quick chat that needs the user is where all of those are. */
+const partOf = (s: Session): Part => (s.quick && !needsYou(s) ? 'quick' : (s.state ?? 'idle'))
 
 /** By state, what needs the user first, each in the user's own order. A row that joins those that wait or work goes to their end, so that none above it moves. */
 export function grouped(all: Session[]): Group[] {
-  const by = Map.groupBy(all, (s) => s.state ?? 'idle')
-  return states.flatMap((state) => {
-    const newest = state === 'waiting' || state === 'working' ? 1 : -1
-    const list = by.get(state)?.toSorted((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || byRank(a, b, newest > 0) || newest * ((a.since ?? 0) - (b.since ?? 0)) || a.id.localeCompare(b.id))
-    return list ? [{ state, sessions: list }] : []
+  const by = Map.groupBy(all, partOf)
+  return parts.flatMap((part) => {
+    const newest = part === 'waiting' || part === 'working' ? 1 : -1
+    const list = by.get(part)?.toSorted((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || byRank(a, b, newest > 0) || newest * ((a.since ?? 0) - (b.since ?? 0)) || a.id.localeCompare(b.id))
+    return list ? [{ part, sessions: list }] : []
   })
 }
 

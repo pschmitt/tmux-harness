@@ -376,6 +376,9 @@ pub struct Live {
     /// It is being moved to another host, and takes nothing meanwhile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving: Option<Moving>,
+    /// It was started aside (`quick`), and closes by itself some time after it is finished.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quick: bool,
 }
 
 /// The step a move to another host is in.
@@ -991,6 +994,31 @@ pub struct CreateSessionRequest {
     /// "Sending twice" in `docs/design.md`).
     #[serde(default)]
     pub operation_id: Option<String>,
+    /// Start it aside: in a scratch folder and the tmux session of the quick chats, whatever
+    /// `cwd`, `tmux_session` and `window_name` say.
+    #[serde(default)]
+    pub quick: bool,
+    /// What the agent is asked first. It gets this when it starts, so nothing waits for it.
+    #[serde(default)]
+    pub prompt: Option<String>,
+}
+
+impl CreateSessionRequest {
+    /// With everything left to the defaults.
+    pub fn of(agent: AgentKind) -> Self {
+        Self {
+            agent,
+            command: None,
+            cwd: None,
+            tmux_session: None,
+            window_name: None,
+            agent_id: None,
+            model: None,
+            operation_id: None,
+            quick: false,
+            prompt: None,
+        }
+    }
 }
 
 /// `POST /v1/windows/new`: a window with the user's shell.

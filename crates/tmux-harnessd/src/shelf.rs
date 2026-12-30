@@ -488,7 +488,7 @@ async fn resume(
         );
         let shelf = hub.clone();
         let session = tokio::task::spawn_blocking(move || {
-            if !Path::new(&record.cwd).is_dir() {
+            if !tmux_harness_core::quick::there(Path::new(&record.cwd)) {
                 let message = format!("{} no longer exists", record.cwd);
                 return Err((StatusCode::CONFLICT, message));
             }

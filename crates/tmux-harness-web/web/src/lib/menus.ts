@@ -1,12 +1,13 @@
 // What the context menu holds for each kind of thing.
 import { words } from './attachment'
 import {
-  ArchiveRestore, ArrowDownUp, ArrowRightLeft, Ban, Brain, Bell, BellOff, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, GitBranch, History,
+  ArchiveRestore, ArrowDownUp, ArrowRightLeft, Ban, Brain, Bell, BellOff, BookmarkCheck, Check, ChevronsDownUp, ChevronsUpDown, Clipboard, Code, Copy, Cpu, Download, ExternalLink, FileText, Folder, GitBranch, History,
   Link, Maximize, MessageSquare, Square, Palette, Settings, PanelBottomClose, PanelBottomOpen, Pencil, Plus, RotateCw, Shield, SquareTerminal,
   PanelLeft, Pin, PinOff, Search, SlidersHorizontal, TextCursorInput, TextQuote, Trash2, X,
 } from '@lucide/svelte'
 import { call, reason, session as path } from './api'
 import { closing } from './closing.svelte'
+import { keep } from './keep.svelte'
 import { shelf, ShelfIcon, shelve } from './shelf.svelte'
 import { choices } from './controls'
 import { controls } from './controls.svelte'
@@ -91,6 +92,7 @@ export function conversationMenu(s: Session, { phase = s.state as string | undef
       location.hash === chat(s.id) && { label: 'Find in it', icon: Search, keys: 'Ctrl F', run: () => (finding.asked = { id: s.id, text: '' }) },
     ],
     [
+      !!s.quick && { label: 'Keep this chat', icon: BookmarkCheck, run: () => void keep(s) },
       { label: s.pinned ? 'Unpin' : 'Pin', icon: s.pinned ? PinOff : Pin, run: () => void label(s, { pinned: !s.pinned }) },
       s.rank !== undefined && { label: 'Sort all by time again', icon: ArrowDownUp, run: () => void unarrange() },
       { label: 'Rename', icon: TextCursorInput, run: () => manage(s, 'name') },

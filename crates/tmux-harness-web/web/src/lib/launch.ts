@@ -24,6 +24,10 @@ export interface Start {
   /** The tmux session, as its host calls it. */
   tmux?: string
   text: string
+  /** A quick chat: its host finds a folder for it, and the agent gets `text` as it starts. */
+  quick?: boolean
+  /** The page stays where it is. */
+  stay?: boolean
   /** When it was written, in Unix milliseconds. */
   at: number
   /** When it was tried without hearing what became of it. */
@@ -56,7 +60,7 @@ export async function launch(start: Start, keep: (start: Start) => void, seen = 
       // A daemon that knows no ids, or one that has forgotten this one by now
       if (!(error instanceof ApiError && error.code === 'operation_unknown') || Date.now() - start.tried > KNOWN) return { unsure: LOST }
     }
-  } else if (!seen) {
+  } else if (!seen && !start.quick) {
     // The daemon answers with the home for one that is gone, and would start there
     try {
       const { current, displayPath } = await call<Dirs>('GET', daemon(host, `dirs?${new URLSearchParams({ path: cwd, q: '\n' })}`))
@@ -68,7 +72,7 @@ export async function launch(start: Start, keep: (start: Start) => void, seen = 
   start.tried = Date.now()
   keep(start)
   try {
-    const body = { agent: start.agent, agentId: start.agentId, cwd, model: start.model, tmuxSession: start.tmux, operationId: id }
+    const body = { agent: start.agent, agentId: start.agentId, model: start.model, operationId: id, ...(start.quick ? { quick: true, prompt: start.text } : { cwd, tmuxSession: start.tmux }) }
     return { session: await call<Session>('POST', daemon(host, 'sessions/new'), body) }
   } catch (error) {
     if (passes(error)) return { later: reason(error) }

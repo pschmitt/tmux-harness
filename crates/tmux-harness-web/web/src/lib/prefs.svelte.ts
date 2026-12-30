@@ -40,6 +40,8 @@ class Prefs {
   swipeUp = $state(localStorage.getItem('swipe-up') !== 'off')
   /** Photos lose what they say of the place, the time and the camera before they are sent. */
   cleanPhotos = $state(localStorage.getItem('clean-photos') !== 'off')
+  /** A new conversation is shown once it runs; else it starts in the background. Quick chats always do. */
+  openNew = $state(localStorage.getItem('open-new') !== 'off')
   bell = $state(localStorage.getItem('bell') === 'on')
   /** Conversations are kept in this browser, to read without a network. */
   offline = $state(localStorage.getItem('offline') !== 'off')
@@ -107,6 +109,10 @@ export function setSwipe(name: SwipeName, on: boolean) {
 export function setCleanPhotos(on: boolean) {
   prefs.cleanPhotos = on
   localStorage.setItem('clean-photos', on ? 'on' : 'off')
+}
+export function setOpenNew(on: boolean) {
+  prefs.openNew = on
+  localStorage.setItem('open-new', on ? 'on' : 'off')
 }
 export function setScheme(scheme: Scheme) {
   prefs.scheme = scheme

@@ -2,7 +2,7 @@
   import { untrack } from 'svelte'
   import CloseButton from './CloseButton.svelte'
   import HostIcon from './HostIcon.svelte'
-  import { ArrowUp, CloudOff, Folder, FolderSearch, SlidersHorizontal } from '@lucide/svelte'
+  import { ArrowUp, CloudOff, Folder, FolderSearch, SlidersHorizontal, Zap } from '@lucide/svelte'
   import FolderPicker from './FolderPicker.svelte'
   import ProgramIcon from './ProgramIcon.svelte'
   import Select from './Select.svelte'
@@ -26,14 +26,17 @@
     })
   })
   let choosing = $state(false)
+  /** In the list of folders; no path is like that. */
+  const QUICK = 'quick'
   let ready = $derived(starter.ready && !!draft.text.trim())
   let folders = $derived([...new Set([starter.folder, ...starter.recent])])
 
   async function submit(event?: Event) {
     event?.preventDefault()
     if (!ready) return
+    const { stays } = starter
     const made = await starter.start()
-    if (made && 'id' in made) onopen(made.id)
+    if (made && 'id' in made && !stays) onopen(made.id)
   }
   function keys(event: KeyboardEvent) {
     // On a touch screen Enter is the only way to a new line
@@ -52,16 +55,16 @@
       </Select>
     </span>
     <Select
-      pill label="Folder" title={shortPath(starter.folder)} value={starter.folder} options={folders.map((path) => ({ value: path, label: slim ? nameOf(path) : shortPath(path), hint: slim ? shortPath(path).split('/').slice(0, -1).join('/') : undefined, icon: Folder }))}
-      more={[{ label: 'Another folder…', icon: FolderSearch, run: () => (choosing = true) }]} onchange={(path) => { chosen = true; starter.use(path) }}
-    >{#snippet icon()}<Folder />{/snippet}</Select>
+      pill label="Folder" title={starter.quick ? 'Quick chat' : shortPath(starter.folder)} value={starter.quick ? QUICK : starter.folder} options={[...(starter.quickable ? [{ value: QUICK, label: 'Quick chat', hint: 'In the background, no folder needed', icon: Zap }] : []), ...folders.map((path) => ({ value: path, label: slim ? nameOf(path) : shortPath(path), hint: slim ? shortPath(path).split('/').slice(0, -1).join('/') : undefined, icon: Folder }))]}
+      more={[{ label: 'Another folder…', icon: FolderSearch, run: () => (choosing = true) }]} onchange={(path) => { chosen = true; if (path === QUICK) starter.quick = true; else starter.use(path) }}
+    >{#snippet icon()}{#if starter.quick}<Zap />{:else}<Folder />{/if}{/snippet}</Select>
     {#if sessions.several}
       <Select
         pill label="Computer" bind:value={starter.host} onchange={() => { chosen = true; starter.moved() }}
         options={sessions.hosts.map((h) => ({ value: h.name, label: h.label, host: h.name, disabled: h.link !== 'live' && sessions.link === 'live', hint: h.link === 'live' ? undefined : 'Not connected' }))}
       >{#snippet icon()}<HostIcon host={starter.host} />{/snippet}</Select>
     {/if}
-    <button class="primary icon" aria-label="Start" title="Start in {nameOf(starter.folder)} (Enter)" disabled={!ready}><ArrowUp /></button>
+    <button class="primary icon" aria-label="Start" title="{starter.quick ? 'Start a quick chat' : `Start in ${nameOf(starter.folder)}`} (Enter)" disabled={!ready}><ArrowUp /></button>
   </div>
   {#if starter.problem}<p class="problem" role="alert">{starter.problem}</p>{/if}
   {#if starter.waits && !starter.problem && sessions.on(starter.host)?.link !== 'connecting'}<p class="waits" role="status"><CloudOff />{starter.why}</p>{/if}

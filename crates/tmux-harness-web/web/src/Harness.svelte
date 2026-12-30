@@ -12,6 +12,7 @@
   import MoveBar from './MoveBar.svelte'
   import Queued from './Queued.svelte'
   import Shelf from './Shelf.svelte'
+  import PartIcon from './PartIcon.svelte'
   import StateIcon from './StateIcon.svelte'
   import StartBox from './StartBox.svelte'
   import Usage from './Usage.svelte'
@@ -26,9 +27,9 @@
   import { leave } from './lib/leave'
   import { motion } from './lib/prefs.svelte'
   import { seen } from './lib/seen.svelte'
-  import { grouped, sessions, stateLabel, type Host } from './lib/sessions.svelte'
+  import { grouped, partLabel, sessions, stateLabel, type Host, type Part } from './lib/sessions.svelte'
   import { ago } from './lib/timeline'
-  import type { Session, State } from './lib/types'
+  import type { Session } from './lib/types'
 
   let { onopen, onnew }: {
     onopen: (id: string) => void
@@ -37,10 +38,11 @@
 
   const asking = new Asking()
   let groups = $derived(grouped(sessions.all))
-  const of = (state: State) => groups.find((g) => g.state === state)?.sessions ?? []
+  const of = (part: Part) => groups.find((g) => g.part === part)?.sessions ?? []
   let waiting = $derived(of('waiting'))
   let failed = $derived(of('error'))
   let working = $derived(of('working'))
+  let quick = $derived(of('quick'))
   let done = $derived(of('done'))
   let idle = $derived(of('idle'))
   /** What there is to do or to watch. */
@@ -55,7 +57,7 @@
 
   let now = $state(Date.now())
   /** Something counts seconds. */
-  let counting = $derived(working.some((s) => s.step?.startedAt))
+  let counting = $derived([...working, ...quick].some((s) => s.step?.startedAt))
   $effect(() => {
     const tick = () => { if (!document.hidden) now = Date.now() }
     tick()
@@ -77,10 +79,10 @@
 {#snippet rows(list: Session[])}
   {#each list as s (s.id)}<div class="item" animate:flip={{ duration: motion(350) }} in:fade={{ duration: motion(250) }} out:leave={s}><HomeRow {s} {now} touch={!phone.current} /></div>{/each}
 {/snippet}
-{#snippet group(state: State, list: Session[], title = stateLabel[state])}
+{#snippet group(part: Part, list: Session[], title = partLabel[part])}
   {#if list.length}
-    <section data-group={state} class={state} aria-label={title}>
-      <h2><StateIcon {state} label="" />{title}</h2>
+    <section data-group={part} class={part} aria-label={title}>
+      <h2><PartIcon {part} />{title}</h2>
       {@render rows(list)}
     </section>
   {/if}
@@ -108,6 +110,7 @@
       {@render group('error', failed)}
       {@render group('working', working)}
       {#if empty}<p class="none">{empty}</p>{/if}
+      {@render group('quick', quick)}
       {@render group('done', done)}
       {@render group('idle', idle)}
       <div class="shelf"><Shelf now={now / 1000} /></div>
@@ -123,6 +126,7 @@
         {@render asks()}
         {@render group('error', failed)}
         {@render group('working', working)}
+        {@render group('quick', quick)}
         {#if answers.length}
           <section class="done" aria-label="Latest answers">
             <h2><StateIcon state="done" label="" />Latest answers</h2>

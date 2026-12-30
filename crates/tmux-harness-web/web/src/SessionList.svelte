@@ -13,7 +13,7 @@
   import Rail from './Rail.svelte'
   import Shelf from './Shelf.svelte'
   import TaskCount from './TaskCount.svelte'
-  import StateIcon from './StateIcon.svelte'
+  import PartIcon from './PartIcon.svelte'
   import Usage from './Usage.svelte'
   import { Asking } from './lib/asking.svelte'
   import { takesFiles } from './lib/filedrop'
@@ -27,7 +27,7 @@
   import { arrange, nudge, reorder, sortable } from './lib/reorder.svelte'
   import { leave } from './lib/leave'
   import { swipeAway } from './lib/swipeaway'
-  import { grouped, sessions, stateLabel, verdicts } from './lib/sessions.svelte'
+  import { grouped, partLabel, sessions, verdicts, type Part } from './lib/sessions.svelte'
   import { ago, shortPath } from './lib/timeline'
   import type { Session, State } from './lib/types'
   import { windows } from './lib/windows.svelte'
@@ -48,10 +48,10 @@
     const timer = setInterval(() => (now = Date.now() / 1000), 30_000)
     return () => clearInterval(timer)
   })
-  interface Entry { key: string; state: State; count?: number; s?: Session }
-  let live = $derived(grouped(sessions.all).flatMap(({ state, sessions: list }): Entry[] => [
-    { key: state, state, count: list.length },
-    ...(prefs.parts.includes(state) ? [] : list.map((s) => ({ key: s.id, state, s }))),
+  interface Entry { key: string; part: Part; state: State; count?: number; s?: Session }
+  let live = $derived(grouped(sessions.all).flatMap(({ part, sessions: list }): Entry[] => [
+    { key: part, part, state: part === 'quick' ? 'idle' : part, count: list.length },
+    ...(prefs.parts.includes(part) ? [] : list.map((s) => ({ key: s.id, part, state: s.state ?? 'idle', s }))),
   ]))
   let terminals = $derived(windows.plain(sessions.all))
   /** As they are; while a row is dragged, as they were. */
@@ -105,20 +105,20 @@
     <div class="scroll" bind:this={scroll} onkeydown={rows}>
       <div>
       <!-- One list, so that a row glides to its new group -->
-      {#each entries as { key, state, count, s } (key)}
-        <div class={["slot", state]} animate:flip={{ duration: reorder.settling ? 0 : motion(450) }} in:fade={{ duration: motion(250) }} out:leave={s} {@attach context(() => s && conversationMenu(s))} {@attach sortable(s && `${state}${s.pinned ? ' pinned' : ''}`, key, arrange)} {@attach drawer ? undefined : swipeAway(() => s)}>
+      {#each entries as { key, part, state, count, s } (key)}
+        <div class={["slot", s && part === 'quick' && state === 'idle' ? 'done' : state]} animate:flip={{ duration: reorder.settling ? 0 : motion(450) }} in:fade={{ duration: motion(250) }} out:leave={s} {@attach context(() => s && conversationMenu(s))} {@attach sortable(s && `${part}${s.pinned ? ' pinned' : ''}`, key, arrange)} {@attach drawer ? undefined : swipeAway(() => s)}>
           {#if s}
             {#if s.id === current && !drawer}<span class="picked"></span>{/if}
             {#if s.id === current && drawer}<span class="picked" in:receive={{ key: 'picked' }} out:send={{ key: 'picked' }}></span>{/if}
             <a href="#/s/{encodeURIComponent(s.id)}" class={["row", { stale: sessions.stale(s) }]} {@attach movable(() => s!, false)} {@attach takesFiles(() => s!.id)} aria-current={s.id === current ? 'page' : undefined} title="{s.label ?? s.agent} in {shortPath(s.cwd)}, {s.tmuxSessionName || s.tmuxSession}:{s.windowIndex}">
-              <AgentMark agent={s.agent} color={s.color} />
+              <AgentMark agent={s.agent} color={s.color} state={part === 'quick' ? state : undefined} />
               <span class="title">{s.title || s.windowName}</span>
               <span class="when">{#if s.pinned}<Pin aria-label="Pinned" />{/if}{#if s.host}<b><HostIcon host={s.host} small />{sessions.on(s.host)?.label}</b>{/if}<TaskCount session={s} /> {#if sessions.stale(s)}<span class="then" title="Its computer is away. This is from then"><CloudOff aria-hidden="true" />{clock(sessions.stale(s)!)}</span>{:else}{s.since ? ago(s.since, now) : ''}{/if}</span>
               {#if hops.moving(s)}
                 <span class="snippet"><MoveBar {s} /></span>
               {:else if state === 'waiting' && s.dialog?.detail?.length}
                 <span class="snippet">{s.dialog.title ?? s.dialog.question}{#if beside}<code>{s.dialog.detail.join('\n')}</code>{/if}</span>
-              {:else if state !== 'idle'}
+              {:else if state !== 'idle' || part === 'quick'}
                 <span class="snippet">{s.dialog?.question || s.lastSnippet || shortPath(s.cwd)}</span>
               {/if}
             </a>
@@ -130,7 +130,7 @@
               </div>
             {/if}
           {:else}
-            <FoldHead open={!prefs.parts.includes(state)} {count} onclick={() => fold(state)}><StateIcon {state} label="" />{stateLabel[state]}</FoldHead>
+            <FoldHead open={!prefs.parts.includes(part)} {count} onclick={() => fold(part)}><PartIcon {part} />{partLabel[part]}</FoldHead>
           {/if}
         </div>
       {:else}

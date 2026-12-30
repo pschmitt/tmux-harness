@@ -19,7 +19,8 @@ use axum::{
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
-use tmux_harness_core::{config, model::SessionInfo, resume::is_plain_id, tmux};
+use tmux_harness_core::model::{CreateSessionRequest, SessionInfo};
+use tmux_harness_core::{config, resume::is_plain_id, tmux};
 use tmux_harness_history::{
     Agents, Cache, Message, Needle, Role, Session, SessionKey, Texts, active_sessions, agents_of,
     discover, preview, search_messages,
@@ -154,7 +155,8 @@ fn item(session: &Session, open: &HashMap<String, SessionInfo>, found: Option<Me
         cwd: session.cwd.to_string_lossy().into_owned(),
         updated_at: session.stamp,
         session: open.get(&registry_id(session)).map(|s| s.id.clone()),
-        missing: session.remote.is_none() && !session.cwd.is_dir(),
+        missing: session.remote.is_none()
+            && !tmux_harness_core::quick::could_be_there(&session.cwd),
         remote: session.remote.is_some(),
         moved_to: crate::transfer::moved_to(&session.key.1),
         found: found.map(Line::from),
@@ -488,18 +490,17 @@ fn launch(
         if !is_plain_id(thread) {
             return Err(unknown());
         }
-        return tmux::create_session(
-            session.kind,
-            Some(&format!("atuin threads resume {thread}")),
-            None,
-            tmux_session,
-            session.cwd.file_name().and_then(|name| name.to_str()),
-            Some(agent),
-            None,
-        )
+        let name = session.cwd.file_name().and_then(|name| name.to_str());
+        return tmux::create_session(&CreateSessionRequest {
+            command: Some(format!("atuin threads resume {thread}")),
+            tmux_session: tmux_session.map(Into::into),
+            window_name: name.map(Into::into),
+            agent_id: Some(agent.clone()),
+            ..CreateSessionRequest::of(session.kind)
+        })
         .map_err(failed);
     }
-    if !session.cwd.is_dir() {
+    if !tmux_harness_core::quick::there(&session.cwd) {
         return Err(error(
             StatusCode::CONFLICT,
             "directory_gone",

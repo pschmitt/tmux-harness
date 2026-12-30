@@ -267,6 +267,33 @@ struct File {
     homeassistant: HomeAssistantConfig,
     osc: OscConfig,
     panels: PanelsConfig,
+    quick: QuickConfig,
+}
+
+/// The `[quick]` table: conversations started aside (see `quick`).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct QuickConfig {
+    /// `false`: none can be started, and those there are like any other.
+    pub enable: bool,
+    /// The name of the tmux session they are in.
+    pub tmux_session: String,
+    /// Where their scratch folders are. Default:
+    /// `$XDG_DATA_HOME/tmux-harness/quick`.
+    pub directory: Option<PathBuf>,
+    /// Seconds after which one that is finished closes; 0 never does.
+    pub close_after: u64,
+}
+
+impl Default for QuickConfig {
+    fn default() -> Self {
+        Self {
+            enable: true,
+            tmux_session: "adhoc".into(),
+            directory: None,
+            close_after: 86_400,
+        }
+    }
 }
 
 /// The `[panels]` table: when the daemon closes the panels of agents, in
@@ -431,6 +458,7 @@ pub struct AgentConfig {
     homeassistant: HomeAssistantConfig,
     osc: OscConfig,
     panels: PanelsConfig,
+    quick: QuickConfig,
 }
 
 fn entry(id: &str, kind: &str, label: &str, icon: &str, color: Option<&str>) -> AgentEntry {
@@ -506,6 +534,7 @@ impl Default for AgentConfig {
             homeassistant: HomeAssistantConfig::default(),
             osc: OscConfig::default(),
             panels: PanelsConfig::default(),
+            quick: QuickConfig::default(),
         }
     }
 }
@@ -516,6 +545,17 @@ impl AgentConfig {
     /// other is added.
     pub fn from_toml(text: &str) -> Result<Self, String> {
         let file: File = toml::from_str(text).map_err(|e| e.to_string())?;
+        let quick = &file.quick;
+        // tmux makes `_` of the last two in a session's name, and it would not be found again
+        if quick.tmux_session.trim().is_empty()
+            || quick.tmux_session.starts_with(['$', '=', '@', '%'])
+            || quick.tmux_session.contains([':', '.'])
+        {
+            return Err(format!(
+                "[quick] tmux-session: {:?} is no name for a tmux session",
+                quick.tmux_session
+            ));
+        }
         let mut entries = builtin();
         for e in file.agents {
             if e.id.is_empty() {
@@ -553,6 +593,7 @@ impl AgentConfig {
             homeassistant: file.homeassistant,
             osc: file.osc,
             panels: file.panels,
+            quick: file.quick,
         })
     }
 
@@ -608,6 +649,11 @@ impl AgentConfig {
     /// The `[panels]` table.
     pub fn panels(&self) -> PanelsConfig {
         self.panels
+    }
+
+    /// The `[quick]` table.
+    pub fn quick(&self) -> &QuickConfig {
+        &self.quick
     }
 
     /// The `[osc]` table.
@@ -1400,5 +1446,17 @@ usage = { weekly = { homeassistant = "sensor.b" } }
             (u.pace_entity(), u.weekly_entity()),
             (Some("sensor.a"), Some("sensor.b"))
         );
+    }
+
+    #[test]
+    fn quick_chats() {
+        let quick = |text: &str| AgentConfig::from_toml(text).map(|c| c.quick().clone());
+        assert_eq!(quick("").unwrap(), QuickConfig::default());
+        let set = quick("[quick]\nenable = false\ntmux-session = \"aside\"\nclose-after = 0\n");
+        let set = set.unwrap();
+        assert!(!set.enable && set.tmux_session == "aside" && set.close_after == 0);
+        for bad in ["", "a:b", "$1", "a.b"] {
+            assert!(quick(&format!("[quick]\ntmux-session = \"{bad}\"\n")).is_err());
+        }
     }
 }

@@ -43,11 +43,20 @@ if [ -e "$HOME/starts" ]; then
   sleep 3
   # What was typed too early is gone, as with a real one
   while IFS= read -rsn1 -t 0.05 -d '' _; do :; done
+  # Started with a prompt, which it keeps until the folder is trusted
+  first=
+  if [ "$1" = -- ]; then
+    first=$2 at=0
+    clear; printf '%s\n Trust this folder?\n\n %s\n\n Files here can run code without asking. Learn more\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel\n' "$rule" "$PWD"
+    while IFS= read -rsn1 -d '' k; do case $k in B) at=1 ;; $'\n' | $'\r') break ;; esac; done
+    [ $at = 1 ] || exit 1
+  fi
   if [ "${PWD##*/}" = asks ]; then
     clear; printf '%s\n Trust this folder?\n\n %s\n\n Files here can run code without asking. Learn more\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel\n' "$rule" "$PWD"
     IFS= read -rsn1 _
   fi
   composer() { clear; printf '%s\n❯ \n%s\n  ? for shortcuts\e[2A\r\e[2C' "$rule" "$rule"; }
+  [ -z "$first" ] || { composer; rec user "$first"; sleep 1; rec assistant "Echo: **$first**"; }
   line=; composer
   while IFS= read -rsn1 -d '' c; do
     case $c in

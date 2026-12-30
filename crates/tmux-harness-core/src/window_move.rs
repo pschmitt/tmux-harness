@@ -24,19 +24,21 @@ struct Link {
     active: bool,
     /// `#{session_group}`, empty outside a group.
     group: String,
+    /// `#{session_name}`.
+    name: String,
     /// A session of the web UI's terminals (`@harness_viewer`).
     viewer: bool,
     /// The session's `renumber-windows`.
     renumber: bool,
 }
 
-const FORMAT: &str = "#{session_id}\t#{window_index}\t#{window_id}\t#{window_active}\t#{@harness_viewer}\t#{renumber-windows}\t#{session_group}";
+const FORMAT: &str = "#{session_id}\t#{window_index}\t#{window_id}\t#{window_active}\t#{@harness_viewer}\t#{renumber-windows}\t#{session_group}\t#{session_name}";
 
 fn parse(text: &str) -> Option<Vec<Link>> {
     text.lines()
         .map(|line| {
-            // The group last: it is a name, which may hold anything
-            let mut fields = line.splitn(7, '\t');
+            // The names last: they may hold anything but a tab
+            let mut fields = line.splitn(8, '\t');
             Some(Link {
                 session: fields.next()?.into(),
                 index: fields.next()?.parse().ok()?,
@@ -45,6 +47,7 @@ fn parse(text: &str) -> Option<Vec<Link>> {
                 viewer: !fields.next()?.is_empty(),
                 renumber: matches!(fields.next()?, "1" | "on"),
                 group: fields.next()?.into(),
+                name: fields.next()?.into(),
             })
         })
         .collect()
@@ -59,6 +62,7 @@ fn plan(
     window: &str,
     to: &str,
     placement: &Placement,
+    may_end: bool,
 ) -> Result<Vec<String>, MoveError> {
     let of = |session: &str| {
         let mut list: Vec<&Link> = links.iter().filter(|l| l.session == session).collect();
@@ -79,8 +83,10 @@ fn plan(
     if target.iter().any(|l| l.window == window) {
         return refused("the window is linked into that tmux session already");
     }
-    // tmux ends a session with its last window, and detaches who looks at it
-    if source.len() == 1 {
+    let last_one = source.len() == 1;
+    // tmux ends a session with its last window, and detaches who looks at it. That of the
+    // quick chats is only there for them.
+    if last_one && !may_end {
         return refused("it is the last window of its tmux session, which tmux would close");
     }
     let last = target.last().map_or(0, |l| l.index);
@@ -105,11 +111,33 @@ fn plan(
         args.push(format!("{to}:{}", active.window));
     }
     // With `-s`, tmux leaves the gap even where `renumber-windows` is on
-    if here.renumber {
+    if here.renumber && !last_one {
         args.extend([";", "move-window", "-r", "-t"].map(String::from));
         args.push(format!("{from}:"));
     }
     Ok(args)
+}
+
+/// Who looks at the last window of `from` goes with it, and is not detached.
+fn follow(from: &str, window: &str, to: &str) {
+    let list = [
+        "list-clients",
+        "-t",
+        from,
+        "-F",
+        "#{session_windows} #{window_id} #{client_name}",
+    ];
+    let Ok(out) = Tmux::query(list).interactive().run() else {
+        return;
+    };
+    for line in out.stdout.lines() {
+        if let [windows, shown, client] = line.splitn(3, ' ').collect::<Vec<_>>()[..]
+            && windows == "1"
+            && shown == window
+        {
+            let _ = Tmux::write(["switch-client", "-c", client, "-t", to]).run();
+        }
+    }
 }
 
 /// Moves `window` of the tmux session `from` into the tmux session `to` (ids,
@@ -128,7 +156,13 @@ pub fn move_to_session(
         .then(|| parse(&out.stdout))
         .flatten()
         .ok_or_else(|| MoveError::Failed("tmux returned an invalid list of windows".into()))?;
-    let args = plan(&links, from, window, to, placement)?;
+    let may_end = links
+        .iter()
+        .any(|l| l.session == from && crate::quick::holds(&l.name));
+    let args = plan(&links, from, window, to, placement, may_end)?;
+    if may_end {
+        follow(from, window, to);
+    }
     Tmux::write(args.iter().map(String::as_str))
         .run()
         .map(drop)
@@ -141,14 +175,15 @@ mod tests {
 
     fn links() -> Vec<Link> {
         parse(
-            "$0\t0\t@0\t1\t\t0\t\n$0\t1\t@1\t0\t\t0\t\n$1\t2\t@2\t0\t\t0\t\n$1\t7\t@3\t1\t\t0\t\n\
-             $2\t0\t@4\t1\t\t0\t\n$3\t0\t@5\t1\t\t0\tg\n$4\t0\t@5\t1\t\t0\tg\n$5\t0\t@0\t1\t1\t0\tweb\n",
+            "$0\t0\t@0\t1\t\t0\t\ta\n$0\t1\t@1\t0\t\t0\t\ta\n$1\t2\t@2\t0\t\t0\t\tb\n\
+             $1\t7\t@3\t1\t\t0\t\tb\n$2\t0\t@4\t1\t\t0\t\tc\n$3\t0\t@5\t1\t\t0\tg\td\n\
+             $4\t0\t@5\t1\t\t0\tg\te\n$5\t0\t@0\t1\t1\t0\tweb\tf\n",
         )
         .unwrap()
     }
 
     fn planned(to: &str, placement: Placement) -> Result<String, MoveError> {
-        plan(&links(), "$0", "@1", to, &placement).map(|args| args.join(" "))
+        plan(&links(), "$0", "@1", to, &placement, false).map(|args| args.join(" "))
     }
 
     #[test]
@@ -164,6 +199,26 @@ mod tests {
     }
 
     #[test]
+    fn the_last_quick_chat_ends_its_session() {
+        let mut links = links();
+        links.iter_mut().for_each(|l| l.renumber = true);
+        let args = plan(
+            &links,
+            "$2",
+            "@4",
+            "$1",
+            &Placement::Index(usize::MAX),
+            true,
+        )
+        .unwrap();
+        // Nothing after it names the session, which is gone by then
+        assert_eq!(
+            args.join(" "),
+            "move-window -d -s $2:@4 -t $1:8 ; select-window -t $1:@3"
+        );
+    }
+
+    #[test]
     fn what_would_break_something_is_refused() {
         let end = || Placement::Index(usize::MAX);
         let refused = |r| matches!(r, Err(MoveError::Refused(_)));
@@ -173,11 +228,11 @@ mod tests {
         assert!(no_target(planned("$5", end())));
         // The last window of its session
         assert!(refused(
-            plan(&links(), "$2", "@4", "$1", &end()).map(|_| String::new())
+            plan(&links(), "$2", "@4", "$1", &end(), false).map(|_| String::new())
         ));
         // Grouped with the target, linked there already, or not in the source
         for (from, window, to) in [("$3", "@5", "$4"), ("$0", "@9", "$1")] {
-            let result = plan(&links(), from, window, to, &end()).map(|_| String::new());
+            let result = plan(&links(), from, window, to, &end(), false).map(|_| String::new());
             assert!(refused(result), "{from} {window} {to}");
         }
         let mut linked = links();
@@ -187,16 +242,17 @@ mod tests {
             window: "@1".into(),
             active: false,
             group: String::new(),
+            name: String::new(),
             viewer: false,
             renumber: false,
         });
         assert!(refused(
-            plan(&linked, "$0", "@1", "$1", &end()).map(|_| String::new())
+            plan(&linked, "$0", "@1", "$1", &end(), false).map(|_| String::new())
         ));
         // With `renumber-windows`, the old session closes its gap
         let mut renumbered = links();
         renumbered.iter_mut().for_each(|l| l.renumber = true);
-        let args = plan(&renumbered, "$0", "@1", "$1", &end()).unwrap();
+        let args = plan(&renumbered, "$0", "@1", "$1", &end(), false).unwrap();
         assert!(args.join(" ").ends_with("; move-window -r -t $0:"));
         // An anchor that is not there
         assert!(refused(planned("$1", Placement::Before("@0".into()))));

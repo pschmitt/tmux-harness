@@ -1,7 +1,7 @@
 <script lang="ts">
   import ProgramIcon from './ProgramIcon.svelte'
   import CloseButton from './CloseButton.svelte'
-  import { ChevronRight, CloudOff, Folder, History, MessageSquare, Play, SquareTerminal } from '@lucide/svelte'
+  import { ChevronRight, CloudOff, Folder, History, MessageSquare, Play, SquareTerminal, Zap } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import FolderPicker from './FolderPicker.svelte'
   import HostIcon from './HostIcon.svelte'
@@ -10,6 +10,7 @@
   import { nameOf } from './lib/folders'
   import { touch } from './lib/layout'
   import { defaultOption, modelOption } from './lib/controls'
+  import { prefs, setOpenNew } from './lib/prefs.svelte'
   import { sessions } from './lib/sessions.svelte'
   import { Starter, draft } from './lib/start.svelte'
   import { shortPath } from './lib/timeline'
@@ -27,6 +28,7 @@
   let limits = $derived(usage.of(starter.host, starter.agentId))
   let kind = $state<'conversation' | 'terminal'>('conversation')
   let opening = $state(false)
+  let quick = $derived(kind === 'conversation' && starter.quick)
   /** Those of the host; `starter` only knows the ones with a conversation. */
   let places = $derived([...new Map(windows.all.filter((w) => w.host === starter.host).map((w) => [w.session, w.sessionName]))])
   let tmux = $derived(kind === 'terminal' ? places : starter.tmuxSessions)
@@ -67,8 +69,9 @@
       opening = false
       return
     }
+    const { stays } = starter
     const made = await starter.start()
-    if (made && 'id' in made) onopen(made.id)
+    if (made && 'id' in made && !stays) onopen(made.id)
     else if (made) box.close()
   }
 </script>
@@ -86,7 +89,7 @@
   <form bind:this={form} onsubmit={start}>
     <div class="fields">
       {#if kind === 'conversation'}
-        <textarea bind:this={words} bind:value={draft.text} rows="3" aria-label="Prompt" placeholder="What should it do? You can leave this empty." autocapitalize="sentences"></textarea>
+        <textarea bind:this={words} bind:value={draft.text} rows="3" aria-label="Prompt" placeholder={quick ? 'What do you want to know?' : 'What should it do? You can leave this empty.'} autocapitalize="sentences"></textarea>
         <fieldset>
           <legend class="sr">Agent</legend>
           {#each starter.agents as a (a.id)}
@@ -100,12 +103,14 @@
       {/if}
       <div class="folder">
         <span aria-hidden="true">Folder</span>
-        <button type="button" class="where" bind:this={changer} aria-label="Folder, {shortPath(starter.folder)}" title={shortPath(starter.folder)} onclick={() => (choosing = true)}>
-          <Folder /><b>{nameOf(starter.folder)}</b><small>{inside(starter.folder)}</small><ChevronRight />
+        <button type="button" class="where" bind:this={changer} aria-label="Folder, {quick ? 'none, a quick chat' : shortPath(starter.folder)}" title={quick ? 'Choose a folder instead' : shortPath(starter.folder)} onclick={() => (choosing = true)}>
+          {#if quick}<Zap /><b>Quick chat</b><small>In the background, no folder needed</small>{:else}<Folder /><b>{nameOf(starter.folder)}</b><small>{inside(starter.folder)}</small>{/if}<ChevronRight />
         </button>
-        {#if starter.recent.length > 1 || (starter.recent[0] && starter.recent[0] !== starter.folder)}
+        {const offered = $derived(kind === 'conversation' && starter.quickable)}
+        {#if offered || starter.recent.length > 1 || (starter.recent[0] && starter.recent[0] !== starter.folder)}
           <div class="recent" role="group" aria-label="Folders in use">
-            {#each starter.recent as path (path)}<button type="button" title={shortPath(path)} aria-pressed={path === starter.folder} onclick={() => (starter.folder = path)}><Folder />{nameOf(path)}</button>{/each}
+            {#if offered}<button type="button" title="In the background, in a scratch folder of its own" aria-pressed={quick} onclick={() => (starter.quick = !quick)}><Zap />Quick chat</button>{/if}
+            {#each starter.recent as path (path)}<button type="button" title={shortPath(path)} aria-pressed={!quick && path === starter.folder} onclick={() => { starter.quick = false; starter.folder = path }}><Folder />{nameOf(path)}</button>{/each}
           </div>
         {/if}
       </div>
@@ -123,12 +128,15 @@
             <Select label="Model" bind:value={starter.model} options={[{ value: '', label: defaultOption(starter.agent) }, ...starter.agent.models.map((m) => ({ value: m.id, label: modelOption(m) }))]} />
           </div>
         {/if}
-        {#if tmux.length > 1}
+        {#if tmux.length > 1 && !quick}
           <div class="field"><span aria-hidden="true">tmux session</span>
             <Select label="tmux session" bind:value={starter.tmux} options={[{ value: '', label: 'Automatic' }, ...tmux.map(([id, name]) => ({ value: id, label: name }))]} />
           </div>
         {/if}
       </div>
+      {#if kind === 'conversation' && !quick}
+        <label class="show"><input type="checkbox" role="switch" checked={prefs.openNew} onchange={(e) => setOpenNew(e.currentTarget.checked)} />Open it when it starts</label>
+      {/if}
     </div>
     {#if starter.problem}<p class="problem" role="alert">{starter.problem}</p>{/if}
     {#if kind === 'conversation' && starter.waits && !starter.problem && sessions.on(starter.host)?.link !== 'connecting'}<p class="waits" role="status"><CloudOff />{starter.why}</p>{/if}
@@ -168,6 +176,7 @@
   .field > span, .folder > span { color: var(--quiet); font-size: 0.875rem; }
   .limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.35rem 1.5rem; font-size: 0.875rem; }
   label, .field { display: grid; gap: 0.25rem; min-width: 0; }
+  .show { display: flex; align-items: center; gap: 0.65rem; cursor: pointer; }
   fieldset { display: flex; flex-wrap: wrap; gap: 0.45rem; margin: 0; padding: 0; border: 0; }
   textarea { width: 100%; min-height: 5.4rem; max-height: 14rem; padding: 0.6rem 0.9rem; border-radius: 16px; line-height: 1.45; resize: none; field-sizing: content; }
   .agent { --agent-ink: color-mix(in oklab, var(--agent, var(--link)) 70%, var(--text)); display: flex; align-items: center; gap: 0.5rem; min-height: 2.6rem; padding: 0 0.9rem 0 0.7rem; border: 1px solid var(--edge); border-radius: 12px; background: var(--well); cursor: pointer; }

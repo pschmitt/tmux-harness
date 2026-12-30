@@ -14,7 +14,7 @@
   import { app, type Part } from './lib/menus'
   import { LARGEST, SMALLEST, STEP } from './lib/pinch'
   import { push } from './lib/push.svelte'
-  import { prefs, promptBoxes, promptBoxNames, schemes, setCleanPhotos, setPromptBox, setScheme, setSwipe, setTextSize, setTheme, setUsage, themeNames, themes, type SwipeName } from './lib/prefs.svelte'
+  import { prefs, promptBoxes, promptBoxNames, schemes, setCleanPhotos, setOpenNew, setPromptBox, setScheme, setSwipe, setTextSize, setTheme, setUsage, themeNames, themes, type SwipeName } from './lib/prefs.svelte'
 
   /** `part`: the one to begin with. */
   let { part, onclose }: { part?: Part; onclose: () => void } = $props()
@@ -149,7 +149,10 @@
               {/each}
             </fieldset>
             <p class="note">Traditional has the buttons and the agent's settings inside the box, Compact around it.</p>
-            <div class="card">{@render toggle('Remove place, time and camera from photos', '', prefs.cleanPhotos, setCleanPhotos)}</div>
+            <div class="card">
+              {@render toggle('Remove place, time and camera from photos', '', prefs.cleanPhotos, setCleanPhotos)}
+              {@render toggle('Open a new conversation when it starts', 'Off: it starts in the background, as quick chats do.', prefs.openNew, setOpenNew)}
+            </div>
           {:else if shown.key === 'gestures'}
             <div class="card">
               {#each swipes as { name, icon, title, text } (name)}{@render toggle(title, text, prefs[name], (on) => setSwipe(name, on), icon)}{/each}
@@ -222,10 +225,6 @@
   .line:has(:disabled) { opacity: 0.5; }
   small, .note { color: var(--quiet); font-size: 0.9rem; font-weight: 400; }
   .note { margin: 0; }
-  [role='switch'] { appearance: none; position: relative; flex: none; width: 2.9rem; height: 1.7rem; margin: 0; border-radius: 1rem; background: color-mix(in oklab, var(--quiet) 38%, transparent); cursor: pointer; transition: background 0.18s; }
-  [role='switch']::after { content: ''; position: absolute; top: 0.2rem; left: 0.2rem; width: 1.3rem; height: 1.3rem; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #0005; transition: translate 0.22s var(--spring); }
-  [role='switch']:checked { background: var(--link); }
-  [role='switch']:checked::after { background: var(--on-link); translate: 1.2rem; }
   /* On a phone: the list, then the part, each over the whole width */
   :global(:root[data-phone]) .look { height: 88dvh; }
   :global(:root[data-phone]) .both { grid-template-columns: minmax(0, 1fr); }
@@ -239,7 +238,7 @@
   :global(:root[data-phone]) nav button > :global(svg:last-child) { width: 1.1rem; color: var(--quiet); }
   :global(:root[data-phone]) .in { --from: 1.5rem; }
   .back { margin-left: -0.6rem; }
-  @media (prefers-reduced-motion: reduce) { .in { animation: none; } [role='switch'], [role='switch']::after { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { .in { animation: none; } }
   fieldset { margin: 0; padding: 0; border: 0; }
   .sr, input[type='radio'] { position: absolute; width: 1px; height: 1px; min-height: 0; margin: 0; overflow: hidden; opacity: 0; clip-path: inset(50%); }
   label { position: relative; cursor: pointer; }

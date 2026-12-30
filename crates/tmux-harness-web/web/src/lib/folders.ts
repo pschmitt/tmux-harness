@@ -8,8 +8,8 @@ export function nameOf(path: string): string {
 }
 
 /** Folders to offer for new work: those just chosen, then where something happened last. */
-export function recentFolders(chosen: string[], sessions: Pick<Session, 'cwd' | 'since'>[]): string[] {
-  const used = sessions.filter((s) => s.cwd).toSorted((a, b) => (b.since ?? 0) - (a.since ?? 0)).map((s) => s.cwd)
+export function recentFolders(chosen: string[], sessions: Pick<Session, 'cwd' | 'since' | 'quick'>[]): string[] {
+  const used = sessions.filter((s) => s.cwd && !s.quick).toSorted((a, b) => (b.since ?? 0) - (a.since ?? 0)).map((s) => s.cwd)
   return [...new Set([...chosen, ...used])].slice(0, 10)
 }
 

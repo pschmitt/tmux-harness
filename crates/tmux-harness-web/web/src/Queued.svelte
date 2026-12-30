@@ -33,7 +33,7 @@
             {:else if s.state === 'failed'}Not started. {s.note}
             {:else if s.state === 'unsure'}It may have started. {s.note}
             {:else}<CloudOff />Starts once {s.host ? `${sessions.on(s.host)?.label ?? s.host} is connected` : 'there is a connection'}{/if}
-            <span title={shortPath(s.cwd)}>{s.label} in {nameOf(s.cwd)}</span>
+            {#if s.quick}<span>Quick chat with {s.label}</span>{:else}<span title={shortPath(s.cwd)}>{s.label} in {nameOf(s.cwd)}</span>{/if}
           </small>
           {#if !busy}
             <div>

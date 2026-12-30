@@ -25,6 +25,7 @@ mod order;
 mod overlay;
 mod panels;
 mod permissions;
+mod quick;
 mod reaper;
 mod registry;
 mod resets;
@@ -148,12 +149,17 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Before anybody can write into one
     moving::take_up(&state.hub).await;
     transfer::forget_leftovers();
+    tmux_harness_core::quick::forget_prompts();
     let registry = registry::spawn(state.hub.clone());
     watchdog::spawn()?;
     let (hub, followers) = (state.hub.clone(), state.followers.clone());
     let shelf = state.hub.clone();
     supervise::keep(&state.hub, "shelf", move || {
         tokio::spawn(shelf::watch(shelf.clone()))
+    });
+    let quick = state.clone();
+    supervise::keep(&state.hub, "quick", move || {
+        tokio::spawn(quick::watch(quick.clone()))
     });
     supervise::keep(&state.hub, "summaries", move || {
         summaries::spawn(hub.clone(), followers.clone())

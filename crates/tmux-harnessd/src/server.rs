@@ -35,6 +35,7 @@ use tmux_harness_core::config::{AgentConfig, AgentInfo};
 use tmux_harness_core::dialog::detect_dialog;
 use tmux_harness_core::effort::{self, Outcome};
 use tmux_harness_core::pace;
+use tmux_harness_core::quick;
 use tmux_harness_core::run::{TmuxError, Tool, failed};
 use tmux_harness_core::send::{SendError, SendOptions, draft_chips, send_prompt};
 use tmux_harness_core::send_now::{SendNow, TakeBack};
@@ -120,6 +121,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::panels::routes())
         .merge(crate::tasks::routes())
         .merge(crate::shelf::routes())
+        .merge(crate::quick::routes())
         .merge(crate::clients::routes())
         .merge(crate::events_api::routes())
         .merge(crate::history::routes())
@@ -425,7 +427,8 @@ async fn agents_response() -> AgentsResponse {
             }
         }
     }
-    AgentsResponse { agents }
+    let quick = tmux_harness_core::config::current().quick().enable;
+    AgentsResponse { agents, quick }
 }
 
 /// The configured agents a client can start (see `docs/design.md`).
@@ -502,15 +505,22 @@ async fn start_agent(
     req: CreateSessionRequest,
 ) -> Result<(HeaderMap, SessionInfo), (StatusCode, String)> {
     let session = tokio::task::spawn_blocking(move || {
-        tmux::create_session(
-            req.agent,
-            req.command.as_deref(),
-            req.cwd.as_deref(),
-            req.tmux_session.as_deref(),
-            req.window_name.as_deref(),
-            req.agent_id.as_deref(),
-            req.model.as_deref(),
-        )
+        let mut req = req;
+        let mut scratch = None;
+        if req.quick {
+            let place = quick::place(req.prompt.as_deref().unwrap_or_default())?;
+            req.cwd = Some(place.cwd.to_string_lossy().into_owned());
+            req.tmux_session = Some(place.tmux_session);
+            req.window_name = Some(place.window_name);
+            scratch = Some(place.cwd);
+        }
+        let mut started = tmux::create_session(&req);
+        match (&mut started, scratch) {
+            (Ok(session), Some(_)) => session.live.quick = true,
+            (Err(_), Some(folder)) => quick::tidy(&folder),
+            _ => {}
+        }
+        started
     })
     .await
     .map_err(|_| {
@@ -728,15 +738,14 @@ async fn branch_session(
         };
         let opened = match &new {
             Some(new) => tmux::branch_conversation(&shown, new, start_model.as_deref()),
-            None => tmux::create_session(
-                shown.agent,
-                None,
-                Some(&shown.cwd),
-                Some(&shown.tmux_session),
-                Some(&shown.window_name),
-                shown.look.agent_id.as_deref(),
-                start_model.as_deref(),
-            ),
+            None => tmux::create_session(&CreateSessionRequest {
+                cwd: Some(shown.cwd.clone()),
+                tmux_session: Some(shown.tmux_session.clone()),
+                window_name: Some(shown.window_name.clone()),
+                agent_id: shown.look.agent_id.clone(),
+                model: start_model,
+                ..CreateSessionRequest::of(shown.agent)
+            }),
         };
         Ok((opened.map_err(BranchError::Failed)?, new))
     })
@@ -785,7 +794,12 @@ pub(crate) async fn closing_record(session: &SessionInfo) -> Option<crate::resum
         cwd: session.cwd.clone(),
         agent_session,
         model,
-        tmux_session: session.tmux_session.clone(),
+        // The quick chats' ends with the last of them, and gets another number then
+        tmux_session: if session.live.quick {
+            session.tmux_session_name.clone()
+        } else {
+            session.tmux_session.clone()
+        },
         window_name: session.window_name.clone(),
         window_index: session.window_index,
         label: label_of(session),
@@ -838,6 +852,7 @@ pub(crate) async fn close(
         .as_ref()
         .is_some_and(|r| r.persistence_error.is_some());
     let token = saved.map(|r| r.token);
+    quick::tidy(std::path::Path::new(&session.cwd));
     // Drop it from the registry and the event stream now, not at the next poll.
     state.hub.remove_pane(&session.pane_id);
     let mut headers = rescan_headers(state.hub.rescan().await);
@@ -1061,6 +1076,8 @@ async fn resume_session(
 #[derive(serde::Serialize)]
 struct AgentsResponse {
     agents: Vec<AgentInfo>,
+    /// Quick chats can be started here.
+    quick: bool,
 }
 
 #[derive(Deserialize, Default)]

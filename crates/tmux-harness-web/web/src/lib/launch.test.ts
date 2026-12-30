@@ -67,3 +67,11 @@ test('a refusal is final, and may be tried again', async () => {
   expect(await launch(s, keep, true)).toEqual({ failed: 'no such agent' })
   expect(s.tried).toBeUndefined()
 })
+
+test('a quick chat needs no folder, and takes its prompt along', async () => {
+  net(reply(200, session))
+  expect(await launch(start({ quick: true }), keep)).toEqual({ session })
+  expect(calls).toEqual(['POST new'])
+  expect(bodies[0]).toMatchObject({ quick: true, prompt: 'hi', operationId: 'op' })
+  expect(bodies[0]).not.toHaveProperty('cwd')
+})

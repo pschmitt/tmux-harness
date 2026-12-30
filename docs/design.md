@@ -92,7 +92,8 @@ service. The phone reaches it only through SSH: its ssh configuration forwards
 | --- | --- |
 | `GET /health` | host name, version, the build's source `revision`, and `unknownCodexMethods`: what a newer Codex app-server sent that this daemon does not know (absent when nothing) |
 | `GET /sessions[?summary=1]` | session list, the app's answer for a host without a live event stream (a TCP endpoint, or before the stream is up); with `summary=1` titles, last snippet and quick options for the session sheet and the Live Update notification, from the cache the event stream maintains (no transcript is parsed per request) |
-| `POST /sessions/new` | start an agent in a new tmux window (bootstraps a tmux session if none runs); with an `operationId` only once, see [Sending twice](#sending-twice) |
+| `POST /sessions/new` | start an agent in a new tmux window (bootstraps a tmux session if none runs); with an `operationId` only once, see [Sending twice](#sending-twice); with `quick` aside, with `prompt` a first question (see [Quick chats](#quick-chats)) |
+| `POST /sessions/{id}/keep` | make a quick chat a conversation like the others |
 | `GET /starts/{id}` | what became of a start with that `operationId` |
 | `POST /sessions/{id}/close` | close an agent: kill its pane (its window when it is the only pane) and return a token to reopen it (see [Closing and resuming](#closing-and-resuming)) |
 | `POST /sessions/{id}/move` | move the session's tmux window: reorder it, or take it into another tmux session (see [Moving a window](#moving-a-window)) |
@@ -1849,6 +1850,54 @@ works the same for every agent, since it is a resume by the agent's own id
 - It is kept in `shelf.json` in the state directory (0600, written by rename).
   Daemons of several tmux servers may share it, so it is read again under a
   lock before each change.
+
+### Quick chats
+
+For a question in between: no folder to choose, no window among those one works
+in, and nothing to clean up. `POST /v1/sessions/new {"agent": "claude", "quick":
+true, "prompt": "..."}` starts one (`quick.rs`, in the core and in the daemon).
+
+- **Where.** In a tmux session of their own (`adhoc`), made for the first one
+  and gone with the last. That it is in there is what makes a conversation a quick
+  chat (`"quick": true` in the session): there is no list that could be wrong,
+  and a window moved out by hand is an ordinary one from then on. Each has an
+  empty folder of its own, `~/.local/share/tmux-harness/quick/2026-12-30-why-is-the-sky-blue`,
+  named like the window by how the prompt begins.
+- **The prompt** goes to the agent as it starts, so nobody has to stay until it
+  takes input. All four have an argument for that, and keep the prompt until the
+  folder is trusted: Claude and Codex `-- PROMPT`, OpenCode `--prompt=`, agy
+  `--prompt-interactive=`. As tmux takes no command longer than 16 KB, the
+  window's shell reads it from a file (0600, in the state directory) and removes
+  that. 100 KB at most. An ordinary start takes a `prompt` too.
+- **Trust.** Claude, Codex and agy ask whether to trust a new folder. The daemon
+  answers that once for the folder it has just made, as long as that is empty.
+- **The end.** One that is done or idle for a day is closed, with a record like
+  any other that is closed. Not while it is pinned, being moved, has a prompt in
+  its queue or a background task, is looked at in tmux, or has a draft in its
+  prompt; then the daemon looks again an hour later. One that waits for the user
+  or has failed stays. The daemon follows the hub's events and sleeps until the
+  next one is due; there is no timer without a quick chat that is over.
+- **The folder** stays when there is something in it. An empty one is removed,
+  and made again when the conversation is resumed.
+- **Keeping.** `POST /v1/sessions/{id}/keep` moves the window to the tmux session
+  that was used last (or a new `main`); pane, conversation and folder stay the
+  same. A terminal that shows the last quick chat goes along instead of being
+  detached.
+- **Other windows.** Without a target tmux takes the session that was used last,
+  which is the quick chats' right after one was started. The daemon therefore
+  names the target itself while there are any.
+
+The `[quick]` table of the config file: `enable` (default true; `quick` in the
+answer of `GET /v1/agents` tells clients), `tmux-session` (`adhoc`), `directory`
+and `close-after` in seconds (86400; 0 never closes one).
+
+`tmux-harness ask [--agent ID] [--model M] [--json] [TEXT]` starts one from a
+shell and returns at once. The text also comes from stdin, or is asked for in a
+terminal, so a tmux key can do it:
+
+```tmux
+bind a display-popup -E -h 3 -w 70% 'tmux-harness ask'
+```
 
 ### Names and pins
 

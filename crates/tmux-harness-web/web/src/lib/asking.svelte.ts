@@ -14,7 +14,7 @@ export class Asking {
   /** Just after the questions moved or changed, a click may be meant for what was there before. */
   #moving = $state(false)
   #answered = $state('')
-  #questions = $derived(grouped(sessions.all).flatMap((g) => (g.state === 'waiting' ? g.sessions.map(asked) : [])).join())
+  #questions = $derived(grouped(sessions.all).flatMap((g) => (g.part === 'waiting' ? g.sessions.map(asked) : [])).join())
 
   constructor() {
     $effect.pre(() => {

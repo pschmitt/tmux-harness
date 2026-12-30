@@ -1,6 +1,6 @@
 <!-- All one can do to a conversation, and what there is to know about it. -->
 <script lang="ts">
-  import { AppWindow, ArrowLeft, ChevronDown, Folder, Pencil, Pin, PinOff, Square, SquareTerminal, X, Check, Undo2 } from '@lucide/svelte'
+  import { AppWindow, ArrowLeft, BookmarkCheck, ChevronDown, Folder, Pencil, Pin, PinOff, Square, SquareTerminal, X, Check, Undo2 } from '@lucide/svelte'
   import CloseButton from './CloseButton.svelte'
   import { onMount } from 'svelte'
   import AgentMark from './AgentMark.svelte'
@@ -9,6 +9,7 @@
   import StateIcon from './StateIcon.svelte'
   import { call, session as path } from './lib/api'
   import { closing } from './lib/closing.svelte'
+  import { keep, keeping } from './lib/keep.svelte'
   import { shelf, ShelfIcon, shelve } from './lib/shelf.svelte'
   import { account, choices, contextPercent, count, effortName, modeLabel, modelName } from './lib/controls'
   import { controls } from './lib/controls.svelte'
@@ -149,6 +150,7 @@
       </div>
 
       <div class="acts">
+        {#if s.quick}<button title="It moves to your other conversations and no longer closes by itself" disabled={!!keeping.busy} onclick={() => void keep(s!)}><BookmarkCheck />Keep</button>{/if}
         <button aria-pressed={!!s.pinned} onclick={() => void label(s!, { pinned: !s!.pinned })}>{#if s.pinned}<PinOff />Unpin{:else}<Pin />Pin{/if}</button>
         {#if s.windowId}<button onclick={terminal}><SquareTerminal />Terminal</button>{/if}
         {#if s.state === 'working'}<button onclick={() => void stopAgent(s!)}><Square />Stop</button>{/if}

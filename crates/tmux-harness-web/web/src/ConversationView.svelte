@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Attachment } from 'svelte/attachments'
-  import { ArrowDown, ChevronRight, CloudOff, Eraser, TextQuote, TriangleAlert, Folder, SendHorizontal, SendToBack, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X } from '@lucide/svelte'
+  import { ArrowDown, ChevronRight, CloudOff, Eraser, TextQuote, TriangleAlert, Folder, SendHorizontal, SendToBack, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X, Zap } from '@lucide/svelte'
   import HostIcon from './HostIcon.svelte'
   import Skeleton from './Skeleton.svelte'
   import { onDestroy, onMount, tick, untrack } from 'svelte'
@@ -24,6 +24,7 @@
   import PanelDrawer from './PanelDrawer.svelte'
   import ViewSwitch from './ViewSwitch.svelte'
   import Work from './Work.svelte'
+  import { keep, keeping } from './lib/keep.svelte'
   import { reason } from './lib/api'
   import { says } from './lib/board'
   import SentFile from './SentFile.svelte'
@@ -389,10 +390,11 @@
         {#if talk.pane?.compacting}<span class="state">Compacting</span>{/if}
       </div>
       <p>
+        {#if session?.quick}<button class="quick" title="A quick chat closes by itself some time after it is finished. Press to keep it" disabled={!!keeping.busy} onclick={() => void keep(session!)}><Zap />Keep</button>{/if}
         {#if sessions.several}<span class="host"><HostIcon host={hostOf(id)} /><i>{host?.label}</i></span>{/if}
         {#if session}
           <button class="window" title="{session.windowName}. Manage this conversation" onclick={() => manage(session!)}><SquareTerminal /><i>{windowPlace(session.tmuxSessionName || session.tmuxSession, session.windowIndex)}</i></button>
-          <span><Folder /><i>{shortPath(session.cwd)}</i></span>
+          <span title={session.quick ? session.cwd : undefined}><Folder /><i>{session.quick ? 'Scratch folder' : shortPath(session.cwd)}</i></span>
         {:else if ended}<span>No longer in tmux</span>{:else if host?.problem}<span>{host.problem}</span>{/if}
       </p>
     </div>
@@ -542,6 +544,7 @@
   .title:hover { color: var(--link); }
   .window { min-height: 0; padding: 0; border: 0; border-radius: 6px; background: none; font-family: var(--mono); }
   .about .window { flex-shrink: 1; }
+  .quick { flex: none; gap: 0.3rem; min-height: 0; padding: 0 0.5rem; border: 0; border-radius: 7px; background: color-mix(in oklab, var(--link) 20%, transparent); color: var(--link); font-weight: 600; }
   .window:hover { color: var(--link); }
   .state { flex: none; color: var(--state); font-size: 0.85rem; font-weight: 650; white-space: nowrap; }
   .scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; mask: linear-gradient(transparent, #000 0.9rem calc(100% - 1rem), transparent); }

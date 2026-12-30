@@ -4,6 +4,7 @@ import { untrack } from 'svelte'
 import { away, call, reason } from './api'
 import { recentFolders } from './folders'
 import { at, daemon, split } from './hosts'
+import { prefs } from './prefs.svelte'
 import { sessions } from './sessions.svelte'
 import { starts } from './starts.svelte'
 import type { Agent, Dirs } from './types'
@@ -28,14 +29,22 @@ export async function learnAgents() {
     if (link !== 'live' || learned.has(name)) continue
     learned.add(name)
     try {
-      const answer = await call<Agent[] | { agents: Agent[] }>('GET', daemon(name, 'agents'))
-      localStorage.setItem(`agents ${name}`, JSON.stringify(Array.isArray(answer) ? answer : answer.agents))
+      learn(name, await call<Offer>('GET', daemon(name, 'agents')))
     } catch {
       learned.delete(name)
     }
   }
 }
 const learned = new Set<string>()
+
+type Offer = Agent[] | { agents: Agent[]; quick?: boolean }
+const canQuick = (host: string) => localStorage.getItem(`quick ${host}`) === 'yes'
+function learn(host: string, answer: Offer): Agent[] {
+  const { agents, quick } = Array.isArray(answer) ? { agents: answer } : answer
+  localStorage.setItem(`agents ${host}`, JSON.stringify(agents))
+  localStorage.setItem(`quick ${host}`, quick ? 'yes' : 'no')
+  return agents
+}
 
 /** Create it while a component is set up: it asks the host for its agents and folders as long as that is there. */
 export class Starter {
@@ -53,6 +62,17 @@ export class Starter {
   found = $state(false)
   problem = $state('')
   busy = $state(false)
+  /** Its daemon can start quick chats. */
+  quickable = $state(false)
+  #quick = $state(localStorage.getItem('quick') === 'on')
+  /** To be a quick chat, as the last one was. */
+  get quick() { return this.#quick && this.quickable }
+  set quick(on: boolean) {
+    this.#quick = on
+    localStorage.setItem('quick', on ? 'on' : 'off')
+  }
+  /** It runs in the background: the page does not go there. */
+  stays = $derived(this.quick || !prefs.openNew)
 
   agent = $derived(this.agents.find((a) => a.id === this.agentId))
   #here = $derived(sessions.all.filter((s) => s.host === this.host))
@@ -65,14 +85,15 @@ export class Starter {
   /** It cannot start now, and will once its host is there. */
   waits = $derived(!this.#live || this.#away)
   why = $derived(sessions.link === 'live' ? `${sessions.on(this.host)?.label || 'That computer'} is not connected. It starts once it is.` : 'No connection. It starts once there is one.')
-  ready = $derived(!this.busy && !!this.agent && (this.found || this.waits))
+  ready = $derived(!this.busy && !!this.agent && (this.quick ? !!draft.text.trim() : this.found || this.waits))
 
   constructor(host: string, wanted = '') {
     this.host = host
     this.folder = this.#last() ?? '~'
     const { again } = starts
     if (again?.host === host && wanted === again.agentId) {
-      this.use(again.cwd)
+      if (again.quick) this.#quick = true
+      else this.use(again.cwd)
       this.model = again.model ?? ''
       this.tmux = again.tmux ? at(host, again.tmux) : ''
     }
@@ -110,6 +131,7 @@ export class Starter {
 
   #offer(agents: Agent[], wanted: string) {
     this.agents = agents
+    this.quickable = canQuick(this.host)
     const pick = [this.agentId, wanted, localStorage.getItem('agent')]
     this.agentId = pick.map((id) => agents.find((a) => a.id === id)).find(Boolean)?.id ?? agents[0]?.id ?? ''
   }
@@ -118,10 +140,8 @@ export class Starter {
     const kept = `agents ${from}`
     if (!this.agents.length) this.#offer(JSON.parse(localStorage.getItem(kept) ?? '[]'), wanted)
     try {
-      const answer = await call<Agent[] | { agents: Agent[] }>('GET', daemon(from, 'agents'))
-      if (from !== this.host) return
-      this.#offer(Array.isArray(answer) ? answer : answer.agents, wanted)
-      localStorage.setItem(kept, JSON.stringify(this.agents))
+      const answer = learn(from, await call<Offer>('GET', daemon(from, 'agents')))
+      if (from === this.host) this.#offer(answer, wanted)
     } catch (error) {
       if (from === this.host) this.#failed(error)
     }
@@ -130,6 +150,7 @@ export class Starter {
   /** The host is another one: so are its agents, folders and tmux sessions. */
   moved() {
     this.agents = []
+    this.quickable = canQuick(this.host)
     this.#away = false
     this.#chosen = []
     this.model = this.tmux = this.problem = this.#started = ''
@@ -137,25 +158,26 @@ export class Starter {
   }
 
   use(path: string) {
+    this.quick = false
     this.folder = path
     this.#chosen = [path, ...this.#chosen.filter((c) => c !== path)]
   }
 
   /** Starts it, with the draft as its prompt; without a connection it waits in the list. Nothing when it was refused. */
   async start(): Promise<{ id: string } | { queued: true } | undefined> {
-    const { agent, host, folder } = this
+    const { agent, host, folder, quick, stays: stay } = this
     if (!agent || !this.ready) return
     this.busy = true
     this.problem = ''
     const text = draft.text.trim()
     const made = await starts.add({
       host, agentId: agent.id, agent: agent.kind, label: agent.label, color: agent.color, cwd: folder,
-      model: this.model || undefined, tmux: split(this.tmux)[1] || undefined, text,
-    }, !this.waits && this.found)
+      model: this.model || undefined, tmux: split(this.tmux)[1] || undefined, text, quick, stay,
+    }, !this.waits && (quick || this.found))
     this.busy = false
     if ('problem' in made) return void (this.problem = `Not started: ${made.problem}`)
     localStorage.setItem('agent', agent.id)
-    localStorage.setItem(this.#key, folder)
+    if (!quick) localStorage.setItem(this.#key, folder)
     // Not what was typed meanwhile
     if (draft.text.trim() === text) draft.text = ''
     return made

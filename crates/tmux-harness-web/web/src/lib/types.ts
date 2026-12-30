@@ -101,6 +101,8 @@ export interface Session {
   title?: string
   /** The title is a name given by hand. */
   renamed?: boolean
+  /** Started aside, in a scratch folder; closes by itself some time after it is finished. */
+  quick?: boolean
   pinned?: boolean
   /** Its place in the user's own order, smallest first. */
   rank?: number

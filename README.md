@@ -31,6 +31,8 @@ the [design](docs/design.md).
   transcript files.
 - **Input.** Prompts, approvals, answers to questions and interrupts, through
   the agent's API or hook where it has one, and the pane otherwise.
+- **Quick chats.** `tmux-harness ask "..."`, or the web UI, asks an agent in the
+  background, in a scratch folder; it closes by itself a day after it is done.
 - **Web UI.** `tmux-harness-web` shows the conversations in a browser, answers
   prompts and questions there and opens any tmux window as a terminal; it
   belongs behind a login (see [Web UI](docs/web.md)).

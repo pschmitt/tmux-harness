@@ -29,6 +29,7 @@ pub mod osc7501;
 pub mod pace;
 pub mod permission;
 pub mod questions;
+pub mod quick;
 pub mod replies;
 pub mod resets;
 pub mod resume;

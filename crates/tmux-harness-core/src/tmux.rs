@@ -11,9 +11,10 @@ use crate::dialog::detect_dialog;
 pub use crate::gate::PaneStamp;
 use crate::images::ImageStore;
 use crate::model::{
-    AgentKind, AgentLook, CreateWindowRequest, Dialog, Panel, PanelKind, PendingAttachment,
-    Process, SessionInfo, WindowInfo,
+    AgentKind, AgentLook, CreateSessionRequest, CreateWindowRequest, Dialog, Panel, PanelKind,
+    PendingAttachment, Process, SessionInfo, WindowInfo,
 };
+use crate::quick::Home;
 use crate::run::{Answer, Tmux, TmuxError, Tool, failed};
 
 /// One tmux pane as `list-panes` reports it, before any agent detection.
@@ -2363,23 +2364,18 @@ pub fn valid_effort(effort: &str) -> bool {
     (2..=20).contains(&effort.len()) && effort.bytes().all(|c| c.is_ascii_lowercase())
 }
 
-pub fn create_session(
-    agent: AgentKind,
-    command: Option<&str>,
-    cwd: Option<&str>,
-    tmux_session: Option<&str>,
-    window_name: Option<&str>,
-    agent_id: Option<&str>,
-    model: Option<&str>,
-) -> Result<SessionInfo, String> {
+/// Opens a window with a new conversation. What only the daemon makes of a
+/// request (`quick`, `operation_id`) is not looked at.
+pub fn create_session(req: &CreateSessionRequest) -> Result<SessionInfo, String> {
     launch_window(Launch {
-        agent,
-        command,
-        cwd,
-        tmux_session,
-        window_name,
-        agent_id,
-        model,
+        agent: req.agent,
+        command: req.command.as_deref(),
+        cwd: req.cwd.as_deref(),
+        tmux_session: req.tmux_session.as_deref(),
+        window_name: req.window_name.as_deref(),
+        agent_id: req.agent_id.as_deref(),
+        model: req.model.as_deref(),
+        prompt: req.prompt.as_deref(),
         resume: None,
         keep_when_dead: false,
     })
@@ -2405,6 +2401,8 @@ struct Launch<'a> {
     window_name: Option<&'a str>,
     agent_id: Option<&'a str>,
     model: Option<&'a str>,
+    /// The first prompt of a new conversation.
+    prompt: Option<&'a str>,
     resume: Option<ResumeAt<'a>>,
     /// Its pane stays when it ends, with its last words.
     keep_when_dead: bool,
@@ -2422,6 +2420,7 @@ pub fn resume_session(record: &crate::resume::ClosedRecord) -> Result<SessionInf
         window_name: Some(&record.window_name),
         agent_id: record.agent_id.as_deref(),
         model: None,
+        prompt: None,
         resume: Some(ResumeAt {
             agent_session: &record.agent_session,
             window_index: Some(record.window_index),
@@ -2449,6 +2448,7 @@ pub fn branch_conversation(
         window_name: Some(&shown.window_name),
         agent_id: shown.look.agent_id.as_deref(),
         model: None,
+        prompt: None,
         resume: Some(ResumeAt {
             agent_session: id,
             window_index: None,
@@ -2488,6 +2488,7 @@ pub fn resume_conversation(
         window_name: how.window_name,
         agent_id: Some(agent_id),
         model: None,
+        prompt: None,
         resume: Some(ResumeAt {
             agent_session: id,
             window_index: None,
@@ -2715,7 +2716,7 @@ fn window_cwd(cwd: Option<&str>) -> String {
         Some(raw) if raw != "~" => raw.to_string(),
         _ => home.clone(),
     };
-    if Path::new(&resolved).is_dir() {
+    if crate::quick::there(Path::new(&resolved)) {
         resolved
     } else {
         home
@@ -2749,7 +2750,15 @@ pub fn create_shell_window(req: &CreateWindowRequest) -> Result<WindowInfo, Stri
             }
             Some(id)
         }
-        (None, session) => session.map(String::from),
+        (None, Some(session)) => Some(session.to_string()),
+        (None, None) => match crate::quick::home()? {
+            Home::Any => None,
+            Home::Session(id) => Some(id),
+            Home::New => {
+                let new = ["new-session", "-d", "-s", "main", "-P", "-F", FORMAT];
+                return window_info(&run(&[&new[..], &["-c", &cwd]].concat())?);
+            }
+        },
     };
     let line = if let Some(session) = &session {
         let target = format!("{session}:");
@@ -2770,6 +2779,10 @@ pub fn create_shell_window(req: &CreateWindowRequest) -> Result<WindowInfo, Stri
             ])
         })?
     };
+    window_info(&line)
+}
+
+fn window_info(line: &str) -> Result<WindowInfo, String> {
     let mut fields = line.split('\t').map(String::from);
     match (fields.next(), fields.next(), fields.next()) {
         (Some(tmux_session), Some(window_id), Some(pane_id)) => Ok(WindowInfo {
@@ -2790,6 +2803,7 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
         window_name,
         agent_id,
         model,
+        prompt,
         resume,
         keep_when_dead,
     } = spec;
@@ -2825,7 +2839,10 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
 
     let launch = match resume {
         Some(r) => crate::resume::resume_command(agent, cmd, r.agent_session, r.model),
-        None => launch_with_model(agent, cmd, model)?,
+        None => {
+            let command = launch_with_model(agent, cmd, model)?;
+            crate::quick::with_prompt(agent, &command, prompt.unwrap_or_default())?
+        }
     };
     let agent_cmd = launch.as_str();
     // It could end before tmux is told to keep its pane, so something else runs first
@@ -2833,6 +2850,15 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
         "sleep 30"
     } else {
         agent_cmd
+    };
+    let home = match tmux_session.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(_) => Home::Any,
+        None => crate::quick::home()?,
+    };
+    let tmux_session = match &home {
+        Home::Any => tmux_session,
+        Home::Session(id) => Some(id.as_str()),
+        Home::New => Some("main"),
     };
     let mut args = vec![
         "new-window".to_string(),
@@ -2854,7 +2880,7 @@ fn launch_window(spec: Launch<'_>) -> Result<SessionInfo, String> {
             }
             // By its name exactly: tmux also looks for a window called that, and for
             // names that begin with it
-            _ if resume.is_some() && !ts.starts_with(['$', '=', '@', '%']) && !ts.contains(':') => {
+            _ if !ts.starts_with(['$', '=', '@', '%']) && !ts.contains(':') => {
                 args.push(format!("={ts}:"));
             }
             _ => args.push(ts.to_string()),
