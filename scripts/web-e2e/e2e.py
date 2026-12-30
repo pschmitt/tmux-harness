@@ -5187,6 +5187,44 @@ def tasks(url):
         assert talk.evaluate("e=>e.scrollTop") < 100, "stays where one reads"
         step("a subagent's conversation, live")
 
+        # On a slow line: its shape until it is there, and what was seen before at once
+        slow = b.new_context(viewport={"width": 390, "height": 780}, color_scheme="dark", has_touch=True, is_mobile=True).new_page()
+        watch(slow)
+        held = [True]
+        asked = []
+
+        def stalls(ws):
+            asked.append(ws.url)
+            if not held[0]:
+                ws.connect_to_server()
+
+        slow.route_web_socket(re.compile("/tasks/.*/stream"), stalls)
+        slow.goto(g.url)
+        sheet = slow.locator("section.drawer")
+        survey = sheet.locator("li:has(.label)").filter(has_text="Survey the parser").get_by_role("button")
+        background(slow).click()
+        survey.click()
+        soon = sheet.get_by_role("status").filter(has_text="Loading what it did")
+        expect(soon).to_be_visible()
+        expect(soon).not_to_contain_text("slow")
+        shot("tasks-agent-loading.png", slow)
+        expect(soon).to_contain_text("Loading. The connection is slow")
+        shot("tasks-agent-slow.png", slow)
+        assert "last=60" in asked[0], asked
+        back = sheet.get_by_role("button", name="All panels and tasks")
+        back.click()
+        held[0] = False
+        survey.click()
+        expect(sheet.get_by_role("log")).to_contain_text("One more.")
+        expect(soon).to_have_count(0)
+        back.click()
+        held[0] = True
+        survey.click()
+        expect(sheet.get_by_role("log")).to_contain_text("One more.", timeout=2000)
+        expect(soon).to_have_count(0)
+        slow.context.close()
+        step("a subagent on a slow line")
+
         drawer.get_by_role("button", name="All panels and tasks").click()
         lines.filter(has_text="Build").get_by_role("button").click()
         log = drawer.get_by_role("log")

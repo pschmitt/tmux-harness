@@ -3,6 +3,7 @@
   import { tick, untrack } from 'svelte'
   import Diff from './Diff.svelte'
   import ImageViewer from './ImageViewer.svelte'
+  import Skeleton from './Skeleton.svelte'
   import { call, reason } from './lib/api'
   import { daemon, hostOf } from './lib/hosts'
   import { highlight } from './lib/markdown'
@@ -68,7 +69,7 @@
     <button onclick={() => tries++}><RotateCw />Try again</button>
   </div>
 {:else if !content}
-  <div class="say"><p class="quiet">Loading</p></div>
+  <div class="soon"><Skeleton kind="text" label="Loading" /></div>
 {:else if image}
   <button class="plain picture" aria-label="Open {image.alt}" onclick={() => (viewing = true)} {@attach context(() => imageMenu(image!.url, () => (viewing = true)))}><img src={image.url} alt={image.alt} /></button>
 {:else if !content.isText}
@@ -98,6 +99,7 @@
 {/if}
 
 <style>
+  .soon { padding: 1rem; }
   .say { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.75rem; margin: auto; padding: 1rem; }
   .picture { display: grid; flex: 1; place-items: center; min-height: 0; padding: 0.75rem; border: 0; border-radius: 0; cursor: zoom-in; }
   .picture img { width: 100%; height: 100%; min-height: 0; object-fit: scale-down; }

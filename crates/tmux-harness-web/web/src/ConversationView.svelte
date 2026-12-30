@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ArrowDown, ChevronRight, CloudOff, TriangleAlert, Folder, SendHorizontal, SendToBack, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X } from '@lucide/svelte'
   import HostIcon from './HostIcon.svelte'
+  import Skeleton from './Skeleton.svelte'
   import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import AgentMark from './AgentMark.svelte'
@@ -383,7 +384,7 @@
           </svelte:boundary>
         </div>
       {:else}
-        {#if !talk.problem}{#if !talk.loading}<p class="quiet">Nothing said yet. Write the first prompt below.</p>{:else if arrived && session}<p>{says(session).text}</p>{:else}<p class="quiet">Loading the conversation.</p>{/if}{/if}
+        {#if !talk.problem}{#if !talk.loading}<p class="quiet">Nothing said yet. Write the first prompt below.</p>{:else if arrived && session}<p>{says(session).text}</p>{:else}<Skeleton label="Loading the conversation" />{/if}{/if}
       {/each}
       {#each talk.pending as { key, text, out, send, take }, n (key)}
         {const queued = $derived(!out || out.state === 'queued')}

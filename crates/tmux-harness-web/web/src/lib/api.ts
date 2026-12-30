@@ -84,7 +84,7 @@ export const newId = () =>
  * Opens a WebSocket and resolves once it ends; `opened` tells whether it ever
  * worked. Ends early when `signal` fires.
  */
-export function listen(path: string, onFrame: (frame: any) => void, signal: AbortSignal): Promise<{ opened: boolean }> {
+export function listen(path: string, onFrame: (frame: any) => void, signal: AbortSignal, onOpen?: () => void): Promise<{ opened: boolean }> {
   return new Promise((resolve) => {
     // A daemon that does not know `deflate` sends text, which is read as well
     const ask = inflates ? `${path.includes('?') ? '&' : '?'}deflate=1` : ''
@@ -109,7 +109,7 @@ export function listen(path: string, onFrame: (frame: any) => void, signal: Abor
       resolve({ opened })
     }
     if (signal.aborted) return end()
-    socket.onopen = () => (opened = true)
+    socket.onopen = () => { opened = true; onOpen?.() }
     const read = (text: string) => { if (!ended) onFrame(JSON.parse(text)) }
     socket.onmessage = ({ data }) => {
       if (typeof data === 'string') return read(data)

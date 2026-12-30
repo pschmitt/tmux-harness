@@ -501,7 +501,8 @@ only one panel, it opens at once. On a phone the button goes ten minutes
 after the last task has ended, unless there are panels.
 
 - **A subagent** opens as a conversation of its own, live and read-only. It
-  starts with the latest 300 messages.
+  starts with the latest 60 messages; one that was open before shows what it had
+  until the news is in.
 - **A command** opens as a log, like a panel's.
 - *Open* on the step that started one leads to the same place, also when the
   list has forgotten a subagent of Claude's.

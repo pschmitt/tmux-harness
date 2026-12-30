@@ -1,14 +1,29 @@
+<script module lang="ts">
+  import type { Item } from './lib/types'
+
+  /** How many messages it starts with: little enough for a slow connection. */
+  const FIRST = 60
+  /** The end of the latest few that were open: one that is opened again shows that until the news is in. */
+  const seen = new Map<string, Item[]>()
+  function keep(key: string, items: Item[]) {
+    seen.delete(key)
+    if (items.length) seen.set(key, items.slice(-FIRST))
+    if (seen.size > 5) seen.delete(seen.keys().next().value!)
+  }
+</script>
+
 <script lang="ts">
   import { ArrowDown, ChevronUp } from '@lucide/svelte'
   import { tick, untrack } from 'svelte'
   import Message from './Message.svelte'
+  import Skeleton from './Skeleton.svelte'
   import Work from './Work.svelte'
   import { backoff, call, listen, pause, reason } from './lib/api'
   import { Follow } from './lib/follow.svelte'
   import { adoptItem, hostOf } from './lib/hosts'
   import { taskPath, type TaskFrame } from './lib/tasks'
   import { blocks, merge } from './lib/timeline'
-  import type { Item, Task } from './lib/types'
+  import type { Task } from './lib/types'
 
   /** The conversation of a subagent, read-only and live. */
   let { conversation, id, task, onlink }: {
@@ -22,8 +37,9 @@
 
   let items = $state.raw<Item[]>([])
   let earlier = $state(0)
-  let note = $state('Loading what it did')
-  let last = $state(300)
+  let note = $state('')
+  let last = $state(FIRST)
+  let open = $state(false)
   let list = $derived(blocks(items))
 
   let scroller: HTMLElement
@@ -42,6 +58,12 @@
     else if (older && below !== undefined) scroller.scrollTop = scroller.scrollHeight - below
   }
 
+  $effect(() => {
+    const key = `${conversation} ${id}`
+    untrack(() => { if (!items.length && seen.has(key)) void show(seen.get(key)!) })
+    return () => keep(key, untrack(() => items))
+  })
+
   /** The daemon of another host may be older than the stream. */
   async function once() {
     const transcript = untrack(() => task?.transcript)
@@ -53,32 +75,34 @@
   }
 
   $effect(() => {
-    const path = `${taskPath(conversation, id, 'stream')}?last=${last}`
+    const [stream, least] = [taskPath(conversation, id, 'stream'), last]
     const stop = new AbortController()
     void (async () => {
-      let seen = false
+      let came = false
       for (let failures = 0; !stop.signal.aborted; failures++) {
         let gone = false
-        const { opened } = await listen(path, (frame: TaskFrame) => {
+        // After a gap as many as there are, so that what one reads stays
+        const { opened } = await listen(`${stream}?last=${Math.max(least, untrack(() => items.length))}`, (frame: TaskFrame) => {
           if (frame.type === 'gone') return void (gone = true)
           failures = 0
-          seen = true
+          came = true
           onlink('')
           if (frame.reset) earlier = frame.earlier ?? 0
           void show(frame.reset ? take(frame.items) : merge(items, take(frame.items)))
           note = items.length ? '' : 'It has not said anything yet'
-        }, stop.signal)
+        }, stop.signal, () => (open = true))
+        open = false
         if (stop.signal.aborted) return
         if (gone && untrack(() => task?.status) !== 'running') return void (note = items.length ? '' : 'Nothing is left of what it did')
-        if (gone && !seen) note = 'It is starting'
-        else if (!opened && !seen && failures === 1) {
+        if (gone && !came) note = 'It is starting'
+        else if (!opened && !came && failures === 1) {
           try {
             return void (note = await once())
           } catch (error) {
             note = reason(error)
           }
         }
-        if (!gone && (seen || failures > 1)) onlink('Reconnecting')
+        if (!gone && (came || failures > 1)) onlink('Reconnecting')
         await pause(backoff(failures), stop.signal)
       }
     })()
@@ -98,7 +122,7 @@
           {:else}<Message item={block.item} closing={n === list.length - 1 && task?.status !== 'running'} />{/if}
         </div>
       {/each}
-      {#if note}<p class="quiet">{note}</p>{/if}
+      {#if note}<p class="quiet">{note}</p>{:else if !list.length}<Skeleton label="Loading what it did" step={open ? 'Loading' : 'Connecting'} />{/if}
     </div>
   </div>
   {#if !follow.atEnd}<button class="follow" onclick={follow.toEnd}><ArrowDown />Follow</button>{/if}

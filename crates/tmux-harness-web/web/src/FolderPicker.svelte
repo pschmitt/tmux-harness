@@ -2,6 +2,7 @@
   import { ArrowLeft, ArrowUp, ChevronRight, Folder, Search, Check } from '@lucide/svelte'
   import { onMount, untrack } from 'svelte'
   import ProgramIcon from './ProgramIcon.svelte'
+  import Skeleton from './Skeleton.svelte'
   import { call, reason } from './lib/api'
   import { daemon } from './lib/hosts'
   import { touch } from './lib/layout'
@@ -96,7 +97,7 @@
       </button>
     {/each}
     {#if problem}<p class="problem" role="alert">{problem}</p>
-    {:else if !dirs}<p class="quiet">Loading folders…</p>
+    {:else if !dirs}<Skeleton kind="rows" label="Loading folders" />
     {:else if !dirs.entries.length}<p class="quiet">{filter ? 'No folder matches.' : 'No folders in here.'}</p>{/if}
   </div>
   <button type="button" class="primary use" disabled={!dirs} title={dirs && shortPath(dirs.current)} onclick={() => onuse(dirs!.current)}><Check /><span>Use {dirs ? nameOf(dirs.current) : 'this folder'}</span></button>
