@@ -54,7 +54,7 @@ jobs:
           - name: basics
             parts: test push blank
           - name: chat
-            parts: talk layouts finding opening composer
+            parts: talk layouts finding opening composer speaking
           - name: hosts
             parts: hosts hop start tasks
           - name: panels

@@ -838,7 +838,7 @@ an app* in the palette where the browser offers it. It needs HTTPS (or
   history.
 
 On Android there is also [an app](android.md) around the page, with Quote in the system's menu for selected text,
-the sidebar on the edge, dictation, notifications without a browser, a widget and a lock.
+the sidebar on the edge, voice typing that can stay on the phone, notifications without a browser, a widget and a lock.
 
 ## Without a network
 
@@ -886,8 +886,8 @@ context, voice and send in one row; *Compact* is one line of attach, text, voice
 and send, with the settings of the agent under it.
 
 The compact one has the look and measures of TermuxPP's prompt: a flat pill. In
-both the messages go on behind the round top. The microphone, while nothing is
-written, is the browser's speech recognition, where it has one (Chrome sends the sound to Google).
+both the messages go on behind the round top. The microphone is there while nothing is
+written: see [voice typing](#voice-typing).
 
 **Completions.** `@` at the start of a word lists files of the conversation's
 working directory, a `/` at the start of the prompt its commands and skills, a
@@ -927,6 +927,21 @@ Thumbnails are `data:` URLs drawn in the page, so the policy is as before.
 The gateway streams an upload through and holds it to the same limit; a reverse
 proxy in front must allow that too (nginx: `client_max_body_size 250m`, and
 `proxy_request_buffering off` so that progress means something).
+
+## Voice typing
+
+A tap on the microphone starts it, and pauses do not end it. The words appear in the prompt where the caret was, those
+that may still change in a quieter colour. The bar that takes the place of the buttons shows how loud it hears you, the time
+and the language, which a press changes, and has three ways out: *Cancel* (`Esc`) leaves the prompt as it was, *Done* leaves
+the words in it to be checked, *Send* (`Enter`) sends them. Typing goes on behind the last word. After 20 seconds of silence it is
+done by itself.
+
+Held, the microphone listens until you let go; the words stay to be checked, and a finger that slides away from it drops
+them. Nothing is sent by itself, unless *Send automatically* is on in *Settings* (*Voice typing*). There are also the
+languages (those of the device, if nothing is chosen) and a switch for all of it.
+
+In a browser it is the browser's speech recognition, where there is one (Chrome sends the sound to Google; Firefox has none). The
+[Android app](android.md#voice-typing) has more: it can stay on the phone.
 
 ## Terminals
 

@@ -35,6 +35,8 @@ function listed(key: string): unknown {
   }
 }
 
+const tagged = (all: unknown) => (Array.isArray(all) ? all.filter((tag) => typeof tag === 'string' && /^[A-Za-z0-9-]{2,35}$/.test(tag)).slice(0, 2) : [])
+
 class Prefs {
   theme = $state<Theme>(stored('theme', themes))
   scheme = $state<Scheme>(stored('scheme', schemes))
@@ -72,6 +74,20 @@ class Prefs {
   answersFromStart = $state(localStorage.getItem('answers-from-start') === 'on')
   /** What this browser makes of the hosts' agents for new conversations. */
   agents = $state.raw<OwnAgent[]>(ownAgents(listed('own-agents')))
+  /** The microphone in the prompt box. */
+  voice = $state(localStorage.getItem('voice') !== 'off')
+  /** The languages that are spoken, the usual one first; none: those of the browser. */
+  voiceLanguages = $state.raw<string[]>(tagged(listed('voice-languages')))
+  /** What is said does not leave a phone that can do it by itself, also where that means that it is not understood. */
+  voiceLocal = $state(localStorage.getItem('voice-local') !== 'off')
+  /** The recognizer that the app brings along may be used. */
+  voiceOwn = $state(localStorage.getItem('voice-own') !== 'off')
+  /** Names from the conversation may go to a recognizer that is not on the phone. */
+  voiceNames = $state(localStorage.getItem('voice-names') === 'on')
+  /** Letting go of the microphone sends what was said. */
+  voiceSends = $state(localStorage.getItem('voice-sends') === 'on')
+  /** Other sound pauses meanwhile. */
+  voiceQuiet = $state(localStorage.getItem('voice-quiet') !== 'off')
   bell = $state(localStorage.getItem('bell') === 'on')
   /** Conversations are kept in this browser, to read without a network. */
   offline = $state(localStorage.getItem('offline') !== 'off')
@@ -139,6 +155,17 @@ export function setSwipe(name: SwipeName, on: boolean) {
 export function setSide(side: Side, action: SideAction) {
   prefs[side === 'left' ? 'swipeLeft' : 'swipeRight'] = action
   localStorage.setItem(`swipe-${side}`, action)
+}
+/** Of voice input, and where this browser keeps it. */
+const voices = { voice: 'voice', voiceLocal: 'voice-local', voiceOwn: 'voice-own', voiceNames: 'voice-names', voiceSends: 'voice-sends', voiceQuiet: 'voice-quiet' } as const
+export function setVoice(name: keyof typeof voices, on: boolean) {
+  prefs[name] = on
+  localStorage.setItem(voices[name], on ? 'on' : 'off')
+}
+export function setVoiceLanguages(all: string[]) {
+  prefs.voiceLanguages = tagged(all)
+  localStorage.setItem('voice-languages', JSON.stringify(prefs.voiceLanguages))
+  localStorage.removeItem('voice-last')
 }
 export function setCleanPhotos(on: boolean) {
   prefs.cleanPhotos = on

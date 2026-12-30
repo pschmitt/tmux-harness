@@ -93,7 +93,7 @@
         <PromptBox session={s}>
           <Attachments {tray} />
           <Field value={text} onlook={nothing} onpaste={nothing} placeholder={s.dialog ? 'Answer the question first' : `Message ${s.label ?? s.agent}…`} />
-          {#if canDictate() && !filled}<button type="button" class="icon mic"><Mic /></button>{/if}
+          {#if canDictate()}<button type="button" class="icon mic"><Mic /></button>{/if}
           {#if s.state === 'working' && !filled}<button type="button" class="icon stop"><Square fill="currentColor" /></button>
           {:else}<button type="button" class="icon send" disabled={!filled || !!s.dialog || tray.failed}><ArrowUp /></button>{/if}
           {#snippet row()}<Controls session={s} inside still />{/snippet}

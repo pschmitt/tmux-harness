@@ -34,5 +34,21 @@
             android:process=":keyboard">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/test_pictures" />
         </provider>
+
+        <!-- The test's speech recognition, which hears what the test tells it -->
+        <service
+            android:name=".TestRecognition"
+            android:exported="true"
+            android:permission="android.permission.RECORD_AUDIO"
+            android:process=":recognition">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
+        <receiver android:name=".TestRecognition$Told" android:exported="true" android:permission="android.permission.DUMP" android:process=":recognition" />
+        <receiver android:name=".TestOwn$Told" android:exported="true" android:permission="android.permission.DUMP" />
+        <!-- In the app's own process, before all else -->
+        <provider android:name=".TestSound" android:authorities="test.sound" android:exported="false" />
     </application>
 </manifest>

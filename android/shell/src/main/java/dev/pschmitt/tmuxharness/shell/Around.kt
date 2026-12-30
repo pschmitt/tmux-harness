@@ -34,6 +34,9 @@ abstract class Around {
     /** A swipe over a conversation for which the wishes say `app`: a finger that went to the right, or to the left. */
     open fun swiped(right: Boolean) = Unit
 
+    /** A recognizer for speech that Android does not have. */
+    open val voice: OwnRecognizer? get() = null
+
     /** The second button of the panel for problems. */
     open val other: String? get() = null
 

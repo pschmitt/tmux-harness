@@ -1,6 +1,8 @@
 import { tick } from 'svelte'
 import { split } from './hosts'
+import type { Ask, Hearing } from './dictation.svelte'
 import type { Side } from './sides'
+import type { Tongues } from './speech'
 
 /**
  * The Android app around the page (`android/`), where there is one. It is known by the line that it gives to the
@@ -12,8 +14,6 @@ export interface Line {
   onmessage: ((event: { data: unknown }) => void) | null
 }
 
-/** The words of an utterance, and its end; `error` as the browser's own speech recognition names it. */
-interface Hearing { heard: (words: string) => void; ended: (error?: string) => void }
 export interface Shares { waiting: boolean; files: File[]; text: string; to: string; drop: () => void }
 /** What came of the wish to have notifications, or not: how it is now, and what is in the way. */
 interface Belled { on: boolean; problem?: string | null }
@@ -23,6 +23,8 @@ export class Native {
   #started = false
   /** The phone can write down what is said. */
   listens = $state(false)
+  /** Of the recognition on the phone itself; none: the app did not say, or it is an older one. */
+  tongues = $state.raw<Tongues>()
   /** The app has settings of its own, and with them notifications while it is closed. */
   options = $state(false)
   /** Those notifications are on. */
@@ -182,9 +184,18 @@ export class Native {
     this.#waits = prompts
     this.#say('waiting', { prompts })
   }
-  listen(language: string, hearing: Hearing) {
+  /** `quiet`: other sound pauses; `own`: the app's own recognizer may be used. Apps from before all this know the first language only. */
+  listen({ languages, ...how }: Ask & { own: boolean; quiet: boolean; headset: boolean }, hearing: Hearing) {
     this.#hearing = hearing
-    this.#say('listen', { language })
+    this.#say('listen', { language: languages[0], languages, ...how })
+  }
+  /** Asks for `tongues`, of these languages above all. */
+  askTongues(wanted: string[]) {
+    if (this.listens) this.#say('languages', { wanted })
+  }
+  /** Android gets the model of this language, or the app's `own` recognizer does. */
+  fetchTongue(language: string, own: boolean) {
+    this.#say('fetch', { language, own })
   }
   /** `drop`: what was said is not wanted any more. */
   hush(drop: boolean) {
@@ -235,11 +246,15 @@ export class Native {
     }
     else if (said.type === 'back') this.#say('back', { taken: closeTop() })
     else if (said.type === 'busy') this.#say('busy', { on: !!this.#hearing || !!this.#share || this.busy() })
-    else if (said.type === 'heard') this.#hearing?.heard(said.words)
+    else if (said.type === 'heard') this.#hearing?.words(said.words, said.kept ?? 0)
+    else if (said.type === 'listening') this.#hearing?.ready(said.local, said.languages)
+    else if (said.type === 'level') this.#hearing?.level(said.level / 100)
+    else if (said.type === 'language') this.#hearing?.language(said.language, said.known)
+    else if (said.type === 'languages') this.tongues = { works: said.works, there: said.there, coming: said.coming, can: said.can, own: said.own }
     else if (said.type === 'silence') {
       const hearing = this.#hearing
       this.#hearing = undefined
-      hearing?.ended(said.error)
+      hearing?.ended(said.error ?? undefined)
     } else if (said.type === 'shared' || said.type === 'pasted') {
       this.#share = { pasted: said.type === 'pasted', text: said.text ?? '', to: said.to ?? '', files: said.files, got: [] }
       await this.#hand()

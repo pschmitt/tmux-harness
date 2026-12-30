@@ -9,7 +9,7 @@
   import SettingsPreview, { type Swiped } from './SettingsPreview.svelte'
   import UsageBars from './UsageBars.svelte'
   import { usageNames, usageStyles } from './lib/usage'
-  import { AlignHorizontalJustifyCenter, AlignHorizontalJustifyEnd, AlignHorizontalJustifyStart, AlignVerticalJustifyEnd, AlignVerticalJustifyStart, ALargeSmall, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpFromLine, ArrowUpToLine, Ban, Bell, BellRing, CloudOff, CornerLeftUp, FolderOpen, Gauge, Hand, HardDriveDownload, Hash, ImageDown, Keyboard, List, LogOut, MapPinOff, MessageSquare, MessageSquarePlus, Monitor, Moon, Palette, PanelBottom, PanelBottomOpen, PanelTop, Plus, Send, Smartphone, SquareArrowOutUpRight, SquareTerminal, Sun, TextQuote, Type, UserRound } from '@lucide/svelte'
+  import { ALargeSmall, AlignHorizontalJustifyCenter, AlignHorizontalJustifyEnd, AlignHorizontalJustifyStart, AlignVerticalJustifyEnd, AlignVerticalJustifyStart, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUp, ArrowUpFromLine, ArrowUpToLine, Ban, Bell, BellRing, CloudOff, CornerLeftUp, Download, FolderOpen, Gauge, Globe, Hand, HardDriveDownload, Hash, ImageDown, Keyboard, Languages, List, LogOut, MapPinOff, MessageSquare, MessageSquarePlus, Mic, Monitor, Moon, Palette, PanelBottom, PanelBottomOpen, PanelTop, Pause, Plus, Send, Smartphone, Sparkles, SpellCheck, SquareArrowOutUpRight, SquareTerminal, Sun, TextQuote, Type, UserRound } from '@lucide/svelte'
   import { tick, untrack } from 'svelte'
   import { offered, withAgent } from './lib/agents'
   import { account } from './lib/account.svelte'
@@ -22,8 +22,9 @@
   import { LONGEST } from './lib/photo'
   import { LARGEST, SMALLEST, STEP } from './lib/pinch'
   import { push } from './lib/push.svelte'
+  import { allOf, languageBase, languageName, languagesOf, onPhone, placeOf, sameLanguage, usualLanguages } from './lib/speech'
   import { everyAgent } from './lib/start.svelte'
-  import { latestPlaces, type LatestPlace, type PanelPlace, panelPlaces, prefs, promptPlaces, type PromptPlace, promptBoxes, promptBoxNames, schemes, setAgents, setAnswersFromStart, setCleanPhotos, setLatestButton, setOpenNew, setPanelPlace, setPromptBox, setPromptButton, setScheme, setSide, setSmallPhotos, setSwipe, setTextSize, setTheme, setUsage, themeNames, themes, type SwipeName } from './lib/prefs.svelte'
+  import { latestPlaces, type LatestPlace, type PanelPlace, panelPlaces, prefs, promptPlaces, type PromptPlace, promptBoxes, promptBoxNames, schemes, setAgents, setAnswersFromStart, setCleanPhotos, setLatestButton, setOpenNew, setPanelPlace, setPromptBox, setPromptButton, setScheme, setSide, setSmallPhotos, setSwipe, setTextSize, setTheme, setVoice, setVoiceLanguages, setUsage, themeNames, themes, type SwipeName } from './lib/prefs.svelte'
 
   /** `part`: the one to begin with. */
   let { part, onclose }: { part?: Part; onclose: () => void } = $props()
@@ -74,11 +75,20 @@
     return { way: last.name, name: sideNames[does], icon: sideIcons[does], off: does === 'off' }
   })
 
+  /** This browser, or the app, can write down speech at all. */
+  let hears = $derived(native.on ? native.listens : 'SpeechRecognition' in window || 'webkitSpeechRecognition' in window)
+  let tongues = $derived(prefs.voiceLanguages.length ? prefs.voiceLanguages : languagesOf(navigator.languages))
+  let allTongues = $derived([...new Set([...prefs.voiceLanguages, ...allOf(native.tongues), ...usualLanguages])].map((tag) => ({ value: tag, label: languageName(tag) })).sort((a, b) => a.label.localeCompare(b.label)))
+  let here = $derived(native.tongues && onPhone(native.tongues) ? tongues.map((tag) => ({ tag, ...placeOf(native.tongues!, tag, prefs.voiceOwn) })) : undefined)
+  const placeSays = { there: 'Downloaded', coming: 'Downloading…', can: 'Not downloaded', none: 'Not supported' }
+  $effect(() => { if (shown?.key === 'voice') native.askTongues(tongues) })
+
   /** Each with what is set there now, for the list on a phone. */
   let parts = $derived([
     ...(account.user ? [{ key: 'account' as Part, hue: 255, icon: UserRound, name: 'Account and apps', says: account.user }] : []),
     { key: 'look' as Part, hue: 300, icon: Palette, name: 'Appearance', says: `${themeNames[prefs.theme]}, ${prefs.scheme === 'system' ? 'system default' : prefs.scheme}, text size ${prefs.textSize}%` },
     { key: 'chat' as Part, hue: 230, icon: MessageSquare, name: 'Prompt box', says: promptBoxNames[prefs.promptBox] },
+    { key: 'voice' as Part, hue: 330, icon: Mic, name: 'Voice typing', says: !hears ? 'Not supported' : prefs.voice ? tongues.map(languageBase).join(', ') : 'Off' },
     { key: 'new' as Part, hue: 150, icon: MessageSquarePlus, name: 'New conversations', says: off.length ? `${agents.length - off.length} of ${agents.length} agents enabled` : 'All agents enabled' },
     { key: 'panels' as Part, hue: 185, icon: PanelBottom, name: 'Panels', says: `${panelNames[prefs.panelPlace]}, ${fontNames[fonts.panels].toLowerCase()}` },
     ...(fingers ? [{ key: 'gestures' as Part, hue: 60, icon: Hand, name: 'Gestures', says: `Left: ${sideNames[prefs.swipeLeft].toLowerCase()}, right: ${sideNames[prefs.swipeRight].toLowerCase()}` }] : []),
@@ -88,7 +98,7 @@
     { key: 'offline' as Part, hue: 205, icon: CloudOff, name: 'Offline', says: prefs.offline ? 'Recent conversations saved' : 'Off' },
   ])
   /** What belongs together, as tiles that touch. */
-  const groups: Part[][] = [['account'], ['look', 'chat', 'new', 'panels', 'gestures'], ['usage', 'keys'], ['bell', 'offline']]
+  const groups: Part[][] = [['account'], ['look', 'chat', 'voice', 'new', 'panels', 'gestures'], ['usage', 'keys'], ['bell', 'offline']]
   let together = $derived(groups.map((keys) => parts.filter((p) => keys.includes(p.key))).filter((g) => g.length))
   /** The open part; on a phone the list comes first. */
   let chosen = $state<Part | undefined>(untrack(() => part))
@@ -141,6 +151,7 @@
       more={[{ label: 'Choose a font file', icon: FolderOpen, run: () => { choosing = use; file?.click() } }]} onchange={(to) => setFont(use, to as FontKind)}
     /></div>
 {/snippet}
+{#snippet names()}{@render toggle('Improve spelling of names', 'Sends file, tool and folder names', prefs.voiceNames, (on) => setVoice('voiceNames', on), SpellCheck)}{/snippet}
 {#snippet toggle(title: string, text: string, on: boolean, change: (on: boolean, box: HTMLInputElement) => void, Icon?: typeof Hand, disabled = false)}
   <label class="line">
     {#if Icon}<Icon />{/if}
@@ -184,7 +195,7 @@
       <div class="page" role="region" aria-label={shown.name} tabindex="-1" bind:this={page}>
         {#key shown.key}<div class="in">
           {#if !phone.current}<h3 class="title">{shown.name}</h3>{/if}
-          {#if shown.key === 'look' || shown.key === 'panels' || shown.key === 'gestures' || shown.key === 'bell'}
+          {#if shown.key === 'look' || shown.key === 'panels' || shown.key === 'gestures' || shown.key === 'bell' || (shown.key === 'voice' && hears && prefs.voice)}
             <SettingsPreview of={shown.key} textSize={slid.text} panelSize={slid.panels} {swiped} again={last.n} />
           {/if}
           {#if shown.key === 'look'}
@@ -240,6 +251,49 @@
               {@render toggle('Remove photo metadata', 'Location, date and camera details', prefs.cleanPhotos, setCleanPhotos, MapPinOff)}
               {@render toggle('Resize large photos', `To ${LONGEST} px on the longest side before sending`, prefs.smallPhotos, setSmallPhotos, ImageDown)}
             </div>
+          {:else if shown.key === 'voice'}
+            {#if !hears}<p class="note">{native.on ? "Speech recognition isn't available on this phone." : "This browser doesn't support voice typing."}</p>
+            {:else}
+              <div class="card">{@render toggle('Voice typing', 'Tap or hold the microphone', prefs.voice, (on) => setVoice('voice', on), Mic)}</div>
+              {#if prefs.voice}
+                <h4>Languages</h4>
+                <div class="card">
+                  <div class="line"><Languages /><span><b>Primary language</b></span>
+                    <Select pill label="Primary language" value={prefs.voiceLanguages[0] ?? ''} options={[{ value: '', label: 'System default' }, ...allTongues]} onchange={(to) => setVoiceLanguages(to ? [to, ...prefs.voiceLanguages.slice(1).filter((t) => t !== to)] : [])} /></div>
+                  {#if prefs.voiceLanguages.length}
+                    <div class="line"><Languages /><span><b>Second language</b></span>
+                      <Select pill label="Second language" value={prefs.voiceLanguages[1] ?? ''} options={[{ value: '', label: 'None' }, ...allTongues.filter((t) => t.value !== prefs.voiceLanguages[0])]} onchange={(to) => setVoiceLanguages([prefs.voiceLanguages[0]!, ...(to ? [to] : [])])} /></div>
+                  {/if}
+                </div>
+                {#if here}
+                  <h4>Recognition</h4>
+                  <div class="card">
+                    {@render toggle('On-device recognition', prefs.voiceLocal ? 'Audio stays on this phone' : 'Off. Audio may be sent to Google', prefs.voiceLocal, (on) => setVoice('voiceLocal', on), Smartphone)}
+                    {#if prefs.voiceLocal}
+                      {#each here as { tag, state, by, get, own } (tag)}
+                        <div class="line"><Globe /><span><b>{languageBase(tag)}</b><small>{state === 'there' ? `${placeSays.there} · ${by}` : placeSays[state]}</small></span>
+                          {#if state === 'can'}<button aria-label="Download {languageBase(tag)}" onclick={() => native.fetchTongue(get!, own)}><Download />Download</button>{/if}</div>
+                      {/each}
+                      {#if native.tongues?.own && allOf(native.tongues.own).length}
+                        {const more = $derived(prefs.voiceOwn ? tongues.map((tag) => native.tongues!.own!.can.find((t) => sameLanguage(t, tag))).find(Boolean) : undefined)}
+                        {@render toggle(native.tongues.own.name, 'Better accuracy. Sends usage statistics to Google', prefs.voiceOwn, (on) => setVoice('voiceOwn', on), Sparkles)}
+                        {#if more && here.every((h) => h.state !== 'can')}
+                          <div class="line"><Globe /><span><b>{native.tongues.own.name} model</b><small>Not downloaded</small></span><button aria-label="Download {native.tongues.own.name}" onclick={() => native.fetchTongue(more, true)}><Download />Download</button></div>
+                        {/if}
+                      {/if}
+                    {:else}{@render names()}{/if}
+                  </div>
+                {:else if native.tongues}
+                  <p class="note">On-device recognition isn't available on this phone. Audio may be sent to Google.</p>
+                  <div class="card">{@render names()}</div>
+                {:else}<p class="note">{native.on ? 'Audio may be sent to Google.' : "Audio may be sent to the browser's speech service."}</p>{/if}
+                <h4>Behavior</h4>
+                <div class="card">
+                  {@render toggle('Send automatically', 'After hold to talk', prefs.voiceSends, (on) => setVoice('voiceSends', on), ArrowUp)}
+                  {#if native.on}{@render toggle('Pause media', 'While listening', prefs.voiceQuiet, (on) => setVoice('voiceQuiet', on), Pause)}{/if}
+                </div>
+              {/if}
+            {/if}
           {:else if shown.key === 'new'}
             <div class="card">{@render toggle('Open new conversations automatically', 'When off, they start in the background', prefs.openNew, setOpenNew, SquareArrowOutUpRight)}</div>
             {#if agents.length}

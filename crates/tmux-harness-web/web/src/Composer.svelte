@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { ArrowUp, Eraser, Mic, Pencil, Square } from '@lucide/svelte'
+  import { ArrowUp, Eraser, Mic, Pencil, Settings, Square } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import Attachments from './Attachments.svelte'
   import { pastedImages } from './lib/paste'
   import Controls from './Controls.svelte'
+  import VoiceBar from './VoiceBar.svelte'
   import PromptBox from './PromptBox.svelte'
   import Completions from './Completions.svelte'
   import { complete, edit as insertion, type Choice } from './lib/completion'
@@ -12,9 +13,13 @@
   import { canDictate, Dictation } from './lib/dictation.svelte'
   import Field from './Field.svelte'
   import { callOff, firstOf, taken as firstTaken } from './lib/first.svelte'
-  import { composer } from './lib/menus'
+  import { app, composer } from './lib/menus'
+  import { hold } from './lib/hold'
   import { native } from './lib/native.svelte'
+  import { prefs } from './lib/prefs.svelte'
   import { withQuote } from './lib/quote'
+  import { sessions } from './lib/sessions.svelte'
+  import { fit, type Gap, gapAt, namesOf, typed } from './lib/speech'
   import type { QuickOption, Session } from './lib/types'
   import { tray as trayOf } from './lib/uploads.svelte'
 
@@ -39,8 +44,13 @@
   /** The terminal's draft that the text here was taken from. */
   let taken = $state<string>()
 
+  const voice = new Dictation()
+  /** Where what is said goes, and the text as it was when it began. */
+  let gap = $state.raw<Gap & { was: string }>({ before: '', after: '', was: '' })
+  /** What there would be if it ended now. */
+  let written = $derived(voice.on ? gap.before + fit(gap, voice.words) + gap.after : text)
   $effect(() => {
-    if (text) localStorage.setItem(key, text)
+    if (written) localStorage.setItem(key, written)
     else localStorage.removeItem(key)
   })
   // With a keyboard Enter sends; on a touch screen it is the only way to a new line
@@ -56,7 +66,6 @@
     native.takes(talk.id)
     return () => native.takes('')
   })
-  const voice = new Dictation()
   $effect(() => () => voice.drop())
 
   // Ready to write on a laptop; on a phone that would open the keyboard
@@ -107,7 +116,6 @@
   async function send(prompt = text, now?: boolean, force?: boolean) {
     if ((!prompt.trim() && !tray.items.length) || tray.failed || blocked || first) return
     completer.close()
-    voice.drop()
     const files = tray.take()
     const replaces = taken
     text = problem = ''
@@ -144,6 +152,7 @@
     return () => (composer.put = composer.quote = composer.attach = undefined)
   })
   function look() {
+    if (voice.on) return text === gap.was ? undefined : typeOver()
     if (!field.focused()) return
     const [from, to] = field.caret()
     if (from !== to) completer.close()
@@ -191,6 +200,7 @@
     problem = (await talk.sendQueued()) ?? ''
   }
   function onkeydown(event: KeyboardEvent) {
+    if (voice.on && speaking(event)) return
     if (completing(event)) return
     if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === 'KeyM') {
       event.preventDefault()
@@ -221,12 +231,85 @@
     if (option.action === 'send') void send(option.value)
     else void onrespond(option.value)
   }
-  function dictate() {
-    if (voice.on) return voice.stop()
-    problem = ''
-    const before = text && !/\s$/.test(text) ? `${text} ` : text
-    voice.start((words) => (text = before + words), (reason) => (problem = reason))
+  /** The microphone is held; `away`: but not any more, as the finger left it. */
+  let held = $state(false)
+  let away = $state(false)
+  let sending = false
+  /** Names that may be said here, the nearest first. */
+  function names() {
+    const paths = talk.items.slice(-60).reverse().flatMap((item) => (item.kind === 'diff' ? [item.path.split('/').pop()] : item.kind === 'tool_call' ? [item.name] : []))
+    return namesOf([session.cwd.split('/').pop(), session.windowName, sessions.on(session.host)?.label, session.label, session.agent, ...(session.title ?? '').split(/\s+/).filter((w) => /[-_.\d]|\p{Ll}\p{Lu}/u.test(w)), ...paths])
   }
+  /** What the phone itself could not do, while its problem shows. */
+  let elsewhere = $state('')
+  function dictate(anywhere = false) {
+    problem = elsewhere = ''
+    sending = false
+    completer.close()
+    gap = { ...gapAt(text, field.focused() ? field.caret() : [text.length, text.length]), was: text }
+    voice.start(names(), (words, trouble) => {
+      problem = trouble?.says ?? ''
+      elsewhere = trouble?.other ? trouble.says : ''
+      put(words)
+      const now = sending && !trouble
+      held = away = sending = false
+      if (now && ready) void send()
+    }, anywhere)
+  }
+  /** What was said becomes text like any other. */
+  function put(words: string, more = '') {
+    const said = fit(gap, words)
+    if (!said && !more) return
+    const start = gap.before + said + more
+    text = start + gap.after
+    // Not where it is without the focus: that would bring up a phone's keyboard
+    if (field.focused()) void tick().then(() => field.select(start.length))
+  }
+  /** Whoever types while it listens goes on behind the last word. */
+  function typeOver() {
+    const words = voice.words
+    const more = typed(gap.was, text)
+    voice.drop()
+    held = away = false
+    put(words, more)
+  }
+  function finish(then?: 'send' | 'edit') {
+    sending = then === 'send'
+    voice.finish()
+    if (then === 'edit') field.focus({ preventScroll: true })
+  }
+  /** The two parts of what was said, with the spaces around both. */
+  function shown() {
+    const all = fit(gap, voice.words)
+    const start = all.length - all.trimStart().length
+    const kept = voice.kept ? start + voice.kept.length + (voice.running ? 1 : 0) : start
+    return { kept: all.slice(0, kept), running: all.slice(kept) }
+  }
+  function cancel() {
+    voice.drop()
+    held = away = false
+  }
+  /** Its keys; true: it was one of them. */
+  function speaking(event: KeyboardEvent) {
+    const sends = event.key === 'Enter' && !event.isComposing && !event.shiftKey && (enterSends || event.ctrlKey || event.metaKey)
+    if (event.key !== 'Escape' && !sends) return false
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.key === 'Escape') cancel()
+    else finish('send')
+    return true
+  }
+  const microphone = hold({
+    down: () => { if (!voice.on) { dictate(); held = true } },
+    move: (now) => { away = held && now },
+    up: (tapped, gone) => {
+      if (!held) return
+      held = away = false
+      if (gone) cancel()
+      else if (!tapped) finish(prefs.voiceSends ? 'send' : undefined)
+    },
+  })
+  $effect(() => { if (blocked && voice.on) untrack(() => finish()) })
   function edit() {
     taken = text = talk.terminalDraft
   }
@@ -253,19 +336,24 @@
   <div class="refused">
     <p class="problem" role="alert">{problem}{#if hindered?.note === problem && talk.terminalDraft}<q>{talk.terminalDraft}</q>{/if}</p>
     {#if hindered?.note === problem}<button disabled={!ready} title="Replace the draft in the terminal and send" onclick={() => void send(text, hindered?.now, true)}><Eraser />Replace draft and send</button>{/if}
+    {#if problem && elsewhere === problem}
+      <button onclick={() => app.start('settings', undefined, undefined, 'voice')}><Settings />Voice settings</button>
+      <button title="Audio may be sent to Google" onclick={() => dictate(true)}><Mic />Use online recognition</button>
+    {/if}
   </div>
 {/if}
 <!-- A press on a button leaves the focus, and with it a phone's keyboard, where it is -->
-<PromptBox {session} onsubmit={() => void send()} onmousedown={(event) => { if (!field.contains(event.target) && field.focused()) event.preventDefault() }}>
+<PromptBox {session} listening={voice.on} {held} onsubmit={() => void send()} onmousedown={(event) => { if (!field.contains(event.target) && field.focused()) event.preventDefault() }}>
   <Completions {completer} id={listId} onchoose={choose_completion} />
   <Attachments bind:this={attachments} {tray} />
-  <Field bind:this={field} bind:value={text} {onkeydown} {onpaste} onlook={look} onfocus={() => (focused = true)} onblur={() => { focused = false; completer.close() }}
+  <Field bind:this={field} bind:value={text} heard={voice.on ? { before: gap.before, ...shown(), after: gap.after } : undefined} onheard={() => { if (!held) finish('edit') }} {onkeydown} {onpaste} onlook={look} onfocus={() => (focused = true)} onblur={() => { focused = false; completer.close() }}
     role="combobox" aria-autocomplete="list" aria-expanded={completer.open} aria-controls={completer.open ? listId : undefined}
     aria-activedescendant={completer.open ? `${listId}-${completer.active}` : undefined}
-    aria-label="Prompt" placeholder={voice.on ? 'Listening…' : blocked ? 'Answer the question first' : `Message ${session.label ?? session.agent}…`} />
-  {#if canDictate() && (voice.on || (!filled && !armed && !stopping))}
-    <button type="button" class={['icon', 'mic', { hearing: voice.on }]} aria-label={voice.on ? 'Stop listening' : 'Voice input'} title={voice.on ? 'Stop listening' : 'Voice input'} aria-pressed={voice.on} disabled={blocked} onclick={dictate}><Mic /></button>
+    aria-label="Prompt" placeholder={voice.on ? (voice.ready ? 'Listening…' : 'Starting…') : blocked ? 'Answer the question first' : `Message ${session.label ?? session.agent}…`} />
+  {#if canDictate() && !armed && !stopping}
+    <button type="button" class={['icon', 'mic', { hearing: voice.on }]} aria-label="Voice typing" title="Voice typing. Hold to talk" disabled={blocked} {@attach microphone}><Mic /></button>
   {/if}
+  {#if voice.on}<VoiceBar {voice} {held} {away} sends={prefs.voiceSends} oncancel={cancel} ondone={() => finish()} onsend={first || blocked || tray.failed ? undefined : () => finish('send')} />{/if}
   {#if working && !filled}
     <button type="button" class={['icon', 'stop', { armed, stopping }]} aria-label={stopping ? 'Stopping' : armed ? 'Press again to stop' : 'Stop'} title={armed ? 'Press again to stop' : 'Stop agent'} disabled={stopping} onclick={press}><Square fill="currentColor" />{#if stopping}Stopping{:else if armed}Stop{/if}</button>
   {:else}

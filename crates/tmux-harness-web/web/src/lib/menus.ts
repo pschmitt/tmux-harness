@@ -28,7 +28,7 @@ import { toast } from './toasts.svelte'
 import type { Item, Panel, Session, Shelved, TmuxWindow, ToolItem } from './types'
 
 /** The parts of the settings. */
-export type Part = 'look' | 'chat' | 'new' | 'panels' | 'gestures' | 'usage' | 'keys' | 'bell' | 'offline' | 'account'
+export type Part = 'look' | 'chat' | 'voice' | 'new' | 'panels' | 'gestures' | 'usage' | 'keys' | 'bell' | 'offline' | 'account'
 
 /** What only App and the composer can do; they fill these in. */
 export const app: {

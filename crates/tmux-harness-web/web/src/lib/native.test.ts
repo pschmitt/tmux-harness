@@ -24,6 +24,9 @@ function app() {
   return { native, said, shares, tell }
 }
 
+const ask = (...languages: string[]) => ({ languages, local: false, names: [], anywhere: false, own: true, quiet: true, headset: true })
+const hearing = () => ({ ready: vi.fn(), words: vi.fn(), language: vi.fn(), level: vi.fn(), ended: vi.fn() })
+
 describe('the line to the Android app', () => {
   it('is silent in a browser', () => {
     const native = new Native()
@@ -66,7 +69,7 @@ describe('the line to the Android app', () => {
     await tell({ type: 'busy' })
     expect(said.at(-1)).toEqual({ type: 'busy', on: true })
     native.busy = () => false
-    native.listen('en', { heard: () => {}, ended: () => {} })
+    native.listen(ask('en'), hearing())
     await tell({ type: 'busy' })
     expect(said.at(-1)).toEqual({ type: 'busy', on: true })
   })
@@ -117,14 +120,35 @@ describe('the line to the Android app', () => {
     native.start(shares)
     await tell({ type: 'app', listens: true })
     expect(native.listens).toBe(true)
-    const hearing = { heard: vi.fn(), ended: vi.fn() }
-    native.listen('de-DE', hearing)
-    expect(said.at(-1)).toEqual({ type: 'listen', language: 'de-DE' })
+    const to = hearing()
+    native.listen(ask('de-DE', 'en-US'), to)
+    // An app from before there was more to it reads the first language only
+    expect(said.at(-1)).toMatchObject({ type: 'listen', language: 'de-DE', languages: ['de-DE', 'en-US'], quiet: true })
     await tell({ type: 'heard', words: 'hallo' })
+    await tell({ type: 'listening', local: true, languages: ['de-DE'] })
+    await tell({ type: 'level', level: 40 })
+    await tell({ type: 'language', language: 'en-US', known: false })
+    await tell({ type: 'heard', words: 'hallo du', kept: 5 })
     await tell({ type: 'silence', error: 'no-speech' })
     await tell({ type: 'heard', words: 'late' })
-    expect(hearing.heard.mock.calls).toEqual([['hallo']])
-    expect(hearing.ended.mock.calls).toEqual([['no-speech']])
+    expect(to.words.mock.calls).toEqual([['hallo', 0], ['hallo du', 5]])
+    expect(to.ready.mock.calls).toEqual([[true, ['de-DE']]])
+    expect(to.level.mock.calls).toEqual([[0.4]])
+    expect(to.language.mock.calls).toEqual([['en-US', false]])
+    expect(to.ended.mock.calls).toEqual([['no-speech']])
+  })
+  it('knows the languages of the phone once it asked', async () => {
+    const { native, said, shares, tell } = app()
+    native.start(shares)
+    native.askTongues(['de-DE'])
+    expect(said.at(-1)?.type).not.toBe('languages')
+    await tell({ type: 'app', listens: true })
+    native.askTongues(['de-DE'])
+    expect(said.at(-1)).toEqual({ type: 'languages', wanted: ['de-DE'] })
+    await tell({ type: 'languages', works: true, there: ['en-US'], coming: [], can: ['de-DE'] })
+    expect(native.tongues).toEqual({ works: true, there: ['en-US'], coming: [], can: ['de-DE'] })
+    native.fetchTongue('de-DE', false)
+    expect(said.at(-1)).toEqual({ type: 'fetch', language: 'de-DE', own: false })
   })
   it('has one bell with the app', async () => {
     const { native, said, shares, tell } = app()

@@ -629,6 +629,210 @@ def test_images():
     clear()
 
 
+def hears(what, said="", who="TestRecognition"):
+    """What Android's recognition, or the app's own, hears from now on; its answer to `asked` as a dictionary."""
+
+    def tell():
+        out = sh(f"am broadcast -n {APP}/dev.pschmitt.tmuxharness.{who}\\$Told --es what {what} --es said '{said}'")
+        return re.search(r'data="([^"]*)"', out)[1]
+
+    if what == "asked":
+        return dict(re.findall(r"(\w+)=(\[[^]]*\]|\S+)", tell()))
+    # The page is ready a little before the recognizer is
+    until(lambda: tell() == "done", f"nobody listens to {what} {said}")
+
+
+def own(what, said=""):
+    return hears(what, said, "TestOwn")
+
+
+def test_voice():
+    """Voice input: what the phone has for it, what becomes of the words, and that none are lost or go elsewhere unasked."""
+    before = sh("settings get secure voice_recognition_service")
+    mine = f"{APP}/dev.pschmitt.tmuxharness.TestRecognition"
+    sh(f"settings put secure voice_recognition_service {mine}; pm grant {APP} android.permission.RECORD_AUDIO")
+    bar = "document.querySelector('.voice[role=group]')"
+    heard = "document.querySelector('.heard')?.innerText"
+    button = lambda name: BUTTON % json.dumps(name)
+    alert = "[...document.querySelectorAll('[role=alert]')].map((a) => a.innerText).join()"
+    level = f"Math.max(...[...{bar}.querySelectorAll('i')].map((i) => new DOMMatrix(getComputedStyle(i).transform).d))"
+    starts = lambda: int(hears("asked").get("starts", 0))
+
+    def begin(**stored):
+        talk()
+        ask("Object.keys(localStorage).filter((k) => k.startsWith('voice')).forEach((k) => localStorage.removeItem(k))")
+        ask(f"Object.entries({json.dumps(stored)}).forEach(([k, v]) => localStorage.setItem('voice-' + k, v))")
+        ask("location.reload()")
+        time.sleep(1)
+        talk()
+        clear()
+
+    def speak():
+        press(button("Voice typing"))
+        wait(f"!!{bar} && !!{bar}.querySelector('.ready')", "it does not listen")
+
+    try:
+        # A phone without any of its own, and with a default one
+        own("there")
+        own("can")
+        begin()
+        if not PHONE:
+            speak()
+            until(lambda: hears("asked")["language"].startswith("en"), "Android's is not asked, or for another language")
+            until(lambda: int(hears("asked")["given"]) > 32000, "it is given no sound")
+            hears("partial", "run the")
+            wait(f"/^Run the$/i.test({heard}.trim())", "the first words do not show")
+            wait(f"{level} > 0.3", "the level does not move")
+            hears("segment", "run the tests")
+            time.sleep(6)
+            hears("partial", "and then")
+            wait(f"/^Run the tests and then$/i.test({heard}.trim())", "a pause ends it, or words are lost")
+            time.sleep(0.5)
+            shot("47-voice")
+            # It ends by itself, and fails: on it goes
+            for what, said in (("over", ""), ("error", "7"), ("error", "5")):
+                was = starts()
+                hears(what, said)
+                until(lambda: starts() > was, f"no further go after {what} {said}")
+            hears("segment", "deploy")
+            wait(f"/run the tests and then deploy$/i.test({heard}.trim())", "words are lost between two goes")
+            press(button("Done"))
+            wait(f"!{bar} && /^Run the tests and then deploy$/i.test({TOLD}.trim())", "the words are not in the prompt")
+            clear()
+
+            # Into the background
+            speak()
+            hears("partial", "half a sentence")
+            sh("input keyevent KEYCODE_HOME")
+            time.sleep(2)
+            was = hears("asked")["given"]
+            time.sleep(1)
+            assert hears("asked")["given"] == was, "it goes on in the background"
+            talk()
+            wait(f"!{bar} && /^half a sentence$/i.test({TOLD}.trim())", "the words are gone")
+            clear()
+
+            # Held
+            x, y = place(button("Voice typing"))
+            holding = subprocess.Popen(["adb", "shell", f"input swipe {x} {y} {x} {y} 5000"])
+            until(lambda: "Release to finish" in (ask(f"{bar}?.innerText") or ""), "it is not held")
+            hears("partial", "only while held")
+            holding.wait()
+            wait(f"!{bar} && /^only while held$/i.test({TOLD}.trim())", "letting go does not end it")
+            clear()
+
+        # The app's own, which stays on the phone
+        own("there", "en-US")
+        begin()
+        was = starts()
+        speak()
+        assert int(own("asked")["starts"]) > 0
+        own("partial", "This one")
+        own("kept", "This one stays here.")
+        own("partial", "And goes")
+        wait(f"{heard}.trim() === 'This one stays here. And goes'", "the app's own recognizer is not heard")
+        if not PHONE:
+            # It fails, and there is nothing else on the phone: that is said, and nobody else is asked
+            own("fail")
+            wait(f"{alert}.includes('On-device recognition failed')", "nobody says that it failed")
+            assert starts() == was, "it was sent elsewhere"
+            wait(f"{TOLD}.trim() === 'This one stays here. And goes'", "what was said is gone")
+            time.sleep(1)
+            shot("48-voice-failed")
+            press(button("Use online recognition"))
+            until(lambda: starts() == was + 1, "the other one does not start")
+            hears("segment", "in the cloud")
+            press(button("Done"))
+            wait(f"{TOLD}.trim() === 'This one stays here. And goes in the cloud'", "its words are not there")
+        else:
+            press(button("Cancel"))
+        clear()
+
+        # A model that could be fetched, and only by a press
+        own("there")
+        own("can", "en-US")
+        if not PHONE:
+            was = starts()
+            press(button("Voice typing"))
+            wait(f"/English isn.t downloaded/.test({alert})", "nobody says that the model is missing")
+            assert starts() == was, "it was sent elsewhere"
+            assert own("asked")["coming"] == "[]", "it was fetched by itself"
+            press(button("Voice settings"))
+            wait(f"!!{button('Download English')}", "nothing to download it with")
+            time.sleep(1)
+            shot("49-voice-settings")
+            press(button("Download English"))
+            until(lambda: own("asked")["coming"] == "[en-US]", "it is not fetched")
+            wait("document.querySelector('dialog[open]').innerText.includes('Downloading…')", "nobody says that it comes")
+            own("there", "en-US")
+            own("fetched")
+            wait("document.querySelector('dialog[open]').innerText.includes('Downloaded · Gemini Nano')", "nobody says that it is there")
+            # Off: the default one
+            ask("document.querySelector('dialog[open] [role=switch][aria-label=\"On-device recognition\"]').click()")
+            wait("document.querySelector('dialog[open]').innerText.includes('Audio may be sent to Google')", "nobody says where it goes")
+            time.sleep(1)
+            shot("50-voice-default")
+            talk()
+            speak()
+            until(lambda: starts() == was + 1, "off does not mean the default one")
+            press(button("Cancel"))
+            wait(f"!{bar}", "Cancel does not end it")
+    finally:
+        own("there")
+        own("can")
+        sh(f"settings put secure voice_recognition_service '{before}'" if before not in ("", "null") else "settings delete secure voice_recognition_service")
+        ask("Object.keys(localStorage).filter((k) => k.startsWith('voice')).forEach((k) => localStorage.removeItem(k))")
+        ask("location.reload()")
+        time.sleep(1)
+    talk()
+    clear()
+
+
+def test_spoken():
+    """On a phone that can: its own recognition with real speech. SPOKEN=FILE, 16 kHz mono PCM; WORDS, a pattern of what it says; LANGUAGES as in the settings."""
+    begins = time.time()
+    adb("push", os.environ["SPOKEN"], "/data/local/tmp/said.pcm")
+    sh(f"chmod 644 /data/local/tmp/said.pcm; run-as {APP} sh -c 'mkdir -p files; cat /data/local/tmp/said.pcm > files/said.pcm'; rm /data/local/tmp/said.pcm; pm grant {APP} android.permission.RECORD_AUDIO")
+    talk()
+    clear()
+    ask(f"localStorage.setItem('voice-languages', {json.dumps(os.environ.get('LANGUAGES', 'en-US'))}); localStorage.setItem('voice-local', {json.dumps(os.environ.get('LOCAL', 'on'))}); location.reload()")
+    time.sleep(1)
+    # OWN: how the app's own does. "fail" after a while: Android's goes on from there
+    fails = os.environ.get("OWN") == "fail"
+    own("there", "en-US" if fails else "")
+    talk()
+    try:
+        press(BUTTON % '"Voice typing"')
+        said = lambda: ask("document.querySelector('.heard')?.innerText") or ""
+        if fails:
+            own("partial", "this is said again")
+            time.sleep(2)
+            own("fail")
+        long = pathlib.Path(os.environ["SPOKEN"]).stat().st_size / 32000
+        last = ""
+        while time.time() - begins < long + 45:
+            now = said()
+            if now != last:
+                print(f"     {time.time() - begins:5.1f} {now}", flush=True)
+                last = now
+            if re.search(os.environ["WORDS"], now, re.I | re.S):
+                break
+            time.sleep(0.4)
+        else:
+            raise AssertionError(f"not understood: {last!r}")
+        shot("51-spoken")
+        ask(f"({BUTTON % '\"Done\"'}).click()")
+        wait(f"!document.querySelector('.voice') && {TOLD}.trim().length > 20", "the words are not in the prompt")
+        print("     in the prompt: " + ask(f"{TOLD}"), flush=True)
+    finally:
+        own("there")
+        sh(f"run-as {APP} rm files/said.pcm", check=False)
+        ask("localStorage.removeItem('voice-languages'); localStorage.removeItem('voice-local'); location.reload()")
+        time.sleep(1)
+        talk()
+        clear()
+
+
 def test_quote():
     """Quote is the first of Android's own menu for selected text."""
     talk()
@@ -1017,8 +1221,9 @@ def test_outside():
 
 def test_frames():
     """A frame of the page is not heard, though WebView gives it the line too."""
-    talk()
+    # That ends the app, if it had the permission
     sh(f"pm revoke {APP} android.permission.RECORD_AUDIO", check=False)
+    talk()
     said = "tmuxHarnessApp.postMessage(JSON.stringify({ type: 'listen', language: 'en' }))"
     ask(f"""new Promise((done) => {{ const f = document.createElement('iframe'); f.srcdoc = '<p>x'
       f.onload = () => {{ f.contentWindow.{said}; setTimeout(() => {{ f.remove(); done() }}, 1500) }}; document.body.append(f) }})""")
@@ -1990,7 +2195,7 @@ def main():
     if PHONE:
         chosen = [name for name in chosen if name not in CONTAINER_ONLY]
     if not sys.argv[1:]:
-        chosen = [name for name in chosen if name not in ("hold", "times") and (PHONE or name != "session")]
+        chosen = [name for name in chosen if name not in ("hold", "times", "spoken") and (PHONE or name != "session")]
     failed = []
     sh("cmd statusbar collapse", check=False)
     began = sh("date '+%m-%d %H:%M:%S.000'")

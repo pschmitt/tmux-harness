@@ -17,6 +17,9 @@ val commit = providers.exec {
     isIgnoreExitValue = true
 }.standardOutput.asText.get().trim().split(' ').takeIf { it.size == 2 } ?: listOf("", "")
 
+// Speech recognition with Gemini Nano, by a library of Google's that is not free: -PmlKit=false builds without it
+val mlKit = providers.gradleProperty("mlKit").getOrElse("true").toBoolean()
+
 android {
     namespace = "dev.pschmitt.tmuxharness"
     compileSdk = 36
@@ -73,6 +76,8 @@ android {
             buildConfigField("String", "CERTIFICATE", "\"\"")
         }
     }
+    // The test has one of its own, in src/e2e
+    for (type in listOf("debug", "release")) sourceSets.getByName(type).kotlin.directories.add(if (mlKit) "src/mlkit/java" else "src/nomlkit/java")
     // Its unit tests are the ones that the CI runs; without this there are only those of the debug build
     testBuildType = "release"
     buildFeatures.buildConfig = true
@@ -86,6 +91,11 @@ android {
         disable += listOf("UnusedAttribute", "MergeRootFrame", "GradleDependency", "AndroidGradlePluginVersion", "NewerVersionAvailable", "OldTargetApi")
         // About checks that a library brings for calls that are not used here
         disable += "ObsoleteLintCustomCheck"
+        // AppCompat only comes along with Google's library; Android's own views do here
+        disable += listOf(
+            "AppCompatCustomView", "UseAppTint", "UseCompatLoadingForColorStateLists", "UseCompatLoadingForDrawables",
+            "UseCompatTextViewDrawableXml", "UseSwitchCompatOrMaterialCode", "UseSwitchCompatOrMaterialXml",
+        )
     }
 }
 
@@ -103,6 +113,7 @@ dependencies {
     // Updates without a question, for who has it
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+    if (mlKit) for (type in listOf("debug", "release")) add("${type}Implementation", "com.google.mlkit:genai-speech-recognition:1.0.0-beta1")
     testImplementation("junit:junit:4.13.2")
     // Android's own is empty in unit tests
     testImplementation("org.json:json:20250517")

@@ -5,8 +5,11 @@
   import type { Session } from './lib/types'
 
   /** The frame of the prompt: for the one that is written in, and for its picture beside it while a swipe pulls that in. */
-  let { session, children, row, onsubmit, onmousedown }: {
+  let { session, listening = false, held = false, children, row, onsubmit, onmousedown }: {
     session: Session
+    /** What is said takes the place of the text, and its bar that of the buttons; `held`: except for the microphone. */
+    listening?: boolean
+    held?: boolean
     /** The files, the text and the buttons. */
     children: Snippet
     /** What the traditional one has between its buttons. */
@@ -19,10 +22,10 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class={['pill', { tall }]} {onmousedown}>
+<div class={['pill', { tall, listening, held }]} {onmousedown}>
   <form style:--agent={session.color ?? program(session.agent)?.color} onsubmit={(event) => { event.preventDefault(); onsubmit?.() }}>{@render children()}</form>
   <!-- Not in the form: its buttons are none of the form's, and the pickers have forms of their own -->
-  {#if tall}{@render row()}{/if}
+  {#if tall && !listening}{@render row()}{/if}
 </div>
 
 <style>
@@ -31,7 +34,7 @@
     --fill: light-dark(color-mix(in srgb, var(--text) 5%, var(--page)), color-mix(in srgb, var(--text) 7%, var(--page)));
     --knob: light-dark(color-mix(in srgb, var(--text) 12%, var(--page)), color-mix(in srgb, var(--text) 16%, var(--page)));
     --tone: light-dark(color-mix(in srgb, var(--link) 14%, var(--page)), color-mix(in srgb, var(--link) 24%, var(--page)));
-    position: relative; display: grid; min-width: 0;
+    position: relative; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0;
   }
   form { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; padding: 4px 4px 4px 6px; border-radius: 1.5rem; background: var(--fill); }
   form > :global(button.icon) { position: relative; width: 2.5rem; min-height: 2.5rem; padding: 0; border: 0; border-radius: 1.25rem; }
@@ -55,6 +58,10 @@
     form > :global(button.attach) { margin: 0.25rem 0.375rem 0.25rem 0.125rem; }
   }
   @media (forced-colors: active) { .pill:not(.tall) form { border: 1px solid; } }
+
+  .listening form > :global(:is(button.attach, .stop, .send)), .listening:not(.held) form > :global(.mic) { display: none; }
+  .listening form > :global(.prompt-field) { flex-basis: 100%; padding-inline: 0.4rem; }
+  .listening form > :global(.mic) { order: 4; }
 
   /* The text on top and a row of buttons below it, as in the box of the start page */
   .tall { display: flex; flex-wrap: wrap; align-items: center; padding: 0.45rem; border: 1px solid var(--prompt-edge); border-radius: var(--prompt-round); background: var(--prompt); box-shadow: var(--prompt-shadow); transition: border-color 0.15s; }

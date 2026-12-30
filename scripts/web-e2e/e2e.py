@@ -217,6 +217,244 @@ def busy(count):
     return snapshot | {"sessions": more[:count]}
 
 
+EARS = """window.ears = []
+window.SpeechRecognition = window.webkitSpeechRecognition = class {
+  results = []
+  start() { ears.push(this); setTimeout(() => this.onstart?.()) }
+  stop() { setTimeout(() => this.onend?.()) }
+  abort() { this.gone = true; setTimeout(() => this.onend?.()) }
+}
+// The last one hears it; what is not final gives way to what comes next
+window.hear = (transcript, isFinal) => {
+  const ear = ears.at(-1)
+  ear.onspeechstart?.()
+  ear.results = [...ear.results.filter((r) => r.isFinal), Object.assign([{ transcript }], { isFinal })]
+  ear.onresult?.({ results: ear.results })
+}"""
+
+
+def speaking(b, url, errs):
+    """Voice input with a browser that hears what the test says: its bar in both prompt boxes, and what becomes of the words."""
+    from playwright.sync_api import expect
+
+    def page(width, height, touch, kind, **store):
+        c = b.new_context(viewport={"width": width, "height": height}, has_touch=touch, is_mobile=touch, locale="en-DE", color_scheme=store.pop("scheme", "dark"), service_workers="block")
+        c.add_init_script(EARS)
+        if store.pop("app", False):
+            c.add_init_script("window.app = { said: [] }; window.tmuxHarnessApp = { postMessage: (m) => app.said.push(JSON.parse(m)), onmessage: null }")
+        for key, value in {"prompt-box": kind, **store}.items():
+            c.add_init_script(f"localStorage.setItem({json.dumps(key)}, {json.dumps(value)})")
+        g = c.new_page()
+        g.on("pageerror", lambda e: errs.append(str(e)))
+        # The conversation is not only this test's: nothing reaches it
+        g.route("**/send", lambda route: (sent.append(route.request.post_data_json), route.fulfill(json={"state": "submitted"})))
+        g.goto(url)
+        link = g.locator("nav a[href^='#/s/']").first
+        link.tap() if touch else link.click()
+        expect(g.locator("footer .prompt-field").first).to_be_visible()
+        return g
+
+    sent = []
+    for kind in ("traditional", "compact"):
+        for scheme in ("dark", "light"):
+            g = page(390, 780, True, kind, scheme=scheme, theme="termuxpp" if scheme == "dark" else "slate")
+            field = g.locator("footer [contenteditable]")
+            mic, bar, heard = g.get_by_role("button", name="Voice typing"), g.get_by_role("group", name="Voice typing"), g.locator("footer .heard")
+            field.fill("Please  now")
+            field.evaluate("f => { f.focus(); getSelection().collapse(f.firstChild, 7) }")
+            mic.tap()
+            expect(bar).to_be_visible()
+            assert g.evaluate("ears.at(-1).lang") == "en-DE"
+            # The keyboard stays: the field below has the focus
+            expect(field).to_be_focused()
+            g.evaluate("hear('run the tests', true)")
+            g.evaluate("hear('and then show me what is left of the plan', false)")
+            expect(heard).to_have_text("Please run the tests and then show me what is left of the plan now")
+            expect(heard.locator("span")).to_have_text("and then show me what is left of the plan")
+            assert heard.locator("span").evaluate("e => getComputedStyle(e).color !== getComputedStyle(e.parentElement).color")
+            g.wait_for_timeout(500)
+            g.screenshot(path=f"voice-{kind}-{scheme}.png")
+            assert g.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            for name in ("Cancel", "Language: English (Germany)", "Done", "Send"):
+                at = bar.get_by_role("button", name=name, exact=True).bounding_box()
+                assert at["height"] >= 40 and at["x"] + at["width"] <= 390, (name, at)
+            # In the other language, with all that was said
+            bar.get_by_role("button", name=re.compile("^Language")).tap()
+            expect(bar.get_by_role("button", name="Language: German (Germany)")).to_be_visible()
+            assert g.evaluate("ears.map((e) => [e.lang, !!e.gone])") == [["en-DE", True], ["de-DE", False]]
+            g.evaluate("hear('und dann Schluss', true)")
+            expect(heard).to_have_text("Please run the tests and then show me what is left of the plan und dann Schluss now")
+            # A browser that ends by itself goes on
+            time.sleep(0.6)
+            g.evaluate("ears.at(-1).onend()")
+            expect(bar).to_be_visible()
+            assert g.evaluate("ears.length") == 3
+            bar.get_by_role("button", name="Done").tap()
+            expect(bar).to_have_count(0)
+            expect(field).to_have_text("Please run the tests and then show me what is left of the plan und dann Schluss now")
+            assert not sent
+            # Cancel: as it was
+            before = field.inner_text()
+            mic.tap()
+            g.evaluate("hear('nothing of this', true)")
+            expect(heard).to_contain_text("nothing of this")
+            bar.get_by_role("button", name="Cancel").tap()
+            expect(bar).to_have_count(0)
+            expect(field).to_have_text(before)
+            # Whoever types goes on behind the words
+            field.fill("")
+            mic.tap()
+            g.evaluate("hear('type', true)")
+            field.press_sequentially("d")
+            expect(bar).to_have_count(0)
+            expect(field).to_have_text("typed")
+            # Nothing said, and no microphone
+            field.fill("")
+            mic.tap()
+            expect(heard).to_have_attribute("data-placeholder", "Listening…")
+            bar.get_by_role("button", name="Done").tap()
+            expect(g.get_by_role("alert")).to_have_text("No speech detected.")
+            mic.tap()
+            g.evaluate("ears.at(-1).onerror({ error: 'not-allowed' }); ears.at(-1).onend()")
+            expect(g.get_by_role("alert")).to_contain_text("Microphone access is blocked")
+            expect(bar).to_have_count(0)
+            # Held: until it is let go of
+            cdp = g.context.new_cdp_session(g)
+            at = mic.bounding_box()
+            x, y = at["x"] + at["width"] / 2, at["y"] + at["height"] / 2
+            finger = lambda what, *points: cdp.send("Input.dispatchTouchEvent", {"type": what, "touchPoints": [{"x": x, "y": y} for x, y in points]})
+            finger("touchStart", (x, y))
+            expect(bar).to_contain_text("Release to finish")
+            g.evaluate("hear('held for a while', false)")
+            time.sleep(0.6)
+            g.screenshot(path=f"voice-{kind}-{scheme}-held.png")
+            expect(mic).to_be_visible()
+            finger("touchEnd")
+            expect(bar).to_have_count(0)
+            expect(field).to_have_text("held for a while")
+            finger("touchStart", (x, y))
+            g.evaluate("hear('not this', false)")
+            for i in range(1, 6):
+                finger("touchMove", (x, y - 20 * i))
+            expect(bar).to_contain_text("Release to cancel")
+            time.sleep(0.4)
+            finger("touchEnd")
+            expect(bar).to_have_count(0)
+            expect(field).to_have_text("held for a while")
+            assert not sent
+            g.context.close()
+    print("ok voice input in both prompt boxes", flush=True)
+
+    # With a keyboard and a mouse
+    g = page(1280, 800, False, "traditional")
+    box, bar = g.locator("footer textarea"), g.get_by_role("group", name="Voice typing")
+    mic = g.get_by_role("button", name="Voice typing")
+    mic.click()
+    expect(bar).to_be_visible()
+    g.evaluate("hear('look at tmux harness', false)")
+    time.sleep(0.4)
+    g.screenshot(path="voice-desktop.png")
+    g.keyboard.press("Escape")
+    expect(bar).to_have_count(0)
+    expect(box).to_have_value("")
+    mic.focus()
+    g.keyboard.press("Enter")
+    expect(bar).to_be_visible()
+    box.focus()
+    g.evaluate("hear('say hello', true)")
+    g.keyboard.press("Enter")
+    expect(bar).to_have_count(0)
+    expect(box).to_have_value("")
+    g.wait_for_timeout(500)
+    assert len(sent) == 1 and "say hello" in json.dumps(sent[0]), sent
+    g.context.close()
+
+    # Off is off, and letting go sends for those who want that
+    g = page(390, 780, True, "traditional", voice="off")
+    expect(g.get_by_role("button", name="Voice typing")).to_have_count(0)
+    g.context.close()
+    print("ok voice input by keyboard, and without", flush=True)
+
+    # In the app, by what a phone can do by itself
+    none = {"works": False, "there": [], "coming": [], "can": []}
+    nano = lambda **now: {"name": "Gemini Nano", "there": [], "coming": [], "can": [], **now}
+    seen = "app.said.filter((m) => m.type === '%s')"
+    for case, phone in {
+        "there": {**none, "works": True, "there": ["en-US"], "can": ["de-DE"]},
+        "nano": {**none, "works": True, "there": ["en-US"], "own": nano(there=["en-US", "de-DE"])},
+        "download": {**none, "works": True, "there": ["de-DE"], "can": ["en-US"], "own": nano()},
+        "nothing": {**none, "own": nano()},
+    }.items():
+        g = page(390, 780, True, "traditional", app=True)
+        tell = lambda **message: g.evaluate("m => tmuxHarnessApp.onmessage({ data: JSON.stringify(m) })", message)
+        said = lambda kind: g.evaluate(seen % kind)
+        tell(type="app", listens=True, options=True)
+        mic, bar = g.get_by_role("button", name="Voice typing", exact=True), g.get_by_role("group", name="Voice typing")
+        mic.tap()
+        expect(bar).to_be_visible()
+        # On the phone, unless one says otherwise
+        ask = said("listen")[-1]
+        assert ask["local"] and ask["own"] and ask["languages"] == ["en-DE", "de-DE"], ask
+        if case == "download":
+            tell(type="silence", error="language-not-supported")
+            expect(g.get_by_role("alert")).to_contain_text("English isn't downloaded.")
+            g.wait_for_timeout(300)
+            g.screenshot(path="voice-app-missing.png")
+            assert len(said("listen")) == 1
+            g.get_by_role("button", name="Use online recognition").tap()
+            assert said("listen")[-1]["local"] is False
+            tell(type="listening", local=False, languages=["en-US"])
+            tell(type="heard", words="only this time", kept=14)
+            bar.get_by_role("button", name="Done").tap()
+            expect(g.locator("footer [contenteditable]")).to_have_text("only this time")
+            mic.tap()
+            assert said("listen")[-1]["local"] is True
+            tell(type="silence", error="language-not-supported")
+            g.get_by_role("button", name="Voice settings").tap()
+        else:
+            tell(type="listening", local=case != "nothing", languages=["en-US"])
+            tell(type="silence", error="network")
+            alert = g.get_by_role("alert")
+            expect(alert).to_contain_text("Couldn't recognize speech." if case == "nothing" else "On-device recognition failed.")
+            expect(g.get_by_role("button", name="Use online recognition")).to_have_count(0 if case == "nothing" else 1)
+            g.evaluate("location.hash = '#/'")
+            sidebar(g).get_by_role("button", name="Settings").tap()
+            settings_part(g, "Voice typing")
+        assert said("languages")[-1]["wanted"] == ["en-DE", "de-DE"]
+        tell(type="languages", **phone)
+        box = g.get_by_role("dialog")
+        local, extra = box.get_by_role("switch", name="On-device recognition"), box.get_by_role("switch", name="Gemini Nano")
+        expect(extra).to_have_count(1 if case == "nano" else 0)
+        if case == "nothing":
+            expect(box).to_contain_text("On-device recognition isn't available on this phone.")
+            expect(local).to_have_count(0)
+        else:
+            expect(local).to_be_checked()
+        if case == "there":
+            expect(box).to_contain_text("Downloaded · Android")
+            box.get_by_role("button", name="Download German").tap()
+            assert said("fetch")[-1] == {"type": "fetch", "language": "de-DE", "own": False}
+            tell(type="languages", **{**phone, "coming": ["de-DE"], "can": []})
+            expect(box).to_contain_text("Downloading…")
+            expect(box.get_by_role("button", name=re.compile("^Download"))).to_have_count(0)
+        if case == "nano":
+            expect(box.get_by_text("Downloaded · Gemini Nano")).to_have_count(2)
+            extra.uncheck(force=True)
+            expect(box.get_by_text("Downloaded · Gemini Nano")).to_have_count(0)
+            expect(box).to_contain_text("Downloaded · Android")
+        g.wait_for_timeout(400)
+        g.screenshot(path=f"voice-settings-{case}.png")
+        if case == "nano":
+            local.uncheck(force=True)
+            expect(box).to_contain_text("Audio may be sent to Google")
+            expect(extra).to_have_count(0)
+            g.wait_for_timeout(400)
+            g.screenshot(path="voice-settings-default.png")
+            assert g.evaluate("[localStorage['voice-local'], localStorage['voice-own']]") == ["off", "off"]
+        g.context.close()
+    print("ok voice input by what a phone can do itself", flush=True)
+
+
 def finding(b, url, errs):
     """The find bar in the seeded conversation, and the way to the next one that asks."""
     from playwright.sync_api import expect
@@ -841,7 +1079,7 @@ def test(url):
         shot("theme-picker.png")
         assert look.get_by_role("heading").all_inner_texts() == ["Settings", "Appearance", "Conversation"]
         parts = look.get_by_role("navigation").get_by_role("button")
-        assert parts.all_inner_texts() == ["Appearance", "Prompt box", "New conversations", "Panels", "Usage limits", "Terminal keys", "Notifications", "Offline"]
+        assert parts.all_inner_texts() == ["Appearance", "Prompt box", "Voice typing", "New conversations", "Panels", "Usage limits", "Terminal keys", "Notifications", "Offline"]
         # With the arrow keys as well
         parts.first.focus()
         g.keyboard.press("ArrowDown")
@@ -2347,11 +2585,6 @@ def composer(url):
         step("an image alone")
 
         touch = b.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, color_scheme="dark")
-        touch.add_init_script("""window.SpeechRecognition = window.webkitSpeechRecognition = class {
-            start() { window.ear = this }
-            stop() { this.onend() }
-            abort() { this.onend() }
-        }""")
         phone = touch.new_page()
         watch(phone)
         phone.goto(g.url)
@@ -2443,19 +2676,6 @@ def composer(url):
         with phone.expect_file_chooser():
             phone.get_by_role("button", name="Attach files").tap()
         expect(phone.get_by_role("menu")).to_have_count(0)
-        # What was said joins what was written
-        field.press_sequentially("please")
-        expect(phone.get_by_role("button", name="Voice input")).to_have_count(0)
-        field.fill("")
-        phone.get_by_role("button", name="Voice input").tap()
-        expect(phone.get_by_role("button", name="Stop listening")).to_be_visible()
-        phone.screenshot(path="composer-phone-voice.png")
-        phone.evaluate("ear.onresult({ results: [[{ transcript: 'run the tests' }]] })")
-        expect(field).to_have_text("run the tests")
-        phone.get_by_role("button", name="Stop listening").tap()
-        expect(phone.get_by_role("button", name="Send")).to_be_enabled()
-        phone.evaluate("ear.onerror({ error: 'not-allowed' })")
-        expect(phone.get_by_role("alert")).to_contain_text("Allow the microphone")
         field.fill("")
         phone.locator("footer input[type=file]").set_input_files([image, log])
         expect(phone.locator("li.done")).to_have_count(2)
@@ -6772,4 +6992,5 @@ if __name__ == "__main__":
      "layouts": alone(layouts, "dense list, bar, sheets, keys, tablet and landscape"),
      "reading": alone(reading, "fonts, the buttons and long answers"),
      "opening": alone(opening, "the kept page when the server is slow"),
+     "speaking": alone(speaking, "what is said becomes a prompt"),
      "finding": alone(finding, "text is found in the open conversation, and the next that asks is a tap away")}[sys.argv[1]](sys.argv[2])

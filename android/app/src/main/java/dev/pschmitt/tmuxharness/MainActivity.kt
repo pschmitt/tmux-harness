@@ -111,6 +111,7 @@ class MainActivity : LockedActivity() {
         override val client = SignIn.Client.TMUX_HARNESS
         override val sheet get() = settings.sheet
         override val notes get() = Alerts.on(this@MainActivity)
+        override val voice get() = ownRecognizer
         override val other get() = getString(R.string.other)
 
         override fun other() = startActivity(Intent(this@MainActivity, ServerActivity::class.java))

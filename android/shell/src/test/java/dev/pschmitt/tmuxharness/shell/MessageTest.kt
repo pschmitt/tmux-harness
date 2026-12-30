@@ -16,8 +16,16 @@ class MessageTest {
         assertEquals(Message.Look(0xff1b2029.toInt(), dark = true, act = null), Message.parse("""{"type":"look","color":"#1b2029"}"""))
         assertEquals(Message.Look(0xffe6ebf3.toInt(), dark = false, act = 0xff1f62a8.toInt()), Message.parse("""{"type":"look","color":"#e6ebf3","act":"#1f62a8"}"""))
         assertEquals(Message.Back(true), Message.parse("""{"type":"back","taken":true}"""))
-        assertEquals(Message.Listen("de-DE"), Message.parse("""{"type":"listen","language":"de-DE"}"""))
-        assertEquals(Message.Listen(""), Message.parse("""{"type":"listen","language":"x; y"}"""))
+        fun listen(vararg languages: String) = Message.Listen(Recognizer.Ask(languages.toList(), local = false, own = false, names = emptyList(), namesAnywhere = false), quiet = false, headset = false)
+        assertEquals(listen("de-DE"), Message.parse("""{"type":"listen","language":"de-DE"}"""))
+        assertEquals(listen(), Message.parse("""{"type":"listen","language":"x; y"}"""))
+        assertEquals(
+            Message.Listen(Recognizer.Ask(listOf("de-DE", "en-US"), local = true, own = true, names = listOf("login.rs"), namesAnywhere = true), quiet = true, headset = true),
+            Message.parse("""{"type":"listen","language":"de-DE","languages":["de-DE","en-US","x; y"],"local":true,"own":true,"names":["login.rs","x","a\nb"],"anywhere":true,"quiet":true,"headset":true}"""),
+        )
+        assertEquals(Message.Languages(listOf("de-DE")), Message.parse("""{"type":"languages","wanted":["de-DE","x; y"]}"""))
+        assertEquals(Message.Fetch("de-DE", own = true), Message.parse("""{"type":"fetch","language":"de-DE","own":true}"""))
+        assertNull(Message.parse("""{"type":"fetch","language":"x; y"}"""))
         assertEquals(Message.Hush(false), Message.parse("""{"type":"hush","drop":false}"""))
     }
 

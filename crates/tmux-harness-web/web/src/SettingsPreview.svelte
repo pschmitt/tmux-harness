@@ -1,4 +1,4 @@
-<!-- What the settings below it do, in small and at once: a conversation, an open panel, a swipe, a notification.
+<!-- What the settings below it do, in small and at once: a conversation, an open panel, a swipe, voice typing, a notification.
      Like TermuxPP's previews. Only to look at; a swipe plays again when pressed. -->
 <script lang="ts" module>
   import type { Hand } from '@lucide/svelte'
@@ -8,12 +8,12 @@
 </script>
 
 <script lang="ts">
-  import { ArrowDown, ArrowUp, Bell, BellOff, Pointer, RotateCcw } from '@lucide/svelte'
+  import { ArrowDown, ArrowUp, Bell, BellOff, Check, Pointer, RotateCcw, X } from '@lucide/svelte'
   import AgentMark from './AgentMark.svelte'
   import { prefs } from './lib/prefs.svelte'
 
   let { of, textSize, panelSize, swiped, again }: {
-    of: 'look' | 'panels' | 'gestures' | 'bell'
+    of: 'look' | 'panels' | 'gestures' | 'voice' | 'bell'
     /** While a slider is moved, the size it is at: percent for a conversation, pixels for a panel. */
     textSize?: number
     panelSize?: number
@@ -23,6 +23,8 @@
   } = $props()
 
   let replays = $state(0)
+  /** How loud each bar is, as somebody speaks. */
+  const loud = [2, 4, 7, 9, 6, 3, 5, 8, 10, 7, 4, 2, 3, 6, 9, 7, 5, 8, 6, 3, 2, 4, 6, 3]
   const log = ['$ npm test', '✓ login    12 passed', '✓ search   30 passed', 'Done in 4.2 s']
 </script>
 
@@ -57,6 +59,11 @@
           <pre style:font-size={panelSize && `${panelSize}px`}>{log.join('\n')}</pre>
         </div>
         <div class="box"></div>
+      {:else if of === 'voice'}
+        <div class="says">
+          <p>Fix the login test and run it again.</p>
+          <div class="row"><X /><span class="levels">{#each loud as n, i (i)}<i style:height="{n * 10}%" style:animation-delay="{-0.13 * i}s"></i>{/each}</span><span class="time">0:04</span><span class="ok"><Check />Done</span><span class="go"><ArrowUp /></span></div>
+        </div>
       {:else}
         <div class={['note', { off: !prefs.bell }]}>
           <AgentMark agent="claude" />
@@ -72,7 +79,7 @@
   /* Stays in view above what it is about */
   .stick { position: sticky; z-index: 2; top: 0; padding-bottom: 0.6rem; margin-bottom: -0.6rem; background: var(--behind-preview); }
   .preview { position: relative; display: block; width: 100%; height: min(13rem, 34dvh); overflow: hidden; padding: 0; border: 1px solid var(--edge); border-radius: 20px; background: var(--pane); color: var(--text); font-weight: 400; text-align: left; }
-  .preview.bell { display: grid; align-items: center; height: auto; padding: 1.4rem 1rem; }
+  .preview:is(.bell, .voice) { display: grid; align-items: center; height: auto; padding: 1.4rem 1rem; }
   p { margin: 0; }
   small { color: var(--quiet); }
 
@@ -125,6 +132,18 @@
   @keyframes move { 0% { opacity: 0; translate: calc(var(--x, 0px) * -0.6) calc(var(--y, 0px) * -0.4); } 20% { opacity: 1; } 70% { opacity: 1; translate: var(--x, 0) var(--y, 0); } 100% { opacity: 0; translate: var(--x, 0) var(--y, 0); } }
   @keyframes drag { 0%, 15% { translate: 0; } 65% { translate: calc(var(--x, 0px) * 0.7 * var(--drag, 1)) calc(var(--y, 0px) * 0.3 * var(--drag, 1)); } 100% { translate: 0; } }
   @keyframes says { from { opacity: 0; scale: 0.8; } }
+
+  .says { display: grid; gap: 0.7rem; padding: 0.8rem 0.7rem 0.6rem 1rem; border: 1px solid var(--edge); border-radius: 22px; background: var(--solid); }
+  .says .row { display: flex; align-items: center; gap: 0.6rem; font-size: 0.88rem; }
+  .says .row :global(svg) { flex: none; width: 1.15rem; height: 1.15rem; }
+  .says .row > :global(svg) { color: var(--quiet); }
+  /* For a few seconds: what moves for ever costs the battery, and leaves a screen reader no rest */
+  .levels { display: flex; flex: 1; align-items: center; justify-content: flex-end; gap: 2px; min-width: 0; height: 1.5rem; overflow: hidden; }
+  .levels i { flex: 0 1 3px; min-width: 2px; border-radius: 2px; background: var(--link); animation: loud 0.9s ease-in-out 5 alternate; }
+  @keyframes loud { from { scale: 1 0.35; } }
+  .time { color: var(--quiet); font-variant-numeric: tabular-nums; }
+  .ok { display: flex; align-items: center; gap: 0.3rem; color: var(--link); font-weight: 600; }
+  .go { display: grid; place-items: center; width: 2.1rem; height: 2.1rem; border-radius: 50%; background: var(--link); color: var(--on-link); }
 
   .note { display: flex; align-items: center; gap: 0.8rem; padding: 0.75rem 1rem; border-radius: 18px; background: var(--raised); box-shadow: var(--shadow); transition: opacity 0.2s, scale 0.3s var(--spring); }
   .note span:nth-child(2) { display: grid; flex: 1; min-width: 0; line-height: 1.35; }

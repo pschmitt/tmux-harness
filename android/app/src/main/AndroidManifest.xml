@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Dictation; asked for at its first use -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- A headset's microphone for it, instead of the phone's -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- The latest photos and videos where files are attached; asked for there. The last one: only some of them -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />

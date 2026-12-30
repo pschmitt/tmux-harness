@@ -10,7 +10,7 @@ without an update of it. The app adds what a browser does not let a page do:
 - **Sharing** text and files from other apps into a conversation, without waiting for Chrome to make the entry.
 - **[Attaching](#attaching)** from a sheet with the latest photos and videos and the camera.
 - **Images from the keyboard** (its clipboard, stickers, GIFs) and *Paste* in Android's menu [attach](#attaching) them.
-- **Dictation** with the phone's speech recognition, which WebView has none of.
+- **[Voice typing](#voice-typing)** that listens through pauses, on the phone itself where it can, which WebView has none of.
 - **[Notifications](#notifications)** with Allow, Deny and Reply, also while the app is closed.
 - **[Updates](#updates)** of itself from this project's releases, with Shizuku without a question.
 - A [lock](#the-apps-settings), a widget, a tile, and the latest conversations in the launcher and when sharing.
@@ -75,7 +75,7 @@ own `Origin`, and a user who is not allowed does not get in.
 
 - The page and the app talk over `window.tmuxHarnessApp`, a line that WebView gives to the server's origin only,
   and of which the app hears the main frame only. A handful of messages go over it (`Message.kt`,
-  `lib/native.svelte.ts`): what is selected, what colour the bars get, Back, dictation, what was shared, the bell, the
+  `lib/native.svelte.ts`): what is selected, what colour the bars get, Back, voice typing, what was shared, the bell, the
   latest conversations, and whether something is open that an update would end. None of them reads a file or starts a program. The page knows the app by this line, not by the user agent, and in a
   browser nothing changes.
 - Nothing but the server's own origin loads in the app. Other links open in the browser; schemes that are not for
@@ -90,17 +90,54 @@ photos and videos when somebody presses *Allow access* where files are [attached
 Without a question it has the internet, the state of the network, vibration, a service in the foreground and the
 start with the phone (both only used for notifications), the wish to install an [update](#updates), for which Android asks
 each time, and fingerprint and face for the lock, of which it hears
-only yes or no. The speech recognition is the phone's own and may send what it hears to its maker.
+only yes or no. What is said stays on the phone where the phone can write it down; see [voice typing](#voice-typing).
+
+## Voice typing
+
+The page has the bar, the words and the [settings](web.md#voice-typing); the app has the microphone and the recognizer.
+
+| *On-device recognition* | The phone | What listens |
+| --- | --- | --- |
+| on (as it comes) | has Gemini Nano for the language (Pixel 10 and newer) | Gemini Nano, by Google's ML Kit; if it fails, Android's on-device recognizer, which gets the unfinished sentence once more |
+| on | has the language in Android's on-device recognizer | that one |
+| on | could have the language, but its model is not there | nothing. The page says so, with the way to the download, and offers the default recognizer for this once |
+| any | has no recognition of its own | Android's default recognizer; the settings say that in place of the switch |
+| off | any | Android's default recognizer, which may send what is said to its maker, mostly Google |
+
+- While it is on, nothing goes to the default recognizer unless somebody presses for it. A model is only downloaded after a
+  press as well, and Android asks once more, with its size.
+- ML Kit keeps what is said on the phone, but sends Google figures about its use. *Gemini Nano* in the settings switches it off. It is not
+  free software and only in this app, not in the library: `gradle -PmlKit=false` builds the app without it.
+- From Android 13 on the app records by itself and hands the sound to the recognizer. So there are no beeps, a Bluetooth
+  headset's microphone works, and what was not understood yet is played to the next go or the next recognizer. At most half a
+  minute of it is kept, in memory only. Before Android 13 the recognizer has the microphone, and a word can get lost where it starts again.
+- It ends after 20 seconds of silence, when the app leaves the screen, and when a call or another app takes the sound.
+  Other sound pauses meanwhile, and the screen stays on.
+
+Measured with sentences that a machine spoke, on Android 15 with Google's recognizers:
+
+| | On the device (Android) | Default (Google's servers) |
+| --- | --- | --- |
+| Punctuation and capitals | yes | no |
+| German and English in turn | yes, with both models there and a pause of some 2 s between them; without a pause the sentence is lost | no, only the language asked for |
+| German with English words ("den Gateway neu deployen") | mostly right | not measured |
+| Names given along ("kanidm") | makes no difference | makes no difference |
+
+As the names make no difference to the recognizers, the page puts those that it knows into the text by itself, where they only
+differ in spaces, hyphens and capitals: "tmux harness" becomes `tmux-harness`. Gemini Nano takes one language at a time, so the
+button in the bar changes it.
 
 ### In other apps
 
 Everything between the page and Android is a library, `android/shell`: the WebView with its rules, the sign-in, the
-line to the page, Quote, the edge, Back, sharing, dictation, images from the keyboard and the attach sheet. The app around it has the rest:
+line to the page, Quote, the edge, Back, sharing, voice typing, images from the keyboard and the attach sheet. The app around it has the rest:
 its settings, the lock, notifications, the widget and updates. [TermuxPP](https://github.com/pschmitt/termuxpp) shows the
 page with the same library.
 
 - An app makes a `HarnessShell` in a `ViewGroup` of its own and tells it in an `Around` who it is and what it does by
   itself. The rules above hold there as well: no app can loosen them, and what the page can ask for is what `Around` has.
+- An app can bring a recognizer of its own (`voice`, an `OwnRecognizer`) that is asked before Android's. For voice typing its
+  manifest needs `RECORD_AUDIO` and `MODIFY_AUDIO_SETTINGS`; without the second one a headset's microphone is not used.
 - An app with terminals of its own says so (`terminals`). The page's terminal button then asks it first for the tmux window
   (`terminal`, with the host and tmux's id of the window, and nothing else), and shows its own if the app has none.
 - An app can say how the page should look and work there (`wishes`, `lib/wishes.svelte.ts`: theme, size of the text, fonts,

@@ -27,8 +27,19 @@ sealed interface Message {
     /** Its answer to [Told.back]: whether it closed something. */
     data class Back(val taken: Boolean) : Message
 
-    /** Write down what is said, in this language. */
-    data class Listen(val language: String) : Message
+    /**
+     * Write down what is said. Pages from before there was more to it tell only the language.
+     *
+     * @property quiet other sound pauses
+     * @property headset the microphone of a connected headset, not the phone's
+     */
+    data class Listen(val ask: Recognizer.Ask, val quiet: Boolean, val headset: Boolean) : Message
+
+    /** Which languages can the phone write down by itself, those in [wanted] above all? [Told.languages] answers, now and when that changes. */
+    data class Languages(val wanted: List<String>) : Message
+
+    /** Fetch the model of this language, for Android's recognizer or for the app's [own]. */
+    data class Fetch(val language: String, val own: Boolean) : Message
 
     /** Enough. `drop`: forget what was said. */
     data class Hush(val drop: Boolean) : Message
@@ -77,7 +88,9 @@ sealed interface Message {
                     "takes" -> Takes(json.getString("to").takeIf { it.length in 1..300 && it.none(Char::isISOControl) })
                     "look" -> color(json.getString("color"))?.let { Look(it, luminance(it) < 0.5, color(json.optString("act"))) }
                     "back" -> Back(json.getBoolean("taken"))
-                    "listen" -> Listen(json.getString("language").takeIf { it.matches(Regex("[A-Za-z0-9-]{2,35}")) } ?: "")
+                    "listen" -> listen(json)
+                    "languages" -> Languages(json.tags("wanted"))
+                    "fetch" -> tag(json.getString("language"))?.let { Fetch(it, json.optBoolean("own")) }
                     "hush" -> Hush(json.getBoolean("drop"))
                     "bell" -> Bell(json.getBoolean("on"))
                     "awake" -> Awake(json.getBoolean("on"))
@@ -93,6 +106,17 @@ sealed interface Message {
             } catch (_: JSONException) {
                 null
             }
+        }
+
+        private fun tag(text: String) = text.takeIf { it.matches(Regex("[A-Za-z0-9-]{2,35}")) }
+
+        private fun JSONObject.all(name: String) = optJSONArray(name)?.let { all -> (0 until all.length()).map(all::getString) }.orEmpty()
+        private fun JSONObject.tags(name: String) = all(name).mapNotNull(::tag).distinct().take(4)
+
+        private fun listen(json: JSONObject): Listen {
+            val languages = (listOfNotNull(tag(json.getString("language"))) + json.tags("languages")).distinct().take(4)
+            val names = json.all("names").filter { it.length in 2..60 && it.none(Char::isISOControl) }.take(60)
+            return Listen(Recognizer.Ask(languages, json.optBoolean("local"), json.optBoolean("own"), names, json.optBoolean("anywhere")), json.optBoolean("quiet"), json.optBoolean("headset"))
         }
 
         private fun talks(all: JSONArray) = Talks(
@@ -140,7 +164,26 @@ object Told {
     fun quote() = say("quote")
     fun back() = say("back")
     fun busy() = say("busy")
-    fun heard(words: String) = say("heard", "words" to words)
+
+    /** Of [Message.Listen]: it does. [local]: on the phone. [languages]: those that are understood in turn. */
+    fun listening(local: Boolean, languages: List<String>) = say("listening", "local" to local, "languages" to JSONArray(languages))
+
+    /** All that was heard; the first [kept] characters stay as they are. */
+    fun heard(words: String, kept: Int) = say("heard", "words" to words, "kept" to kept)
+
+    /** How loud it is, up to 100. */
+    fun level(level: Int) = say("level", "level" to level)
+
+    /** This one is spoken; not [known]: it is not among those that are understood. */
+    fun language(tag: String, known: Boolean) = say("language", "language" to tag, "known" to known)
+
+    /** Of [Message.Languages]: what Android does on the phone, and what the app's own recognizer does. */
+    fun languages(android: Languages, name: String?, own: Languages): String {
+        fun JSONObject.put(all: Languages) = put("there", JSONArray(all.there)).put("coming", JSONArray(all.coming)).put("can", JSONArray(all.can))
+        val said = JSONObject().put("type", "languages").put("works", android !== Languages.NONE).put(android)
+        if (name != null) said.put("own", JSONObject().put("name", name).put(own))
+        return said.toString()
+    }
 
     /** Of [Message.Listen]; `error`: as the browser's own speech recognition names them. */
     fun heardAll(error: String?) = say("silence", "error" to error)

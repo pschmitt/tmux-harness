@@ -68,7 +68,7 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
     }
     private val worker = Executors.newSingleThreadExecutor()
     private val page = Page(server, ::heard)
-    private val ear = Ear(activity, { page.tell(Told.heard(it)) }, { page.tell(Told.heardAll(it)) })
+    private val ear = Ear(view, around.voice, page::tell)
     private val launchers = mutableListOf<ActivityResultLauncher<*>>()
 
     /** The sign-in that the browser is busy with. */
@@ -86,7 +86,8 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
     private var listCloses = false
     private var count = 0
     private var look: Message.Look? = null
-    private var language = ""
+    private var listen: Message.Listen? = null
+    private var wanted = emptyList<String>()
     private var idle: Consumer<Boolean>? = null
     private var over = false
     private val files: FileChooser
@@ -141,7 +142,8 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
             if (answer.resultCode == AuthTabIntent.RESULT_OK) signedIn(answer.resultUri?.toString())
         }
         microphone = registry.register("shell-microphone", ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) ear.start(language) else page.tell(Told.heardAll("not-allowed"))
+            listen?.let { if (granted) ear.start(it) else page.tell(Told.heardAll("not-allowed")) }
+            listen = null
         }.also(launchers::add)
     }
 
@@ -402,8 +404,20 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
                 idle = null
             }
 
-            is Message.Listen -> listen(message.language)
-            is Message.Hush -> if (message.drop) ear.drop() else ear.stop()
+            is Message.Listen -> listen(message)
+            is Message.Languages -> {
+                wanted = message.wanted
+                tellLanguages()
+            }
+            is Message.Fetch -> {
+                val own = around.voice.takeIf { message.own }
+                if (own != null) own.fetch(message.language, ::tellLanguages) else Languages.fetch(activity, message.language, ::tellLanguages)
+            }
+            is Message.Hush -> {
+                // Also while Android still asks whether it may
+                listen = null
+                if (message.drop) ear.drop() else ear.stop()
+            }
             is Message.Bell -> around.bell(message.on)
             is Message.Awake -> around.awake(message.on)
             Message.Options -> around.options()
@@ -442,6 +456,8 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
         override fun onPageStarted(view: WebView, url: String, icon: Bitmap?) {
             failed = false
             page.left()
+            // Nobody is there who would show that it listens
+            ear.drop()
             this@HarnessShell.view.takes = null
             if (panel == null) load()
         }
@@ -649,10 +665,19 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
 
     // --- dictation
 
-    private fun listen(language: String) {
-        this.language = language
-        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) ear.start(language)
-        else microphone.launch(Manifest.permission.RECORD_AUDIO)
+    private fun listen(ask: Message.Listen) {
+        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return ear.start(ask)
+        listen = ask
+        microphone.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    private fun tellLanguages() {
+        if (over) return
+        Languages.of(activity, fresh = true) { android ->
+            val own = around.voice
+            if (own == null) page.tell(Told.languages(android, null, Languages.NONE))
+            else own.languages(wanted) { page.tell(Told.languages(android, own.name, it)) }
+        }
     }
 
     companion object {

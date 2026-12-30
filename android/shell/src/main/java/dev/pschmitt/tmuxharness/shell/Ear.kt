@@ -1,75 +1,117 @@
 package dev.pschmitt.tmuxharness.shell
 
 import android.content.Context
-import android.content.Intent
-import android.os.Bundle
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.speech.SpeechRecognizer
+import android.view.HapticFeedbackConstants
+import android.view.View
 
-/** The phone's own speech recognition, which a WebView does not have. One utterance at a time, as in the browser. */
-class Ear(private val context: Context, private val heard: (String) -> Unit, private val ended: (String?) -> Unit) {
-    private var recognizer: SpeechRecognizer? = null
+/**
+ * Writes down what is said for the page, which a WebView cannot: until it is told to stop, or nobody has said anything
+ * for [SILENCE]. Other sound pauses meanwhile, and the screen stays on.
+ */
+class Ear(private val view: View, private val own: OwnRecognizer?, private val tell: (String) -> Unit) {
+    private val main = Handler(Looper.getMainLooper())
+    private val audio = view.context.getSystemService(AudioManager::class.java)
+    private var recognizer: Recognizer? = null
+    private var focus: AudioFocusRequest? = null
+    private var kept = ""
+    private var level = -1
 
-    fun start(language: String) {
+    fun start(ask: Message.Listen) {
         drop()
-        val ask = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-        if (language.isNotEmpty()) ask.putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
-        recognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
-            setRecognitionListener(Listener())
-            startListening(ask)
-        }
+        kept = ""
+        level = -1
+        view.keepScreenOn = true
+        if (ask.quiet) hushOthers()
+        val new = PhoneRecognizer(view.context, own) { sound(view.context, ask.headset) }
+        recognizer = new
+        new.start(ask.ask, Heard())
+        listenOn()
     }
 
     /** What was said so far still arrives. */
     fun stop() {
-        recognizer?.stopListening()
+        recognizer?.finish()
     }
 
+    /** Nothing arrives any more. */
     fun drop() {
-        recognizer?.destroy()
+        recognizer?.drop() ?: return
+        leave()
+    }
+
+    private fun leave() {
         recognizer = null
+        main.removeCallbacksAndMessages(null)
+        focus?.let(audio::abandonAudioFocusRequest)
+        focus = null
+        view.keepScreenOn = false
+        feel(if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.GESTURE_END else HapticFeedbackConstants.VIRTUAL_KEY_RELEASE)
     }
 
-    private fun end(error: String?) {
-        if (recognizer == null) return
-        drop()
-        ended(error)
+    /** As the user has it in Android's own settings. */
+    private fun feel(what: Int) = view.performHapticFeedback(what)
+
+    private fun hushOthers() {
+        val new = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            // A call, say
+            .setOnAudioFocusChangeListener({ if (it == AudioManager.AUDIOFOCUS_LOSS || it == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) stop() }, main)
+            .build()
+        if (audio.requestAudioFocus(new) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) focus = new
     }
 
-    private inner class Listener : RecognitionListener {
-        override fun onPartialResults(results: Bundle) = tell(results)
+    private fun listenOn() {
+        main.removeCallbacksAndMessages(null)
+        main.postDelayed(::stop, SILENCE)
+    }
 
-        override fun onResults(results: Bundle) {
-            tell(results)
-            end(null)
+    private inner class Heard : Recognizer.Heard {
+        override fun ready(local: Boolean, languages: List<String>) {
+            feel(if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.GESTURE_START else HapticFeedbackConstants.VIRTUAL_KEY)
+            tell(Told.listening(local, languages))
         }
 
-        override fun onError(error: Int) = end(
-            when (error) {
-                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "no-speech"
-                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "not-allowed"
-                SpeechRecognizer.ERROR_AUDIO -> "audio-capture"
-                else -> "network"
-            },
-        )
-
-        private fun tell(results: Bundle) {
-            val words = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-            if (!words.isNullOrEmpty() && recognizer != null) heard(words)
+        override fun running(words: String) {
+            listenOn()
+            tell(Told.heard(with(words), kept.length))
         }
 
-        override fun onReadyForSpeech(params: Bundle?) = Unit
-        override fun onBeginningOfSpeech() = Unit
-        override fun onRmsChanged(rms: Float) = Unit
-        override fun onBufferReceived(buffer: ByteArray?) = Unit
-        override fun onEndOfSpeech() = Unit
-        override fun onEvent(type: Int, params: Bundle?) = Unit
+        override fun kept(words: String) {
+            listenOn()
+            kept = with(words)
+            tell(Told.heard(kept, kept.length))
+        }
+
+        private fun with(words: String) = if (kept.isEmpty()) words else "$kept $words"
+        override fun language(tag: String, known: Boolean) = tell(Told.language(tag, known))
+
+        override fun level(level: Float) {
+            val now = (level * 50).toInt() * 2
+            if (now == this@Ear.level) return
+            this@Ear.level = now
+            tell(Told.level(now))
+        }
+
+        override fun ended(error: String?) {
+            leave()
+            tell(Told.heardAll(error ?: "no-speech".takeIf { kept.isEmpty() }))
+        }
     }
 
     companion object {
-        fun works(context: Context) = SpeechRecognizer.isRecognitionAvailable(context)
+        /** In ms: then nobody is speaking any more. */
+        const val SILENCE = 20_000L
+
+        /** Where the sound comes from; a test has some of its own. */
+        var sound: (Context, Boolean) -> Sound = ::Microphone
+
+        fun works(context: Context) = SpeechRecognizer.isRecognitionAvailable(context) || Languages.works(context)
     }
 }
