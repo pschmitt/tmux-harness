@@ -59,13 +59,27 @@ if [ -e "$HOME/starts" ]; then
   exit
 fi
 
-# With $HOME/modes it has a status line and takes Shift-Tab and /model, as the switches need
+# With $HOME/modes it has a status line and takes Shift-Tab, /model and /effort, as the switches need.
+# Its settings are read-only: only the effort slider's "this session" works, and $HOME/effort says so
 if [ -e "$HOME/modes" ]; then
   modes=(default acceptEdits plan)
   marks=('? for shortcuts' '⏵⏵ accept edits on (shift+tab to cycle)' '⏸ plan mode on (shift+tab to cycle)')
-  m=0 line=
+  m=0 line= efforts=(low medium high xhigh max) e=2
   footer() { clear; printf '────\n❯ \n────\n  %s\e[2A\r\e[2C' "${marks[m]}"; }
   mode() { printf '{"type":"permission-mode","permissionMode":"%s","sessionId":"%s"}\n' "${modes[m]}" "$id" >> "$f"; }
+  slider() { clear; printf ' Effort\n\n   ‹ %s ›\n\n  ←/→ to adjust · s to use this session only · enter to save · esc to cancel\n' "${efforts[e]}"; }
+  slide() {
+    slider
+    while IFS= read -rsn1 -d '' c; do
+      case $c in
+        $'\e') rest=; IFS= read -rsn2 -t 0.2 -d '' rest
+          case $rest in '[C') ((e < 4 && e++)) ;; '[D') ((e > 0 && e--)) ;; *) return ;; esac
+          slider ;;
+        s) printf '%s for this session\n' "${efforts[e]}" > "$HOME/effort"; return ;;
+        $'\n' | $'\r') printf 'saved\n' > "$HOME/effort"; return ;;
+      esac
+    done
+  }
   stty -echo -icanon
   mode; footer
   while IFS= read -rsn1 -d '' c; do
@@ -75,6 +89,8 @@ if [ -e "$HOME/modes" ]; then
         case $line in
           '') ;;
           '/model '*) model=${line#/model } ;;
+          /effort) slide ;;
+          '/effort '*) rec user "<local-command-stdout>Couldn't set effort level: EROFS: read-only file system</local-command-stdout>" ;;
           *) rec user "$line"; sleep 1; rec assistant "Echo: **$line**" ;;
         esac
         line=; footer ;;

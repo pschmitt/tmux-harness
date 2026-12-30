@@ -386,6 +386,7 @@
   $effect(() => { void outbox.due; untrack(() => outbox.wake()) })
   $effect(() => { void sessions.hosts.map((h) => h.link).join(); untrack(() => void learnAgents()) })
   $effect(() => { void starts.due; untrack(() => starts.wake()) })
+  $effect(() => { const all = sessions.all; untrack(() => controls.follow(all)) })
   $effect(() => { void [sessions.all, sessions.hosts.map((h) => h.link)]; offline.look() })
   $effect(() => void document.documentElement.toggleAttribute('data-phone', phone.current))
   // A tablet's default follows its width

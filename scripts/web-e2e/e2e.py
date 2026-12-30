@@ -3907,6 +3907,49 @@ def controls(url):
         w.close()
         step("a model is switched while the agent works")
 
+        # Its settings are read-only, so the typed command is refused and the slider does it, for this session
+        g.route("**/v1/agents", lambda route: route.fulfill(json={"agents": [{"id": "claude", "kind": "claude", "label": "Claude",
+            "models": [{"id": m, "label": m, "efforts": ["low", "medium", "high", "xhigh"]} for m in ("claude-test-1", "opus", "sonnet")]}]}))
+        idle()
+        g.reload()
+        effort = bar.locator(".effort")
+
+        def slide(level, at):
+            effort.click()
+            picker = g.get_by_role("dialog", name="Effort")
+            picker.get_by_role("slider").fill(str(at))
+            with g.expect_response("**/effort") as switched:
+                picker.get_by_role("button", name=f"Switch to {level}").click()
+            assert switched.value.status == 204, (switched.value.status, switched.value.text())
+            expect(picker).to_have_count(0)
+            assert (pathlib.Path(socket_path).parent / "effort").read_text() == f"{level} for this session\n"
+
+        def reports(level):
+            status["effort"]["level"] = level
+            daemon(socket_path, "POST", "/v1/statusline", {"pane_id": found[0]["paneId"], "status": status})
+
+        slide("low", 0)
+        expect(effort).to_contain_text("next: Low")
+        shot("controls-effort-next.png")
+        reports("low")
+        expect(effort).to_have_text("Low")
+        step("an effort that Claude cannot save is set for the session")
+        # The agent goes on as before, whatever it said: the label does not stay for ever
+        slide("medium", 1)
+        expect(effort).to_contain_text("next: Medium")
+        # The turn that it came in does not count
+        idle()
+        box = g.get_by_label("Prompt", exact=True)
+        box.fill("still at the old one")
+        box.press("Enter")
+        expect(g.locator(".answer").last).to_contain_text("Echo: still at the old one")
+        expect(g.get_by_text("Not switched to Medium: the agent still runs with Low.")).to_be_visible(timeout=60000)
+        expect(effort).to_have_text("Low")
+        reports("high")
+        expect(effort).to_have_text("High")
+        g.unroute("**/v1/agents")
+        step("a switch that never shows is given up, and says so")
+
         assert g.evaluate("fetch('/v1/usage', {method: 'POST'}).then(r => r.status)") in (404, 405)
         # The daemon has no way to use one of Claude's, and says so
         refused = g.evaluate("""fetch('/v1/usage/claude/reset', {method: 'POST', headers: {'Content-Type': 'application/json'},

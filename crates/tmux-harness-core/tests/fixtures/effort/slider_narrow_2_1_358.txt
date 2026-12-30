@@ -1,0 +1,40 @@
+
+● Done.
+
+✻ Churned for 28s · done 1:18 PM
+
+❯ /effort
+  ⎿  Set effort level to xhigh (this
+     session only): Deeper reasoning
+     than high, just below maximum (on
+     supported models)
+
+❯ Run "sleep 12; echo a" with bash in
+  the foreground, then answer with one
+  word.
+
+  Ran 1 shell command
+
+● Done.
+
+✻ Churned for 16s · done 1:19 PM
+
+❯ /effort
+  ⎿  Cancelled
+
+❯ /model no-such-model
+  ⎿  Model 'no-such-model' not found
+
+❯ /effort bogus
+  ⎿  Unknown option: bogus. Options:
+     low, medium, high, xhigh, max, auto
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Effort
+
+                ‹ xhigh ›
+   ~3.9x the estimated cost of medium
+   (the default)
+
+  ←/→ to adjust · s to use this
+  session only · enter to save · esc
+  to cancel

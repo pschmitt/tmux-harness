@@ -32,6 +32,8 @@ use crate::order::{self, Place, Target};
 use crate::tmux;
 use crate::wire::Wire;
 use tmux_harness_core::config::{AgentConfig, AgentInfo};
+use tmux_harness_core::dialog::detect_dialog;
+use tmux_harness_core::effort::{self, Outcome};
 use tmux_harness_core::pace;
 use tmux_harness_core::run::{TmuxError, Tool, failed};
 use tmux_harness_core::send::{SendError, SendOptions, draft_chips, send_prompt};
@@ -2749,9 +2751,17 @@ async fn switch_effort(
 ) -> Result<StatusCode, (StatusCode, String)> {
     let (_turn, session) = order::admit(&state.hub, place, &target).await?;
     match session.agent {
-        AgentKind::Claude | AgentKind::Agy => {
-            type_command(&state, &session, format!("/effort {effort}")).await
+        AgentKind::Claude => {
+            let refused = match type_command(&state, &session, format!("/effort {effort}")).await {
+                Err((StatusCode::BAD_GATEWAY, why)) if effort::has_level(&effort) => why,
+                done => return done,
+            };
+            // It could not save the level as the default: for this session it needs no file
+            slide_effort(&state, &session, effort)
+                .await
+                .map_err(|_| (StatusCode::BAD_GATEWAY, refused))
         }
+        AgentKind::Agy => type_command(&state, &session, format!("/effort {effort}")).await,
         AgentKind::Codex => backend_answer(
             crate::codex::set_effort(&session.pane_id, &effort).await,
             "not supported without the Codex app-server",
@@ -2760,6 +2770,72 @@ async fn switch_effort(
             crate::opencode::set_effort(&session.pane_id, &effort).await,
             "not supported without the OpenCode server",
         ),
+    }
+}
+
+/// Sets the level in Claude's effort slider, for this session only.
+async fn slide_effort(
+    state: &AppState,
+    session: &SessionInfo,
+    level: String,
+) -> Result<StatusCode, (StatusCode, String)> {
+    type_command(state, session, "/effort".into()).await?;
+    let pane = session.pane_id.clone();
+    state.hub.note_own_write(&pane);
+    let slid =
+        tokio::task::spawn_blocking(move || effort::slide(&mut tmux::PaneModePort(&pane), &level))
+            .await;
+    state.hub.note_own_write(&session.pane_id);
+    match slid {
+        Ok(Ok(())) => Ok(StatusCode::NO_CONTENT),
+        Ok(Err(why)) => Err((StatusCode::BAD_GATEWAY, why)),
+        Err(_) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "worker join error".into(),
+        )),
+    }
+}
+
+/// How long Claude may take to answer a typed command. Without an answer (it asks something
+/// first, say) the command counts as taken.
+const ANSWER_WITHIN: Duration = Duration::from_millis(1500);
+
+/// Why Claude refused the command that was just typed. `seen` is the length of the transcript
+/// before that, `before` the notice that was on the screen.
+fn refusal(
+    pane: &str,
+    transcript: &std::path::Path,
+    seen: u64,
+    before: Option<&Outcome>,
+) -> Option<String> {
+    let deadline = std::time::Instant::now() + ANSWER_WITHIN;
+    let mut last = None;
+    loop {
+        let (now, open) = match effort::recorded(transcript, seen) {
+            Some(answer) => (Some(answer), false),
+            None => {
+                let screen = tmux::capture_plain(pane, 60).unwrap_or_default();
+                let open = effort::slider(&screen).is_some() || detect_dialog(&screen).is_some();
+                let shown = effort::notice(&screen);
+                // The same one again may be the old one, unless nothing else comes
+                let fresh = shown.as_ref() != before;
+                last.clone_from(&shown);
+                (shown.filter(|_| fresh), open)
+            }
+        };
+        match now {
+            Some(Outcome::Refused(why)) => return Some(why),
+            Some(Outcome::Set) => return None,
+            None if open => return None,
+            None => {}
+        }
+        if std::time::Instant::now() >= deadline {
+            return match last {
+                Some(Outcome::Refused(why)) => Some(why),
+                _ => None,
+            };
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -2778,7 +2854,7 @@ fn backend_answer(
 /// Types a slash command into the composer and submits it, for an agent with no
 /// call for it, without trampling a draft or answering a question. Both take one
 /// while they work too. `202` when Claude put it into its queue instead: then it
-/// runs when the turn ends.
+/// runs when the turn ends. `502` with Claude's words when it refuses.
 async fn type_command(
     state: &AppState,
     session: &SessionInfo,
@@ -2822,6 +2898,13 @@ async fn type_command(
     let before = waiting(&line);
     let typed = line.clone();
     let opts = SendOptions::new(agent, true, false);
+    let transcript = std::path::PathBuf::from(&session.transcript_path);
+    let seen = std::fs::metadata(&transcript).map_or(0, |m| m.len());
+    let pane = pane_id.clone();
+    let shown = (agent == AgentKind::Claude)
+        .then(|| tmux::capture_plain(&pane, 60))
+        .flatten()
+        .and_then(|screen| effort::notice(&screen));
     tokio::task::spawn_blocking(move || send_prompt(&pane_id, &typed, &opts))
         .await
         .map_err(|_| {
@@ -2837,11 +2920,17 @@ async fn type_command(
                 e.message,
             )
         })?;
-    Ok(if waiting(&line) > before {
-        StatusCode::ACCEPTED
-    } else {
-        StatusCode::NO_CONTENT
-    })
+    if waiting(&line) > before {
+        return Ok(StatusCode::ACCEPTED);
+    }
+    if agent == AgentKind::Claude {
+        let refused =
+            tokio::task::spawn_blocking(move || refusal(&pane, &transcript, seen, shown.as_ref()));
+        if let Ok(Some(why)) = refused.await {
+            return Err((StatusCode::BAD_GATEWAY, why));
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Debug, serde::Serialize)]

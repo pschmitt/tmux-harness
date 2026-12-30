@@ -62,6 +62,18 @@ export function modelNow(list: Model[], current: string | undefined): Model | un
 export const efforts = (list: Model[], current: string | undefined): string[] =>
   (modelNow(list, current) ?? list.find((m) => isCurrent(current && unsized(current), unsized(m.id))))?.efforts ?? []
 
+/**
+ * Where a switch that the agent took stands. In the turn it came in (`busy`) it may not count yet; once a turn that
+ * began after it is `over`, the agent has reported what it runs with.
+ */
+export type Stage = 'busy' | 'rest' | 'turn' | 'over'
+export function stageAfter(stage: Stage | undefined, state: string | undefined): Stage {
+  const turn = state === 'working' || state === 'waiting'
+  if (!stage || stage === 'busy') return turn ? 'busy' : 'rest'
+  if (stage === 'rest') return state === 'working' ? 'turn' : 'rest'
+  return turn && stage === 'turn' ? 'turn' : 'over'
+}
+
 /** The effort a session is at. OpenCode reports none for its `default` variant. */
 export const effortNow = (s: Pick<Session, 'agent' | 'effort'>) => s.effort ?? (s.agent === 'opencode' ? 'default' : undefined)
 

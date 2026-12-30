@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { busy, choices, contextPercent, effortName, effortNow, efforts, isCurrent, defaultOption, modelName, modelNow, modelOption } from './controls'
+import { busy, choices, contextPercent, effortName, effortNow, efforts, isCurrent, defaultOption, modelName, modelNow, modelOption, stageAfter, type Stage } from './controls'
 import { accounts, bars, level, meters, paceText, resetText } from './usage'
 
 describe('controls', () => {
@@ -21,6 +21,16 @@ describe('controls', () => {
     expect(busy('codex', 'working', 'mode')).toBeUndefined()
     expect(busy('agy', 'working', 'effort')).toBeUndefined()
     expect(busy('agy', 'waiting', 'effort')).toBeTruthy()
+  })
+  it('gives a switch a whole turn of its own to be reported', () => {
+    const run = (...states: string[]) => states.reduce<Stage | undefined>(stageAfter, undefined)
+    expect(run('done', 'done')).toBe('rest')
+    expect(run('done', 'working', 'waiting', 'working')).toBe('turn')
+    expect(run('done', 'working', 'done')).toBe('over')
+    // The turn that it came in does not count
+    expect(run('working', 'waiting', 'working')).toBe('busy')
+    expect(run('working', 'done')).toBe('rest')
+    expect(run('working', 'idle', 'working', 'idle')).toBe('over')
   })
   it('finds the efforts of the current model', () => {
     const list = [

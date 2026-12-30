@@ -1,0 +1,45 @@
+
+
+❯ /effort low
+  ⎿  Couldn't set effort level: Failed to read raw settings from /home/user/.config/claude/settings.json: Error: EROFS:
+     read-only file system, open
+     '/nix/store/00000000000000000000000000000000-home-manager-files/.config/claude/settings.json.tmp.2902533.88774a92c3b0'
+
+❯ /effort
+  ⎿  Set effort level to low (this session only): Quick, straightforward implementation with minimal overhead
+
+❯ /effort max
+  ⎿  Set effort level to max (this session only): Maximum capability with deepest reasoning. May use excessive tokens resulting in
+     long response times or overthinking. Use sparingly for the hardest tasks.
+
+❯ /model no-such-model
+  ⎿  Model 'no-such-model' not found
+
+❯ /model haiku
+  ⎿  Set model to Haiku 5.5 for this session only · couldn't save it as your default: ~/.config/claude/settings.json can't be
+     written (EROFS)
+
+❯ Run "sleep 16; echo a" with bash in the foreground, then answer with one word.
+
+  Ran 1 shell command
+
+● Done.
+
+✻ Cogitated for 23s · done 1:37 PM
+
+❯ Run "sleep 14; echo a" with bash in the foreground, then answer with one word.
+
+  Sleeping 14 seconds then echo a
+  ⎿  $ sleep 14; echo a
+
+* Processing… (2s · ↓ 77 tokens)
+ Couldn't set effort level: Failed to read raw settings from /home/user/.config/claude/settings.json: Error: EROFS: read-on… ▔
+  Effort
+
+                                            Faster                             Smarter
+                                            ────────────────────────────────────────▲─
+                                            low     medium     high     xhigh      max
+      May use excessive tokens resulting in long response times or overthinking. Use sparingly for the hardest tasks. (~8.3x)
+
+
+  ←/→ to adjust · enter to use this session only · esc to cancel

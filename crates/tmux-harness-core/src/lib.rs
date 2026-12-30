@@ -16,6 +16,7 @@ pub mod codex_appserver;
 pub mod config;
 pub mod default_model;
 pub mod dialog;
+pub mod effort;
 pub mod facts;
 pub mod gate;
 pub mod images;

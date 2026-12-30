@@ -1633,7 +1633,10 @@ On `$XDG_RUNTIME_DIR/tmux-harness/<tmux socket name>.sock`, mode 0600 in a
   effort, with the turn queue, refusals and answers of `/model`. Claude Code and
   Antigravity: `/effort <level>` typed ([typed commands](#typed-commands));
   Claude asks in an `effort-change` dialog at times, and saves the level as the
-  default for new sessions. Codex: `thread/settings/update` with `effort`, for
+  default for new sessions. Where it cannot save (a read-only `settings.json`, as
+  Home Manager makes it) it refuses the command, and the daemon opens its effort
+  slider instead (`/effort`), moves it with the arrow keys, reading the level after
+  each, and applies it with the key for this session only (`s`; Enter at `max`). Codex: `thread/settings/update` with `effort`, for
   the following turns; `501` without the app-server. OpenCode: the effort is
   the model variant, so the session's model (`GET /api/session/{id}`) is set
   again with it, `default` meaning none; `501` without the server. Which levels
@@ -1647,7 +1650,12 @@ or the agent asks something. Both take `/model` and `/effort` during a turn
 too. Claude Code (checked with 2.1.358) applies `/effort` at once and goes on;
 before a `/model` that has to read the conversation anew it asks in a
 `model-change` dialog, while the turn goes on behind it, and clients answer it
-as any other. A Claude that puts the command into its queue instead runs it
+as any other. When Claude refuses a command (`Couldn't set …`, `Model '…' not
+found`), the answer is `502` with its words. They come from the transcript
+(`<local-command-stdout>`), which has them while Claude is idle; during a turn
+there is only a notice above the composer, so the screen is read for that and for
+the slider (checked with 2.1.358). Without an answer within 1.5 s the command
+counts as taken. A Claude that puts the command into its queue instead runs it
 when the turn ends: `202`. agy was checked with 1.6.4; its completion list is open when Enter arrives and has the
 exact id selected (`gemini-pro-orchestrator`, not `...-neon` listed above it).
 agy tries to save the choice in its `settings.json`, and records the command in

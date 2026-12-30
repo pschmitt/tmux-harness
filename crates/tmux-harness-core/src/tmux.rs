@@ -2068,13 +2068,25 @@ impl crate::mode::ModePort for PaneModePort<'_> {
     }
 }
 
+impl crate::effort::SliderPort for PaneModePort<'_> {
+    fn capture(&mut self) -> Result<String, String> {
+        crate::mode::ModePort::capture(self)
+    }
+    fn key(&mut self, key: &str) -> Result<(), String> {
+        send_keys(self.0, &[key])
+    }
+    fn wait(&mut self, ms: u64) {
+        crate::mode::ModePort::wait(self, ms)
+    }
+}
+
 /// The approval or choice dialog open in `pane_id`, if any.
 pub fn detect_pane_dialog(pane_id: &str) -> Option<Dialog> {
     detect_dialog(&capture_plain(pane_id, 60)?)
 }
 
 /// A prompt line (`>` / `❯`), but not the cursor row of a numbered menu (`❯ 1. Yes`).
-fn is_composer_line(line: &str) -> bool {
+pub(crate) fn is_composer_line(line: &str) -> bool {
     if line == ">" || line == "❯" {
         return true;
     }

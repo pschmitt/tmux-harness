@@ -703,7 +703,9 @@ can:
 
 The effort picker is a slider over the levels of the current model; a model without any
 has no picker. A new model or effort is marked `next:` until the agent reports
-it. A refused switch says why. A mode is chosen once a conversation runs
+it. When it has not after a whole turn that began later, the mark goes, and for an
+effort a message says that the agent still runs with the old one. A refused switch
+says why. A mode is chosen once a conversation runs
 (`sessions/new` takes a model only).
 
 The start page shows the limits of each host's

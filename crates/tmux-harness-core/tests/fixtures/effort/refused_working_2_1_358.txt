@@ -1,0 +1,45 @@
+
+  ⎿  Set model to Haiku 5.5 for this session only · couldn't save it as your default: ~/.config/claude/settings.json can't be
+     written (EROFS)
+
+❯ /effort
+  ⎿  Cancelled
+
+❯ /effort help
+  ⎿  Usage: /effort [low|medium|high|xhigh|max|auto]
+
+     Effort levels:
+     - low: Quick, straightforward implementation
+     - medium: Balanced approach with standard testing
+     - high: Comprehensive implementation with extensive testing
+     - xhigh: Extended reasoning with thorough analysis (on supported models)
+     - max: Maximum capability with deepest reasoning (on supported models)
+     - auto: Use the default effort level for your model
+
+❯ /effort
+  ⎿  Set effort level to high (this session only): Comprehensive implementation with extensive testing and documentation · burns
+     fastest — medium handles most tasks
+
+❯ Run the bash command "sleep 14; echo a" in the foreground, then "sleep 6; echo b", then answer with one word.
+
+  Ran 3 shell commands · 1 failed
+
+● Done.
+
+✻ Churned for 28s · done 1:18 PM
+
+❯ /effort
+  ⎿  Set effort level to xhigh (this session only): Deeper reasoning than high, just below maximum (on supported models)
+
+❯ Run "sleep 12; echo a" with bash in the foreground, then answer with one word.
+
+● Sleeping 12 seconds then echo a
+  ⎿  $ sleep 12; echo a
+
+✽ Actualizing… (3s · ↓ 89 tokens)
+  Couldn't set effort level: Failed to read raw settings from /home/user/.config/claude/settings.json: Error: EROFS: read-o…
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────── sleep-test ─
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   Haiku 5.5  effro  25% ctx  $0.02
+  ⏵⏵ bypass permissions on · 1 monitor · esc to interrupt · ← 1 agent · ↓ to manage
