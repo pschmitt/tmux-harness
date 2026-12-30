@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Attachment } from 'svelte/attachments'
   import { ArrowDown, ChevronRight, CloudOff, Eraser, TextQuote, TriangleAlert, Folder, SendHorizontal, SendToBack, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X } from '@lucide/svelte'
   import HostIcon from './HostIcon.svelte'
   import Skeleton from './Skeleton.svelte'
@@ -52,8 +53,10 @@
   import type { ImageRef, Session } from './lib/types'
   import { Follow } from './lib/follow.svelte'
 
-  let { id, turn, onreplaced, neighbour, onstep }: {
+  let { id, turn, lifting, onreplaced, neighbour, onstep }: {
     id: string
+    /** On the foot: a finger pulls the conversations up from there. */
+    lifting: Attachment<HTMLElement>
     /** It came by a swipe to the next (1) or the one before (-1). */
     turn: number
     onreplaced: (now: string) => void
@@ -83,16 +86,17 @@
       if (slide?.then === 'go') return false
       // Without the prompt box there is nothing to quote into
       held = prefs.swipeQuote && composer.quote ? quotable(target) : undefined
-      return true
+      return prefs.swipeSides || !!held
     },
     move: (far) => {
       clearTimeout(settling)
-      const room = held && far > 0 ? reach(innerWidth) : 0
+      const room = !held || far <= 0 ? 0 : prefs.swipeSides ? reach(innerWidth) : Infinity
       if (room && far < room) {
         slide = undefined
         return drag(far)
       }
       letGo()
+      if (!prefs.swipeSides) return
       const dx = far - room
       const to = neighbour(dx < 0 ? 1 : -1)
       if (to && slide?.to?.id !== to.id) void near.load(to.id, true)
@@ -497,7 +501,7 @@
 
   {#if session}
     <!-- Higher while the button to the end is there -->
-    <footer bind:this={foot} {@attach below(follow.atEnd ? 8 : 56)} class={{ asking: dialog, menu: !dialog && talk.pane?.modal }}>
+    <footer bind:this={foot} {@attach lifting} {@attach below(follow.atEnd ? 8 : 56)} class={{ asking: dialog, menu: !dialog && talk.pane?.modal }}>
       {#if !follow.atEnd}<button class="latest icon" aria-label="Go to latest" title="Go to latest" onclick={toEnd}><ArrowDown /></button>{/if}
       {#if dialog && (moving?.phase ?? 'waiting') === 'waiting'}
         {#key dialog.id ?? dialog.question}

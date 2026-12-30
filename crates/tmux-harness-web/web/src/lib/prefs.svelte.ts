@@ -34,6 +34,10 @@ class Prefs {
   parts = $state.raw<string[]>((localStorage.getItem('parts') ?? `terminals ${localStorage.getItem('folded') ?? ''}`).split(' ').filter(Boolean))
   /** A message that is pulled to the right is quoted. Off unless chosen: it is in the way of the swipe between conversations. */
   swipeQuote = $state(localStorage.getItem('swipe-quote') === 'on')
+  /** A swipe to the side in a conversation goes to the one before or after it. */
+  swipeSides = $state(localStorage.getItem('swipe-sides') !== 'off')
+  /** A swipe up from the prompt box shows the conversations. */
+  swipeUp = $state(localStorage.getItem('swipe-up') !== 'off')
   bell = $state(localStorage.getItem('bell') === 'on')
   /** Conversations are kept in this browser, to read without a network. */
   offline = $state(localStorage.getItem('offline') !== 'off')
@@ -91,9 +95,12 @@ export function setPromptBox(box: PromptBox) {
   prefs.promptBox = box
   localStorage.setItem('prompt-box', box)
 }
-export function setSwipeQuote(on: boolean) {
-  prefs.swipeQuote = on
-  localStorage.setItem('swipe-quote', on ? 'on' : 'off')
+/** What a finger does in a conversation, and where this browser keeps it. */
+const swipes = { swipeSides: 'swipe-sides', swipeUp: 'swipe-up', swipeQuote: 'swipe-quote' } as const
+export type SwipeName = keyof typeof swipes
+export function setSwipe(name: SwipeName, on: boolean) {
+  prefs[name] = on
+  localStorage.setItem(swipes[name], on ? 'on' : 'off')
 }
 export function setScheme(scheme: Scheme) {
   prefs.scheme = scheme

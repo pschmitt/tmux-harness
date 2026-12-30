@@ -190,7 +190,7 @@
       <button class="plain icon" aria-label="Larger text" title="Larger text" onclick={() => sized(size + 1)}><AArrowUp /><span>Larger text</span></button>
       <button class="plain" aria-pressed={fit} title={fit ? 'The tmux window takes the size of this terminal while you use it' : 'The tmux window keeps the size its other viewers give it'} onclick={() => { more = false; resize() }}><Scaling /><span>Fit window</span></button>
       <button class="plain paste" onclick={() => { more = false; void paste() }}><ClipboardPaste /><span>Paste</span></button>
-      <button class="plain paste" onclick={() => { more = false; app.start('settings') }}><Keyboard /><span>Change the keys</span></button>
+      <button class="plain paste" onclick={() => { more = false; app.start('settings', undefined, '', 'keys') }}><Keyboard /><span>Change the keys</span></button>
       {#if shown && !talk}<button class="plain icon" aria-label="Close terminal" title="Close terminal" onclick={() => { more = false; closing.terminal = shown.id }}><X /><span>Close terminal</span></button>{/if}
     </div>
     <button class="plain icon more" aria-label="Terminal options" aria-expanded={more} onclick={() => (more = !more)}><EllipsisVertical /></button>

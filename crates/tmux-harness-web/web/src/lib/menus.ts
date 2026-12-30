@@ -26,9 +26,12 @@ import { sessions, verdicts } from './sessions.svelte'
 import { toast } from './toasts.svelte'
 import type { Item, Panel, Session, Shelved, TmuxWindow, ToolItem } from './types'
 
+/** The parts of the settings. */
+export type Part = 'look' | 'chat' | 'gestures' | 'usage' | 'keys' | 'bell' | 'offline' | 'account'
+
 /** What only App and the composer can do; they fill these in. */
 export const app: {
-  start: (what: 'new' | 'history' | 'settings', host?: string, agent?: string) => void
+  start: (what: 'new' | 'history' | 'settings', host?: string, agent?: string, part?: Part) => void
   newTerminal: (host?: string) => void
   bell: () => void | Promise<void>
   /** Opens it on a phone. */
@@ -168,7 +171,7 @@ export function agentMenu(host: string, agent: string, label: string): MenuItem[
       { label: `New conversation with ${label}`, icon: Plus, disabled, run: () => app.start('new', host, agent) },
       { label: 'Resume a conversation', icon: History, disabled, run: () => app.start('history', host) },
     ],
-    [{ label: 'How usage is shown', icon: Palette, run: () => app.start('settings') }],
+    [{ label: 'How usage is shown', icon: Palette, run: () => app.start('settings', undefined, '', 'usage') }],
   )
 }
 

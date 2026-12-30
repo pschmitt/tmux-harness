@@ -70,6 +70,14 @@ def overview(g):
     sidebar(g).get_by_role("link", name="Overview").click()
 
 
+def settings_part(look, name):
+    """Goes to a part of the settings, on a phone through their list."""
+    back = look.get_by_role("button", name="All settings")
+    if back.count():
+        back.click()
+    look.get_by_role("navigation").get_by_role("button", name=re.compile(f"^{name}")).click()
+
+
 def choose(field, name):
     """Picks from a list of the page's own: `field` is its button."""
     field.click()
@@ -796,6 +804,7 @@ def test(url):
         a.goto(g.url.split("#")[0])
         sidebar(a).get_by_role("button", name="Settings").click()
         apps = a.get_by_role("dialog", name="Settings")
+        settings_part(apps, "Account and apps")
         expect(apps.get_by_text("last used 2 h ago")).to_be_visible()
         with a.expect_request("**/auth/apps/code") as asked:
             apps.get_by_role("button", name="Connect TermuxPP").click()
@@ -817,7 +826,20 @@ def test(url):
         look.get_by_text("TermuxPP", exact=True).click()
         time.sleep(0.3)
         shot("theme-picker.png")
-        assert look.get_by_role("heading").all_inner_texts() == ["Settings", "Appearance", "Text size", "Prompt box", "Usage limits", "Terminal keys on a touch screen", "Notifications", "Without a network"]
+        assert look.get_by_role("heading").all_inner_texts() == ["Settings", "Appearance"]
+        parts = look.get_by_role("navigation").get_by_role("button")
+        assert parts.all_inner_texts() == ["Appearance", "Prompt box", "Usage limits", "Terminal keys", "Notifications", "Offline"]
+        # With the arrow keys as well
+        parts.first.focus()
+        g.keyboard.press("ArrowDown")
+        g.keyboard.press("Enter")
+        expect(look.get_by_role("region", name="Prompt box")).to_be_visible()
+        for name in parts.all_inner_texts():
+            settings_part(look, name)
+            expect(look.get_by_role("region", name=name)).to_be_visible()
+            time.sleep(0.3)
+            shot(f"settings-{name.split()[0].lower()}.png")
+        settings_part(look, "Appearance")
         look.get_by_text("Light", exact=True).click()
         shot("theme-picker-light.png")
         look.get_by_text("Dark", exact=True).click()
@@ -2916,7 +2938,60 @@ def resume(b, url, watch, step):
     swipe(300, 120)
     assert at() == here, (at(), here)
     # Chosen in the settings, it quotes
-    m.evaluate("localStorage.setItem('swipe-quote', 'on')")
+    def gesture(name, on):
+        sidebar(m).get_by_role("button", name="Settings").tap()
+        look = m.get_by_role("dialog", name="Settings")
+        settings_part(look, "Gestures")
+        time.sleep(0.4)
+        m.screenshot(path="settings-gestures.png")
+        look.get_by_role("switch", name=name).set_checked(on)
+        # Back goes to the list of the parts first
+        m.keyboard.press("Escape")
+        expect(look.get_by_role("navigation")).to_be_visible()
+        time.sleep(0.4)
+        m.screenshot(path="settings-phone.png")
+        look.get_by_role("button", name="Close", exact=True).tap()
+        expect(look).to_have_count(0)
+        time.sleep(0.5)
+
+    # Without the swipe between conversations there is only the quote
+    gesture("Swipe between conversations", False)
+    said.scroll_into_view_if_needed()
+    area = said.bounding_box()
+    swipe(area["x"] + 20, area["x"] + 130, y=area["y"] + area["height"] / 2)
+    swipe(300, 120)
+    assert at() == here, (at(), here)
+    gesture("Swipe between conversations", True)
+    # Up from the prompt box: all conversations, and the finger has them on the way
+    box = m.locator("main footer").last.bounding_box()
+    low = box["y"] + box["height"] / 2
+    sheet = m.get_by_role("dialog", name="Conversations")
+    swipe(190, 194, y=low, down=-300, rest=0.2, shot="picker-half.png")
+    expect(sheet).to_be_visible()
+    time.sleep(0.5)
+    m.screenshot(path="picker.png")
+    expect(sheet.locator("a[aria-current=page]")).to_have_count(1)
+    # Down again, and a short pull does nothing
+    top = sheet.bounding_box()["y"]
+    swipe(190, 194, y=top + 30, down=300, rest=0.2)
+    expect(sheet).to_have_count(0)
+    swipe(190, 192, y=low, down=-40, rest=0.3)
+    expect(sheet).to_have_count(0)
+    swipe(190, 194, y=low, down=-300, rest=0.2)
+    expect(sheet).to_be_visible()
+    time.sleep(0.4)
+    sheet.locator("a:not([aria-current])").first.tap()
+    expect(sheet).to_have_count(0)
+    expect(m).not_to_have_url(re.compile(re.escape(here) + "$"))
+    m.evaluate("a => location.href = a", here)
+    expect(m.locator(".answer").last).to_be_visible()
+    time.sleep(0.6)
+    gesture("Swipe up for all conversations", False)
+    swipe(190, 194, y=low, down=-300, rest=0.2)
+    expect(sheet).to_have_count(0)
+    gesture("Swipe up for all conversations", True)
+    step("phone: a pull up from the prompt box shows the conversations")
+    gesture("Swipe a message to the right to quote it", True)
     m.reload()
     expect(m.locator(".answer").last).to_be_visible()
     time.sleep(1)
@@ -3516,6 +3591,7 @@ def phone_list(b, url, errs):
 
     def choose(name, count):
         m.locator("dialog.drawer").get_by_role("button", name="Settings").tap()
+        settings_part(look, "Usage limits")
         look.locator(".styles label", has_text=name).last.tap()
         if name == "Both":
             look.locator(".usage").scroll_into_view_if_needed()
@@ -3850,6 +3926,7 @@ def controls(url):
         shot("controls-chat.png")
         g.get_by_role("button", name="Settings").click()
         look = g.get_by_role("dialog", name="Settings")
+        settings_part(look, "Prompt box")
         look.locator(".styles label", has_text="Compact").click()
         look.get_by_role("button", name="Close", exact=True).click()
         expect(g.locator(".pill.tall, .pill .controls")).to_have_count(0)
@@ -3857,6 +3934,7 @@ def controls(url):
         expect(bar).not_to_contain_text("Default")
         shot("controls-chat-compact.png")
         g.get_by_role("button", name="Settings").click()
+        settings_part(look, "Prompt box")
         look.locator(".styles label", has_text="Traditional").click()
         look.get_by_role("button", name="Close", exact=True).click()
         expect(g.locator(".pill.tall .controls")).to_have_count(1)
@@ -5595,6 +5673,7 @@ def push(url):
         assert g.evaluate("posts") == [["/push/subscribe", {"userVisibleOnly": True, "size": 65}]], g.evaluate("posts")
         g.get_by_role("button", name="Settings").click()
         look = g.get_by_role("dialog", name="Settings")
+        settings_part(look, "Notifications")
         look.get_by_role("button", name="Send a test").click()
         expect(look.get_by_role("status")).to_contain_text("Sent")
         look.get_by_role("status").scroll_into_view_if_needed()
@@ -5602,6 +5681,7 @@ def push(url):
         g.set_viewport_size({"width": 390, "height": 780})
         look.get_by_role("status").scroll_into_view_if_needed()
         g.screenshot(path="push-settings-phone.png")
+        expect(look.get_by_role("heading", name="Notifications")).to_be_visible()
         assert g.evaluate("posts.at(-1)") == ["/push/test", {"endpoint": "https://push.example/1"}]
         g.reload()
         # A page that comes back says again that it wants them

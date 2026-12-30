@@ -291,7 +291,13 @@ embeds a note instead of the page; the Nix package builds both.
   On a touch screen the end of both neighbours is loaded once the open one is there, and again
   when their state changes (`lib/near.svelte.ts`); a conversation begins with that, or with
   what it had when it was last open, until its own messages have come.
-- With *Swipe a message to the right to quote it* in the settings (off at first, as it is easily
+- A swipe up from the prompt box shows all conversations in a sheet, on a phone
+  (`Switcher.svelte`, `lib/lift.ts`): the finger pulls it up, and down again from its title or the
+  top of its list. Its rows are those of the start page, so they are swiped away there as well.
+  A prompt that is long enough to scroll scrolls. In a terminal a swipe up belongs to the keys.
+- *Settings* > *Gestures* switches these off one by one: the swipe between conversations, the one
+  up, and the next one.
+- With *Swipe a message to the right to quote it* (off at first, as it is easily
   hit instead of the swipe between conversations), a swipe to the right on a message quotes it into
   the prompt (`lib/pull.ts`): a flick, or a
   pull until the icon beside it lights up. Of an answer over 600 characters it is the
@@ -434,9 +440,12 @@ Agents and the programs in terminals have the icons TermuxPP gives them
 ![A conversation in a light theme](images/light.png)
 
 *Settings* (the gear below the list, the menu of an empty spot, or `Ctrl`/`⌘`
-`K`) has the themes with a sample of each, and light or dark, besides how usage
-limits are shown, the prompt box, the keys below a terminal, the bell and the
-account. This browser keeps them. A theme is a block of variables in `app.css`:
+`K`) has the themes with a sample of each, and light or dark. Its other parts are
+the prompt box, the gestures (where there is a touch screen), how usage limits are
+shown, the keys below a terminal, notifications, what is kept offline, and the
+account with the connected apps. They stand beside the open one; a phone has a list
+of them first, each with what is set, and Back goes there (`Settings.svelte`).
+What is chosen applies at once, and this browser keeps it. A theme is a block of variables in `app.css`:
 Slate, Violet, Moss and Ember only turn the hue; *TermuxPP* has the app's own
 palette (its `colors_ui.xml`), its accent for what the user wrote, its flat
 prompt box with a round attach button, and Tokyo Night in terminals and logs, in

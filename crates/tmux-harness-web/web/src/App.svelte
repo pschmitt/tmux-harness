@@ -19,6 +19,7 @@
   import Palette, { type Command } from './Palette.svelte'
   import Share from './Share.svelte'
   import SessionList from './SessionList.svelte'
+  import Switcher from './Switcher.svelte'
   import TerminalView from './TerminalView.svelte'
   import { account } from './lib/account.svelte'
   import { call, reason } from './lib/api'
@@ -45,7 +46,7 @@
   import { recent, remember, shared } from './lib/shared.svelte'
   import { shortPath } from './lib/timeline'
   import { installing, watchClicks } from './lib/pwa.svelte'
-  import { app, composer, stopAgent } from './lib/menus'
+  import { app, composer, stopAgent, type Part } from './lib/menus'
   import { after as afterClosing, closing } from './lib/closing.svelte'
   import SizeHint from './SizeHint.svelte'
   import { showTextSize } from './lib/sizing.svelte'
@@ -56,6 +57,7 @@
   import { shelf, ShelfIcon, shelve } from './lib/shelf.svelte'
   import { passage } from './lib/passage'
   import { readline } from './lib/readline'
+  import { lift } from './lib/lift'
   import { swipe } from './lib/swipe'
   import { windows } from './lib/windows.svelte'
   import type { Recorded } from './lib/types'
@@ -75,10 +77,15 @@
   /** The one host whose recorded conversations Resume lists; undefined: all. */
   let only = $state<string>()
   let withAgent = $state('')
+  let portion = $state<Part>()
   let sheet = $state<'new' | 'history' | 'palette' | 'keys' | 'settings'>()
   /** The sidebar on a phone. */
   let drawer = $state(false)
-  $effect(() => { void [current, terminal]; drawer = false })
+  /** The conversations in a sheet from below, on a phone. */
+  let switcher = $state(false)
+  let below = $state<Switcher>()
+  const lifting = lift({ way: 'up', on: () => phone.current && prefs.swipeUp, move: (far) => below?.pull(far), end: (done) => below?.letGo(done) })
+  $effect(() => { void [current, terminal]; drawer = switcher = false })
   let side = $state<Drawer>()
   const opens = (target: Element) => phone.current && !drawer && !target.closest('dialog, textarea, [contenteditable], .below')
   const pulling = { move: (dx: number) => side?.pull(dx), end: (by: number) => side?.letGo(by === -1) }
@@ -90,7 +97,9 @@
   $effect(() => native.edge(phone.current && !drawer))
   $effect(() => native.awake(!!terminal))
 
-  function start(what: 'new' | 'history' | 'settings', on?: string, agent = '') {
+  /** `agent`: for a new conversation; `part`: of the settings. */
+  function start(what: 'new' | 'history' | 'settings', on?: string, agent = '', part?: Part) {
+    portion = part
     place = on ?? here
     only = on
     withAgent = agent
@@ -286,7 +295,7 @@
     { name: 'Keyboard shortcuts', keys: '?', icon: Keyboard, run: () => (sheet = 'keys') },
     ...(installing.prompt ? [{ name: 'Install as an app', hint: 'In a window of its own', icon: Download, run: () => void installing.ask() }] : []),
     { name: prefs.bell ? 'Turn the bell off' : 'Turn the bell on', hint: 'Rings when an agent needs you or is done', icon: prefs.bell ? BellOff : Bell, run: () => void bell() },
-    { name: 'Settings', hint: 'Appearance, usage limits, notifications', icon: Cog, run: () => start('settings') },
+    { name: 'Settings', hint: 'Appearance, gestures, notifications', icon: Cog, run: () => start('settings') },
     ...(native.options ? [{ name: 'App settings', hint: 'Notifications, lock, sharing', icon: Smartphone, run: () => native.settings() }] : []),
     ...themes.filter((t) => t !== prefs.theme).map((t) => ({ name: `Theme: ${themeNames[t]}`, hint: 'Colours', icon: Paint, run: () => setTheme(t) })),
     { name: `Light or dark: ${after(schemes, prefs.scheme)}`, hint: `Now ${prefs.scheme}`, icon: SunMoon, run: () => setScheme(after(schemes, prefs.scheme)) },
@@ -441,7 +450,7 @@
   <main>
     {#if current}
       {#key current}
-        <ConversationView {turn} neighbour={beside} onstep={swiped} id={current} onreplaced={(now) => replaced(current, now)} />
+        <ConversationView {turn} {lifting} neighbour={beside} onstep={swiped} id={current} onreplaced={(now) => replaced(current, now)} />
       {/key}
     {:else if terminal}
       <TerminalView window={terminal} onturned={turned} onswitch={flip} onpalette={() => (sheet = 'palette')} />
@@ -456,7 +465,7 @@
 {:else if sheet === 'history'}
   <Resume host={only} {said} onclose={() => (sheet = undefined)} onopen={open} />
 {:else if sheet === 'settings'}
-  <Settings onclose={() => { if (sheet === 'settings') sheet = undefined }} />
+  <Settings part={portion} onclose={() => { if (sheet === 'settings') sheet = undefined }} />
 {:else if sheet === 'palette'}
   <Palette {commands} onclose={() => { if (sheet === 'palette') sheet = undefined }} onopen={open} onsaid={openSaid} />
 {:else if sheet === 'keys'}
@@ -478,7 +487,10 @@
 <ResetDialog />
 <ContextMenu {current} />
 
-{#if !drawer}{@render notices()}{/if}
+{#if phone.current}
+  <Switcher bind:this={below} bind:open={switcher} {current} onnew={() => start('new')}>{@render notices()}</Switcher>
+{/if}
+{#if !drawer && !switcher}{@render notices()}{/if}
 
 <style>
   /* The light in the room is the state of the conversation one reads */

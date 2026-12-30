@@ -40,7 +40,7 @@ export function cornered(corner: Point, now: Point): { corner: Point; side: bool
 }
 
 /** What scrolls up and down under the finger. */
-function scroller(from: Element | null): Element | undefined {
+export function scroller(from: Element | null): Element | undefined {
   for (let node = from; node; node = node.parentElement) {
     if (node.scrollHeight > node.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(node).overflowY)) return node
   }
