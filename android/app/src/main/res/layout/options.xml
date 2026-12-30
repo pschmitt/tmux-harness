@@ -131,6 +131,20 @@
             android:text="@string/awake" />
 
         <Switch
+            android:id="@+id/sheet"
+            style="@style/Choice"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="@string/sheet" />
+
+        <TextView
+            style="@style/Note"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/sheet_how" />
+
+        <Switch
             android:id="@+id/lock"
             style="@style/Choice"
             android:layout_width="match_parent"

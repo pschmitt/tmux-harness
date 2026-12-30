@@ -7,6 +7,11 @@
     <!-- Dictation; asked for at its first use -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- The latest photos and videos where files are attached; asked for there. The last one: only some of them -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
 
     <!-- Notifications: asked for when they are switched on, and the connection they come over, also after a restart -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

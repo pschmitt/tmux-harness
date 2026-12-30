@@ -15,8 +15,8 @@ sealed interface Message {
     /** A finger from the left edge would open its sidebar. */
     data class Edge(val on: Boolean) : Message
 
-    /** The colour of the system's bars. */
-    data class Look(val color: Int, val dark: Boolean) : Message
+    /** The colour of the system's bars, and the page's accent, which older pages do not tell. */
+    data class Look(val color: Int, val dark: Boolean, val act: Int?) : Message
 
     /** Its answer to [Told.back]: whether it closed something. */
     data class Back(val taken: Boolean) : Message
@@ -50,7 +50,7 @@ sealed interface Message {
                     "ready" -> Ready
                     "quotable" -> Quotable(json.getBoolean("on"))
                     "edge" -> Edge(json.getBoolean("on"))
-                    "look" -> color(json.getString("color"))?.let { Look(it, luminance(it) < 0.5) }
+                    "look" -> color(json.getString("color"))?.let { Look(it, luminance(it) < 0.5, color(json.optString("act"))) }
                     "back" -> Back(json.getBoolean("taken"))
                     "listen" -> Listen(json.getString("language").takeIf { it.matches(Regex("[A-Za-z0-9-]{2,35}")) } ?: "")
                     "hush" -> Hush(json.getBoolean("drop"))

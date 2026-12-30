@@ -19,8 +19,13 @@
   let quote = $state(part.quote)
   let all = $derived(grouped(sessions.all).flatMap((g) => g.sessions).sort((a, b) => Number(b.id === last) - Number(a.id === last)))
 
+  /** The dialog goes a moment later. Whatever changes until then, a share is taken once. */
+  let taken = false
+
   /** Into the prompt; nothing is sent. */
   function take(id: string) {
+    if (taken) return
+    taken = true
     tray(id).add(shared.files)
     // The prompt of the open conversation is on the page already and does not read the draft again
     const put = location.hash === `#/s/${encodeURIComponent(id)}` ? (quote && composer.quote) || composer.put : undefined

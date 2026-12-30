@@ -29,6 +29,9 @@ class Settings(private val context: Context) {
     /** The latest conversations in the launcher's menu of the app and among the targets for sharing. */
     var launcher by switch("launcher", true)
     var awake by switch("awake", false)
+
+    /** Attaching: the app's own sheet instead of Android's chooser. */
+    var sheet by switch("sheet", true)
     var lock by switch("lock", false)
 
     private fun switch(name: String, usual: Boolean) = object : kotlin.properties.ReadWriteProperty<Settings, Boolean> {

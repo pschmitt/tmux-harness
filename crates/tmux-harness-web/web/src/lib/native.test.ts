@@ -39,6 +39,9 @@ describe('the line to the Android app', () => {
     expect(said).toEqual([])
     native.start(shares)
     expect(said).toEqual([{ type: 'ready' }, { type: 'look', color: '#e6ebf3' }, { type: 'edge', on: true }])
+    native.accent = () => '#1f62a8'
+    native.look()
+    expect(said.at(-1)).toEqual({ type: 'look', color: '#e6ebf3', act: '#1f62a8' })
   })
   it('quotes when the menu says so', async () => {
     const { native, shares, tell } = app()

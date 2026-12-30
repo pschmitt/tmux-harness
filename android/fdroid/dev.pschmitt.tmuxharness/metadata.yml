@@ -10,7 +10,8 @@ description: |
 
   It adds what a browser does not let a page do: Quote in Android's own menu
   for selected text, a sidebar that opens from the edge, sharing text and files
-  into a conversation, and dictation with the phone's speech recognition.
+  into a conversation, attaching from the latest photos and the camera, and
+  dictation with the phone's speech recognition.
 
   It needs a tmux-harness server of your own, reachable over HTTPS, that lets
   the app sign in. The browser signs you in; the app sees no password.

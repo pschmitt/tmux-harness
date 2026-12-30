@@ -58,6 +58,7 @@ abstract class LockedActivity : ComponentActivity() {
     @SuppressLint("InflateParams")
     private fun cover() {
         unlocked = false
+        covered()
         // Not only covered: a keyboard would still write into it
         under()?.visibility = View.INVISIBLE
         if (cover == null) {
@@ -68,6 +69,9 @@ abstract class LockedActivity : ComponentActivity() {
         }
         unlock()
     }
+
+    /** The lock comes over this screen: what has a window of its own would be over the lock. */
+    protected open fun covered() = Unit
 
     private fun uncover() {
         (cover?.parent as? ViewGroup)?.removeView(cover)

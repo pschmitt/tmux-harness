@@ -165,6 +165,7 @@
                 ps.cryptography
                 ps.websocket-client
               ]))
+              ffmpeg-headless
               jq
               nginx
               openssl

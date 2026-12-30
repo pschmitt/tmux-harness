@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
@@ -57,7 +58,15 @@ class MainActivity : LockedActivity() {
     /** What the panel over the page is there for; null: it is not there. */
     private var panel: Panel? = null
     private var asked = 0
-    private val files = FileChooser(this)
+    private var look: Message.Look? = null
+    private val files = FileChooser(this, object : FileChooser.Around {
+        override val sheet get() = settings.sheet
+        override val look get() = lookOf(this@MainActivity.look)
+        override fun late(files: List<Uri>) = read({ Links.talkIn(url) }) { Shared.late(this@MainActivity, files) }
+    })
+
+    /** Where the page was when Android ended the app, until there is one again. */
+    private var url: String? = null
 
     private val browser = AuthTabIntent.registerActivityResultLauncher(this) { answer ->
         // Without a tab of this kind the answer comes as an intent, and this says nothing
@@ -92,6 +101,8 @@ class MainActivity : LockedActivity() {
         findViewById<Button>(R.id.other).setOnClickListener { startActivity(Intent(this, ServerActivity::class.java)) }
 
         signIn = savedInstanceState?.getString("verifier")?.let(::SignIn)
+        url = savedInstanceState?.getString("url")
+        savedInstanceState?.let(files::restore)
         val before = savedInstanceState?.getBundle("page")
         if (before == null || view.restoreState(before) == null) {
             view.loadUrl(savedInstanceState?.getString("url")?.takeIf(server::owns) ?: server.at("/"))
@@ -110,11 +121,15 @@ class MainActivity : LockedActivity() {
             place = Links.placeOf(intent.dataString) ?: return signedIn(intent.dataString)
             return handOn()
         }
-        if (!Shared.isIn(intent)) return
+        if (Shared.isIn(intent)) read({ Launcher.chosen(this, intent) }) { Shared.read(this, intent) }
+    }
+
+    /** [to]: the conversation that it is for, if that is known. */
+    private fun read(to: () -> String?, what: () -> Shared) {
         worker.execute {
             try {
-                val with = Launcher.chosen(this, intent)
-                val read = Shared.read(this, intent)
+                val with = to()
+                val read = what()
                 runOnUiThread {
                     shared = read
                     sharedWith = with
@@ -149,6 +164,7 @@ class MainActivity : LockedActivity() {
         if (!::view.isInitialized) return
         outState.putString("verifier", signIn?.verifier)
         outState.putString("url", view.url)
+        files.save(outState)
         val page = Bundle().also(view::saveState)
         // Android ends an app that wants to keep more than it can take
         if (size(page) < 200_000) outState.putBundle("page", page)
@@ -170,6 +186,7 @@ class MainActivity : LockedActivity() {
         // It may have changed in the app's settings, or been ended in the page's
         if (::page.isInitialized && page.listens && !switching) page.tell(Told.bell(Alerts.on(this), null))
         if (::view.isInitialized) awake()
+        files.refresh()
         if (talks.isNotEmpty()) launch(talks)
     }
 
@@ -180,7 +197,10 @@ class MainActivity : LockedActivity() {
         CookieManager.getInstance().flush()
     }
 
+    override fun covered() = files.covered()
+
     override fun onDestroy() {
+        files.covered()
         if (::view.isInitialized) {
             (view.parent as? ViewGroup)?.removeView(view)
             view.destroy()
@@ -225,7 +245,7 @@ class MainActivity : LockedActivity() {
 
             is Message.Quotable -> view.quotable = message.on
             is Message.Edge -> view.edge = message.on
-            is Message.Look -> look(message.color, message.dark)
+            is Message.Look -> look(message)
             is Message.Back -> if (asked != 0) {
                 asked = 0
                 if (!message.taken) backInHistory()
@@ -411,12 +431,22 @@ class MainActivity : LockedActivity() {
         act.setCompoundDrawablesRelativeWithIntrinsicBounds(if (signsIn) R.drawable.sign_in else R.drawable.retry, 0, 0, 0)
     }
 
-    private fun look(color: Int, dark: Boolean) {
-        findViewById<View>(R.id.root).setBackgroundColor(color)
+    private fun look(now: Message.Look) {
+        look = now
+        findViewById<View>(R.id.root).setBackgroundColor(now.color)
         with(WindowCompat.getInsetsController(window, window.decorView)) {
-            isAppearanceLightStatusBars = !dark
-            isAppearanceLightNavigationBars = !dark
+            isAppearanceLightStatusBars = !now.dark
+            isAppearanceLightNavigationBars = !now.dark
         }
+    }
+
+    /** The page's colours, and the app's own for what it does not tell: dark or light as the page is, whatever Android is. */
+    private fun lookOf(page: Message.Look?): Look {
+        val now = Configuration(resources.configuration)
+        val dark = page?.dark ?: (now.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
+        now.uiMode = now.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv() or if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+        val own = createConfigurationContext(now)
+        return Look(page?.color ?: own.getColor(R.color.ground), dark, page?.act ?: own.getColor(R.color.act))
     }
 
     /**

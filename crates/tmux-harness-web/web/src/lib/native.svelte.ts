@@ -78,12 +78,14 @@ export class Native {
   #sayEdge() {
     this.#say('edge', { on: this.#edge && !this.#dialogs })
   }
-  /** The system's bars take the page's colour. */
+  /** The page's accent as #rrggbb. */
+  accent: () => string | undefined = () => undefined
+  /** The system's bars take the page's colour, and what the app shows over the page takes both. */
   look() {
     if (!this.#started) return
     const bars = [...document.querySelectorAll<HTMLMetaElement>('meta[name=theme-color]')]
     const color = bars.find((meta) => !meta.media || matchMedia(meta.media).matches)?.content
-    if (color) this.#say('look', { color })
+    if (color) this.#say('look', { color, act: this.accent() })
   }
   /** Switches the app's notifications. Android may ask the user first. */
   bell(on: boolean): Promise<Belled> {

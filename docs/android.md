@@ -8,6 +8,7 @@ without an update of it. The app adds what a browser does not let a page do:
   an edge; everywhere else on it a swipe is Back, as always.
 - **Back** closes the dialog on top, then goes back in the page, then leaves the app, which stays as it is.
 - **Sharing** text and files from other apps into a conversation, without waiting for Chrome to make the entry.
+- **[Attaching](#attaching)** from a sheet with the latest photos and videos and the camera.
 - **Dictation** with the phone's speech recognition, which WebView has none of.
 - **[Notifications](#notifications)** with Allow, Deny and Reply, also while the app is closed.
 - A [lock](#the-apps-settings), a widget, a tile, and the latest conversations in the launcher and when sharing.
@@ -78,10 +79,32 @@ own `Origin`, and a user who is not allowed does not get in.
 - What other apps share is read at once and given to the page, at most 100 MB and 20 files. A share of the app's
   own files is refused.
 
-Permissions that Android asks for: the microphone at the first dictation, and notifications when they are switched on.
+Permissions that Android asks for: the microphone at the first dictation, notifications when they are switched on, and
+photos and videos when somebody presses *Show photos* where files are [attached](#attaching).
 Without a question it has the internet, the state of the network, vibration, a service in the foreground and the
 start with the phone (both only used for notifications), and fingerprint and face for the lock, of which it hears
 only yes or no. The speech recognition is the phone's own and may send what it hears to its maker.
+
+## Attaching
+
+The page's attach button opens a sheet of the app's:
+
+- **Camera** is the first tile and opens the phone's camera app. If Android ends the app meanwhile, the photo still gets
+  into the conversation.
+- **The latest photos and videos**, up to 300. A press chooses one, and the number says in which order they go. Hold one
+  to see it large, or a video to play without sound; a swipe shows the next one there.
+- **Gallery** is Android's own photo picker, with albums and all that is older, and **Files** has everything else.
+- Pulled up, the sheet fills the screen; pulled down, Back or a press beside it closes it.
+
+It offers what the page asks for (`accept`, `multiple`, `capture`) and has the page's colours.
+
+Only the tiles need access to photos and videos, and the app asks for it when *Show photos* is pressed, not before.
+Without it there are still the camera, the gallery and files, none of which needs a permission. If you allow only some
+photos (Android 14 and newer), the sheet shows those, and *Choose more* changes which. Nothing leaves the phone but what is
+added, and Android takes the place out of photos from the tiles: the app does not ask for that.
+
+Android's *embedded* photo picker would need no permission, but it draws its own grid, where the camera cannot be a
+tile, its library is an alpha version, and phones without a recent system module do not have it.
 
 ## Notifications
 
@@ -127,6 +150,7 @@ leaves nothing behind:
 | **Answer in the notification** | no | Allow, Deny and Reply |
 | **Conversations outside the app** | no | the latest four, by their titles: hold the app's icon to open one, or choose one as the target when another app shares something. It goes into the prompt of that conversation, unsent |
 | **Screen stays on in a terminal** | yes | |
+| **Photos and camera when attaching** | no | the [sheet](#attaching). Off, there is Android's own chooser, and the app gives back its access to photos (Android 13 and newer; before that, take it back in Android's settings) |
 | **Lock the app** | yes | asks for the finger, the face or the phone's lock at the start and after a minute away. No conversations in the launcher and the widget then, notifications that say only that somebody needs you or is done, without answers, and no picture in the list of recent apps |
 
 There is also a **widget** for the home screen, with who needs you, works or is done; it needs

@@ -57,13 +57,17 @@ class OptionsActivity : LockedActivity() {
             if (!it.isChecked) Launcher.clear(this)
         }
         pressed(R.id.awake) { settings.awake = it.isChecked }
+        pressed(R.id.sheet) {
+            settings.sheet = it.isChecked
+            if (!it.isChecked) Media.giveBack(this)
+        }
         pressed(R.id.lock) { box ->
             val on = box.isChecked
             val impossible = on && !getSystemService(KeyguardManager::class.java).isDeviceSecure
             with(findViewById<View>(R.id.lock_status)) {
                 visibility = if (impossible) View.VISIBLE else View.GONE
-                // Below the last switch it may be below the screen
-                post { requestRectangleOnScreen(Rect(0, 0, width, height)) }
+                // Below the last switch it may be below the screen, and scrolling takes no heed of Android's own bar there
+                post { requestRectangleOnScreen(Rect(0, 0, width, height + this@OptionsActivity.findViewById<View>(R.id.root).paddingBottom)) }
             }
             if (impossible) {
                 box.isChecked = false
@@ -96,6 +100,7 @@ class OptionsActivity : LockedActivity() {
             R.id.answers to settings.answers,
             R.id.launcher to settings.launcher,
             R.id.awake to settings.awake,
+            R.id.sheet to settings.sheet,
             R.id.lock to settings.lock,
         )) {
             findViewById<Switch>(id).apply {

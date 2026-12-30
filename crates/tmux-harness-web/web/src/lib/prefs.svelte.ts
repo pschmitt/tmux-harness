@@ -45,6 +45,15 @@ export const folded = () => prefs.slim && !phone.current
 const barColors = { dark: '#1b2029', light: '#e6ebf3' }
 const ownBars: Partial<Record<Theme, typeof barColors>> = { termuxpp: { dark: '#141118', light: '#fcf8ff' } }
 
+/** Whatever way the theme writes it. */
+native.accent = () => {
+  const pen = document.createElement('canvas').getContext('2d')
+  if (!pen) return
+  pen.fillStyle = getComputedStyle(document.documentElement).accentColor
+  pen.fillRect(0, 0, 1, 1)
+  return `#${[...pen.getImageData(0, 0, 1, 1).data.slice(0, 3)].map((part) => part.toString(16).padStart(2, '0')).join('')}`
+}
+
 export function applyLook() {
   document.documentElement.dataset.theme = prefs.theme
   document.documentElement.dataset.scheme = prefs.scheme

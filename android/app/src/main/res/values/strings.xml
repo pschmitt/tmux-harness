@@ -30,6 +30,27 @@
     <string name="other">Another server</string>
 
     <string name="attach">Attach</string>
+    <string name="attach_hint">Hold one to see it large</string>
+    <string name="close">Close</string>
+    <string name="camera">Camera</string>
+    <string name="gallery">Gallery</string>
+    <string name="files">Files</string>
+    <string name="add_these">Add %1$d</string>
+    <string name="add">Add</string>
+    <string name="choose">Select</string>
+    <string name="chosen">Selected</string>
+    <string name="chosen_as">Selected, number %1$d</string>
+    <plurals name="chosen_these">
+        <item quantity="one">%1$d selected</item>
+        <item quantity="other">%1$d selected</item>
+    </plurals>
+    <string name="photo_of">Photo, %1$s</string>
+    <string name="video_of">Video, %1$s, %2$s</string>
+    <string name="photos_why">Your latest photos can be here to pick from. Android asks you first, and only those you add leave the phone.</string>
+    <string name="photos_allow">Show photos</string>
+    <string name="photos_some">Only the photos you allowed</string>
+    <string name="photos_more">Choose more</string>
+    <string name="photos_refused">Allow it here, under Permissions.</string>
     <string name="no_app">No app can open this.</string>
     <string name="saved">Saved in Downloads: %1$s</string>
     <string name="not_saved">This could not be saved.</string>
@@ -52,6 +73,8 @@
     <string name="launcher">Conversations outside the app</string>
     <string name="launcher_how">The latest four, by their titles, when you hold the app\'s icon and when another app shares something.</string>
     <string name="awake">Screen stays on in a terminal</string>
+    <string name="sheet">Photos and camera when attaching</string>
+    <string name="sheet_how">Off, the attach button opens Android\'s own chooser, and the app gives back its access to your photos.</string>
     <string name="lock">Lock the app</string>
     <string name="lock_how">Asks for your finger, face or the phone\'s lock when you come back after a minute, hides the app in the list of recent ones, and names no conversation in notifications, launcher and widget.</string>
     <string name="lock_impossible">The phone itself has no lock yet.</string>

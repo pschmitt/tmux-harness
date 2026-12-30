@@ -29,11 +29,15 @@ class Shared(val text: String, val files: List<File>) {
 
                 else -> listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
             }
+            return Shared(textOf(intent), files(context, streams.filter { foreign(context, it) }))
+        }
+
+        /** What was chosen for a page that is not there any more: it goes to the next one as if it were shared. */
+        fun late(context: Context, uris: List<Uri>) = Shared("", files(context, uris))
+
+        private fun files(context: Context, uris: List<Uri>): List<File> {
             var left = LIMIT
-            val files = streams.filter { foreign(context, it) }.take(MANY).map { uri ->
-                read(context.contentResolver, uri, left).also { left -= it.bytes.size }
-            }
-            return Shared(textOf(intent), files)
+            return uris.take(MANY).map { uri -> read(context.contentResolver, uri, left).also { left -= it.bytes.size } }
         }
 
         private fun textOf(intent: Intent) =

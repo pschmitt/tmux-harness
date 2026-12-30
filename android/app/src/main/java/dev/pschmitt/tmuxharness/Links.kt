@@ -22,6 +22,9 @@ object Links {
 
     data object New : Place
 
+    /** The conversation that is open in the page at this address. */
+    fun talkIn(page: String?): String? = page?.substringAfter("/#/s/", "")?.substringBefore('/')?.takeIf { it.isNotEmpty() }?.let(Uri::decode)
+
     fun placeOf(url: String?): Place? {
         val path = url?.takeIf { it.startsWith("${SignIn.SCHEME}:/") }?.removePrefix("${SignIn.SCHEME}:/") ?: return null
         if (path == "new") return New

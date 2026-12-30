@@ -13,18 +13,21 @@ import hashlib
 import http.client
 import http.cookiejar
 import json
+import math
 import os
 import pathlib
 import re
 import secrets
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+import zlib
 
 import websocket
 
@@ -91,6 +94,12 @@ def seen(words):
         if any(re.fullmatch(words, node.get(k) or "", re.I | re.S) for k in ("text", "content-desc")):
             return node
     return None
+
+
+def there(*words):
+    """Whether all of these are on the screen. Not `if seen()`: a node without others in it counts as false."""
+    all_of = screen()
+    return all(any(re.fullmatch(w, n.get(k) or "", re.I | re.S) for n in all_of for k in ("text", "content-desc")) for w in words)
 
 
 def tap(words, seconds=20):
@@ -240,6 +249,9 @@ def test_server():
     """The first start asks for the server, and takes only one that is there and is one."""
     adb("uninstall", APP, check=False)
     adb("install", "-r", os.environ["APK"])
+    if os.environ.get("UNLOCK"):
+        # That may take longer than its screen stays on
+        subprocess.run(os.environ["UNLOCK"], shell=True, stdout=subprocess.DEVNULL, check=False)
     adb("reverse", f"tcp:{PORT}", f"tcp:{PORT}")
     adb("reverse", f"tcp:{PORT + 1}", f"tcp:{PORT + 1}")
     sh(f"am start -W -n {MAIN}")
@@ -423,7 +435,7 @@ def test_quote():
     tap("Quote")
     wait(f"/^> .*clock/m.test({TOLD})", "it is not quoted")
     wait("getSelection().isCollapsed || !!getSelection().focusNode?.parentElement?.closest('[aria-label=Prompt]')", "it is still selected")
-    until(lambda: not seen("Copy"), "the menu stays")
+    until(lambda: not there("Copy"), "the menu stays")
     shot("12-quoted")
     clear()
 
@@ -512,20 +524,251 @@ def test_edge():
     assert not ask("!!document.querySelector('dialog[open]')"), "the sidebar opened as well"
 
 
-def test_files():
-    """A file from the phone goes up, and a picture of the conversation comes down."""
-    talk()
-    press(BUTTON % json.dumps("Attach files"))
-    until(lambda: APP not in top() or seen("Attach"), "no chooser")
-    time.sleep(2)
-    shot("17-chooser")
-    sh("input keyevent KEYCODE_BACK")
-    until(lambda: "MainActivity" in top(), "the chooser stays")
-    press(BUTTON % json.dumps("Attach files"))
-    time.sleep(1)
-    sh("input keyevent KEYCODE_BACK")
-    until(lambda: "MainActivity" in top(), "it opens only once")
+GIVEN = [f"android.permission.READ_MEDIA_{what}" for what in ("IMAGES", "VIDEO", "VISUAL_USER_SELECTED")]
+ALBUM = "/sdcard/Pictures/tmux-harness-e2e"
+# On a phone in use so many that no picture of theirs comes into sight
+SCENES = 60 if PHONE else 14
+pushed = 0
+ATTACHED = "[...document.querySelectorAll('[aria-label=Attachments] li')].length"
+NAMES = "[...document.querySelectorAll('[aria-label=Attachments] li')].map((l) => l.ariaLabel)"
 
+
+def scene(n, width=360, height=480):
+    """An invented picture: hills under a sun, each in other colours."""
+    hues = [(255, 183, 94), (120, 170, 255), (255, 120, 140), (150, 220, 190), (190, 150, 255), (255, 220, 130)]
+    sky, land = hues[n % 6], hues[(n * 5 + 2) % 6]
+    sun = (width * (0.25 + 0.1 * (n % 6)), height * (0.22 + 0.05 * (n % 4)))
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)
+        for x in range(width):
+            far = height * 0.55 + 40 * math.sin(x / 55 + n)
+            near = height * 0.75 + 30 * math.sin(x / 38 + n * 2)
+            if y > near:
+                color = [c * 0.35 for c in land]
+            elif y > far:
+                color = [c * 0.6 for c in land]
+            elif (x - sun[0]) ** 2 + (y - sun[1]) ** 2 < 42**2:
+                color = (255, 250, 235)
+            else:
+                color = [c * (0.55 + 0.45 * y / far) for c in sky]
+            rows += bytes(int(c) for c in color)
+    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    head = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b"")
+
+
+def album():
+    """Pictures and a video on the device, newer than all others there."""
+    global pushed
+    pushed = int(sh("date +%s")) - 1
+    here = OUT / "album"
+    if not here.exists():
+        here.mkdir()
+        for n in range(SCENES):
+            (here / f"scene-{n:02}.png").write_bytes(scene(n))
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=360x480:rate=24:duration=7", "-pix_fmt", "yuv420p", here / "scene-film.mp4"], check=True)
+    sh(f"mkdir -p {ALBUM}")
+    # The newest first in the app: the last one, the film, then the others. Android notes when it saw them, in seconds
+    scenes = [here / f"scene-{n:02}.png" for n in range(SCENES)]
+    for files in (scenes[:-1], [here / "scene-film.mp4"], scenes[-1:]):
+        adb("push", *files, f"{ALBUM}/")
+        # All at once: one by one it takes so long that a phone switches its screen off
+        sh(f"content call --uri content://media --method scan_file --arg {ALBUM} >/dev/null", check=False)
+        time.sleep(1.1)
+    until(lambda: sh(f"content query --uri content://media/external/file --projection _id --where \"_data LIKE '%/tmux-harness-e2e/scene-%' AND media_type IN (1, 3)\" | grep -c _id") == str(SCENES + 1), "Android does not list the pictures")
+
+
+def shot_of_sheet(name):
+    """On a phone in use only while nothing but the invented ones can be seen: they are the newest, and all are of today."""
+    if PHONE:
+        before = int(sh(f"content query --uri content://media/external/file --projection _id --where \"date_added > {pushed} AND _data NOT LIKE '%/tmux-harness-e2e/%' AND media_type IN (1, 3)\" | grep -c _id", check=False) or 0)
+        assert not before and len(tiles()) < SCENES, "there may be pictures of theirs"
+    shot(name)
+
+
+def unalbum():
+    sh(f"content delete --uri content://media/external/file --where \"_data LIKE '%/tmux-harness-e2e/%'\"; rm -rf {ALBUM}", check=False)
+
+
+def attach():
+    press(BUTTON % json.dumps("Attach files"))
+    until(lambda: there("Gallery", "Camera"), "the sheet does not open")
+    time.sleep(0.8)
+
+
+def tiles():
+    return sorted((n for n in screen() if re.match("(Photo|Video), ", n.get("content-desc") or "")), key=lambda n: (bounds(n)[1], bounds(n)[0]))
+
+
+def touch(node, long=False):
+    x, y, right, bottom = bounds(node)
+    x, y = (x + right) // 2, (y + bottom) // 2
+    sh(f"input swipe {x} {y} {x} {y} 900" if long else f"input tap {x} {y}")
+
+
+def gone():
+    ours = lambda: [n.get("text") for n in screen() if n.get("package") == APP and n.get("text")]
+    try:
+        until(lambda: "Gallery" not in ours(), "the sheet stays")
+    except AssertionError as e:
+        raise AssertionError(f"{e}, with {ours()[:12]} in {top()[-120:]}") from None
+
+
+def forget():
+    ask("document.querySelectorAll('[aria-label=Attachments] button').forEach((b) => /Remove/.test(b.ariaLabel || b.title) && b.click())")
+    wait(f"{ATTACHED} === 0", "the attachments stay")
+
+
+def test_sheet():
+    """The app's own sheet: photos if it may see them, the camera, and an answer for the page whatever happens."""
+    talk()
+    sh(f"for p in {' '.join(GIVEN)}; do pm revoke {APP} $p; pm clear-permission-flags {APP} $p user-set user-fixed; done", check=False)
+    album()
+    talk()
+    try:
+        # Without access: the camera, the gallery and files, and why it asks
+        attach()
+        shot("30-sheet-asks")
+        assert there("Show photos", "Files") and not tiles(), "it does not tell what it wants"
+        for leave in ("Back", "Close", "outside"):
+            if leave == "Back":
+                sh("input keyevent KEYCODE_BACK")
+            elif leave == "Close":
+                tap("Close")
+            else:
+                sh("input tap 500 250")
+            gone()
+            assert ask(ATTACHED) == 0
+            # The button works again only if the page was answered
+            attach()
+
+        # The camera, and none after all
+        tap("Camera")
+        tap("Take it")
+        gone()
+        wait(f"{ATTACHED} === 1", "the photo is not attached")
+        first = ask(NAMES)
+        attach()
+        tap("Camera")
+        until(lambda: seen("Take it"), "no camera")
+        sh("input keyevent KEYCODE_BACK")
+        until(lambda: seen("Gallery"), "it does not come back to the sheet")
+        tap("Close")
+        gone()
+        forget()
+
+        # Android ends the app behind the camera: the photo is not lost
+        attach()
+        tap("Camera")
+        until(lambda: seen("Take it"), "no camera")
+        old = pid()
+        sh(f"run-as {APP} kill -9 {old[0]}")
+        until(lambda: pid() != old, "it does not end")
+        tap("Take it")
+        # The first may be back: WebView had no time to write down that it was removed
+        wait(f"!!{PROMPT} && {NAMES}.some((n) => !{json.dumps(first)}.includes(n))", "the photo is lost", 40)
+        time.sleep(1)
+        new = [name for name in ask(NAMES) if name not in first]
+        assert len(new) == 1, f"it came more than once: {new}"
+        forget()
+        attach()
+
+        # With access
+        tap("Show photos")
+        tap("Allow all|Allow")
+        until(lambda: len(tiles()) >= 5, "there are no photos")
+        time.sleep(1.5)
+        shot_of_sheet("31-sheet")
+        found = tiles()
+        assert "Video, 0:07" in found[1].get("content-desc"), f"the video is not told: {[n.get('content-desc') for n in found]}"
+        touch(found[0])
+        touch(found[1])
+        touch(found[3])
+        until(lambda: there("3 selected", "Add 3"), "it does not count")
+        touch(found[3])
+        until(lambda: seen("Add 2"), "it does not take one back")
+        touch(found[3])
+        until(lambda: seen("Add 3"), "it does not take it again")
+        time.sleep(0.5)
+        shot_of_sheet("32-chosen")
+        # Up, and the list in it goes on
+        sh("input swipe 500 1500 500 500 300")
+        time.sleep(1)
+        shot_of_sheet("33-full")
+        assert bounds(seen("Close"))[1] < 500, "it is not pulled up"
+        sh("input swipe 500 700 500 1900 150")
+        time.sleep(1)
+        touch(tiles()[2], long=True)
+        until(lambda: seen("Select"), "it is not shown large")
+        time.sleep(1)
+        shot("34-large")
+        sh("input swipe 900 1100 200 1100 120")
+        until(lambda: seen("Selected"), "no swipe to the next one")
+        sh("input keyevent KEYCODE_BACK")
+        until(lambda: seen("Gallery"), "Back closes more than the large one")
+        touch(tiles()[1], long=True)
+        until(lambda: seen("Selected"), "the video is not shown")
+        time.sleep(2.5)
+        shot("35-film")
+        tap("Add 3")
+        gone()
+        wait(f"{ATTACHED} === 3", "they are not attached")
+        wait("[...document.querySelectorAll('[aria-label=Attachments] li')].every((l) => !/%|waiting/.test(l.innerText))", "they do not go up", 40)
+        names = ",".join(ask(NAMES))
+        assert "scene-film.mp4" in names and names.count("scene-") == 3, names
+        shot("36-attached")
+        forget()
+
+        # Pulled down it goes, and the page is answered
+        attach()
+        x, y, right, bottom = bounds(seen("Attach"))
+        sh(f"input swipe 500 {y} 500 2200 200")
+        gone()
+        # Only some of them: the way to more is there
+        sh(f"pm revoke {APP} {GIVEN[0]}; pm revoke {APP} {GIVEN[1]}")
+        time.sleep(1)
+        sh(f"pm grant {APP} {GIVEN[2]}", check=False)
+        talk()
+        attach()
+        until(lambda: seen("Choose more"), "no way to more of them")
+        shot("37-some")
+        tap("Close")
+        gone()
+
+        # Off: Android's own, and no access is left
+        sh(f"pm grant {APP} {GIVEN[0]}")
+        talk()
+        command("App settings")
+        until(lambda: "OptionsActivity" in top(), "no settings")
+        sh("input swipe 500 1700 500 500 200")
+        time.sleep(1)
+        flip("Photos and camera when attaching")
+        until(lambda: not on("Photos and camera when attaching"), "it stays on")
+        shot("38-off")
+        sh(f"am force-stop {APP}")
+        time.sleep(2)
+        talk()
+        until(lambda: f"{GIVEN[0]}: granted=true" not in sh(f"dumpsys package {APP}"), "the access stays")
+        press(BUTTON % json.dumps("Attach files"))
+        until(lambda: "MainActivity" not in top(), "Android's chooser does not come")
+        assert not there("Gallery"), "the sheet comes though it is off"
+        sh("input keyevent KEYCODE_BACK")
+        until(lambda: "MainActivity" in top(), "the chooser stays")
+        command("App settings")
+        until(lambda: "OptionsActivity" in top(), "no settings")
+        sh("input swipe 500 1700 500 500 200")
+        time.sleep(1)
+        flip("Photos and camera when attaching")
+        until(lambda: on("Photos and camera when attaching"), "it stays off")
+        sh("input keyevent KEYCODE_BACK")
+    finally:
+        unalbum()
+
+
+def test_files():
+    """A picture of the conversation comes down to the phone."""
+    talk()
     sh("rm -f /sdcard/Download/*.png", check=False)
     ask("(() => { const i = [...document.querySelectorAll('article img')].at(-1); i.scrollIntoView({ block: 'center' }); (i.closest('button') ?? i).click() })()")
     link = "document.querySelector('dialog[open] a[download]')"
@@ -850,6 +1093,28 @@ def test_notes():
     until(lambda: not notes(), "it stays when it was opened")
 
 
+def switch(name):
+    return until(lambda: next((n for n in screen() if n.get("text") == name and n.get("checkable") == "true"), None), f"no {name}")
+
+
+def on(name):
+    return switch(name).get("checked") == "true"
+
+
+def to_end():
+    """To the last of the settings. How long the page is depends on what is on."""
+    for _ in range(5):
+        sh("input swipe 500 1700 500 300 200")
+        time.sleep(1)
+        if there("tmux-harness \\d.*"):
+            return
+    raise AssertionError("the settings do not end")
+
+
+def flip(name):
+    touch(switch(name))
+
+
 def test_options():
     """The app's own settings: each switch does what it says, and off leaves nothing."""
     talk()
@@ -857,13 +1122,7 @@ def test_options():
     until(lambda: "OptionsActivity" in top(), "the page does not open the app's settings")
     time.sleep(1)
     shot("25-options")
-    switch = lambda name: until(lambda: next((n for n in screen() if n.get("text") == name and n.get("checkable") == "true"), None), f"no {name}")
-    on = lambda name: switch(name).get("checked") == "true"
     assert on("Notifications"), "it does not know that notifications are on"
-
-    def flip(name):
-        x, y, right, bottom = bounds(switch(name))
-        sh(f"input tap {(x + right) // 2} {(y + bottom) // 2}")
 
     flip("Conversations outside the app")
     until(lambda: "ShortcutInfo {id=claude:" not in sh(f"dumpsys shortcut {APP}"), "the shortcuts stay")
@@ -883,8 +1142,7 @@ def test_options():
     sh("locksettings clear --old 1234", check=False)
     sh("input swipe 500 1500 500 300 200", check=False)
     sh(f"am start -W -n {APP}/dev.pschmitt.tmuxharness.OptionsActivity")
-    sh("input swipe 500 1700 500 300 200")
-    time.sleep(1)
+    to_end()
     flip("Lock the app")
     until(lambda: seen("The phone itself has no lock yet\\."), "it takes a lock that asks for nothing")
     sh("input swipe 500 700 500 1700 200")
@@ -897,12 +1155,12 @@ def test_options():
     turn("before the lock")
     until(lambda: any("Echo: " in n for n in notes()), "no notification before the lock", 60)
     sh(f"am start -W -n {APP}/dev.pschmitt.tmuxharness.OptionsActivity")
-    sh("input swipe 500 1700 500 300 200")
-    time.sleep(1)
+    to_end()
     sh("locksettings set-pin 1234")
     try:
         flip("Lock the app")
         pin()
+        to_end()
         until(lambda: on("Lock the app"), "it is not on")
         until(lambda: not notes(), "a notification from before still tells what it is about")
         sh("input keyevent KEYCODE_HOME")
@@ -926,10 +1184,10 @@ def test_options():
         wait(f"!!document.querySelector(\"a[href^='#/s/']\") || !!{PROMPT}", "it does not open")
         assert "ShortcutInfo {id=claude:" not in sh(f"dumpsys shortcut {APP}"), "the launcher names what is behind the lock"
         sh(f"am start -W -n {APP}/dev.pschmitt.tmuxharness.OptionsActivity")
-        sh("input swipe 500 1700 500 300 200")
-        time.sleep(1)
+        to_end()
         flip("Lock the app")
         pin()
+        to_end()
         until(lambda: not on("Lock the app"), "it is not off")
         sh("input keyevent KEYCODE_BACK")
     finally:
