@@ -111,9 +111,9 @@ class MainActivity : LockedActivity() {
             return handOn()
         }
         if (!Shared.isIn(intent)) return
-        val with = Launcher.chosen(this, intent)
         worker.execute {
             try {
+                val with = Launcher.chosen(this, intent)
                 val read = Shared.read(this, intent)
                 runOnUiThread {
                     shared = read
@@ -170,7 +170,7 @@ class MainActivity : LockedActivity() {
         // It may have changed in the app's settings, or been ended in the page's
         if (::page.isInitialized && page.listens && !switching) page.tell(Told.bell(Alerts.on(this), null))
         if (::view.isInitialized) awake()
-        if (talks.isNotEmpty()) Launcher.show(this, talks)
+        if (talks.isNotEmpty()) launch(talks)
     }
 
     override fun onPause() {
@@ -243,15 +243,18 @@ class MainActivity : LockedActivity() {
             }
 
             Message.Options -> startActivity(Intent(this, OptionsActivity::class.java))
-            is Message.Talks -> {
-                talks = message.all
-                Launcher.show(this, talks)
-            }
+            is Message.Talks -> launch(message.all)
         }
     }
 
     private var terminal = false
     private var talks = emptyList<Message.Named>()
+
+    /** The conversations that the launcher has from now on. Android writes them to the disk, so not on the main thread. */
+    private fun launch(all: List<Message.Named>) {
+        talks = all
+        worker.execute { if (all.isEmpty()) Launcher.clear(this) else Launcher.show(this, all) }
+    }
 
     private fun awake() {
         view.keepScreenOn = terminal && settings.awake
@@ -267,7 +270,7 @@ class MainActivity : LockedActivity() {
             // Signed out on purpose: that is for all of the app. A session that only ran out leaves the notifications on
             if (url == server.at("/auth/signed-out")) {
                 Alerts.off(this@MainActivity)
-                Launcher.clear(this@MainActivity)
+                launch(emptyList())
                 // Else the session comes back if the app is ended now, before the WebView writes that it is gone
                 CookieManager.getInstance().flush()
             }

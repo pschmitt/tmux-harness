@@ -72,7 +72,7 @@
             inputsFrom = more.inputsFrom or [ ];
             packages = [
               androidsdk
-              pkgs.gradle_8
+              pkgs.gradle_9
               pkgs.jdk17_headless
             ]
             ++ more.packages or [ ];

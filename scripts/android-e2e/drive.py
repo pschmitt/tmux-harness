@@ -951,7 +951,13 @@ def test_signout():
     until(lambda: "Watch" in sh(f"dumpsys activity services {APP}"), "the connection has no service")
     ask("fetch('/auth/logout', { method: 'POST' }).then(() => location.assign('/auth/signed-out'))")
     until(lambda: "Watch" not in sh(f"dumpsys activity services {APP}"), "it goes on listening")
-    assert "ShortcutInfo {id=claude:" not in sh(f"dumpsys shortcut {APP}"), "the launcher still has the conversations"
+    named = lambda: "ShortcutInfo {id=claude:" in sh(f"dumpsys shortcut {APP}")
+    until(lambda: not named(), "the launcher still has the conversations")
+    sh("input keyevent KEYCODE_HOME")
+    time.sleep(1)
+    sh(f"am start -W -n {MAIN}")
+    time.sleep(2)
+    assert not named(), "the launcher has the conversations again"
     sh(f"am force-stop {APP}; am start -W -n {MAIN}")
     until(lambda: seen("You are signed out"), "it does not tell")
     shot("20-signed-out")

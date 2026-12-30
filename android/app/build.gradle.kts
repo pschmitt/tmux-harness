@@ -1,6 +1,5 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 // The version of the workspace, whose page and gateway it belongs to
@@ -53,6 +52,8 @@ android {
             matchingFallbacks += "debug"
         }
     }
+    // Its unit tests are the ones that the CI runs; without this there are only those of the debug build
+    testBuildType = "release"
     buildFeatures.buildConfig = true
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -62,6 +63,8 @@ android {
         warningsAsErrors = true
         // Renovate tells of newer versions
         disable += listOf("UnusedAttribute", "MergeRootFrame", "GradleDependency", "AndroidGradlePluginVersion", "NewerVersionAvailable", "OldTargetApi")
+        // About checks that a library brings for calls that are not used here
+        disable += "ObsoleteLintCustomCheck"
     }
 }
 
