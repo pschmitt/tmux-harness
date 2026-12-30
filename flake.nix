@@ -141,51 +141,53 @@
           nixos = import ./nix/test.nix { inherit self pkgs; };
         };
 
-        # For scripts/web-e2e/run.sh
-        devShells.web-e2e = pkgs.mkShell {
-          inputsFrom = [ self.devShells.${system}.default ];
-          packages = with pkgs; [
-            (python3.withPackages (ps: [ ps.playwright ]))
-            jq
-            socat
-            openssh
-            mosh
-          ];
-          PLAYWRIGHT_BROWSERS_PATH = pkgs.playwright-driver.browsers;
-        };
+        devShells = {
+          # For scripts/web-e2e/run.sh
+          web-e2e = pkgs.mkShell {
+            inputsFrom = [ self.devShells.${system}.default ];
+            packages = with pkgs; [
+              (python3.withPackages (ps: [ ps.playwright ]))
+              jq
+              socat
+              openssh
+              mosh
+            ];
+            PLAYWRIGHT_BROWSERS_PATH = pkgs.playwright-driver.browsers;
+          };
 
-        # For android/: `gradle -p android check assembleRelease`
-        devShells.android = androidShell { };
-        # The same with what scripts/android-e2e/run.sh needs, but the phone
-        devShells.android-e2e = androidShell {
-          inputsFrom = [ self.devShells.${system}.default ];
-          packages = with pkgs; [
-            (python3.withPackages (ps: [
-              ps.cryptography
-              ps.websocket-client
-            ]))
-            jq
-            nginx
-            openssl
-          ];
-        };
+          # For android/: `gradle -p android check assembleRelease`
+          android = androidShell { };
+          # The same with what scripts/android-e2e/run.sh needs, but the phone
+          android-e2e = androidShell {
+            inputsFrom = [ self.devShells.${system}.default ];
+            packages = with pkgs; [
+              (python3.withPackages (ps: [
+                ps.cryptography
+                ps.websocket-client
+              ]))
+              jq
+              nginx
+              openssl
+            ];
+          };
 
-        devShells.default = pkgs.mkShell {
-          packages = with pkgs; [
-            cargo
-            rustc
-            rustfmt
-            clippy
-            nodejs
-            pkg-config
-            sqlite
-            tmux
-            util-linux
-            git
-            nixfmt
-            statix
-            deadnix
-          ];
+          default = pkgs.mkShell {
+            packages = with pkgs; [
+              cargo
+              rustc
+              rustfmt
+              clippy
+              nodejs
+              pkg-config
+              sqlite
+              tmux
+              util-linux
+              git
+              nixfmt
+              statix
+              deadnix
+            ];
+          };
         };
       }
     )
