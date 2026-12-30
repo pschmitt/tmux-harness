@@ -12,21 +12,34 @@ export interface Line {
 
 /** The words of an utterance, and its end; `error` as the browser's own speech recognition names it. */
 interface Hearing { heard: (words: string) => void; ended: (error?: string) => void }
-export interface Shares { waiting: boolean; files: File[]; text: string; drop: () => void }
+export interface Shares { waiting: boolean; files: File[]; text: string; to: string; drop: () => void }
+/** What came of the wish to have notifications, or not: how it is now, and what is in the way. */
+interface Belled { on: boolean; problem?: string | null }
 
 export class Native {
   readonly #line?: Line
   #started = false
   /** The phone can write down what is said. */
   listens = $state(false)
+  /** The app has settings of its own, and with them notifications while it is closed. */
+  options = $state(false)
+  /** Those notifications are on. */
+  notes = $state(false)
+  /** They were switched in the app's settings, or their access was ended. */
+  belled?: (on: boolean) => void
+  /** Opens a conversation, or without an id the dialog for a new one: from a notification, the launcher or a tile. */
+  opens?: (id?: string) => void
   /** What Quote in the menu of selected text does, while there is something that can take it. */
   quote?: () => void
   #hearing?: Hearing
   /** A share whose files are still to come. */
-  #share?: { text: string; files: { name: string; type: string }[]; got: File[] }
+  #ringing?: (what: Belled) => void
+  #talks = ''
+  #share?: { text: string; to: string; files: { name: string; type: string }[]; got: File[] }
   #shares?: Shares
   #edge = false
   #dialogs = false
+  #awake = false
 
   constructor(line?: Line) {
     this.#line = line
@@ -42,6 +55,7 @@ export class Native {
     this.#say('ready')
     this.look()
     this.#sayEdge()
+    if (this.#awake) this.awake(true)
     const all = document.getElementsByTagName('dialog')
     new MutationObserver(() => {
       const open = [...all].some((box) => box.open)
@@ -71,6 +85,29 @@ export class Native {
     const color = bars.find((meta) => !meta.media || matchMedia(meta.media).matches)?.content
     if (color) this.#say('look', { color })
   }
+  /** Switches the app's notifications. Android may ask the user first. */
+  bell(on: boolean): Promise<Belled> {
+    this.#ringing?.({ on: this.notes })
+    return new Promise((done) => {
+      this.#ringing = done
+      this.#say('bell', { on })
+    })
+  }
+  settings() {
+    this.#say('options')
+  }
+  /** A terminal is shown: the screen may stay on, if that is wanted. */
+  awake(on: boolean) {
+    this.#awake = on
+    this.#say('awake', { on })
+  }
+  /** The latest conversations, for the launcher's menu and Android's list of targets for sharing. */
+  talks(all: { id: string; title: string }[]) {
+    const now = JSON.stringify(all)
+    if (!this.options || now === this.#talks) return
+    this.#talks = now
+    this.#say('talks', { all })
+  }
   listen(language: string, hearing: Hearing) {
     this.#hearing = hearing
     this.#say('listen', { language })
@@ -89,7 +126,16 @@ export class Native {
     if (data instanceof ArrayBuffer) return this.#file(data)
     if (typeof data !== 'string') return
     const said = JSON.parse(data)
-    if (said.type === 'app') this.listens = said.listens
+    if (said.type === 'app') {
+      this.listens = said.listens
+      this.options = !!said.options
+      this.#bell(!!said.bell)
+    } else if (said.type === 'bell') {
+      this.#bell(said.on)
+      const ringing = this.#ringing
+      this.#ringing = undefined
+      ringing?.(said)
+    } else if (said.type === 'open') this.opens?.(said.id ?? undefined)
     else if (said.type === 'quote') this.quote?.()
     else if (said.type === 'back') this.#say('back', { taken: closeTop() })
     else if (said.type === 'heard') this.#hearing?.heard(said.words)
@@ -98,9 +144,13 @@ export class Native {
       this.#hearing = undefined
       hearing?.ended(said.error)
     } else if (said.type === 'shared') {
-      this.#share = { text: said.text, files: said.files, got: [] }
+      this.#share = { text: said.text, to: said.to ?? '', files: said.files, got: [] }
       await this.#hand()
     }
+  }
+  #bell(on: boolean) {
+    if (on !== this.notes) this.belled?.(on)
+    this.notes = on
   }
   async #file(bytes: ArrayBuffer) {
     const share = this.#share
@@ -122,6 +172,7 @@ export class Native {
     }
     shares.files = share.got
     shares.text = share.text
+    shares.to = share.to
   }
 }
 

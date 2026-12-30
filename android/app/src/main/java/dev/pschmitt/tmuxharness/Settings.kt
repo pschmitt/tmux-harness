@@ -4,9 +4,11 @@ import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import androidx.core.content.edit
+import org.json.JSONException
+import org.json.JSONObject
 
-/** All that the app itself keeps: the address. The session is a cookie of the WebView. */
-class Settings(context: Context) {
+/** All that the app itself keeps, but for its [Token]: the address and what is switched on. The session is a cookie of the WebView. */
+class Settings(private val context: Context) {
     private val kept = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
     var server: Server?
@@ -14,8 +16,42 @@ class Settings(context: Context) {
         set(server) {
             if (server == this.server) return
             // Nothing of one server is left for the next
+            Alerts.off(context)
+            Launcher.clear(context)
             CookieManager.getInstance().removeAllCookies(null)
             WebStorage.getInstance().deleteAllData()
             kept.edit { putString("server", server?.origin) }
         }
+
+    /** Notifications: Allow, Deny and an answer right there. */
+    var answers by switch("answers", true)
+
+    /** The latest conversations in the launcher's menu of the app and among the targets for sharing. */
+    var launcher by switch("launcher", true)
+    var awake by switch("awake", false)
+    var lock by switch("lock", false)
+
+    private fun switch(name: String, usual: Boolean) = object : kotlin.properties.ReadWriteProperty<Settings, Boolean> {
+        override fun getValue(thisRef: Settings, property: kotlin.reflect.KProperty<*>) = kept.getBoolean(name, usual)
+
+        override fun setValue(thisRef: Settings, property: kotlin.reflect.KProperty<*>, value: Boolean) = kept.edit { putBoolean(name, value) }
+    }
+}
+
+/** What the last news said, for when Android ends the app, and for the widget. Only while notifications are on. */
+class Known(context: Context) {
+    private val kept = context.getSharedPreferences("known", Context.MODE_PRIVATE)
+
+    var marks: Map<String, String>?
+        get() = kept.getString("marks", null)?.let { text ->
+            try {
+                val json = JSONObject(text)
+                json.keys().asSequence().associateWith(json::getString)
+            } catch (_: JSONException) {
+                null
+            }
+        }
+        set(marks) = kept.edit { putString("marks", marks?.let { JSONObject(it).toString() }) }
+
+    fun clear() = kept.edit(commit = true) { clear() }
 }

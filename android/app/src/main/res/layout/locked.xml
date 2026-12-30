@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/ground"
+    android:clickable="true"
+    android:focusable="true"
+    android:gravity="center"
+    android:orientation="vertical"
+    android:padding="28dp"
+    tools:ignore="Overdraw">
+
+    <ImageView
+        android:layout_width="108dp"
+        android:layout_height="108dp"
+        android:importantForAccessibility="no"
+        android:src="@mipmap/launcher" />
+
+    <TextView
+        style="@style/Title"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:layout_marginBottom="24dp"
+        android:accessibilityHeading="true"
+        android:text="@string/locked" />
+
+    <Button
+        android:id="@+id/unlock"
+        style="@style/Act"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:drawableStart="@drawable/unlock"
+        android:text="@string/unlock" />
+</LinearLayout>

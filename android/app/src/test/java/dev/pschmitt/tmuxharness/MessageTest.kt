@@ -19,10 +19,20 @@ class MessageTest {
         assertEquals(Message.Hush(false), Message.parse("""{"type":"hush","drop":false}"""))
     }
 
+    @Test fun takesWhatIsForThePhone() {
+        assertEquals(Message.Bell(true), Message.parse("""{"type":"bell","on":true}"""))
+        assertEquals(Message.Awake(false), Message.parse("""{"type":"awake","on":false}"""))
+        assertEquals(Message.Options, Message.parse("""{"type":"options"}"""))
+        assertEquals(
+            Message.Talks(listOf(Message.Named("lap/claude:1", "Fix it"))),
+            Message.parse("""{"type":"talks","all":[{"id":"lap/claude:1","title":" Fix\n it"},{"id":"","title":"x"},{"id":"a\nb","title":"x"},{"id":"c","title":" "},{"id":"5th","title":"x"}]}"""),
+        )
+    }
+
     @Test fun dropsAnythingElse() {
         for (text in listOf(
             null, "", "x", "[]", "{}", """{"type":"open","url":"https://evil.example"}""", """{"type":"edge"}""", """{"type":"edge","on":"maybe"}""",
-            """{"type":"look","color":"red"}""", """{"type":"look","color":"#1b2029ff"}""", """{"type":"ready","x":"${"y".repeat(2000)}"}""",
+            """{"type":"look","color":"red"}""", """{"type":"look","color":"#1b2029ff"}""", """{"type":"ready","x":"${"y".repeat(5000)}"}""",
         )) {
             assertNull("$text", Message.parse(text))
         }

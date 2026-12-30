@@ -28,6 +28,17 @@
         <item name="android:textColor">@color/on_act</item>
         <item name="android:textSize">17sp</item>
     </style>
+    <style name="Choice">
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:minHeight">56dp</item>
+        <item name="android:textColor">@color/text</item>
+        <item name="android:textSize">17sp</item>
+    </style>
+    <style name="Note" parent="Words">
+        <item name="android:textSize">14sp</item>
+        <item name="android:paddingEnd">56dp</item>
+        <item name="android:paddingBottom">10dp</item>
+    </style>
     <style name="Plain" parent="Act">
         <item name="android:background">?android:attr/selectableItemBackground</item>
         <item name="android:drawableTint">@color/act</item>

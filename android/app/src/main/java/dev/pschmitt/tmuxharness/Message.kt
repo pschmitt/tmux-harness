@@ -1,5 +1,6 @@
 package dev.pschmitt.tmuxharness
 
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -26,9 +27,23 @@ sealed interface Message {
     /** Enough. `drop`: forget what was said. */
     data class Hush(val drop: Boolean) : Message
 
+    /** Notifications while the app is closed. */
+    data class Bell(val on: Boolean) : Message
+
+    /** A terminal is shown, or not any more. */
+    data class Awake(val on: Boolean) : Message
+
+    /** Show the app's own settings. */
+    data object Options : Message
+
+    /** The latest conversations, for the launcher and for sharing. */
+    data class Talks(val all: List<Named>) : Message
+
+    data class Named(val id: String, val title: String)
+
     companion object {
         fun parse(text: String?): Message? {
-            if (text == null || text.length > 1024) return null
+            if (text == null || text.length > 4096) return null
             return try {
                 val json = JSONObject(text)
                 when (json.getString("type")) {
@@ -39,12 +54,22 @@ sealed interface Message {
                     "back" -> Back(json.getBoolean("taken"))
                     "listen" -> Listen(json.getString("language").takeIf { it.matches(Regex("[A-Za-z0-9-]{2,35}")) } ?: "")
                     "hush" -> Hush(json.getBoolean("drop"))
+                    "bell" -> Bell(json.getBoolean("on"))
+                    "awake" -> Awake(json.getBoolean("on"))
+                    "options" -> Options
+                    "talks" -> talks(json.getJSONArray("all"))
                     else -> null
                 }
             } catch (_: JSONException) {
                 null
             }
         }
+
+        private fun talks(all: JSONArray) = Talks(
+            (0 until minOf(all.length(), 4)).map { all.getJSONObject(it) }
+                .map { Named(it.getString("id"), it.getString("title").filterNot(Char::isISOControl).trim()) }
+                .filter { it.id.length in 1..300 && it.id.none(Char::isISOControl) && it.title.isNotEmpty() },
+        )
 
         private fun color(text: String): Int? =
             Regex("#([0-9a-fA-F]{6})").matchEntire(text)?.let { it.groupValues[1].toInt(16) or (0xff shl 24) }
@@ -56,7 +81,15 @@ sealed interface Message {
 
 /** What the app says to the page. */
 object Told {
-    fun app(listens: Boolean, files: Boolean) = say("app", "listens" to listens, "files" to files)
+    /** What the app can do. [bell]: whether its notifications are on. */
+    fun app(listens: Boolean, files: Boolean, bell: Boolean) =
+        say("app", "listens" to listens, "files" to files, "options" to true, "bell" to bell)
+
+    /** Of [Message.Bell]: how it is now, and what went wrong. */
+    fun bell(on: Boolean, problem: String?) = say("bell", "on" to on, "problem" to problem)
+
+    /** Open this conversation; null: the dialog for a new one. */
+    fun open(id: String?) = say("open", "id" to id)
     fun quote() = say("quote")
     fun back() = say("back")
     fun heard(words: String) = say("heard", "words" to words)
@@ -64,11 +97,12 @@ object Told {
     /** Of [Message.Listen]; `error`: as the browser's own speech recognition names them. */
     fun heardAll(error: String?) = say("silence", "error" to error)
 
-    /** The files follow, one message each and in this order. */
-    fun shared(text: String, files: List<Shared.File>) = say(
+    /** The files follow, one message each and in this order. [to]: the conversation it was shared with, if that is known. */
+    fun shared(text: String, files: List<Shared.File>, to: String? = null) = say(
         "shared",
+        "to" to to,
         "text" to text,
-        "files" to org.json.JSONArray(files.map { JSONObject(mapOf("name" to it.name, "type" to it.type)) }),
+        "files" to JSONArray(files.map { JSONObject(mapOf("name" to it.name, "type" to it.type)) }),
     )
 
     private fun say(type: String, vararg more: Pair<String, Any?>) =

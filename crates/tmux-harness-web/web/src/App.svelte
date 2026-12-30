@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowLeftRight, SlidersHorizontal, ArrowUp, Bell, BellOff, BellRing, Brain, Cog, Cpu, Download, History as Clock, Keyboard, LogOut, House, Palette as Paint, PanelLeft, PencilLine, Plus, Search, Shield, Square, SquareTerminal, SunMoon, TextCursorInput, LogIn, X } from '@lucide/svelte'
+  import { ArrowDown, ArrowLeftRight, SlidersHorizontal, ArrowUp, Bell, BellOff, BellRing, Brain, Cog, Cpu, Download, History as Clock, Keyboard, LogOut, House, Palette as Paint, PanelLeft, PencilLine, Plus, Search, Shield, Smartphone, Square, SquareTerminal, SunMoon, TextCursorInput, LogIn, X } from '@lucide/svelte'
   import CloseButton from './CloseButton.svelte'
   import { onMount, tick, untrack } from 'svelte'
   import { fly } from 'svelte/transition'
@@ -41,7 +41,7 @@
   import { grouped, needsYou, sessions } from './lib/sessions.svelte'
   import { seen } from './lib/seen.svelte'
   import { native } from './lib/native.svelte'
-  import { remember, shared } from './lib/shared.svelte'
+  import { recent, remember, shared } from './lib/shared.svelte'
   import { shortPath } from './lib/timeline'
   import { installing, watchClicks } from './lib/pwa.svelte'
   import { app, composer, stopAgent } from './lib/menus'
@@ -87,6 +87,7 @@
   const openingToo = swipe({ ...pulling, on: (target) => opens(target) && !current, within: 350 })
 
   $effect(() => native.edge(phone.current && !drawer))
+  $effect(() => native.awake(!!terminal))
 
   function start(what: 'new' | 'history' | 'settings', on?: string, agent = '') {
     place = on ?? here
@@ -285,6 +286,7 @@
     ...(installing.prompt ? [{ name: 'Install as an app', hint: 'In a window of its own', icon: Download, run: () => void installing.ask() }] : []),
     { name: prefs.bell ? 'Turn the bell off' : 'Turn the bell on', hint: 'Rings when an agent needs you or is done', icon: prefs.bell ? BellOff : Bell, run: () => void bell() },
     { name: 'Settings', hint: 'Appearance, usage limits, notifications', icon: Cog, run: () => start('settings') },
+    ...(native.options ? [{ name: 'App settings', hint: 'Notifications, lock, sharing', icon: Smartphone, run: () => native.settings() }] : []),
     ...themes.filter((t) => t !== prefs.theme).map((t) => ({ name: `Theme: ${themeNames[t]}`, hint: 'Colours', icon: Paint, run: () => setTheme(t) })),
     { name: `Light or dark: ${after(schemes, prefs.scheme)}`, hint: `Now ${prefs.scheme}`, icon: SunMoon, run: () => setScheme(after(schemes, prefs.scheme)) },
   ])
@@ -345,6 +347,7 @@
     mark(null)
     shortcut()
     void shared.look()
+    native.opens = (id) => (id ? open(id) : start('new'))
     native.start(shared)
     const wake = () => { if (!document.hidden) void outbox.load().then(() => outbox.wake()) }
     wake()
@@ -362,6 +365,14 @@
   $effect(() => { void [held, terminal, sheet === 'palette']; void windows.refresh() })
 
   $effect(() => { if (current) remember(current) })
+  // For the Android app, once the conversations are known
+  $effect(() => {
+    void current
+    if (!native.options || !sessions.all.length) return
+    const latest = recent().map((id) => sessions.find(id)).filter((s) => !!s)
+    const all = [...new Set([...latest, ...grouped(sessions.all).flatMap((g) => g.sessions)])]
+    native.talks(all.slice(0, 4).map((s) => ({ id: s.id, title: (s.title || s.windowName).slice(0, 80) })))
+  })
   // Its terminal shows as well what is new in it
   $effect(() => {
     const s = current ? sessions.find(current) : terminal ? sessions.all.find((s) => s.windowId === windowId(terminal)) : undefined

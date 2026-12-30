@@ -36,4 +36,49 @@
     <string name="share_too_large">That is too large to share. Attach it in the conversation instead.</string>
     <string name="share_unreadable">What was shared could not be read.</string>
     <string name="old_webview">Files cannot be shared with this version of Android System WebView. Update it.</string>
+
+    <string name="options">App settings</string>
+    <string name="version">tmux-harness %1$s (%2$d)</string>
+    <string name="notes">Notifications</string>
+    <string name="notes_how">When an agent needs you or is done, also while the app is closed. The app then keeps a connection to the server, and is one of the Connected apps in the page\'s settings.</string>
+    <string name="notes_refused">Android does not let the app show notifications. Allow them in Android\'s settings.</string>
+    <string name="notes_signed_out">Sign in first, then switch them on.</string>
+    <string name="notes_unwilling">This server has no notifications for apps.</string>
+    <string name="notes_keystore">The phone\'s store for keys does not answer. Try it again.</string>
+    <string name="answers">Answer in the notification</string>
+    <string name="answers_how">Allow or deny what an agent asks, and write the next prompt. A locked phone asks for its lock first. Not together with the app\'s own lock.</string>
+    <string name="sounds">Sounds and more, in Android\'s settings</string>
+    <string name="battery">If they come late: allow the app unrestricted battery use</string>
+    <string name="launcher">Conversations outside the app</string>
+    <string name="launcher_how">The latest four, by their titles, when you hold the app\'s icon and when another app shares something.</string>
+    <string name="awake">Screen stays on in a terminal</string>
+    <string name="lock">Lock the app</string>
+    <string name="lock_how">Asks for your finger, face or the phone\'s lock when you come back after a minute, and hides the app in the list of recent ones.</string>
+    <string name="lock_impossible">The phone itself has no lock yet.</string>
+    <string name="locked">The app is locked</string>
+    <string name="unlock">Unlock</string>
+
+    <string name="channel_asks">An agent needs you</string>
+    <string name="channel_done">An agent is done</string>
+    <string name="channel_line">Connection to the server</string>
+    <string name="listening">Listens for your agents</string>
+    <string name="needs_you">Needs you</string>
+    <string name="failed">Failed</string>
+    <string name="working">Working</string>
+    <string name="done">Done</string>
+    <string name="allow">Allow</string>
+    <string name="deny">Deny</string>
+    <string name="reply">Reply</string>
+    <string name="next_prompt">Next prompt</string>
+    <string name="not_answered">Your answer did not arrive, or the question was over. Look into the conversation.</string>
+    <string name="not_sent">Not sent: %1$s</string>
+    <string name="ended">Notifications are off</string>
+    <string name="ended_how">The app was removed from the Connected apps, or its access ran out. Switch them on again here.</string>
+
+    <string name="new_talk">New conversation</string>
+    <string name="widget_add">Put a widget with your agents on the home screen</string>
+    <string name="widget_about">Agents that need you, work or are done</string>
+    <string name="widget_off">Switch on Notifications in the app\'s settings to see your agents here.</string>
+    <string name="widget_locked">The app is locked.</string>
+    <string name="widget_quiet">All quiet. Nothing needs you.</string>
 </resources>

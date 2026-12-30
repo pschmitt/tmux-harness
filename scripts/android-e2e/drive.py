@@ -10,12 +10,14 @@ its own alone, puts the rotation back, and signs in without the browser.
 
 import base64
 import hashlib
+import http.client
 import http.cookiejar
 import json
 import os
 import pathlib
 import re
 import secrets
+import socket
 import ssl
 import subprocess
 import sys
@@ -34,7 +36,7 @@ PORT = int(os.environ["PORT"])
 SERVER = f"localhost:{PORT}"
 PHONE = os.environ.get("PHONE") == "1"
 # What a phone in use is spared: they show its files, or open or change its browser
-CONTAINER_ONLY = {"signin", "files", "outside"}
+CONTAINER_ONLY = {"signin", "files", "outside", "widget"}
 PICTURE = "tmux-harness-e2e.png"
 
 
@@ -190,11 +192,13 @@ def dialog(name):
 
 def talk():
     """The app, with the conversation open and nothing over it."""
-    if APP not in top():
-        sh(f"am start -W -n {MAIN}")
+    sh("cmd statusbar collapse", check=False)
+    if APP not in top() or "OptionsActivity" in top():
+        sh(f"am start -W --activity-clear-top -n {MAIN}")
     ask("document.querySelectorAll('dialog[open]').forEach((d) => d.close())")
     if not ask(f"!!{PROMPT}"):
-        ask("location.hash = document.querySelector(\"a[href^='#/s/']\")?.getAttribute('href') ?? location.hash")
+        wait("!!document.querySelector(\"a[href^='#/s/']\")", "no conversation in the list")
+        ask("location.hash = document.querySelector(\"a[href^='#/s/']\").getAttribute('href')")
     wait(f"!!{PROMPT} && document.body.innerText.includes('Berlin')", "the conversation is not there")
 
 
@@ -547,10 +551,293 @@ def test_frames():
     until(lambda: "MainActivity" in top(), "the question stays")
 
 
-def test_signout():
-    """Signing out in the page signs the app out, and the browser is asked anew."""
+def tell(words):
+    """Types into the agent's own terminal."""
+    subprocess.run(["tmux", "-S", os.environ["TMUX_SOCKET"], "send-keys", "-t", "main:0.0", words, "Enter"], check=True)
+
+
+class Daemon(http.client.HTTPConnection):
+    def __init__(self):
+        super().__init__("localhost", timeout=10)
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.connect(f"{os.environ['WORK']}/d.sock")
+
+    def ask(self, method, path, body=None):
+        self.request(method, path, json.dumps(body) if body else None, {"Content-Type": "application/json"})
+        return json.loads(self.getresponse().read() or b"null")
+
+
+def turn(prompt):
+    """A turn of the agent, with its hooks: they tell that it is done."""
+    all_of = Daemon().ask("GET", "/v1/sessions")
+    s = (all_of["sessions"] if isinstance(all_of, dict) else all_of)[0]
+
+    def hook(name, **event):
+        said = {"session_id": s["id"].split(":", 1)[1], "transcript_path": s["transcriptPath"], "hook_event_name": name, **event}
+        Daemon().ask("POST", "/v1/hook", {"pane_id": s["paneId"], "event": said})
+
+    hook("UserPromptSubmit", prompt=prompt)
+    tell(prompt)
+    until(lambda: f"Echo: **{prompt}**" in log(), "the agent does not answer")
+    hook("Stop")
+
+
+def log():
+    """All that the agent wrote down."""
+    return "".join(f.read_text() for f in pathlib.Path(os.environ["WORK"]).glob(".claude/projects/*/*.jsonl"))
+
+
+def notes():
+    """What the app shows in the notification shade, as Android keeps it, without the line of its connection."""
+    all_of = sh("dumpsys notification --noredact").split("NotificationRecord(")
+    return [n for n in all_of[1:] if f"pkg={APP}" in n and "channel=line" not in n and re.search("channel=(asks|done)", n)]
+
+
+def shade(on):
+    sh(f"cmd statusbar {'expand-notifications' if on else 'collapse'}")
+    time.sleep(1)
+
+
+def command(name):
+    """One of the page's search."""
+    ask("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true }))")
+    find = f"[...document.querySelectorAll('dialog[open] [role=option]')].find((o) => o.textContent.includes({json.dumps(name)}))"
+    wait(f"!!{find}", f"no {name!r} in the search")
+    ask(f"{find}.scrollIntoView({{ block: 'center' }})")
+    time.sleep(0.5)
+    press(find)
+
+
+def test_launcher():
+    """The latest conversations are in the launcher's menu, and something shared with one of them goes right there."""
     talk()
-    ask("fetch('/auth/logout', { method: 'POST' }).then(() => location.reload())")
+    held = until(lambda: re.search(r"ShortcutInfo \{id=(claude:[^,]+)", sh(f"dumpsys shortcut {APP}")), "no shortcut to the conversation")
+    ask("location.hash = '#/'")
+    sh(f"am start -W -a android.intent.action.VIEW -d 'dev.pschmitt.tmuxharness:/s/{urllib.parse.quote(held[1], safe='')}' -n {MAIN}")
+    wait(f"!!{PROMPT}", "the shortcut does not open the conversation")
+    ask("location.hash = '#/'")
+    wait(f"!{PROMPT}", "it stays")
+    sh(f"am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'words for this one' --es android.intent.extra.shortcut.ID '{held[1]}' -n {MAIN}")
+    wait(f"!!{PROMPT} && {TOLD}.includes('words for this one')", "it is not in the prompt of that conversation")
+    assert not ask("!!document.querySelector('dialog[open]')"), "it asks again"
+    clear()
+
+
+def test_tile():
+    """The tile of the quick settings opens the dialog for a new conversation."""
+    talk()
+    tile = f"{APP}/dev.pschmitt.tmuxharness.NewTile"
+    sh(f"cmd statusbar add-tile {tile}")
+    try:
+        time.sleep(2)
+        sh("input keyevent KEYCODE_HOME")
+        sh(f"cmd statusbar click-tile {tile}")
+        until(lambda: APP in top(), "the tile does not open the app")
+        wait(dialog("New conversation"), "no dialog for a new conversation")
+        time.sleep(1)
+        shot("21-new")
+    finally:
+        sh(f"cmd statusbar remove-tile {tile}; cmd statusbar collapse")
+    ask("document.querySelectorAll('dialog[open]').forEach((d) => d.close())")
+
+
+def allow():
+    """Notifications, if Android asks for them."""
+    if int(sh("getprop ro.build.version.sdk")) < 33 or "POST_NOTIFICATIONS: granted=true" in sh(f"dumpsys package {APP}"):
+        return
+    until(lambda: "GrantPermissions" in top(), "Android does not ask")
+    time.sleep(1)
+    shot("22-may-it")
+    tap("Allow")
+
+
+def test_widget():
+    """The widget tells who works and who needs somebody, and opens the conversation."""
+    talk()
+    command("App settings")
+    until(lambda: "OptionsActivity" in top(), "the page does not open the app's settings")
+    notes_on = until(lambda: next((n for n in screen() if n.get("text") == "Notifications" and n.get("checkable") == "true"), None), "no switch")
+    if notes_on.get("checked") != "true":
+        x, y, right, bottom = bounds(notes_on)
+        sh(f"input tap {(x + right) // 2} {(y + bottom) // 2}")
+    allow()
+    tap("Put a widget.*")
+    tap("Add automatically|Add to home screen|Add")
+    time.sleep(2)
+    sh("input keyevent KEYCODE_HOME")
+    time.sleep(1)
+    sh("input keyevent KEYCODE_HOME")
+    if seen("New conversation") is None:
+        # On the next page, if the first has no room
+        sh("input swipe 900 1300 100 1300 200")
+    until(lambda: seen("New conversation"), "the widget is not on the home screen")
+    tell("ask")
+    until(lambda: seen("Needs you"), "the widget does not tell that an agent asks")
+    # The notification lies over it at first
+    until(lambda: seen("Allow") is None, "the notification stays on top")
+    time.sleep(1)
+    shot("27-widget")
+    tap("Needs you")
+    until(lambda: APP in top(), "the widget does not open the app")
+    wait(f"document.body.innerText.includes('touch hello.txt')", "it does not open the conversation")
+    tell("1")
+    command("Turn the bell off")
+    wait("localStorage.bell === 'off'", "the bell stays on")
+
+
+def test_notes():
+    """With the bell on the app tells of agents while it is closed, and they can be answered right there."""
+    if not PHONE:
+        # This ends the app. Out of sight, as only then the WebView writes down at once what the page keeps
+        sh("input keyevent KEYCODE_HOME")
+        time.sleep(3)
+        sh(f"pm revoke {APP} android.permission.POST_NOTIFICATIONS", check=False)
+        time.sleep(1)
+    talk()
+    command("Turn the bell on")
+    allow()
+    wait("document.body.innerText.includes('a notification while the app is not open')", "the page does not say that they are on")
+    until(lambda: "Watch" in sh(f"dumpsys activity services {APP}"), "the connection has no service")
+    held = lambda: ask("fetch('/auth/apps').then((r) => r.text())")
+    until(lambda: "tmux-harness, " in held(), "it is not among the connected apps")
+
+    time.sleep(3)
+    tell("ask")
+    wait("document.body.innerText.includes('touch hello.txt')", "the page does not show the question")
+    time.sleep(2)
+    assert not notes(), "it tells of what is looked at"
+    tell("1")
+    wait("document.body.innerText.includes('You pressed 1.')", "no answer")
+
+    sh("input keyevent KEYCODE_HOME")
+    time.sleep(2)
+    tell("ask")
+    until(lambda: any("touch hello.txt" in n for n in notes()), "no notification of a question")
+    shade(True)
+    if seen("Allow") is None:
+        tap("Expand")
+    until(lambda: seen("Allow"), "no Allow")
+    until(lambda: seen("Deny"), "no Deny")
+    time.sleep(1)
+    shot("23-asks")
+    tap("Deny")
+    until(lambda: not notes(), "the notification stays after the answer")
+    until(lambda: "You pressed 2." in log(), "the answer did not arrive")
+    shade(False)
+
+    # The connection comes back after the server was away
+    nginx(False)
+    time.sleep(2)
+    nginx(True)
+    time.sleep(8)
+    turn("all well")
+    until(lambda: any("Echo: " in n for n in notes()), "no notification that it is done", 60)
+    shade(True)
+    if seen("Reply") is None:
+        tap("Expand")
+    tap("Reply")
+    time.sleep(1.5)
+    write("from the shade")
+    time.sleep(1)
+    shot("24-reply")
+    tap("Send")
+    until(lambda: re.search("from the shade", log(), re.I), "the reply did not arrive")
+    shade(False)
+
+    ask("location.hash = '#/'")
+    # The answer comes after the news that it is done
+    turn("look at this")
+    until(lambda: any("Echo: " in n for n in notes()), "no notification of the next answer")
+    shade(True)
+    tap("Echo: .*look at this.*")
+    until(lambda: APP in top(), "the notification does not open the app")
+    wait(f"!!{PROMPT}", "it does not open the conversation")
+    until(lambda: not notes(), "it stays when it was opened")
+
+
+def test_options():
+    """The app's own settings: each switch does what it says, and off leaves nothing."""
+    talk()
+    command("App settings")
+    until(lambda: "OptionsActivity" in top(), "the page does not open the app's settings")
+    time.sleep(1)
+    shot("25-options")
+    switch = lambda name: until(lambda: next((n for n in screen() if n.get("text") == name and n.get("checkable") == "true"), None), f"no {name}")
+    on = lambda name: switch(name).get("checked") == "true"
+    assert on("Notifications"), "it does not know that notifications are on"
+
+    def flip(name):
+        x, y, right, bottom = bounds(switch(name))
+        sh(f"input tap {(x + right) // 2} {(y + bottom) // 2}")
+
+    flip("Conversations outside the app")
+    until(lambda: "ShortcutInfo {id=claude:" not in sh(f"dumpsys shortcut {APP}"), "the shortcuts stay")
+    flip("Conversations outside the app")
+    flip("Notifications")
+    until(lambda: not on("Notifications"), "they stay on")
+    until(lambda: "Watch" not in sh(f"dumpsys activity services {APP}"), "the service stays")
+    sh("input keyevent KEYCODE_BACK")
+    until(lambda: "MainActivity" in top(), "Back does not go to the page")
+    until(lambda: "tmux-harness, " not in ask("fetch('/auth/apps').then((r) => r.text())"), "it is still a connected app")
+    assert ask("localStorage.getItem('bell')") == "off", "the page's bell stays on"
+    until(lambda: "ShortcutInfo {id=claude:" in sh(f"dumpsys shortcut {APP}"), "the shortcuts do not come back")
+    if PHONE:
+        return
+
+    # The lock, with a lock of the phone to ask for
+    sh("locksettings clear --old 1234", check=False)
+    sh("input swipe 500 1500 500 300 200", check=False)
+    sh(f"am start -W -n {APP}/dev.pschmitt.tmuxharness.OptionsActivity")
+    sh("input swipe 500 1700 500 300 200")
+    time.sleep(1)
+    flip("Lock the app")
+    until(lambda: seen("The phone itself has no lock yet\\."), "it takes a lock that asks for nothing")
+    sh("locksettings set-pin 1234")
+    try:
+        flip("Lock the app")
+        pin()
+        until(lambda: on("Lock the app"), "it is not on")
+        sh(f"am force-stop {APP}; am start -W -n {MAIN}")
+        time.sleep(2)
+        # Some do not take a picture of Android's question
+        try:
+            shot("26-locked")
+        except RuntimeError:
+            pass
+        assert not any(n.get("class") == "android.webkit.WebView" for n in screen()), "the page is there behind the lock"
+        pin()
+        wait(f"!!document.querySelector(\"a[href^='#/s/']\") || !!{PROMPT}", "it does not open")
+        assert "ShortcutInfo {id=claude:" not in sh(f"dumpsys shortcut {APP}"), "the launcher names what is behind the lock"
+        sh(f"am start -W -n {APP}/dev.pschmitt.tmuxharness.OptionsActivity")
+        sh("input swipe 500 1700 500 300 200")
+        time.sleep(1)
+        flip("Lock the app")
+        pin()
+        until(lambda: not on("Lock the app"), "it is not off")
+        sh("input keyevent KEYCODE_BACK")
+    finally:
+        sh("locksettings clear --old 1234")
+
+
+def pin():
+    until(lambda: any(n.get("password") == "true" or n.get("class") == "android.widget.EditText" for n in screen()), "nothing asks for the PIN")
+    time.sleep(2)
+    sh("input text 1234; sleep 0.5; input keyevent KEYCODE_ENTER")
+    until(lambda: "BiometricPrompt" not in sh("dumpsys window | grep mCurrentFocus"), "the PIN is not taken")
+
+
+def test_signout():
+    """Signing out in the page signs the app out, with all that it kept, and the browser is asked anew."""
+    talk()
+    if "Watch" not in sh(f"dumpsys activity services {APP}"):
+        command("Turn the bell on")
+    until(lambda: "Watch" in sh(f"dumpsys activity services {APP}"), "the connection has no service")
+    ask("fetch('/auth/logout', { method: 'POST' }).then(() => location.assign('/auth/signed-out'))")
+    until(lambda: "Watch" not in sh(f"dumpsys activity services {APP}"), "it goes on listening")
+    assert "ShortcutInfo {id=claude:" not in sh(f"dumpsys shortcut {APP}"), "the launcher still has the conversations"
+    sh(f"am force-stop {APP}; am start -W -n {MAIN}")
     until(lambda: seen("You are signed out"), "it does not tell")
     shot("20-signed-out")
 
@@ -571,6 +858,7 @@ def main():
     if not sys.argv[1:]:
         chosen = [name for name in chosen if name != "hold" and (PHONE or name != "session")]
     failed = []
+    sh("cmd statusbar collapse", check=False)
     began = sh("date '+%m-%d %H:%M:%S.000'")
     for name in chosen:
         start = time.time()
@@ -582,6 +870,8 @@ def main():
             print(f"FAIL {name} {time.time() - start:.0f}s: {type(e).__name__}: {str(e)[:700]}", flush=True)
             try:
                 shot(f"failed-{name}")
+                if not PHONE:
+                    (OUT / f"failed-{name}.txt").write_text("\n---\n".join(notes()) + "\n" + top() + adb("exec-out", "cat", "/sdcard/ui.xml"))
             except Exception:  # noqa: BLE001
                 pass
     if not PHONE:

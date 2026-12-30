@@ -27,16 +27,27 @@ function chime(rising: boolean) {
   })
 }
 
+function set(on: boolean) {
+  prefs.bell = on
+  localStorage.setItem('bell', on ? 'on' : 'off')
+}
+// The app's notifications and the bell are one switch, wherever it is pressed
+native.belled = set
+
 /** Turns the bell on or off; the answer says what it can do here. */
 export async function toggleBell(): Promise<string> {
-  prefs.bell = !prefs.bell
-  localStorage.setItem('bell', prefs.bell ? 'on' : 'off')
+  set(!prefs.bell)
   if (!prefs.bell) {
+    if (native.notes) void native.bell(false)
     void push.leave()
     return 'Bell off'
   }
   chime(true)
-  if (native.on) return 'Bell on: a sound only, as the app has no notifications yet'
+  if (native.on) {
+    if (!native.options) return 'Bell on: a sound only. A newer app has notifications too'
+    const { on, problem } = await native.bell(true)
+    return on ? 'Bell on: a sound, and a notification while the app is not open' : `Bell on: a sound only. ${problem ?? ''}`
+  }
   const allowed = 'Notification' in window && (await Notification.requestPermission()) === 'granted'
   if (allowed) await push.join()
   if (push.on) return 'Bell on: a sound, and a notification while the page is hidden or closed'
@@ -55,6 +66,8 @@ export function ring(all: Session[], looking: string, open: (id: string) => void
     const asks = s.state === 'waiting' || s.state === 'error'
     if (!asks && !(s.state === 'done' && was === 'working')) continue
     if (!document.hidden && s.id === looking) continue
+    // Out of sight the app tells of it, with a sound of its own
+    if (native.notes && document.hidden) continue
     chime(asks)
     // The gateway sends it, with more to it
     if (push.on) continue

@@ -44,6 +44,8 @@ fi
 dir=$(mktemp -d /tmp/tmp.XXXXXXXXXX)
 pids=()
 cleanup() {
+  # One that is gone already must not keep the others alive
+  set +e
   ((${#pids[@]})) && kill "${pids[@]}" 2>/dev/null
   # The tests stop it and start it again
   [[ ! -f $dir/nginx.pid ]] || kill "$(<"$dir/nginx.pid")" 2>/dev/null
@@ -58,8 +60,8 @@ chmod +x "$dir/bin/claude"
 (
   # Nothing of whoever runs this: their agents' folders and settings would show up on the phone
   while read -r name; do
-    [[ $name == PATH ]] || unset "$name"
-  done < <(compgen -e)
+    [[ $name == PATH ]] || export -n "$name"
+  done < <(awk 'BEGIN { for (name in ENVIRON) print name }')
   export HOME=$dir PATH=$dir/bin:$PATH SHELL=/bin/sh LANG=C.UTF-8 XDG_RUNTIME_DIR=$dir/run
   export XDG_STATE_HOME=$dir/state XDG_DATA_HOME=$dir/data XDG_CACHE_HOME=$dir/cache
   python3 "$repo/scripts/web-e2e/e2e.py" seed "$dir/work/app" >"$dir/seed.jsonl"

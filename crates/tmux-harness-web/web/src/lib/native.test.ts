@@ -15,7 +15,7 @@ vi.stubGlobal('MutationObserver', class { observe() {} })
 function app() {
   const said: { type: string }[] = []
   const line: Line = { postMessage: (text) => void said.push(JSON.parse(text)), onmessage: null }
-  const shares: Shares = { waiting: false, files: [], text: '', drop: vi.fn(() => { shares.waiting = false }) }
+  const shares: Shares = { waiting: false, files: [], text: '', to: '', drop: vi.fn(() => { shares.waiting = false }) }
   const native = new Native(line)
   const tell = async (data: unknown) => {
     line.onmessage!({ data: data instanceof ArrayBuffer ? data : JSON.stringify(data) })
@@ -28,7 +28,7 @@ describe('the line to the Android app', () => {
   it('is silent in a browser', () => {
     const native = new Native()
     expect(native.on).toBe(false)
-    native.start({ waiting: false, files: [], text: '', drop: () => {} })
+    native.start({ waiting: false, files: [], text: '', to: '', drop: () => {} })
     native.edge(true)
     native.quotable(true)
     native.look()
@@ -61,6 +61,44 @@ describe('the line to the Android app', () => {
     await tell({ type: 'heard', words: 'late' })
     expect(hearing.heard.mock.calls).toEqual([['hallo']])
     expect(hearing.ended.mock.calls).toEqual([['no-speech']])
+  })
+  it('has one bell with the app', async () => {
+    const { native, said, shares, tell } = app()
+    native.belled = vi.fn()
+    native.start(shares)
+    await tell({ type: 'app', listens: false, options: true, bell: false })
+    expect([native.options, native.notes]).toEqual([true, false])
+    expect(native.belled).not.toHaveBeenCalled()
+    const first = native.bell(true)
+    expect(said.at(-1)).toEqual({ type: 'bell', on: true })
+    await tell({ type: 'bell', on: false, problem: 'Not allowed.' })
+    expect(await first).toMatchObject({ on: false, problem: 'Not allowed.' })
+    const second = native.bell(true)
+    await tell({ type: 'bell', on: true })
+    expect((await second).on).toBe(true)
+    // Switched off in the app's own settings
+    await tell({ type: 'bell', on: false })
+    expect((native.belled as ReturnType<typeof vi.fn>).mock.calls).toEqual([[true], [false]])
+  })
+  it('opens what the phone says, and tells it the latest conversations once', async () => {
+    const { native, said, shares, tell } = app()
+    native.opens = vi.fn()
+    native.start(shares)
+    native.talks([{ id: 'a', title: 'A' }])
+    expect(said.some((s) => s.type === 'talks')).toBe(false)
+    await tell({ type: 'app', options: true })
+    native.talks([{ id: 'a', title: 'A' }])
+    native.talks([{ id: 'a', title: 'A' }])
+    expect(said.filter((s) => s.type === 'talks')).toEqual([{ type: 'talks', all: [{ id: 'a', title: 'A' }] }])
+    await tell({ type: 'open', id: 'lap/claude:1' })
+    await tell({ type: 'open', id: null })
+    expect((native.opens as ReturnType<typeof vi.fn>).mock.calls).toEqual([['lap/claude:1'], [undefined]])
+  })
+  it('knows with which conversation something was shared', async () => {
+    const { native, shares, tell } = app()
+    native.start(shares)
+    await tell({ type: 'shared', text: 'a passage', to: 'claude:1', files: [] })
+    expect(shares.to).toBe('claude:1')
   })
   it('takes shared text at once, and files when all are there', async () => {
     const { native, shares, tell } = app()

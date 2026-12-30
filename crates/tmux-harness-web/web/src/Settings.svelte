@@ -4,8 +4,9 @@
   import KeysEditor from './KeysEditor.svelte'
   import UsageBars from './UsageBars.svelte'
   import { usageNames, usageStyles } from './lib/usage'
-  import { LogOut, Minus, Monitor, Moon, Plus, Sun, BellRing, Check } from '@lucide/svelte'
+  import { LogOut, Minus, Monitor, Moon, Plus, Smartphone, Sun, BellRing, Check } from '@lucide/svelte'
   import { account } from './lib/account.svelte'
+  import { native } from './lib/native.svelte'
   import { offline } from './lib/offline.svelte'
   import { app } from './lib/menus'
   import { LARGEST, SMALLEST, STEP } from './lib/pinch'
@@ -88,7 +89,11 @@
     {#if prefs.bell && push.on}
       <div class="account"><span>They also come while this page is closed.</span><button class="plain" onclick={async (e) => { const button = e.currentTarget; button.disabled = true; tested = await push.test(); button.disabled = false }}><BellRing />Send a test</button></div>
       {#if tested}<p class="note" role="status">{tested}</p>{/if}
-    {:else if prefs.bell && push.problem}<p class="note">{push.problem}</p>{/if}
+    {:else if prefs.bell && push.problem}<p class="note">{push.problem}</p>
+    {:else if native.notes}<p class="note">They also come while the app is closed.</p>{/if}
+    {#if native.options}
+      <div class="account"><span>Notifications, the app's lock and more</span><button class="plain" onclick={() => native.settings()}><Smartphone />App settings</button></div>
+    {/if}
     <h3>Without a network</h3>
     <label class="check"><input type="checkbox" checked={prefs.offline} onchange={(e) => void offline.set(e.currentTarget.checked)} />Keep recent conversations and their images in this browser</label>
     <p class="note">Prompts you write meanwhile are always kept, and go out once there is a connection. Signing out deletes all of it.</p>

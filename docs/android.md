@@ -9,15 +9,15 @@ without an update of it. The app adds what a browser does not let a page do:
 - **Back** closes the dialog on top, then goes back in the page, then leaves the app, which stays as it is.
 - **Sharing** text and files from other apps into a conversation, without waiting for Chrome to make the entry.
 - **Dictation** with the phone's speech recognition, which WebView has none of.
-- Its own window, icon and shortcuts, no address bar, and no browser that forgets the page.
+- **[Notifications](#notifications)** with Allow, Deny and Reply, also while the app is closed.
+- A [lock](#the-apps-settings), a widget, a tile, and the latest conversations in the launcher and when sharing.
+- Its own window and icon, no address bar, and no browser that forgets the page.
 
 At the first start it asks for the address of the server. It connects over HTTPS only, to a certificate that
 Android trusts.
 
 ## What a browser does better
 
-- **Notifications**: the app has none yet, see [below](#notifications). The bell of the page makes its sound
-  while the app is open.
 - Copying a **picture** to the clipboard, and opening a picture in another tab.
 - Servers behind another login than the gateway's own OpenID Connect (a proxy's page, HTTP basic), with a
   private certificate authority, or below a path.
@@ -56,6 +56,9 @@ work badly there. So the app never shows the provider's page:
 | Somebody hands the app a code of theirs, so that one works in their account | The app takes a code only while it waits for one, and theirs does not fit its verifier |
 | Addresses end up in logs and histories | What is in them is the challenge and a code that has expired or was used. The code names the user, readable to who has it; the session and the verifier are never in an address |
 | The phone is lost | As with a browser: a session ends after seven days, and all end with a new session key |
+| Somebody finds the phone and answers an agent from a notification | Android asks for the phone's lock first. Answers can be switched off, and are with the app's own lock |
+| The token for notifications gets out | It is encrypted in the phone's keystore, and in no address or log. It can do what the page can, as that of any connected app, and is ended in the page's settings |
+| Another app opens one of the app's screens or conversations | It can only open them: nothing is sent, answered or switched by that |
 | A backup takes the session along | The app is not in backups or transfers to a new phone |
 
 The session's rules are those of the page: requests from other origins are refused, `POST` needs the gateway's
@@ -65,8 +68,8 @@ own `Origin`, and a user who is not allowed does not get in.
 
 - The page and the app talk over `window.tmuxHarnessApp`, a line that WebView gives to the server's origin only,
   and of which the app hears the main frame only. A handful of messages go over it (`Message.kt`,
-  `lib/native.svelte.ts`): what is selected, what colour the bars get, Back, dictation, and what was shared. None
-  of them reads a file or starts a program. The page knows the app by this line, not by the user agent, and in a
+  `lib/native.svelte.ts`): what is selected, what colour the bars get, Back, dictation, what was shared, the bell, and the
+  latest conversations. None of them reads a file or starts a program. The page knows the app by this line, not by the user agent, and in a
   browser nothing changes.
 - Nothing but the server's own origin loads in the app. Other links open in the browser; schemes that are not for
   the web open nothing.
@@ -75,20 +78,62 @@ own `Origin`, and a user who is not allowed does not get in.
 - What other apps share is read at once and given to the page, at most 100 MB and 20 files. A share of the app's
   own files is refused.
 
-Permissions: the internet, the state of the network, and the microphone, asked for at the first dictation. The
-speech recognition is the phone's own and may send what it hears to its maker.
+Permissions that Android asks for: the microphone at the first dictation, and notifications when they are switched on.
+Without a question it has the internet, the state of the network, vibration, a service in the foreground and the
+start with the phone (both only used for notifications), and fingerprint and face for the lock, of which it hears
+only yes or no. The speech recognition is the phone's own and may send what it hears to its maker.
 
 ## Notifications
 
-WebView has no Web Push, so the app would have to receive them itself. The ways to that:
+They are off until somebody switches them on: the bell of the page and *Notifications* in the app's settings are the
+same switch. Android asks for its permission then. They come when an agent needs you, fails or is done, also while
+the app is closed, and go when that is over or was seen elsewhere. While the page is looked at, it rings itself.
 
-| Way | What it takes |
-|---|---|
-| **UnifiedPush** | No account. Another app (ntfy, for one) holds the connection, and the gateway has to send to that app's server, which it does not allow today |
-| **Firebase** (FCM) | A Google account and project, their keys on the gateway, and Google's library in the app |
-| **A connection of the app's own** | Nothing else, but a permanent notification and some battery, all day. TermuxPP does it like that |
+- **Allow and Deny** are there if the notification shows all that the question is about, by the same rules as those
+  of the [browser](web.md). They answer this very question: once it is over, elsewhere or by the agent, the answer
+  is refused and the app says so.
+- **Reply** sends the next prompt to an agent that is done.
+- A locked phone shows only that an agent needs you, and asks for its lock before it takes an answer (Android 12
+  and newer; before that the app refuses one while the phone is locked). *Answer in the notification* switches all
+  of that off.
 
-Until one is there, install the page from Chrome next to the app, or use TermuxPP, for notifications.
+WebView has no Web Push, and the other ways need a second app that holds the connection (UnifiedPush) or an
+account at Google and its library in the app (Firebase). So the app holds a connection of its own, as TermuxPP does:
+the [stream for apps](app-api.md), in a service with a silent notification that Android demands ("Listens for your
+agents"; it can be switched off by itself in Android's settings).
+
+**Battery**: there is one connection for all hosts, and nothing asks at intervals. The gateway sends at once what
+somebody has to know, and collects the rest for a minute, compressed. A sign of life goes over it every ten minutes,
+and the phone looks every eleven whether the connection still works. Without a network nothing is tried, and a server
+that does not answer is tried ever more seldom, down to every five minutes. This has not been measured over
+days yet; Android's battery settings tell what it takes on your phone.
+
+Some phones end apps in the background all the same. If notifications come late or stop, allow the app
+*unrestricted* battery use; the app's settings have the way there.
+
+For the connection the app gets a token of its own, as one of the *Connected apps* in the page's settings, where it
+can be ended. It is kept encrypted with a key of the phone's keystore. Switching notifications off, signing out in
+the page or changing the server deletes it on the phone and at the gateway. A session that only ran out leaves it: the
+notifications go on until the token is ended or was not used for 90 days.
+
+## The app's settings
+
+In the page's settings under *App settings*, or in Android's info about the app. Each is a switch, and what is off
+leaves nothing behind:
+
+| Setting | Off at first | |
+|---|---|---|
+| **Notifications** | yes | see above, with sounds in Android's own settings |
+| **Answer in the notification** | no | Allow, Deny and Reply |
+| **Conversations outside the app** | no | the latest four, by their titles: hold the app's icon to open one, or choose one as the target when another app shares something. It goes into the prompt of that conversation, unsent |
+| **Screen stays on in a terminal** | yes | |
+| **Lock the app** | yes | asks for the finger, the face or the phone's lock at the start and after a minute away. No conversations in the launcher and the widget then, no answers in notifications, and no picture in the list of recent apps |
+
+There is also a **widget** for the home screen, with who needs you, works or is done; it needs
+notifications to be on. A **tile** for the quick settings opens the dialog for a new conversation.
+
+The lock keeps somebody out who has the unlocked phone in the hand. Notifications are not behind it: they still
+tell what they are about.
 
 ## Installing
 

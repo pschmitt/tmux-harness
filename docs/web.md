@@ -765,7 +765,7 @@ an app* in the palette where the browser offers it. It needs HTTPS (or
   history.
 
 On Android there is also [an app](android.md) around the page, with Quote in the system's menu for selected text,
-the sidebar on the edge and dictation.
+the sidebar on the edge, dictation, notifications without a browser, a widget and a lock.
 
 ## Without a network
 

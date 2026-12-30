@@ -1,11 +1,16 @@
 /** What another app shared with the installed page. The service worker (src/sw.js) put it aside. */
 
+import { native } from './native.svelte'
+
 const CACHE = 'shared'
 const LAST = 'last-open'
+const RECENT = 'recently-open'
 
 class Shared {
   files = $state.raw<File[]>([])
   text = $state('')
+  /** The conversation it was shared with, where that was chosen already. */
+  to = $state('')
   waiting = $derived(this.files.length > 0 || !!this.text)
 
   /** At each start, as a sign-in can come between the share and the page. */
@@ -29,6 +34,7 @@ class Shared {
   drop() {
     this.files = []
     this.text = ''
+    this.to = ''
     void caches.delete(CACHE)
   }
 }
@@ -36,4 +42,9 @@ export const shared = new Shared()
 
 /** The conversation that was open last: most likely the one to share with. */
 export const lastOpen = () => localStorage.getItem(LAST) ?? ''
-export const remember = (id: string) => localStorage.setItem(LAST, id)
+export function remember(id: string) {
+  localStorage.setItem(LAST, id)
+  if (native.on) localStorage.setItem(RECENT, JSON.stringify([id, ...recent().filter((r) => r !== id)].slice(0, 12)))
+}
+/** The ones opened last, for the Android app. */
+export const recent = (): string[] => JSON.parse(localStorage.getItem(RECENT) ?? '[]')

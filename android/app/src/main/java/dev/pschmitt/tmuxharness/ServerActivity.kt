@@ -7,18 +7,14 @@ import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
-import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import java.io.IOException
-import java.util.concurrent.Executors
 
 /** Asks which server the app is for: at the first start, and when that changes. */
-class ServerActivity : ComponentActivity() {
-    private val worker = Executors.newSingleThreadExecutor()
-    private val settings by lazy { Settings(this) }
+class ServerActivity : LockedActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -42,11 +38,6 @@ class ServerActivity : ComponentActivity() {
         }
         findViewById<Button>(R.id.connect).setOnClickListener { connect(address.text.toString()) }
         address.requestFocus()
-    }
-
-    override fun onDestroy() {
-        worker.shutdownNow()
-        super.onDestroy()
     }
 
     private fun connect(typed: String) {

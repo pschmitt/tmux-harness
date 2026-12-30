@@ -28,7 +28,6 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,19 +40,19 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.webkit.WebViewCompat
 import java.io.IOException
-import java.util.concurrent.Executors
 
 /** The page of the server, and what a browser would do around it. */
-class MainActivity : ComponentActivity() {
+class MainActivity : LockedActivity() {
     private lateinit var server: Server
     private lateinit var view: HarnessView
     private lateinit var page: Page
     private lateinit var ear: Ear
-    private val worker = Executors.newSingleThreadExecutor()
 
     /** The sign-in that the browser is busy with. */
     private var signIn: SignIn? = null
     private var shared: Shared? = null
+    private var sharedWith: String? = null
+    private var place: Links.Place? = null
 
     /** What the panel over the page is there for; null: it is not there. */
     private var panel: Panel? = null
@@ -74,7 +73,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        val server = Settings(this).server
+        val server = settings.server
         if (server == null) {
             startActivity(Intent(this, ServerActivity::class.java))
             return finish()
@@ -107,13 +106,18 @@ class MainActivity : ComponentActivity() {
 
     /** What another app wants: the browser hands over a sign-in, or somebody shares something. */
     private fun take(intent: Intent) {
-        if (intent.action == Intent.ACTION_VIEW) return signedIn(intent.dataString)
+        if (intent.action == Intent.ACTION_VIEW) {
+            place = Links.placeOf(intent.dataString) ?: return signedIn(intent.dataString)
+            return handOn()
+        }
         if (!Shared.isIn(intent)) return
+        val with = Launcher.chosen(this, intent)
         worker.execute {
             try {
                 val read = Shared.read(this, intent)
                 runOnUiThread {
                     shared = read
+                    sharedWith = with
                     handOn()
                 }
             } catch (_: Shared.TooLarge) {
@@ -126,14 +130,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Gives the page what was shared, once it is there. */
+    /** Gives the page what was shared, or where to go, once it is there. */
     private fun handOn() {
+        if (!page.listens) return
+        place?.let { page.tell(Told.open((it as? Links.Talk)?.id)) }
+        place = null
         val what = shared?.takeIf { page.listens } ?: return
         shared = null
         val files = if (page.files) what.files else emptyList()
         if (files.size < what.files.size) toast(R.string.old_webview)
         if (files.isEmpty() && what.text.isEmpty()) return
-        page.tell(Told.shared(what.text, files))
+        page.tell(Told.shared(what.text, files, sharedWith))
         files.forEach { page.tell(it.bytes) }
     }
 
@@ -157,14 +164,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        inFront = true
+        // It may have changed in the app's settings, or been ended in the page's
+        if (::page.isInitialized && page.listens && !switching) page.tell(Told.bell(Alerts.on(this), null))
+        if (::view.isInitialized) awake()
+        if (talks.isNotEmpty()) Launcher.show(this, talks)
+    }
+
     override fun onPause() {
         super.onPause()
+        inFront = false
         if (::ear.isInitialized) hush()
         CookieManager.getInstance().flush()
     }
 
     override fun onDestroy() {
-        worker.shutdown()
         if (::view.isInitialized) {
             (view.parent as? ViewGroup)?.removeView(view)
             view.destroy()
@@ -201,7 +217,9 @@ class MainActivity : ComponentActivity() {
                 view.quotable = false
                 view.edge = false
                 show(null)
-                page.tell(Told.app(Ear.works(this), page.files))
+                terminal = false
+                awake()
+                page.tell(Told.app(Ear.works(this), page.files, Alerts.on(this)))
                 handOn()
             }
 
@@ -215,7 +233,28 @@ class MainActivity : ComponentActivity() {
 
             is Message.Listen -> listen(message.language)
             is Message.Hush -> if (message.drop) ear.drop() else ear.stop()
+            is Message.Bell -> notify(message.on) { problem ->
+                page.tell(Told.bell(Alerts.on(this), problem?.let(::getString)))
+            }
+
+            is Message.Awake -> {
+                terminal = message.on
+                awake()
+            }
+
+            Message.Options -> startActivity(Intent(this, OptionsActivity::class.java))
+            is Message.Talks -> {
+                talks = message.all
+                Launcher.show(this, talks)
+            }
         }
+    }
+
+    private var terminal = false
+    private var talks = emptyList<Message.Named>()
+
+    private fun awake() {
+        view.keepScreenOn = terminal && settings.awake
     }
 
     private inner class Client : WebViewClient() {
@@ -225,6 +264,13 @@ class MainActivity : ComponentActivity() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val url = request.url.toString()
             if (!request.isForMainFrame) return !server.owns(url)
+            // Signed out on purpose: that is for all of the app. A session that only ran out leaves the notifications on
+            if (url == server.at("/auth/signed-out")) {
+                Alerts.off(this@MainActivity)
+                Launcher.clear(this@MainActivity)
+                // Else the session comes back if the app is ended now, before the WebView writes that it is gone
+                CookieManager.getInstance().flush()
+            }
             when (wayOf(server, url, request.hasGesture())) {
                 Way.HERE -> return false
                 Way.SIGN_IN -> if (request.hasGesture()) startSignIn() else show(Panel.SIGN_IN)
@@ -423,6 +469,12 @@ class MainActivity : ComponentActivity() {
         this.language = language
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) ear.start(language)
         else microphone.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    companion object {
+        /** Somebody looks at the page, which rings by itself then. */
+        @Volatile var inFront = false
+            private set
     }
 
     /** Nobody is heard while the app is not in front. */

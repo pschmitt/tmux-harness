@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import { File as FileIcon, Text } from '@lucide/svelte'
   import CloseButton from './CloseButton.svelte'
   import AgentMark from './AgentMark.svelte'
@@ -32,6 +33,8 @@
     box.close()
     onopen(id)
   }
+  // Chosen in Android's own list already. If it is gone meanwhile, the question is still here
+  $effect(() => { if (shared.to && sessions.find(shared.to)) untrack(() => take(shared.to)) })
 </script>
 
 <dialog class="window" bind:this={box} {@attach (node) => (node as HTMLDialogElement).showModal()} onclose={() => shared.drop()} aria-labelledby="share-title">

@@ -9,7 +9,13 @@ import org.json.JSONException
 import org.json.JSONObject
 
 /** One request to the server, from a thread that may wait. Never on to another address. */
-fun <T> Server.request(path: String, json: String? = null, cookies: String? = null, read: (HttpURLConnection) -> T): T {
+fun <T> Server.request(
+    path: String,
+    json: String? = null,
+    cookies: String? = null,
+    token: String? = null,
+    read: (HttpURLConnection) -> T,
+): T {
     val connection = URL(at(path)).openConnection() as HttpURLConnection
     try {
         connection.instanceFollowRedirects = false
@@ -17,6 +23,7 @@ fun <T> Server.request(path: String, json: String? = null, cookies: String? = nu
         connection.connectTimeout = 15_000
         connection.readTimeout = 30_000
         if (cookies != null) connection.setRequestProperty("Cookie", cookies)
+        if (token != null) connection.setRequestProperty("Authorization", "Bearer $token")
         if (json != null) {
             connection.requestMethod = "POST"
             connection.doOutput = true

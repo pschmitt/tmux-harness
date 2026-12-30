@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The logo as Android wants it beside the clock and on a tile: only its shape -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:pathData="M18,7.2a4.4,4.4 0,0 0,-4.4 -4.2h-3a5,5 0,0 0,-5 5v8a5,5 0,0 0,5 5h3a4.4,4.4 0,0 0,4.4 -4.2" android:strokeWidth="2.6" android:strokeColor="#ffffff" android:strokeLineCap="round" />
+    <path android:fillColor="#ffffff" android:pathData="M17,9.4h2.2a0.6,0.6 0,0 1,0.6 0.6v4a0.6,0.6 0,0 1,-0.6 0.6h-2.2a0.6,0.6 0,0 1,-0.6 -0.6v-4a0.6,0.6 0,0 1,0.6 -0.6z" />
+    <path android:pathData="M9.8,9.2l2.8,2.8l-2.8,2.8" android:strokeWidth="2" android:strokeColor="#ffffff" android:strokeLineCap="round" android:strokeLineJoin="round" />
+</vector>
