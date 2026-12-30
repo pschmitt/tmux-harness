@@ -600,7 +600,12 @@ fn clear_any(pane: &str, shown: &str, timing: &Timing) -> Result<(), SendError> 
 /// Sends `keys` until the composer is empty, a few times at most.
 fn wipe(pane: &str, keys: &[&str], timing: &Timing) -> Result<(), SendError> {
     // A line that wraps may take several
-    for _ in 0..4 {
+    const ROUNDS: u32 = 4;
+    // A screen that is just being drawn can look empty, or have no composer. What is typed then
+    // would stand among the rest of the draft, so one look is not enough
+    const EMPTY: u32 = 2;
+    let (mut empty, mut missing) = (0, 0);
+    for round in 1..=ROUNDS {
         // tmux takes a limited number of arguments
         if !keys.chunks(400).all(|part| send_keys(pane, part)) {
             return Err(SendError::before_write(
@@ -608,16 +613,24 @@ fn wipe(pane: &str, keys: &[&str], timing: &Timing) -> Result<(), SendError> {
                 "tmux send-keys failed while clearing the composer",
             ));
         }
-        let deadline = Instant::now() + timing.poll * 5;
+        // The last time a slow agent may need longer for all these keys
+        let patience = if round == ROUNDS {
+            timing.paste_timeout
+        } else {
+            timing.poll * 6
+        };
+        let deadline = Instant::now() + patience;
         loop {
             std::thread::sleep(timing.poll);
-            match look(pane) {
-                Some(s) if typed(&s).is_none() => {
-                    own_forget(pane);
-                    return Ok(());
-                }
-                None => break,
-                _ => {}
+            let Some(screen) = look(pane) else { break };
+            match &screen.composer {
+                None => (empty, missing) = (0, missing + 1),
+                Some(_) if typed(&screen).is_none() => (empty, missing) = (empty + 1, 0),
+                Some(_) => (empty, missing) = (0, 0),
+            }
+            if empty >= EMPTY || missing >= MISSING_LOOKS {
+                own_forget(pane);
+                return Ok(());
             }
             if Instant::now() >= deadline {
                 break;
@@ -934,6 +947,23 @@ fn look_again(pane: &str) -> Result<Screen, SendError> {
         .ok_or_else(|| SendError::before_write("pane_unavailable", "the pane cannot be captured"))
 }
 
+/// How often a screen without a composer is looked at before that is believed.
+const MISSING_LOOKS: u32 = 4;
+
+/// The screen before anything is typed. One that is just being drawn has no composer for a moment:
+/// taken for an empty one, the prompt would go into the draft that stands there.
+fn look_whole(pane: &str, timing: &Timing) -> Result<Screen, SendError> {
+    let mut screen = look_again(pane)?;
+    for _ in 1..MISSING_LOOKS {
+        if screen.composer.is_some() || screen.modal.is_some() {
+            break;
+        }
+        std::thread::sleep(timing.poll);
+        screen = look_again(pane)?;
+    }
+    Ok(screen)
+}
+
 /// How often a composer that shows other text is looked at again: a repaint, or answers of a
 /// terminal of which only a part is there yet.
 const SECOND_LOOKS: usize = 5;
@@ -1035,9 +1065,7 @@ fn type_prompt(
     validate_prompt(&text)?;
     let timing = &opts.timing;
 
-    let screen = look(pane).ok_or_else(|| {
-        SendError::before_write("pane_unavailable", "the pane cannot be captured")
-    })?;
+    let screen = look_whole(pane, timing)?;
     if opts.submit
         && let Some(label) = &screen.modal
     {

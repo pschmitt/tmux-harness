@@ -3396,6 +3396,9 @@ it fails. Ideas borrowed from the verified-delivery code of
    paste (Enter inside it would be a newline). Keys (these and the answers to dialogs) first end
    the pane's copy mode: while the user has scrolled up, tmux would take them
    for itself.
+   A screen without a composer is looked at a few times before that is believed: one that is just
+   being drawn would otherwise pass for an empty composer, and the prompt would go into the draft
+   in it. The same goes for a composer that is being emptied.
 3. **Verified submit.** After the paste the pane is captured until the composer
    holds exactly the prompt (whitespace aside: the composer wraps lines). Claude's
    collapsed paste, `[Pasted text #N +M lines]` (number and count may be
