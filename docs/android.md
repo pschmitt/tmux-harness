@@ -9,6 +9,7 @@ without an update of it. The app adds what a browser does not let a page do:
 - **Back** closes the dialog on top, then goes back in the page, then leaves the app, which stays as it is.
 - **Sharing** text and files from other apps into a conversation, without waiting for Chrome to make the entry.
 - **[Attaching](#attaching)** from a sheet with the latest photos and videos and the camera.
+- **Images from the keyboard** (its clipboard, stickers, GIFs) and *Paste* in Android's menu [attach](#attaching) them.
 - **Dictation** with the phone's speech recognition, which WebView has none of.
 - **[Notifications](#notifications)** with Allow, Deny and Reply, also while the app is closed.
 - **[Updates](#updates)** of itself from this project's releases, with Shizuku without a question.
@@ -94,7 +95,7 @@ only yes or no. The speech recognition is the phone's own and may send what it h
 ### In other apps
 
 Everything between the page and Android is a library, `android/shell`: the WebView with its rules, the sign-in, the
-line to the page, Quote, the edge, Back, sharing, dictation and the attach sheet. The app around it has the rest:
+line to the page, Quote, the edge, Back, sharing, dictation, images from the keyboard and the attach sheet. The app around it has the rest:
 its settings, the lock, notifications, the widget and updates. [TermuxPP](https://github.com/pschmitt/termuxpp) shows the
 page with the same library.
 
@@ -142,6 +143,12 @@ added, and Android takes the place out of photos from the tiles: the app does no
 
 Android's *embedded* photo picker would need no permission, but it draws its own grid, where the camera cannot be a
 tile, its library is an alpha version, and phones without a recent system module do not have it.
+
+**Images from the keyboard and the clipboard** go to the prompt as if they came from the sheet, without a dialog and with
+the keyboard still open. A WebView offers keyboards text only, so the app offers images itself, and only while a prompt has
+the focus (the page says so); a search, a name or a terminal takes text as before. They arrive as they are: a GIF still
+moves, where the WebView's own Paste makes a still PNG of it. If text was copied together with an image, *Paste* inserts
+the text. The page has to be of a gateway that knows this; an older one gets none.
 
 ## Notifications
 

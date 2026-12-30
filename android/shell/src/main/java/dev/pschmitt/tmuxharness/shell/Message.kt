@@ -15,6 +15,9 @@ sealed interface Message {
     /** A finger from the left edge would open its sidebar. */
     data class Edge(val on: Boolean) : Message
 
+    /** A prompt has the focus that takes images; [to]: its conversation. Null: nothing has it that does. */
+    data class Takes(val to: String?) : Message
+
     /** The colour of the system's bars, and the page's accent, which older pages do not tell. */
     data class Look(val color: Int, val dark: Boolean, val act: Int?) : Message
 
@@ -59,6 +62,7 @@ sealed interface Message {
                     "ready" -> Ready
                     "quotable" -> Quotable(json.getBoolean("on"))
                     "edge" -> Edge(json.getBoolean("on"))
+                    "takes" -> Takes(json.getString("to").takeIf { it.length in 1..300 && it.none(Char::isISOControl) })
                     "look" -> color(json.getString("color"))?.let { Look(it, luminance(it) < 0.5, color(json.optString("act"))) }
                     "back" -> Back(json.getBoolean("taken"))
                     "listen" -> Listen(json.getString("language").takeIf { it.matches(Regex("[A-Za-z0-9-]{2,35}")) } ?: "")
@@ -129,8 +133,13 @@ object Told {
         "shared",
         "to" to to,
         "text" to text,
-        "files" to JSONArray(files.map { JSONObject(mapOf("name" to it.name, "type" to it.type)) }),
+        "files" to named(files),
     )
+
+    /** Images from the keyboard or the clipboard for the prompt of this conversation. The files follow as in [shared]. */
+    fun pasted(to: String, files: List<Shared.File>) = say("pasted", "to" to to, "files" to named(files))
+
+    private fun named(files: List<Shared.File>) = JSONArray(files.map { JSONObject(mapOf("name" to it.name, "type" to it.type)) })
 
     private fun say(type: String, vararg more: Pair<String, Any?>) =
         JSONObject(mapOf("type" to type) + more.filter { it.second != null }).toString()

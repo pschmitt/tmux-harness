@@ -36,6 +36,16 @@ class Shared(val text: String, val files: List<File>) {
         @JvmStatic
         fun of(context: Context, text: String, uris: List<Uri>) = Shared(text, files(context, uris))
 
+        /** Images without a name that says anything. For a thread that may wait. */
+        internal fun images(context: Context, images: List<HarnessView.Image>): List<File> =
+            files(context, images.map { it.uri }).zip(images) { file, image -> imageType(image.type).let { File(pasted(it), it, file.bytes) } }
+
+        /** Stickers have types of their own, as `image/webp.wasticker`. */
+        internal fun imageType(type: String) = if (type.startsWith("image/webp.")) "image/webp" else type
+
+        /** As the page calls what is pasted there. */
+        internal fun pasted(type: String) = "pasted." + type.removePrefix("image/").substringBefore('+')
+
         private fun files(context: Context, uris: List<Uri>): List<File> {
             var left = LIMIT
             return uris.take(MANY).map { uri -> read(context.contentResolver, uri, left).also { left -= it.bytes.size } }

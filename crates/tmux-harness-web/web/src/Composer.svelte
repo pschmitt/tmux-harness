@@ -13,6 +13,7 @@
   import Field from './Field.svelte'
   import { callOff, firstOf, taken as firstTaken } from './lib/first.svelte'
   import { composer } from './lib/menus'
+  import { native } from './lib/native.svelte'
   import { withQuote } from './lib/quote'
   import type { QuickOption, Session } from './lib/types'
   import { tray as trayOf } from './lib/uploads.svelte'
@@ -49,6 +50,12 @@
   const completer = untrack(() => new Completer(talk.id, () => session.agent))
   const listId = `completions-${Math.random().toString(36).slice(2)}`
   let field: Field
+  let focused = $state(false)
+  $effect(() => {
+    if (!focused) return
+    native.takes(talk.id)
+    return () => native.takes('')
+  })
   const voice = new Dictation()
   $effect(() => () => voice.drop())
 
@@ -252,7 +259,7 @@
 <PromptBox {session} onsubmit={() => void send()} onmousedown={(event) => { if (!field.contains(event.target) && field.focused()) event.preventDefault() }}>
   <Completions {completer} id={listId} onchoose={choose_completion} />
   <Attachments bind:this={attachments} {tray} />
-  <Field bind:this={field} bind:value={text} {onkeydown} {onpaste} onlook={look} onblur={() => completer.close()}
+  <Field bind:this={field} bind:value={text} {onkeydown} {onpaste} onlook={look} onfocus={() => (focused = true)} onblur={() => { focused = false; completer.close() }}
     role="combobox" aria-autocomplete="list" aria-expanded={completer.open} aria-controls={completer.open ? listId : undefined}
     aria-activedescendant={completer.open ? `${listId}-${completer.active}` : undefined}
     aria-label="Prompt" placeholder={voice.on ? 'Listening…' : blocked ? 'Answer the question first' : `Message ${session.label ?? session.agent}…`} />

@@ -56,6 +56,23 @@ describe('the line to the Android app', () => {
     await tell({ type: 'busy' })
     expect(said.at(-1)).toEqual({ type: 'busy', on: true })
   })
+  it('gives images to the prompt that has the focus, without a word to the dialog for shares', async () => {
+    const { native, said, shares, tell } = app()
+    native.takes('claude:1')
+    expect(said).toEqual([])
+    native.start(shares)
+    expect(said).toContainEqual({ type: 'takes', to: 'claude:1' })
+    const got: [string, string[]][] = []
+    native.pasted = (to, files) => got.push([to, files.map((f) => `${f.name} ${f.type} ${f.size}`)])
+    await tell({ type: 'pasted', to: 'claude:1', files: [{ name: 'pasted.gif', type: 'image/gif' }, { name: 'pasted.png', type: 'image/png' }] })
+    await tell(new ArrayBuffer(3))
+    expect(got).toEqual([])
+    await tell(new ArrayBuffer(4))
+    expect(got).toEqual([['claude:1', ['pasted.gif image/gif 3', 'pasted.png image/png 4']]])
+    expect(shares.files).toEqual([])
+    native.takes('')
+    expect(said.at(-1)).toEqual({ type: 'takes', to: '' })
+  })
   it('quotes when the menu says so', async () => {
     const { native, shares, tell } = app()
     native.start(shares)

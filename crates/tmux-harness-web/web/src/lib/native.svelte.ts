@@ -42,13 +42,16 @@ export class Native {
   #waits = 0
   /** What Quote in the menu of selected text does, while there is something that can take it. */
   quote?: () => void
+  /** Images from the keyboard or the clipboard, for the prompt of this conversation. */
+  pasted?: (to: string, files: File[]) => void
+  #takes = ''
   /** Whether something is open that would be lost with the page. */
   busy: () => boolean = () => false
   #hearing?: Hearing
   /** A share whose files are still to come. */
   #ringing?: (what: Belled) => void
   #talks = ''
-  #share?: { text: string; to: string; files: { name: string; type: string }[]; got: File[] }
+  #share?: { pasted: boolean; text: string; to: string; files: { name: string; type: string }[]; got: File[] }
   #shares?: Shares
   #edge = false
   #dialogs = false
@@ -69,6 +72,7 @@ export class Native {
     this.look()
     this.#sayEdge()
     if (this.#awake) this.awake(true)
+    if (this.#takes) this.takes(this.#takes)
     // Also that there are none any more
     this.#say('waiting', { prompts: this.#waits })
     const all = document.getElementsByTagName('dialog')
@@ -84,6 +88,11 @@ export class Native {
   /** Text is selected that can be quoted. */
   quotable(on: boolean) {
     this.#say('quotable', { on })
+  }
+  /** The prompt of this conversation has the focus and takes images, or none has: a WebView offers keyboards text only. */
+  takes(to: string) {
+    this.#takes = to
+    this.#say('takes', { to })
   }
   /** A finger from the left edge would open the sidebar. Android gives a part of the edge to the page then, except under a dialog. */
   edge(on: boolean) {
@@ -186,8 +195,8 @@ export class Native {
       const hearing = this.#hearing
       this.#hearing = undefined
       hearing?.ended(said.error)
-    } else if (said.type === 'shared') {
-      this.#share = { text: said.text, to: said.to ?? '', files: said.files, got: [] }
+    } else if (said.type === 'shared' || said.type === 'pasted') {
+      this.#share = { pasted: said.type === 'pasted', text: said.text ?? '', to: said.to ?? '', files: said.files, got: [] }
       await this.#hand()
     }
   }
@@ -208,6 +217,7 @@ export class Native {
     const shares = this.#shares
     if (!share || !shares || share.got.length < share.files.length) return
     this.#share = undefined
+    if (share.pasted) return this.pasted?.(share.to, share.got)
     if (shares.waiting) {
       // In place of the one before, whose dialog is still open
       shares.drop()

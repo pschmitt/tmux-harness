@@ -12,5 +12,27 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <!-- The test's keyboard, with pictures in it, as if it were another app -->
+        <service
+            android:name=".TestKeyboard"
+            android:exported="true"
+            android:label="The test's keyboard"
+            android:permission="android.permission.BIND_INPUT_METHOD"
+            android:process=":keyboard">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data android:name="android.view.im" android:resource="@xml/test_keyboard" />
+        </service>
+        <receiver android:name=".TestKeyboard$Told" android:exported="true" android:permission="android.permission.DUMP" android:process=":keyboard" />
+        <provider
+            android:name=".TestPictures"
+            android:authorities="test.pictures"
+            android:exported="false"
+            android:grantUriPermissions="true"
+            android:process=":keyboard">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/test_pictures" />
+        </provider>
     </application>
 </manifest>

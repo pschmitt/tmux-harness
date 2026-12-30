@@ -414,6 +414,82 @@ def test_death():
     clear()
 
 
+def keyboard(what, said=""):
+    """What the test's keyboard answers."""
+    out = sh(f"am broadcast -n {APP}/dev.pschmitt.tmuxharness.TestKeyboard\\$Told --es what {what} --es said '{said}'")
+    return re.search(r'data="([^"]*)"', out)[1]
+
+
+def test_images():
+    """Images of the keyboard and of Android's Paste are attached, and only a prompt is offered to it for that."""
+    talk()
+    clear()
+    before = sh("settings get secure default_input_method")
+    mine = f"{APP}/dev.pschmitt.tmuxharness.TestKeyboard"
+    sh(f"ime enable {mine}; ime set {mine}")
+    names = lambda *all_of: wait(f"JSON.stringify({NAMES}) === {json.dumps(json.dumps(all_of, separators=(',', ':')))}", f"not attached: {all_of}")
+    drop = lambda: ask("document.querySelectorAll('[aria-label=Attachments] [aria-label^=Remove]').forEach((b) => b.click())")
+    try:
+        time.sleep(1)
+        press(PROMPT)
+        until(lambda: "image/" in keyboard("offered"), "the keyboard is not told that the prompt takes images")
+
+        # In the middle of a word, which goes on after it
+        keyboard("compose", "hel")
+        for n, ending in enumerate(("png", "gif", "webp"), 1):
+            assert keyboard("commit", ending) == "true", f"a {ending} is refused"
+            wait(f"{ATTACHED} === {n}", f"the {ending} is not attached")
+        names("pasted.png", "pasted.gif", "pasted.webp")
+        keyboard("compose", "hello")
+        keyboard("finish")
+        wait(f"{TOLD}.trim() === 'hello'", "the word is broken")
+        assert ask(f"document.activeElement === {PROMPT}"), "the prompt lost the focus"
+        assert "mInputShown=true" in sh("dumpsys input_method | grep -m1 mInputShown=", check=False), "the keyboard went away"
+        wait("document.querySelectorAll('[aria-label=Attachments] img').length === 3", "there is no preview")
+        wait("!!document.querySelector('[aria-label=Attachments] li.done')", "it is not uploaded")
+        shot("45-images")
+        # As it was, with both of its pictures
+        assert "65 B" in ask("document.querySelector('[aria-label=Attachments] [aria-label=\"pasted.gif\"]').innerText"), "the GIF was changed"
+        drop()
+        names()
+
+        # Without a network it waits
+        nginx(False)
+        assert keyboard("commit", "png") == "true"
+        wait("!!document.querySelector('[aria-label=Attachments] li.held')", "it does not wait for the network", 30)
+        nginx(True)
+        drop()
+
+        # Paste of Android's own menu. The clipboard of a phone in use is left alone
+        for clip, attached, words in () if PHONE else (("gif", ["pasted.gif"], ""), ("text", [], "copied words")):
+            ask(f"(() => {{ const p = {PROMPT}; document.execCommand('selectAll'); document.execCommand('delete') }})()")
+            keyboard(*(("copy", clip) if attached else ("copy-text", words)))
+            press(PROMPT, long=True)
+            until(lambda: seen("Paste"), "there is no Paste")
+            if attached:
+                shot("46-paste")
+            tap("Paste")
+            names(*attached)
+            wait(f"{TOLD}.trim() === {json.dumps(words)}", "not what was copied")
+            drop()
+
+        # Any other field takes text only
+        ask("(() => { const f = document.createElement('input'); f.id = 'other'; f.style = 'position:fixed;top:40%;left:10%;width:80%;height:4rem;z-index:99'; document.body.append(f) })()")
+        press("document.querySelector('#other')")
+        wait("document.activeElement?.id === 'other'", "the other field has no focus")
+        until(lambda: keyboard("offered") == "", "another field is said to take images")
+        assert keyboard("commit", "png") == "false", "another field takes an image"
+        press(PROMPT)
+        until(lambda: "image/" in keyboard("offered"), "the prompt is not said to take images again")
+        time.sleep(1)
+        assert ask(ATTACHED) == 0
+    finally:
+        nginx(True)
+        ask("document.querySelector('#other')?.remove()")
+        sh(f"ime set {before}; ime disable {mine}", check=False)
+    clear()
+
+
 def test_quote():
     """Quote is the first of Android's own menu for selected text."""
     talk()

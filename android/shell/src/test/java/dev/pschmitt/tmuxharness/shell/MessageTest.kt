@@ -19,6 +19,23 @@ class MessageTest {
         assertEquals(Message.Hush(false), Message.parse("""{"type":"hush","drop":false}"""))
     }
 
+    @Test fun takesWhereImagesGo() {
+        assertEquals(Message.Takes("lap/claude:1"), Message.parse("""{"type":"takes","to":"lap/claude:1"}"""))
+        assertEquals(Message.Takes(null), Message.parse("""{"type":"takes","to":""}"""))
+        assertEquals(Message.Takes(null), Message.parse("""{"type":"takes","to":"a\nb"}"""))
+        assertNull(Message.parse("""{"type":"takes"}"""))
+    }
+
+    @Test fun namesWhatIsPasted() {
+        assertEquals("image/webp", Shared.imageType("image/webp.wasticker"))
+        assertEquals("image/gif", Shared.imageType("image/gif"))
+        assertEquals("pasted.jpeg", Shared.pasted("image/jpeg"))
+        assertEquals("pasted.svg", Shared.pasted("image/svg+xml"))
+        val pasted = JSONObject(Told.pasted("claude:1", listOf(Shared.File("pasted.gif", "image/gif", ByteArray(3)))))
+        assertEquals("claude:1", pasted.getString("to"))
+        assertEquals("image/gif", pasted.getJSONArray("files").getJSONObject(0).getString("type"))
+    }
+
     @Test fun takesWhatIsForThePhone() {
         assertEquals(Message.Bell(true), Message.parse("""{"type":"bell","on":true}"""))
         assertEquals(Message.Awake(false), Message.parse("""{"type":"awake","on":false}"""))

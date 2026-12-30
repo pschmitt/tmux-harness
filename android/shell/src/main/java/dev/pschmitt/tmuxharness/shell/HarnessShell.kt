@@ -253,6 +253,27 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
         }
     }
 
+    /** Images for a prompt that has the focus: they go in at once, and nothing takes the keyboard away. */
+    private fun attach(to: String, images: List<HarnessView.Image>, read: () -> Unit) = work {
+        try {
+            val got = Shared.images(activity, images)
+            ui {
+                if (!page.files) return@ui toast(R.string.shell_old_webview)
+                page.tell(Told.pasted(to, got))
+                got.forEach { page.tell(it.bytes) }
+            }
+        } catch (_: Shared.TooLarge) {
+            toast(R.string.shell_share_too_large)
+        } catch (_: IOException) {
+            toast(R.string.shell_share_unreadable)
+        } catch (_: RuntimeException) {
+            // Another app's provider, with whatever is wrong in it
+            toast(R.string.shell_share_unreadable)
+        } finally {
+            read()
+        }
+    }
+
     /** Gives the page what was shared, or where to go, once it is there. */
     private fun handOn() {
         if (!page.listens) return
@@ -305,6 +326,7 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, false)
         view.setBackgroundColor(Color.TRANSPARENT)
         view.onQuote = { page.tell(Told.quote()) }
+        view.onImages = ::attach
         view.webViewClient = Client()
         view.webChromeClient = Chrome()
         view.setDownloadListener { url, _, disposition, _, _ -> download(url, disposition) }
@@ -315,6 +337,7 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
         when (message) {
             Message.Ready -> {
                 view.quotable = false
+                view.takes = null
                 view.edge = false
                 listCloses = false
                 listOpen = false
@@ -325,6 +348,7 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
             }
 
             is Message.Quotable -> view.quotable = message.on
+            is Message.Takes -> view.takes = message.to
             is Message.Edge -> {
                 view.edge = message.on && around.edge
                 listCloses = message.on
@@ -386,6 +410,7 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
         override fun onPageStarted(view: WebView, url: String, icon: Bitmap?) {
             failed = false
             page.left()
+            this@HarnessShell.view.takes = null
         }
 
         override fun onPageFinished(view: WebView, url: String) {

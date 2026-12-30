@@ -5,6 +5,7 @@ import { account } from './account.svelte'
 import { BACK, session } from './api'
 import { MAX_UPLOAD, failure, headerName, refusal, size, unwanted } from './attachment'
 import type { Kept } from './deliver'
+import { native } from './native.svelte'
 import { cleaned } from './photo'
 import { prefs } from './prefs.svelte'
 import { toast } from './toasts.svelte'
@@ -104,6 +105,8 @@ export function tray(conversation: string): Tray {
   if (!found) trays.set(conversation, (found = new Tray(conversation)))
   return found
 }
+
+native.pasted = (to, files) => tray(to).add(files)
 
 for (const again of ['online', BACK]) {
   addEventListener(again, () => {
