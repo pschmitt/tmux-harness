@@ -6647,10 +6647,15 @@ def start(url):
         g.keyboard.press("Control+Enter")
         expect(waits).to_contain_text("tidy up every corner")
         g.set_viewport_size({"width": 390, "height": 780})
-        g.wait_for_timeout(500)
-        wide = [(r["x"], r["x"] + r["width"]) for r in [waits.bounding_box(), waits.locator("span").bounding_box(), waits.get_by_role("button").bounding_box(), g.get_by_label("Prompt", exact=True).bounding_box()]]
+        # The page takes a moment to become a phone's
+        for _ in range(50):
+            g.wait_for_timeout(200)
+            parts = [waits, waits.locator("span"), waits.get_by_role("button"), g.get_by_label("Prompt", exact=True)]
+            wide = [p and (p["x"], p["x"] + p["width"]) for p in [part.bounding_box() for part in parts]]
+            if fits := all(w and w[0] >= 0 and w[1] <= 390 for w in wide):
+                break
         g.screenshot(path="start-waits-long.png")
-        assert all(left >= 0 and right <= 390 for left, right in wide), wide
+        assert fits, wide
         assert g.evaluate("document.documentElement.scrollWidth") <= 390
         g.set_viewport_size({"width": 1280, "height": 860})
         expect(waits).to_have_count(0, timeout=30000)
