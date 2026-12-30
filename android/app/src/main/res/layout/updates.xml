@@ -95,7 +95,7 @@
                 android:layout_height="wrap_content"
                 android:paddingStart="0dp"
                 android:paddingEnd="16dp"
-                android:drawableStart="@drawable/close"
+                android:drawableStart="@drawable/shell_close"
                 android:text="@string/cancel" />
         </LinearLayout>
 
@@ -126,7 +126,7 @@
             android:paddingStart="0dp"
             android:paddingEnd="16dp"
             android:layout_marginTop="8dp"
-            android:drawableStart="@drawable/retry"
+            android:drawableStart="@drawable/shell_retry"
             android:text="@string/update_check"
             android:visibility="gone" />
 

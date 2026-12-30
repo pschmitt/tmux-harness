@@ -11,6 +11,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
+import dev.pschmitt.tmuxharness.shell.Server
+import dev.pschmitt.tmuxharness.shell.answers
+import dev.pschmitt.tmuxharness.shell.reason
 import java.io.IOException
 
 /** Asks which server the app is for: at the first start, and when that changes. */

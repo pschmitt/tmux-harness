@@ -1,0 +1,60 @@
+package dev.pschmitt.tmuxharness.shell
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class MessageTest {
+    @Test fun takesWhatThePageSays() {
+        assertEquals(Message.Ready, Message.parse("""{"type":"ready"}"""))
+        assertEquals(Message.Quotable(true), Message.parse("""{"type":"quotable","on":true}"""))
+        assertEquals(Message.Edge(false), Message.parse("""{"type":"edge","on":false}"""))
+        assertEquals(Message.Look(0xff1b2029.toInt(), dark = true, act = null), Message.parse("""{"type":"look","color":"#1b2029"}"""))
+        assertEquals(Message.Look(0xffe6ebf3.toInt(), dark = false, act = 0xff1f62a8.toInt()), Message.parse("""{"type":"look","color":"#e6ebf3","act":"#1f62a8"}"""))
+        assertEquals(Message.Back(true), Message.parse("""{"type":"back","taken":true}"""))
+        assertEquals(Message.Listen("de-DE"), Message.parse("""{"type":"listen","language":"de-DE"}"""))
+        assertEquals(Message.Listen(""), Message.parse("""{"type":"listen","language":"x; y"}"""))
+        assertEquals(Message.Hush(false), Message.parse("""{"type":"hush","drop":false}"""))
+    }
+
+    @Test fun takesWhatIsForThePhone() {
+        assertEquals(Message.Bell(true), Message.parse("""{"type":"bell","on":true}"""))
+        assertEquals(Message.Awake(false), Message.parse("""{"type":"awake","on":false}"""))
+        assertEquals(Message.Busy(true), Message.parse("""{"type":"busy","on":true}"""))
+        assertEquals(Message.Options, Message.parse("""{"type":"options"}"""))
+        assertEquals(
+            Message.Talks(listOf(Message.Named("lap/claude:1", "Fix it"))),
+            Message.parse("""{"type":"talks","all":[{"id":"lap/claude:1","title":" Fix\n it"},{"id":"","title":"x"},{"id":"a\nb","title":"x"},{"id":"c","title":" "},{"id":"5th","title":"x"}]}"""),
+        )
+    }
+
+    @Test fun takesWhatIsForAnAppWithTerminals() {
+        assertEquals(Message.Waiting(2), Message.parse("""{"type":"waiting","prompts":2}"""))
+        assertEquals(Message.Terminal("lap", "@12"), Message.parse("""{"type":"terminal","host":"lap","window":"@12"}"""))
+        assertEquals(Message.Terminal("", "@1"), Message.parse("""{"type":"terminal","host":"","window":"@1"}"""))
+        for (window in listOf("1", "%1", "@", "@1;ls", "@1\\n")) {
+            assertNull(window, Message.parse("""{"type":"terminal","host":"lap","window":"$window"}"""))
+        }
+        assertNull(Message.parse("""{"type":"terminal","host":"a\nb","window":"@1"}"""))
+    }
+
+    @Test fun dropsAnythingElse() {
+        for (text in listOf(
+            null, "", "x", "[]", "{}", """{"type":"open","url":"https://evil.example"}""", """{"type":"edge"}""", """{"type":"edge","on":"maybe"}""",
+            """{"type":"look","color":"red"}""", """{"type":"look","color":"#1b2029ff"}""", """{"type":"ready","x":"${"y".repeat(5000)}"}""",
+        )) {
+            assertNull("$text", Message.parse(text))
+        }
+    }
+
+    @Test fun tellsThePage() {
+        assertEquals("quote", JSONObject(Told.quote()).getString("type"))
+        assertEquals("no-speech", JSONObject(Told.heardAll("no-speech")).getString("error"))
+        assertFalse(JSONObject(Told.heardAll(null)).has("error"))
+        val shared = JSONObject(Told.shared("a \"b\"\n</script>", listOf(Shared.File("x.png", "image/png", ByteArray(3)))))
+        assertEquals("a \"b\"\n</script>", shared.getString("text"))
+        assertEquals("x.png", shared.getJSONArray("files").getJSONObject(0).getString("name"))
+    }
+}

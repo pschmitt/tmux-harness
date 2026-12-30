@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="shell_theme" parent="android:Theme.DeviceDefault.DayNight">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:colorBackground">@color/shell_ground</item>
+        <item name="android:colorAccent">@color/shell_act</item>
+    </style>
+    <!-- Over the page; the colours come from it -->
+    <style name="shell_sheet" parent="shell_theme">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+    </style>
+    <style name="shell_title">
+        <item name="android:textColor">@color/shell_text</item>
+        <item name="android:textSize">24sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+    <style name="shell_words">
+        <item name="android:textColor">@color/shell_quiet</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:lineSpacingMultiplier">1.2</item>
+    </style>
+    <style name="shell_act" parent="android:Widget.DeviceDefault.Button.Borderless">
+        <item name="android:background">@drawable/shell_act</item>
+        <item name="android:drawablePadding">10dp</item>
+        <item name="android:drawableTint">@color/shell_on_act</item>
+        <item name="android:minHeight">52dp</item>
+        <item name="android:paddingStart">24dp</item>
+        <item name="android:paddingEnd">24dp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textColor">@color/shell_on_act</item>
+        <item name="android:textSize">17sp</item>
+    </style>
+    <style name="shell_plain" parent="shell_act">
+        <item name="android:background">?android:attr/selectableItemBackground</item>
+        <item name="android:drawableTint">@color/shell_act</item>
+        <item name="android:textColor">@color/shell_act</item>
+    </style>
+    <style name="shell_pill" parent="android:Widget.DeviceDefault.Button.Borderless">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:drawablePadding">8dp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:paddingStart">16dp</item>
+        <item name="android:paddingEnd">18dp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textSize">16sp</item>
+    </style>
+    <style name="shell_round">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:scaleType">center</item>
+    </style>
+</resources>

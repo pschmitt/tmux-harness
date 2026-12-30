@@ -1,0 +1,53 @@
+name: Android shell
+
+# android/shell is a library for other apps too (docs/android.md). Every change of it on main is published once, as
+# files in the branch `maven`; an app pins the commit of that branch, so nothing it uses ever changes under it
+on:
+  push:
+    branches: [main]
+    paths: ["android/shell/**", ".github/workflows/android-shell.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-shell
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # The version counts the commits
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: pschmitt/ci-workflows/.github/actions/setup-jdk-gradle@main
+      - name: Check out the branch
+        run: |
+          if git fetch origin maven
+          then
+            git worktree add ../maven FETCH_HEAD
+          else
+            git worktree add --detach ../maven
+            git -C ../maven checkout --orphan maven
+            git -C ../maven rm -rfq .
+          fi
+      - run: ./gradlew :shell:lintRelease :shell:testReleaseUnitTest :shell:publishReleasePublicationToBranchRepository -PmavenBranch="$GITHUB_WORKSPACE/../maven"
+        working-directory: android
+      - name: Push it
+        run: |
+          cd ../maven
+          git add -A
+          # A version that is there already stays as it is
+          if git diff --cached --name-only --diff-filter=MD | grep -v maven-metadata
+          then
+            echo "this version is published already"
+            exit 0
+          fi
+          version=$(git diff --cached --name-only | sed -n 's|.*/shell/\([^/]*\)/.*\.aar$|\1|p')
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "shell $version, of $GITHUB_SHA"
+          git push origin HEAD:refs/heads/maven
+          echo "shell $version is in the commit $(git rev-parse HEAD) of the branch maven" >> "$GITHUB_STEP_SUMMARY"

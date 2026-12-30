@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The page's own, in its first theme -->
+<resources>
+    <color name="shell_ground">#e6ebf3</color>
+    <color name="shell_text">#212a3b</color>
+    <color name="shell_quiet">#55617a</color>
+    <color name="shell_act">#1f62a8</color>
+    <color name="shell_on_act">#ffffff</color>
+</resources>

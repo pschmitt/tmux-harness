@@ -91,6 +91,37 @@ start with the phone (both only used for notifications), the wish to install an 
 each time, and fingerprint and face for the lock, of which it hears
 only yes or no. The speech recognition is the phone's own and may send what it hears to its maker.
 
+### In other apps
+
+Everything between the page and Android is a library, `android/shell`: the WebView with its rules, the sign-in, the
+line to the page, Quote, the edge, Back, sharing, dictation and the attach sheet. The app around it has the rest:
+its settings, the lock, notifications, the widget and updates. [TermuxPP](https://github.com/pschmitt/termuxpp) shows the
+page with the same library.
+
+- An app makes a `HarnessShell` in a `ViewGroup` of its own and tells it in an `Around` who it is and what it does by
+  itself. The rules above hold there as well: no app can loosen them, and what the page can ask for is what `Around` has.
+- An app with terminals of its own says so (`terminals`). The page's terminal button then asks it first for the tmux window
+  (`terminal`, with the host and tmux's id of the window, and nothing else), and shows its own if the app has none.
+- An app can say how the page should look there (`wishes`, `lib/wishes.svelte.ts`: theme, size of the text, font, prompt box,
+  colours, and whether photos are cleaned). What was changed last counts, there or in the page's settings.
+- The page says how many prompts wait in it (`waiting`), so that the app does not drop it before they are sent.
+- An app is known to the gateway by its name (`APPS` in `auth.rs`), and with it the only address that a sign-in
+  goes back to. A new one has to be added there.
+
+Each change of `android/shell` on `main` is published once, by `.github/workflows/android-shell.yml`: version `1.` and the
+number of commits, as a Maven repository in the branch `maven`. An app names the version and pins a commit of that branch:
+
+```groovy
+maven {
+    url "https://raw.githubusercontent.com/pschmitt/tmux-harness/<commit of the branch maven>/"
+    content { includeGroup "dev.pschmitt.tmuxharness" }
+}
+// implementation "dev.pschmitt.tmuxharness:shell:1.<n>"
+```
+
+The shell needs Android 10. It has no newer AndroidX than TermuxPP can take, and its resources begin with `shell_`; an
+app gives it other colours with its own `shell_ground`, `shell_text`, `shell_quiet`, `shell_act` and `shell_on_act`.
+
 ## Attaching
 
 The page's attach button opens a sheet of the app's:
@@ -234,6 +265,9 @@ The certificate's SHA-256 is
 nix develop .#android -c gradle -p android lint testReleaseUnitTest assembleRelease
 # android/app/build/outputs/apk/release/app-release.apk
 ```
+
+`:shell:publishReleasePublicationToBranchRepository` puts the library into `android/shell/build/maven`, where another app can
+take it from before it is published.
 
 A build of your own is signed with your computer's debug key and does not install over a published one, nor the
 other way round. The version code is the number of commits, so it needs the whole git history.

@@ -41,7 +41,7 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/new_talk"
             android:padding="12dp"
-            android:src="@drawable/add"
+            android:src="@drawable/shell_add"
             android:tint="@color/act" />
     </LinearLayout>
 

@@ -18,6 +18,8 @@ import android.view.WindowManager
 import android.widget.Button
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import dev.pschmitt.tmuxharness.shell.R as ShellR
+import dev.pschmitt.tmuxharness.shell.reason
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.util.concurrent.Executors
@@ -141,7 +143,7 @@ abstract class LockedActivity : ComponentActivity() {
 
     private fun begin() {
         if (!Alerts.manager(this).areNotificationsEnabled()) return answer(R.string.notes_refused)
-        val server = settings.server ?: return answer(R.string.signed_out)
+        val server = settings.server ?: return answer(ShellR.string.shell_signed_out)
         val app = applicationContext
         worker.execute {
             val problem = try {

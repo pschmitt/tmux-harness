@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <dev.pschmitt.tmuxharness.shell.HarnessView
+        android:id="@+id/shell_view"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- Instead of a page: signed out, or no server -->
+    <ScrollView
+        android:id="@+id/shell_panel"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/shell_ground"
+        android:fillViewport="true"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="28dp">
+
+            <ImageView
+                android:id="@+id/shell_icon"
+                android:layout_width="108dp"
+                android:layout_height="108dp"
+                android:importantForAccessibility="no" />
+
+            <TextView
+                android:id="@+id/shell_title"
+                style="@style/shell_title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:accessibilityHeading="true"
+                android:gravity="center" />
+
+            <TextView
+                android:id="@+id/shell_address"
+                style="@style/shell_words"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center" />
+
+            <TextView
+                android:id="@+id/shell_text"
+                style="@style/shell_words"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:layout_marginBottom="24dp"
+                android:accessibilityLiveRegion="polite"
+                android:gravity="center"
+                android:maxWidth="420dp" />
+
+            <Button
+                android:id="@+id/shell_act"
+                style="@style/shell_act"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content" />
+
+            <Button
+                android:id="@+id/shell_other"
+                style="@style/shell_plain"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:drawableStart="@drawable/shell_server" />
+        </LinearLayout>
+    </ScrollView>
+</FrameLayout>

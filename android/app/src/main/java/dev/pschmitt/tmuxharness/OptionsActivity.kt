@@ -17,6 +17,7 @@ import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
+import dev.pschmitt.tmuxharness.shell.Media
 
 /** The app's own settings; those of the page are in the page. */
 @Suppress("UseSwitchCompatOrMaterialCode")

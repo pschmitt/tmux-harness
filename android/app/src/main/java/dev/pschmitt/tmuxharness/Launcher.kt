@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.graphics.drawable.Icon
+import dev.pschmitt.tmuxharness.shell.Message
 
 /** The latest conversations in the launcher's menu of the app, and as targets of their own when another app shares something. */
 object Launcher {

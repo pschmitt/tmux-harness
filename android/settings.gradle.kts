@@ -19,4 +19,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "tmux-harness"
-include(":app")
+include(":app", ":shell")
