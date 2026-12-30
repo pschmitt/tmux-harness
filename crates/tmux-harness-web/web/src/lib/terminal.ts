@@ -5,7 +5,7 @@ import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal, type ITheme } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { account } from './account.svelte'
-import { split, term } from './hosts'
+import { address, take } from './dial'
 import { backoff, pause } from './api'
 import { Graphics, withoutTiles } from './graphics'
 import { FREE, macroBytes, prefixBytes, typed, type Held } from './keys'
@@ -130,8 +130,7 @@ export class WindowTerminal {
     // The first icon has the browser fetch its font (fonts/symbols.css). What was drawn meanwhile is kept, without it
     document.fonts.addEventListener('loadingdone', (event) => {
       if (!event.fontfaces.some((face) => face.family.includes('Nerd Symbols'))) return
-      this.#term.clearTextureAtlas()
-      this.#term.refresh(0, this.#term.rows - 1)
+      this.redraw()
     }, { signal: this.#stop.signal })
     // Sixel, which tmux itself draws with, and iTerm2's. It answers how large a cell is, too
     const images = new ImageAddon({ showPlaceholder: false, storageLimit: 64 })
@@ -260,6 +259,12 @@ export class WindowTerminal {
     this.#fill()
   }
 
+  /** After more of the font has come. */
+  redraw() {
+    this.#term.clearTextureAtlas()
+    this.#term.refresh(0, this.#term.rows - 1)
+  }
+
   /** After the page's theme changed. */
   recolour() { this.#term.options.theme = colours() }
 
@@ -327,9 +332,12 @@ export class WindowTerminal {
     const { signal } = this.#stop
     let failures = 0
     let back = false
+    let ready = take(this.window)
     while (!signal.aborted) {
-      const { opened, ended } = await this.#connect(back)
+      const { opened, ended, dead } = await this.#connect(back, ready)
+      ready = undefined
       if (signal.aborted) return
+      if (dead) continue
       if (ended) return this.onLink('ended')
       if (opened) {
         failures = 0
@@ -341,28 +349,40 @@ export class WindowTerminal {
     }
   }
 
-  #connect(again: boolean): Promise<{ opened: boolean; ended: boolean }> {
+  /** `ready`: made ahead, it only waits for the start. `dead`: that one was of no use, so another is to be made. */
+  #connect(again: boolean, ready?: WebSocket): Promise<{ opened: boolean; ended: boolean; dead?: boolean }> {
     return new Promise((resolve) => {
       const { cols, rows, width, height } = this.#cells
-      const [host, number] = split(this.window)
-      const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}${term(host, `${number}/ws`)}?cols=${cols}&rows=${rows}&width=${width}&height=${height}&fit=${this.#fit}&again=${again}`)
+      const socket = ready ?? new WebSocket(address(this.window, { cols, rows, width, height, fit: this.#fit, again }))
       this.#socket = socket
       socket.binaryType = 'arraybuffer'
       let opened = false
       let got = false
-      socket.onopen = () => {
+      const dead = () => {
+        socket.onopen = socket.onmessage = socket.onclose = null
+        socket.close()
+        resolve({ opened: false, ended: false, dead: true })
+      }
+      // The network may have changed since it was made, which nothing tells
+      let late: ReturnType<typeof setTimeout> | undefined
+      const open = () => {
         opened = true
+        if (ready) {
+          socket.send(JSON.stringify({ start: { ...this.#cells, fit: this.#fit } }))
+          late = setTimeout(() => { if (!got) dead() }, 2000)
+        }
         this.#starting = true
         this.#graphics.reset(() => {
           this.#starting = false
           if (!this.#stop.signal.aborted) this.#fill()
         })
         this.onLink('live')
-        got = false
         void this.#watch(socket, () => got)
         // The box may have changed since the address was made
         this.#resize()
       }
+      if (socket.readyState === WebSocket.OPEN) queueMicrotask(open)
+      else socket.onopen = open
       socket.onmessage = ({ data }) => {
         if (data instanceof ArrayBuffer) {
           got = true
@@ -377,7 +397,11 @@ export class WindowTerminal {
           }
         }
       }
-      socket.onclose = ({ reason }) => resolve({ opened, ended: reason === 'ended' })
+      socket.onclose = ({ reason }) => {
+        clearTimeout(late)
+        if (ready && !got) dead()
+        else resolve({ opened, ended: reason === 'ended' })
+      }
     })
   }
 

@@ -22,7 +22,8 @@
   import { phone } from './lib/layout'
   import { app, selectionMenu } from './lib/menus'
   import { pause } from './lib/api'
-  import { ownFont } from './lib/font'
+  import { allFaces, ownFont } from './lib/font'
+  import { use } from './lib/ready'
   import type { Link, View, WindowTerminal } from './lib/terminal'
   import { sessions } from './lib/sessions.svelte'
   import { sizing } from './lib/sizing.svelte'
@@ -86,13 +87,16 @@
       view = undefined
       dismissed = false
     })
-    // A slow font must not hold the terminal up
-    const font = Promise.race([ownFont(), pause(2500, new AbortController().signal).then(() => '')])
-    void Promise.all([terminalCode(), font, document.fonts.load("14px 'Atkinson Hyperlegible Mono Variable'").catch(() => [])]).then(([{ WindowTerminal }, font]) => {
+    // A slow font must not hold the terminal up: it comes later then. The page's own is small, and in its place
+    const within = (ms: number, what: Promise<unknown>) => Promise.race([what.then((font) => (typeof font === 'string' ? font : ''), () => ''), pause(ms).then(() => '')])
+    const font = within(300, ownFont()).then((own) => own || within(2500, document.fonts.load("14px 'Atkinson Hyperlegible Mono Variable'")))
+    void Promise.all([terminalCode(), font]).then(([{ WindowTerminal }, font]) => {
       if (gone) return
       terminal = new WindowTerminal(box, untrack(() => key), untrack(() => ({ size, font, fit, gpu: !plain })), (now) => {
         link = now
         if (now !== 'live') view = undefined
+        // They would have taken the line from it
+        else void allFaces().then(() => { if (!gone) terminal?.redraw() })
       })
       terminal.onHeld = () => { if (terminal) ({ held, locked } = terminal) }
       terminal.onPrefix = (key) => (prefix = key)
@@ -121,7 +125,7 @@
       terminal = undefined
     }
   })
-  onMount(() => { void windows.refresh(); void extraKeys.load() })
+  onMount(() => { use(); void windows.refresh(); void extraKeys.load() })
   $effect(() => { if (link !== 'connecting' || problem) native.drawn() })
 
   const fine = () => matchMedia('(pointer: fine)').matches

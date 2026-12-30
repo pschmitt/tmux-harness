@@ -1413,6 +1413,27 @@ def test(url):
         expect(g.locator(".answer").last).to_be_visible()
         g.keyboard.press("Alt+t")
         expect(g.locator(".xterm-screen")).to_be_visible()
+        dialled = []
+        g.on("websocket", lambda ws: dialled.append(ws.url) if "/term/" in ws.url else None)
+        g.get_by_role("link", name="Chat", exact=True).click()
+        expect(g.locator(".answer").last).to_be_visible()
+
+        # The connection for the next one is there before it is asked for, and is no client of tmux until then
+        def until(done, what):
+            for _ in range(100):
+                if done():
+                    return
+                g.wait_for_timeout(100)
+            raise AssertionError((what, dialled, tmux("list-clients")))
+
+        until(lambda: dialled and not tmux("list-clients"), "one is ready, and no client")
+        g.wait_for_timeout(500)
+        assert len(dialled) == 1 and "wait=true" in dialled[0] and not tmux("list-clients"), (dialled, tmux("list-clients"))
+        g.get_by_role("link", name="Terminal", exact=True).click()
+        until(lambda: tmux("list-clients"), "a client")
+        g.wait_for_timeout(500)
+        size = tmux("list-clients", "-F", "#{client_width}x#{client_height}").split()
+        assert len(dialled) == 1 and len(size) == 1 and size != ["80x24"], (dialled, size)
         g.get_by_role("link", name="Chat", exact=True).click()
         expect(g.locator(".answer").last).to_be_visible()
         g.locator("nav a.row[href='#/t/1']").click()

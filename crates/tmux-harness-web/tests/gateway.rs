@@ -691,6 +691,17 @@ async fn a_terminal_is_a_client_of_the_users_session() {
     assert_eq!(sessions(), "main @0 1\n");
     drop(ws);
     wait(&|| flags().is_empty()).await;
+    // Made ahead it is no client of tmux until the page starts it, with its size
+    let (mut ws, _) = connect("1/ws?cols=80&rows=24&wait=true").await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(flags(), "");
+    let start = r#"{"start":{"cols":70,"rows":21,"width":630,"height":420,"fit":true}}"#;
+    ws.send(tungstenite::Message::text(start)).await.unwrap();
+    assert_eq!(said(&mut ws, "prefix").await, r#"{"prefix":"C-b"}"#);
+    wait(&|| flags().contains("70x21") && !flags().contains("ignore-size")).await;
+    assert_eq!(sessions(), "main @1 1\n");
+    drop(ws);
+    wait(&|| flags().is_empty()).await;
     // A client that ends is not a terminal that hangs
     let (mut ws, _) = connect("1/ws?cols=60&rows=20").await.unwrap();
     wait(&|| flags().contains("60x20")).await;

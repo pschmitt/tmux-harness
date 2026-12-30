@@ -989,6 +989,17 @@ pseudo-terminal and passes the bytes over a WebSocket to xterm.js.
 - **Chat and terminal** of an agent's window are two views of the same thing:
   the button at the end of the header, or `Alt` `T`, goes from one to the other. It
   has the icon of the one it goes to.
+- **What a terminal needs is there before it is asked for** (`lib/ready.ts`). Most of
+  the time until its first text went into the WebSocket, which takes four or five
+  round trips, and into the font. In a browser that has opened a terminal before, an
+  open conversation therefore loads the code and the font after a second and makes a
+  connection with `wait=true`. It is not a client of tmux: the gateway attaches one
+  only when the page sends `start` with the size, so no window changes its size.
+  The gateway ends an unused one after 50 s, and the page makes another only while
+  one scrolls, types or moves the pointer. With the browser's data saver on, nothing
+  is loaded ahead. A press on the button makes a connection too, if there is none.
+- Of the user's font a terminal waits for the regular face only, and not longer than
+  0.3 s. The others follow once it is live.
 - tmux does not say which window a client shows. The gateway looks (one tmux
   command) at most every 2 s, and only after the terminal was drawn on. The
   same command tells the columns of window and client, and whether the pane is

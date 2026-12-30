@@ -35,6 +35,9 @@ use crate::remote::{At, quote};
 const PING: Duration = Duration::from_secs(30);
 /// A browser that is gone without a word must not stay attached.
 const SILENCE: Duration = Duration::from_secs(90);
+/// How long a connection made ahead is kept. Proxies often end silent ones after
+/// a minute.
+const UNUSED: Duration = Duration::from_secs(50);
 const MAX_INPUT: usize = 1 << 20;
 /// Between the end of its terminal and that of a client, and for the page's goodbye.
 const REAP: Duration = Duration::from_secs(2);
@@ -306,6 +309,15 @@ pub struct Attach {
     /// Back after a lost connection: whatever the session shows by now stays.
     #[serde(default)]
     again: bool,
+    /// Made ahead: no client runs until the page sends `start`, with the size.
+    #[serde(default)]
+    wait: bool,
+}
+
+/// The first message of a connection that was made ahead.
+#[derive(Deserialize)]
+struct Ahead {
+    start: Attach,
 }
 
 /// What the page says besides keystrokes, which are binary messages.
@@ -498,8 +510,16 @@ pub async fn attach(
     };
     upgrade
         .max_message_size(MAX_INPUT)
-        .on_upgrade(move |socket| async move {
+        .on_upgrade(move |mut socket| async move {
             let _lease = lease;
+            let asked = if asked.wait {
+                match timeout(UNUSED, start(&mut socket)).await {
+                    Ok(Some(asked)) => asked,
+                    _ => return,
+                }
+            } else {
+                asked
+            };
             let mark = mark();
             if let Err(error) = serve(&config, &at, &window, &mark, &asked, socket).await {
                 tracing::warn!(%error, "terminal");
@@ -520,6 +540,18 @@ pub async fn attach(
             )
             .await;
         })
+}
+
+/// What the page asks for in the end; none when it is gone.
+async fn start(socket: &mut WebSocket) -> Option<Attach> {
+    while let Some(Ok(message)) = socket.recv().await {
+        if let Message::Text(text) = message
+            && let Ok(Ahead { start }) = serde_json::from_str(&text)
+        {
+            return Some(start);
+        }
+    }
+    None
 }
 
 /// A server option in which a new client says who it is.

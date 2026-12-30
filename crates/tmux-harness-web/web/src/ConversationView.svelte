@@ -474,7 +474,7 @@
       </p>
     </div>
     {#if session}<BackgroundButton dock={panels} {session} />{/if}
-    {#if session}<ViewSwitch {session} view="chat" />{/if}
+    {#if session}<ViewSwitch {session} view="chat" ready />{/if}
   </header>
   {#if talk.away && talk.problem}<Away text={talk.problem} />{/if}
   {#if session}<MoveBar s={session} full />{/if}
