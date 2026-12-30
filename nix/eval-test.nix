@@ -349,6 +349,17 @@ assert
       (webWith { inherit appSignIn; }).systemd.services.tmux-harness-web.serviceConfig.ExecStart;
   in
   lib.hasInfix "--app-sign-in" (start true) && !lib.hasInfix "--app-sign-in" (start false);
+assert
+  let
+    start = more: (webWith more).systemd.services.tmux-harness-web.serviceConfig.ExecStart;
+  in
+  lib.hasInfix "--session-days 30" (start { })
+  && lib.hasInfix "--session-days 90" (start {
+    sessionDays = 90;
+  })
+  && !lib.hasInfix "--session-days" (start {
+    auth = "proxy";
+  });
 # Keys: as before without `from`, and nothing gets in with either
 assert keysOf [ ] == [ ];
 assert

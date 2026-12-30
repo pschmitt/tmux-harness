@@ -757,6 +757,7 @@ async fn signs_in_with_openid_connect() {
         text("agents-users"),
         text("groups"),
         &keys.path().join("key"),
+        30,
     )
     .unwrap();
     let g = Gateway::start_with(true, Some(login));
@@ -1102,6 +1103,7 @@ async fn login() -> (Arc<Login>, Arc<provider::Provider>, tempfile::TempDir) {
         text("agents-users"),
         text("groups"),
         &key,
+        30,
     );
     (login.unwrap(), provider, keys)
 }
@@ -1835,6 +1837,7 @@ exec sh -c "$1"
                 text("agents-users"),
                 text("groups"),
                 &key,
+                30,
             )
             .unwrap()
         }

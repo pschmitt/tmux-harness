@@ -46,7 +46,7 @@ work badly there. So the app never shows the provider's page:
 4. The button hands the app a code, through `dev.pschmitt.tmuxharness:/signed-in?code=…`. It is sealed with the
    gateway's session key, holds the user and the challenge, and is good for two minutes.
 5. The app sends code and verifier to `POST /auth/app/session` and gets the session cookie, the same as a
-   browser has: `Secure`, `HttpOnly`, seven days. It goes into the WebView's cookie store.
+   browser has: `Secure`, `HttpOnly`, 30 days unless `--session-days` says otherwise. It goes into the WebView's cookie store.
 
 [TermuxPP](https://github.com/pschmitt/termuxpp) can show the page as well and signs in the same way, with
 `/auth/app?challenge=…&app=termuxpp`: the code then goes to `dev.pschmitt.termux:/signed-in`. The gateway knows these two
@@ -61,7 +61,7 @@ apps by name and hands a code to no other address.
 | A page or app starts a sign-in of its own, and hopes for a press on the button | The page says to go on only if one has just started this in the app; the code goes to the app with this scheme. **This is the weakest point**: an app that claims the scheme *and* starts the sign-in has the verifier. It takes a malicious app on the phone and a person who signs in to it. Leave `--app-sign-in` off where that is not acceptable |
 | Somebody hands the app a code of theirs, so that one works in their account | The app takes a code only while it waits for one, and theirs does not fit its verifier |
 | Addresses end up in logs and histories | What is in them is the challenge and a code that has expired or was used. The code names the user, readable to who has it; the session and the verifier are never in an address |
-| The phone is lost | As with a browser: a session ends after seven days, and all end with a new session key |
+| The phone is lost | As with a browser: a session ends after `--session-days` (30), and all end with a new session key |
 | Somebody finds the phone and answers an agent from a notification | Android asks for the phone's lock first. Answers can be switched off, and are with the app's own lock |
 | The token for notifications gets out | It is encrypted in the phone's keystore, and in no address or log. It can do what the page can, as that of any connected app, and is ended in the page's settings |
 | Another app opens one of the app's screens or conversations | It can only open them: nothing is sent, answered or switched by that |

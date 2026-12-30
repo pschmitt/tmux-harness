@@ -319,6 +319,7 @@ descriptions.
 | `web.appSignIn` | `false` | whether the [Android app](android.md) may sign in |
 | `web.allowedUsers` | `[ user ]` | who is let in; empty: the whole group |
 | `web.socket`, `web.socketUser` | `/run/tmux-harness-web.sock`, nginx or `user` | where it listens, and who may open it |
+| `web.sessionDays` | `30` | how many days a sign-in lasts |
 | `web.sessionKeyFile` | made at the first start | the key that signs the sessions |
 | `web.remotes.NAME.destination`, `.mosh` | `NAME`, `false` | other hosts to show |
 | `web.remotes.NAME.fallbacks` | `[ ]` | other addresses of the host, for when `destination` does not answer |

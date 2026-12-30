@@ -89,6 +89,9 @@ struct Args {
     /// The key that signs the sessions, made if missing [default: $STATE_DIRECTORY/session.key]
     #[arg(long, value_name = "PATH")]
     session_key: Option<PathBuf>,
+    /// How long a sign-in lasts
+    #[arg(long, value_name = "DAYS", default_value_t = 30, value_parser = clap::value_parser!(u16).range(1..=365))]
+    session_days: u16,
 }
 
 fn runtime(name: &str, flag: &str) -> Result<PathBuf, String> {
@@ -138,7 +141,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
             let list = kept.as_ref().unwrap_or(&key).with_file_name("apps.json");
             apps = Some(Apps::new(list.clone()).map_err(|e| format!("{}: {e}", list.display()))?);
             let scope = args.oidc_group_scope;
-            let login = Login::new(&issuer, client, group, scope, &key);
+            let login = Login::new(&issuer, client, group, scope, &key, args.session_days);
             Some(login.map_err(|e| e as Box<dyn Error>)?)
         }
         _ => None,

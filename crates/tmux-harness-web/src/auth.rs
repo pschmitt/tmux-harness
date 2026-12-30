@@ -33,7 +33,6 @@ use crate::apps::hash;
 const CALLBACK: &str = "/auth/callback";
 const SESSION: &str = "tmux-harness-session";
 const FLOW: &str = "tmux-harness-sign-in";
-const SESSION_AGE: u64 = 7 * 24 * 3600;
 const FLOW_AGE: u64 = 600;
 /// What the app is given to fetch its session with.
 const HANDOFF: &str = "tmux-harness-app-sign-in";
@@ -59,6 +58,8 @@ pub struct Login {
     group: String,
     group_scope: String,
     key: [u8; 32],
+    /// How long a sign-in lasts, in seconds.
+    session_age: u64,
     http: reqwest::Client,
     provider: Mutex<Option<(CoreProviderMetadata, Instant)>>,
     /// The handoffs that were used, until they would have expired anyway.
@@ -134,13 +135,14 @@ type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 impl Login {
     /// `group`: the one a user must be in. `key`: the file with the signing
-    /// key, made when it is missing.
+    /// key, made when it is missing. `days`: how long a sign-in lasts.
     pub fn new(
         issuer: &str,
         client: String,
         group: String,
         group_scope: String,
         key: &Path,
+        days: u16,
     ) -> Result<Arc<Self>, Failure> {
         let issuer = IssuerUrl::new(issuer.into())?;
         let loopback = matches!(issuer.url().host_str(), Some("localhost" | "127.0.0.1"));
@@ -156,6 +158,7 @@ impl Login {
             group,
             group_scope,
             key: signing_key(key).map_err(|e| format!("{}: {e}", key.display()))?,
+            session_age: u64::from(days) * 24 * 3600,
             // The provider's endpoints answer themselves; a redirect could lead anywhere
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -274,10 +277,10 @@ impl Login {
 
     /// The cookie of a new session.
     fn start(&self, user: String, headers: &HeaderMap) -> HeaderValue {
-        let expires = now() + SESSION_AGE;
+        let expires = now() + self.session_age;
         let id = crate::apps::random::<9>().unwrap_or_default();
         let sealed = self.seal(SESSION, &Session { user, expires, id });
-        set_cookie(SESSION, &sealed, SESSION_AGE, headers)
+        set_cookie(SESSION, &sealed, self.session_age, headers)
     }
 
     /// The user the code stands for, and their groups.
@@ -738,7 +741,7 @@ mod tests {
         let login = |file: &str| {
             let name = || "agents".to_string();
             let issuer = "https://id.example.org/agents";
-            Login::new(issuer, name(), name(), name(), &dir.path().join(file)).unwrap()
+            Login::new(issuer, name(), name(), name(), &dir.path().join(file), 30).unwrap()
         };
         let ours = login("key");
         let session = |expires| Session {
@@ -761,5 +764,12 @@ mod tests {
         assert_eq!(user(&ours, SESSION, &format!("{forged}.")), None);
         let old = ours.seal(SESSION, &session(now() - 1));
         assert_eq!(user(&ours, SESSION, &old), None);
+        // The browser keeps the cookie for as long as it counts here
+        let cookie = ours.start("alice".into(), &HeaderMap::new());
+        let cookie = cookie.to_str().unwrap();
+        assert!(cookie.contains("; Max-Age=2592000;"), "{cookie}");
+        let value = cookie.split_once('=').unwrap().1.split(';').next().unwrap();
+        let left = ours.unseal::<Session>(SESSION, value).unwrap().expires - now();
+        assert!((2_591_990..=2_592_000).contains(&left), "{left}");
     }
 }

@@ -108,6 +108,10 @@ let
       web.oidc.groupScope
     ]
     ++ lib.optional web.appSignIn "--app-sign-in"
+    ++ lib.optionals oidc [
+      "--session-days"
+      (toString web.sessionDays)
+    ]
     ++ flag "--name" web.name
     ++ flag "--unnamed" web.unnamed
     ++ flag "--peer" web.peer
@@ -276,6 +280,15 @@ in
           default = "groups";
           description = "The scope that puts the groups into the ID token (Kanidm's short names: `groups_name`).";
         };
+      };
+
+      sessionDays = mkOption {
+        type = types.ints.between 1 365;
+        default = 30;
+        description = ''
+          How many days a sign-in lasts, with `auth = "oidc"`. Whoever loses the group at the
+          provider keeps the page for as long, unless `allowedUsers` names them no more.
+        '';
       };
 
       appSignIn = mkOption {

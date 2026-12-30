@@ -48,6 +48,7 @@ could open:
 | `--oidc-client ID`, `--oidc-group NAME` | the client id there, and the group a user must be in |
 | `--app-sign-in` | lets the [Android app](android.md) sign in through the browser; needs `--oidc-issuer` |
 | `--oidc-group-scope SCOPE` | the scope that puts the groups into the ID token (default `groups`; short names from Kanidm: `groups_name`) |
+| `--session-days N` | how long a sign-in lasts (default 30, 365 at most) |
 | `--session-key PATH` | the key that signs the sessions, made if missing (default `$STATE_DIRECTORY/session.key`) |
 | `--name NAME`, `--unnamed NAME`, `--peer NAME` | for [two gateways](#two-gateways) under one address |
 
@@ -65,7 +66,7 @@ URI `https://HOST/auth/callback`. A user must be in the group and, with
 `--user`, be named there as `preferred_username`. Without a session only the
 sign-in pages, the logo and the web manifest are served.
 
-The session is a signed cookie of 7 days, bound to the host. The gateway keeps
+The session is a signed cookie of 30 days (`--session-days`), bound to the host. The gateway keeps
 no list of sessions: *Sign out* in the palette forgets it in that browser, and
 only a new key (delete the file, restart) ends all of them. A user who loses
 the group at the provider keeps an open session until it runs out; one taken
