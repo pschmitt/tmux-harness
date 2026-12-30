@@ -1,4 +1,10 @@
+// The Android plugin compiles Kotlin itself, by default with an older version
+buildscript {
+    dependencies {
+        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.5.0")
+    }
+}
+
 plugins {
-    id("com.android.application") version "8.13.2" apply false
-    id("org.jetbrains.kotlin.android") version "2.2.21" apply false
+    id("com.android.application") version "9.5.3" apply false
 }

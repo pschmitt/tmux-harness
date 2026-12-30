@@ -48,7 +48,7 @@ object Saved {
         }
         val file = to.insert(downloads, values) ?: throw IOException("no place in Downloads")
         try {
-            (to.openOutputStream(file) ?: throw IOException("cannot be written")).use { from.copyTo(it) }
+            to.openOutputStream(file)?.use { from.copyTo(it) } ?: throw IOException("cannot be written")
             to.update(file, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
         } catch (e: IOException) {
             to.delete(file, null, null)
