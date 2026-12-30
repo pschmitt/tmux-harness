@@ -394,6 +394,37 @@ fn verified_send_scenarios() {
     assert!(r.verified, "{r:?}");
     assert_eq!(submitted(&e), ["edited on the phone"]);
 
+    // Forced, it goes over any draft, wherever its cursor is, and says what it erased.
+    let f = srv.stub(&[], false);
+    let force = SendOptions {
+        force: true,
+        ..opts(true, true)
+    };
+    let r = send_prompt(&f.pane, "nothing in the way", &force).unwrap();
+    assert_eq!(r.erased, None, "{r:?}");
+    wait_submitted(&f, "nothing in the way");
+    srv.type_text(&f, "half a thought");
+    srv.tmux(&["send-keys", "-N", "7", "-t", &f.pane, "Left"]);
+    let r = send_prompt(&f.pane, "sent from the phone", &force).unwrap();
+    assert!(r.verified, "{r:?}");
+    assert_eq!(r.erased.as_deref(), Some("half a thought"));
+    assert_eq!(submitted(&f), ["nothing in the way", "sent from the phone"]);
+    // A paste that never shows: the error has the draft
+    let f = srv.stub(&["NOECHO=1"], false);
+    srv.tmux(&["send-keys", "-t", &f.pane, "-l", "!only a command"]);
+    srv.wait_for(&f, "! only a command");
+    let e = send_prompt(&f.pane, "lost on the way", &force).unwrap_err();
+    assert_eq!(e.code, "paste_unverified", "{e}");
+    assert_eq!(e.erased.as_deref(), Some("!only a command"));
+    let f = srv.stub(&[], false);
+    // Several lines, from within the first of them
+    send(&f, "one\ntwo\nthree", false, false).unwrap();
+    srv.type_text(&f, " and four");
+    srv.tmux(&["send-keys", "-N", "18", "-t", &f.pane, "Left"]);
+    let r = send_prompt(&f.pane, "instead of it", &force).unwrap();
+    assert_eq!(r.erased.as_deref(), Some("one\ntwo\nthree and four"));
+    assert_eq!(submitted(&f), ["instead of it"]);
+
     // The daemon's own leftover is cleared by clearFirst, once, and replaced.
     let o = srv.stub(&[], false);
     send(&o, "first version of the draft", false, false).unwrap();

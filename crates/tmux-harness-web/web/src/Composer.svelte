@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowUp, Mic, Square, Pencil } from '@lucide/svelte'
+  import { ArrowUp, Eraser, Mic, Pencil, Square } from '@lucide/svelte'
   import { onMount, tick, untrack } from 'svelte'
   import Attachments from './Attachments.svelte'
   import { pastedImages } from './lib/paste'
@@ -34,6 +34,8 @@
   const key = untrack(() => `draft:${session.id}`)
   let text = $state(localStorage.getItem(key) ?? '')
   let problem = $state('')
+  /** It is only a draft in the terminal that is in the way: how the prompt was to go. */
+  let hindered = $state.raw<{ note: string; now?: boolean }>()
   /** The terminal's draft that the text here was taken from. */
   let taken = $state<string>()
 
@@ -96,19 +98,20 @@
   let ready = $derived(!first && !blocked && filled && !tray.failed)
   let quick = $derived(!first && !working && !blocked && !answered && !text && !tray.items.length ? (session.options ?? []) : [])
 
-  /** `now`: into the running turn, not after it. */
-  async function send(prompt = text, now?: boolean) {
+  /** `now`: into the running turn, not after it. `force`: over a draft in the terminal. */
+  async function send(prompt = text, now?: boolean, force?: boolean) {
     if ((!prompt.trim() && !tray.items.length) || tray.failed || blocked || first) return
     completer.close()
     voice.drop()
     const files = tray.take()
     const replaces = taken
     text = problem = ''
-    taken = undefined
+    taken = hindered = undefined
     onsend()
-    const failed = await talk.send(prompt.trim(), replaces, files, now)
+    const failed = await talk.send(prompt.trim(), replaces, files, now, force)
     if (!failed) return
-    problem = failed
+    problem = failed.note
+    hindered = failed.draft ? { note: problem, now } : undefined
     tray.restore(files)
     // Not over what was typed since
     if (text && prompt) text = `${prompt}\n${text}`
@@ -241,7 +244,12 @@
     {#each quick as option (option.value)}<button onclick={() => choose(option)}>{option.label}</button>{/each}
   </div>
 {/if}
-{#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+{#if problem}
+  <div class="refused">
+    <p class="problem" role="alert">{problem}{#if hindered?.note === problem && talk.terminalDraft}<q>{talk.terminalDraft}</q>{/if}</p>
+    {#if hindered?.note === problem}<button disabled={!ready} title="Erases the draft in the terminal and sends this instead" onclick={() => void send(text, hindered?.now, true)}><Eraser />Erase it and send</button>{/if}
+  </div>
+{/if}
 <!-- A press on a button leaves the focus, and with it a phone's keyboard, where it is -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -313,6 +321,10 @@
     .quick { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
     .quick button { flex: none; }
   }
+  .refused { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 0.75rem; }
+  .refused p { flex: 1 1 14rem; min-width: 0; margin: 0; }
+  .refused q { display: block; overflow: hidden; color: var(--quiet); text-overflow: ellipsis; white-space: nowrap; }
+  .refused button { flex: none; }
   .draft { display: flex; align-items: center; gap: 0.5rem; color: var(--quiet); font-size: 0.92rem; }
   .draft span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .draft button { color: var(--link); white-space: nowrap; }

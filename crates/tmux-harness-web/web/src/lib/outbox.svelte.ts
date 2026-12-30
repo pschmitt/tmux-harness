@@ -2,10 +2,10 @@
 // one written without a network, or cut off half way, is sent as soon as its host answers again. With the page closed
 // the service worker does it, where the browser offers that (src/sw.js).
 
-import { ArrowRight } from '@lucide/svelte'
+import { ArrowRight, Copy } from '@lucide/svelte'
 import { account } from './account.svelte'
 import { backoff, newId } from './api'
-import { alone, deliver, settle, type Entry, type Kept } from './deliver'
+import { alone, deliver, DRAFT, settle, type Entry, type Kept } from './deliver'
 import { hostOf } from './hosts'
 import { sessions } from './sessions.svelte'
 import { all, del, get, put } from './store'
@@ -13,6 +13,16 @@ import { toast } from './toasts.svelte'
 import type { Delivery } from './types'
 
 const LONGEST = 60_000
+
+/** Why a prompt that was just written was not taken. `draft`: only for one in the terminal, so it can be forced. */
+export interface Refusal { note: string; draft?: boolean }
+
+/** What a forced prompt erased in the terminal can still be had. */
+function erasure(text: string | undefined) {
+  if (!text?.trim()) return
+  const copy = () => void navigator.clipboard.writeText(text).then(() => toast('Copied.'), () => toast('This browser did not let it be copied.'))
+  toast('The draft in the terminal was erased.', { label: 'Copy it', icon: Copy, run: copy })
+}
 
 class Outbox {
   /** Oldest first. */
@@ -28,7 +38,7 @@ class Outbox {
 
   #running = new Map<string, AbortController>()
   /** The composers that wait to hear whether their prompt is taken. */
-  #fresh = new Map<string, (problem?: string) => void>()
+  #fresh = new Map<string, (problem?: Refusal) => void>()
   /** Those that are on their way into the store. */
   #storing = new Set<string>()
   #failures = 0
@@ -48,10 +58,10 @@ class Outbox {
   get waiting() { return this.entries.filter((e) => e.state === 'waiting').length }
 
   /** Resolves to a problem when the agent refused it right away, so that the text can go back into the composer. */
-  async add(to: string, text: string, replaces: string | undefined, files: Kept[], now?: boolean): Promise<string | undefined> {
-    const entry: Entry = { id: newId(), to, text, replaces, now, files, at: Date.now(), state: 'waiting' }
+  async add(to: string, text: string, replaces: string | undefined, files: Kept[], now?: boolean, force?: boolean): Promise<Refusal | undefined> {
+    const entry: Entry = { id: newId(), to, text, replaces, now, force, files, at: Date.now(), state: 'waiting' }
     const direct = this.#reachable(to)
-    const answer = direct && new Promise<string | undefined>((resolve) => this.#fresh.set(entry.id, resolve))
+    const answer = direct && new Promise<Refusal | undefined>((resolve) => this.#fresh.set(entry.id, resolve))
     this.#storing.add(entry.id)
     this.entries = [...this.entries, entry]
     await put('outbox', entry)
@@ -71,10 +81,10 @@ class Outbox {
   }
 
   /** As another send: the user says that the first one did not arrive, or has changed its files. False when it is gone. */
-  async again(id: string, files?: Kept[]) {
+  async again(id: string, files?: Kept[], force?: boolean) {
     const old = await this.take(id)
     if (!old) return false
-    const entry: Entry = { ...old, files: files ?? old.files, id: newId(), state: 'waiting', note: undefined, tried: undefined }
+    const entry: Entry = { ...old, files: files ?? old.files, force: force ?? old.force, id: newId(), state: 'waiting', note: undefined, code: undefined, tried: undefined }
     this.entries = [...this.entries, entry].sort((a, b) => a.at - b.at)
     await put('outbox', entry)
     this.wake()
@@ -146,6 +156,7 @@ class Outbox {
       this.#put({ ...e })
       return put('outbox', e)
     }, fresh, signal)
+    erasure('sent' in result ? result.sent.erased : 'failed' in result ? result.erased : undefined)
     // One that was written a moment ago goes back to where it was written
     const refused = !fresh ? undefined : 'failed' in result ? result.failed : 'later' in result && result.busy ? result.later : undefined
     if (refused) await del('outbox', id)
@@ -156,7 +167,7 @@ class Outbox {
       if ('sent' in result && !this.shown.includes(id)) this.views.get(entry.to)?.(entry, result.sent)
       this.#drop(id)
     }
-    this.#told(id, refused && `Not sent: ${refused}`)
+    this.#told(id, refused ? { note: `Not sent: ${refused}`, draft: 'code' in result && result.code === DRAFT } : undefined)
     if ('later' in result && !refused) return false
     this.#failures = 0
     if (now && now.state !== 'waiting' && !this.views.has(now.to)) {
@@ -166,7 +177,7 @@ class Outbox {
     return true
   }
 
-  #told(id: string, problem?: string) {
+  #told(id: string, problem?: Refusal) {
     this.#fresh.get(id)?.(problem)
     this.#fresh.delete(id)
   }

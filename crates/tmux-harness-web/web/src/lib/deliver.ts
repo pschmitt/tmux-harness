@@ -25,6 +25,8 @@ export interface Entry {
   replaces?: string
   /** Into the turn that runs, not after it. */
   now?: boolean
+  /** Over a draft in the terminal, which is erased. */
+  force?: boolean
   files: Kept[]
   /** When it was written, in Unix milliseconds. */
   at: number
@@ -33,13 +35,18 @@ export interface Entry {
   /** `unsure`: it may have arrived, so only the user can say whether to send it again. */
   state: 'waiting' | 'unsure' | 'failed'
   note?: string
+  /** Why it failed, in the daemon's words for machines. */
+  code?: string
 }
+
+/** Somebody has typed something in the terminal and not sent it. */
+export const DRAFT = 'foreign_draft'
 
 export type Result =
   | { sent: Delivery }
   /** Nothing is lost: try again. `busy`: the agent is there, but does not take it now. */
   | { later: string; busy?: boolean }
-  | { failed: string }
+  | { failed: string; code?: string; /** The draft in the terminal, gone nevertheless. */ erased?: string }
   | { unsure: string }
   /** The conversation has another id now. */
   | { moved: string }
@@ -111,8 +118,8 @@ export async function deliver(entry: Entry, keep: (entry: Entry) => Promise<unkn
 
   entry.tried = Date.now()
   await keep(entry)
-  const { text, replaces, now, id } = entry
-  const body = JSON.stringify({ text, images: entry.files.map((f) => f.id), operationId: id, clearFirst: true, replaces, now })
+  const { text, replaces, now, force, id } = entry
+  const body = JSON.stringify({ text, images: entry.files.map((f) => f.id), operationId: id, clearFirst: true, replaces, now, force })
   const answer = await ask(`${path(entry.to)}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal })
   if (!answer) return { later: LOST }
   if (ok(answer)) return { sent: answer.json ?? { delivered: true, queued: false, verified: false } }
@@ -122,7 +129,8 @@ export async function deliver(entry: Entry, keep: (entry: Entry) => Promise<unkn
   entry.tried = undefined
   if (answer.json?.replacedBy) return { moved: answer.json.replacedBy }
   if (BUSY.includes(answer.json?.code)) return { later: words(answer), busy: true }
-  return { failed: words(answer) }
+  const { code, erased } = answer.json ?? {}
+  return { failed: code === DRAFT ? 'There is an unsent draft in the terminal.' : words(answer), code, erased }
 }
 
 /** Puts down what came of it; the entry as it is now, or nothing when it is through. */
@@ -130,7 +138,7 @@ export async function settle(entry: Entry, result: Result): Promise<Entry | unde
   if ('sent' in result) return void (await del('outbox', entry.id))
   const now: Entry =
     'moved' in result ? { ...entry, to: atHostOf(entry.to, result.moved) }
-    : 'failed' in result ? { ...entry, state: 'failed', note: result.failed }
+    : 'failed' in result ? { ...entry, state: 'failed', note: result.failed, code: result.code }
     : 'unsure' in result ? { ...entry, state: 'unsure', note: result.unsure }
     : { ...entry, note: result.later }
   await put('outbox', now)

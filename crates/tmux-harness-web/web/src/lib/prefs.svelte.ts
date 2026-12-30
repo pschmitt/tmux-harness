@@ -32,6 +32,8 @@ class Prefs {
   promptBox = $state<PromptBox>(stored('prompt-box', promptBoxes))
   /** The parts of the sidebar that are folded: states, `terminals`, `usage`. The terminals are at first; `folded` is from before that. */
   parts = $state.raw<string[]>((localStorage.getItem('parts') ?? `terminals ${localStorage.getItem('folded') ?? ''}`).split(' ').filter(Boolean))
+  /** A message that is pulled to the right is quoted. */
+  swipeQuote = $state(localStorage.getItem('swipe-quote') !== 'off')
   bell = $state(localStorage.getItem('bell') === 'on')
   /** Conversations are kept in this browser, to read without a network. */
   offline = $state(localStorage.getItem('offline') !== 'off')
@@ -79,6 +81,10 @@ export function fold(part: string) {
 export function setPromptBox(box: PromptBox) {
   prefs.promptBox = box
   localStorage.setItem('prompt-box', box)
+}
+export function setSwipeQuote(on: boolean) {
+  prefs.swipeQuote = on
+  localStorage.setItem('swipe-quote', on ? 'on' : 'off')
 }
 export function setScheme(scheme: Scheme) {
   prefs.scheme = scheme

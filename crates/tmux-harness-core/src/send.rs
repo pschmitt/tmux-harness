@@ -43,7 +43,7 @@ pub enum Phase {
     AfterEnterUnknown,
 }
 
-/// A failed send, as clients get it: `{"code","message","phase","duplicateRisk"}`.
+/// A failed send, as clients get it: `{"code","message","phase","duplicateRisk","erased"}`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendError {
@@ -52,6 +52,9 @@ pub struct SendError {
     pub phase: Phase,
     /// Whether sending the same prompt again could deliver it twice.
     pub duplicate_risk: bool,
+    /// See [`SendReport::erased`]: it is gone although the send failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub erased: Option<String>,
 }
 
 impl SendError {
@@ -61,6 +64,7 @@ impl SendError {
             message: message.into(),
             phase,
             duplicate_risk,
+            erased: None,
         }
     }
 
@@ -103,7 +107,7 @@ impl std::fmt::Display for SendError {
 impl std::error::Error for SendError {}
 
 /// What a send did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendReport {
     /// The capture showed the composer holding the prompt before Enter, and, after it,
@@ -113,6 +117,8 @@ pub struct SendReport {
     pub queued: bool,
     /// The agent was generating when the prompt went in.
     pub steered: bool,
+    /// Somebody's draft that `force` took out of the composer, as the screen showed it.
+    pub erased: Option<String>,
 }
 
 /// Timing of the send; the defaults suit real agents, tests shorten them.
@@ -149,6 +155,8 @@ pub struct SendOptions {
     /// the composer shows exactly that, it may be cleared although the daemon did not type
     /// all of it (part was typed in the terminal): the user saw it and chose to replace it.
     pub replaces: Option<String>,
+    /// Erase whatever draft is in the composer: the user was told of it and wants that.
+    pub force: bool,
     /// Fail with `not_ready` instead of typing blindly while the agent still starts.
     pub when_ready: bool,
     /// What submits the prompt: Enter, or the agent's key to send it right away (see
@@ -164,6 +172,7 @@ impl SendOptions {
             submit,
             clear_first,
             replaces: None,
+            force: false,
             when_ready: false,
             submit_keys: vec!["Enter".into()],
             timing: Timing::default(),
@@ -572,6 +581,24 @@ fn clear_own(pane: &str, own: &str, timing: &Timing) -> Result<(), SendError> {
     for _ in 0..own.matches('\n').count() + 1 {
         keys.extend(["BSpace", "C-u"]);
     }
+    wipe(pane, &keys, timing)
+}
+
+/// Empties the composer of a draft somebody typed, with the cursor anywhere in it: first what
+/// follows the cursor, then what is before it. All four agents know these keys, and in an empty
+/// composer they do nothing.
+fn clear_any(pane: &str, shown: &str, timing: &Timing) -> Result<(), SendError> {
+    // An agent may show only a part of a long draft
+    let lines = shown.lines().count().max(12);
+    let mut keys = vec!["C-k"];
+    keys.extend(["DC", "C-k"].repeat(lines));
+    keys.push("C-u");
+    keys.extend(["BSpace", "C-u"].repeat(lines));
+    wipe(pane, &keys, timing)
+}
+
+/// Sends `keys` until the composer is empty, a few times at most.
+fn wipe(pane: &str, keys: &[&str], timing: &Timing) -> Result<(), SendError> {
     // A line that wraps may take several
     for _ in 0..4 {
         // tmux takes a limited number of arguments
@@ -990,6 +1017,20 @@ fn take_back(pane: &str, shown: &str, text: &str) {
 ///
 /// Blocking. See the module docs for the steps and [`SendError`] for how it fails.
 pub fn send_prompt(pane: &str, text: &str, opts: &SendOptions) -> Result<SendReport, SendError> {
+    let mut erased = None;
+    match type_prompt(pane, text, opts, &mut erased) {
+        Ok(report) => Ok(SendReport { erased, ..report }),
+        Err(error) => Err(SendError { erased, ..error }),
+    }
+}
+
+/// [`send_prompt`]; `erased` gets the draft that `force` takes out.
+fn type_prompt(
+    pane: &str,
+    text: &str,
+    opts: &SendOptions,
+    erased: &mut Option<String>,
+) -> Result<SendReport, SendError> {
     let text = normalize_prompt(text);
     validate_prompt(&text)?;
     let timing = &opts.timing;
@@ -1086,6 +1127,13 @@ pub fn send_prompt(pane: &str, text: &str, opts: &SendOptions) -> Result<SendRep
             clear_own(pane, &shown.unwrap_or_default(), timing)?;
             screen = look_again(pane)?;
         }
+        Draft::Foreign if opts.force => {
+            let shown = typed(&screen).unwrap_or_default();
+            *erased = Some(shown.clone());
+            clear_any(pane, &shown, timing)?;
+            own_forget(pane);
+            screen = look_again(pane)?;
+        }
         Draft::Foreign => return Err(foreign()),
     }
     let steered = screen.working;
@@ -1096,6 +1144,7 @@ pub fn send_prompt(pane: &str, text: &str, opts: &SendOptions) -> Result<SendRep
             verified: had_composer,
             queued: screen.queued,
             steered,
+            ..SendReport::default()
         });
     }
 
@@ -1159,6 +1208,7 @@ pub fn send_prompt(pane: &str, text: &str, opts: &SendOptions) -> Result<SendRep
             verified,
             queued: false,
             steered,
+            ..SendReport::default()
         });
     }
 
@@ -1176,6 +1226,7 @@ pub fn send_prompt(pane: &str, text: &str, opts: &SendOptions) -> Result<SendRep
             verified: false,
             queued: false,
             steered,
+            ..SendReport::default()
         });
     }
 
@@ -1197,6 +1248,7 @@ pub fn send_prompt(pane: &str, text: &str, opts: &SendOptions) -> Result<SendRep
                 verified: true,
                 queued,
                 steered,
+                ..SendReport::default()
             });
         }
         let elapsed = start.elapsed();

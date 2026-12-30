@@ -54,6 +54,9 @@ pub struct Delivery {
     pub steered: bool,
     /// The composer was seen holding exactly the prompt before Enter.
     pub verified: bool,
+    /// The draft that `force` took out of the composer, as the screen showed it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub erased: Option<String>,
 }
 
 /// Why an agent's API did not take a request.
@@ -280,6 +283,7 @@ impl Confirmer {
 pub struct Wishes {
     pub clear_first: bool,
     pub replaces: Option<String>,
+    pub force: bool,
     pub when_ready: bool,
     /// Into the running turn: see [`send_now`].
     pub now: bool,
@@ -504,6 +508,7 @@ pub async fn deliver(
     let Wishes {
         clear_first,
         replaces,
+        force,
         when_ready,
         now,
     } = wishes;
@@ -562,6 +567,7 @@ pub async fn deliver(
 
     let opts = SendOptions {
         replaces,
+        force,
         when_ready,
         submit_keys,
         ..SendOptions::new(session.agent, submit, clear_first)
@@ -585,6 +591,7 @@ pub async fn deliver(
         queued: report.queued,
         steered: report.steered,
         verified: report.verified,
+        erased: report.erased,
         ..Delivery::default()
     };
     if !submit {

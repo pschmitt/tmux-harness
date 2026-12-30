@@ -244,4 +244,4 @@ export interface Recorded {
   match?: { role: 'user' | 'assistant'; text: string }
 }
 
-export interface Delivery { delivered: boolean; queued: boolean; verified: boolean }
+export interface Delivery { delivered: boolean; queued: boolean; verified: boolean; /** The draft in the terminal that it went over. */ erased?: string }

@@ -2314,7 +2314,7 @@ async fn handle_ws(
                                     let typed = order::complete(async move {
                                         crate::sending::deliver(
                                             &st, place, &target, &text, false,
-                                            crate::sending::Wishes { clear_first, replaces, when_ready: false, now: false },
+                                            crate::sending::Wishes { clear_first, replaces, ..Default::default() },
                                         )
                                         .await
                                     })
@@ -2364,6 +2364,7 @@ async fn handle_ws(
                                             crate::sending::Wishes {
                                                 clear_first,
                                                 replaces,
+                                                force: val.get("force").and_then(|v| v.as_bool()).unwrap_or(false),
                                                 when_ready: false,
                                                 now: val.get("now").and_then(|v| v.as_bool()).unwrap_or(false),
                                             },
@@ -2558,6 +2559,7 @@ async fn send_message(
     let wishes = crate::sending::Wishes {
         clear_first: req.clear_first,
         replaces: req.replaces,
+        force: req.force,
         when_ready: req.when_ready,
         now: req.now,
     };

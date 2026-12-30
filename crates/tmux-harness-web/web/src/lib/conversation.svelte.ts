@@ -5,7 +5,7 @@ import { forget, keep, queuedFor, type Queued } from './queued'
 import { sameUpload } from './attachment'
 import { adoptItem, at, hostOf } from './hosts'
 import { clock, offline } from './offline.svelte'
-import { outbox } from './outbox.svelte'
+import { outbox, type Refusal } from './outbox.svelte'
 import { sessions } from './sessions.svelte'
 import { near } from './near.svelte'
 import { merge, samePrompt } from './timeline'
@@ -22,6 +22,7 @@ export interface Outgoing {
   /** Until `sent` or `queued` it is in the outbox. */
   state: 'waiting' | 'sending' | 'sent' | 'queued' | 'unsure' | 'failed'
   note?: string
+  code?: string
   files?: Kept[]
   /** In the outbox: it was sent, and what became of it is not known yet. */
   tried?: boolean
@@ -79,7 +80,7 @@ export class Conversation {
   pending: Pending<Outgoing>[] = $derived.by(() => [
     ...this.#withIds(inOrder(this.#queue, [
       ...this.outgoing,
-      ...outbox.of(this.id).map(({ id, text, state, note, files, tried }): Outgoing => ({ id, text, files, note, tried: !!tried, state: outbox.busy.includes(id) ? 'sending' : state })),
+      ...outbox.of(this.id).map(({ id, text, state, note, code, files, tried }): Outgoing => ({ id, text, files, note, code, tried: !!tried, state: outbox.busy.includes(id) ? 'sending' : state })),
     ], isSent)),
   ])
   #withIds(list: Pending<Outgoing>[]) {
@@ -344,14 +345,14 @@ export class Conversation {
   }
 
   /** Resolves to a problem when the agent did not take it, so that the text can go back into the composer. */
-  async send(text: string, replaces?: string, files: Attachment[] = [], now?: boolean): Promise<string | undefined> {
+  async send(text: string, replaces?: string, files: Attachment[] = [], now?: boolean, force?: boolean): Promise<Refusal | undefined> {
     const kept: Kept[] = []
     for (const { name, file, thumb, id, path } of files) {
       const data = await file.arrayBuffer().catch(() => undefined)
-      if (!data) return `Not sent: ${name} cannot be read any more. Attach it again.`
+      if (!data) return { note: `Not sent: ${name} cannot be read any more. Attach it again.` }
       kept.push({ name, type: file.type, data, thumb, id, path, up: id ? Date.now() : undefined })
     }
-    return outbox.add(this.id, text, replaces, kept, now)
+    return outbox.add(this.id, text, replaces, kept, now, force)
   }
 
   /** It is out of the outbox; until the transcript shows it, it stands here. */

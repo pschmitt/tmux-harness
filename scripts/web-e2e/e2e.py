@@ -2905,6 +2905,51 @@ def resume(b, url, watch, step):
     swipe(100, 280, rest=0.3)
     assert at() == here, (at(), here)
     time.sleep(0.6)
+    # A message that is pulled to the right is quoted; much further is the conversation before
+    prompt = m.get_by_label("Prompt", exact=True)
+    said = m.locator(".user .text").last
+    said.scroll_into_view_if_needed()
+    words = said.inner_text().splitlines()[0]
+    area = said.bounding_box()
+    x, y = area["x"] + min(40, area["width"] / 2), area["y"] + area["height"] / 2
+    swipe(x, x + 30, y=y)
+    expect(prompt).to_have_text("")
+    swipe(x, x - 20, y=y)
+    swipe(x, x + 100, y=y, shot="swipe-quote-held.png")
+    swipe(x, x + 100, y=y)
+    assert at() == here, (at(), here)
+    expect(prompt).to_have_text(re.compile("^\\s*> " + re.escape(words)))
+    m.screenshot(path="swipe-quoted.png")
+    assert not said.evaluate("e => e.closest('.user').style.translate"), "it goes back to its place"
+    assert m.locator("article > .scroll").evaluate("e => e.scrollLeft") == 0
+    # Of a long answer only the paragraph
+    prompt.fill("")
+    answer = m.locator(".answer").last
+    answer.evaluate("e => { const [p, long] = [0, 1].map(() => document.createElement('p')); p.textContent = 'Just this one.'; long.textContent = 'word '.repeat(200); e.prepend(p, long); p.scrollIntoView({ block: 'center' }) }")
+    m.wait_for_timeout(600)
+    answer.get_by_text("Just this one.").evaluate("e => e.scrollIntoView({ block: 'center' })")
+    m.wait_for_timeout(300)
+    part = answer.get_by_text("Just this one.").bounding_box()
+    swipe(part["x"] + 30, part["x"] + 130, y=part["y"] + part["height"] / 2)
+    expect(prompt).to_have_text("> Just this one.")
+    prompt.fill("")
+    # Switched off, it is a swipe like any other
+    m.evaluate("localStorage.setItem('swipe-quote', 'off')")
+    m.reload()
+    expect(m.locator(".answer").last).to_be_visible()
+    time.sleep(1)
+    said.scroll_into_view_if_needed()
+    area = said.bounding_box()
+    swipe(area["x"] + 20, area["x"] + 130, y=area["y"] + area["height"] / 2)
+    assert at() != here, "to the one before"
+    expect(prompt).to_have_text("")
+    swipe(300, 120)
+    assert at() == here, (at(), here)
+    m.evaluate("localStorage.removeItem('swipe-quote')")
+    m.reload()
+    expect(m.locator(".answer").last).to_be_visible()
+    time.sleep(1)
+    step("phone: a message that is pulled to the right is quoted")
     # Up and down, too short, or from the edge: nothing
     swipe(300, 260, down=200)
     swipe(200, 170)
@@ -5829,6 +5874,33 @@ def start(url):
         g.wait_for_timeout(500)
         assert len(asked) == 2 and prompt.input_value() == ""
         step("what is queued can be edited")
+
+        # Somebody has begun to type in the terminal, and the cursor is inside of that
+        g.unroute("**/queue/take")
+        tmux = ["tmux", "-S", str(home / "tmux.sock")]
+        subprocess.run([*tmux, "send-keys", "-t", "main:queues", "-l", "half a thought at the desk"], check=True)
+        subprocess.run([*tmux, "send-keys", "-N", "9", "-t", "main:queues", "Left"], check=True)
+        expect(g.locator(".draft")).to_contain_text("half a thought at the desk")
+        prompt.fill("Go over it")
+        prompt.press("Enter")
+        refused = g.locator(".refused")
+        expect(refused).to_contain_text("There is an unsent draft in the terminal.")
+        expect(refused).to_contain_text("half a thought at the desk")
+        expect(prompt).to_have_value("Go over it")
+        g.screenshot(path="force-send.png")
+        g.set_viewport_size({"width": 390, "height": 780})
+        g.wait_for_timeout(400)
+        g.screenshot(path="force-send-phone.png")
+        g.set_viewport_size(size)
+        refused.get_by_role("button", name="Erase it and send").click()
+        expect(waits.filter(has_text="Go over it")).to_have_count(1)
+        expect(refused).to_have_count(0)
+        expect(prompt).to_have_value("")
+        expect(g.locator(".toasts")).to_contain_text("The draft in the terminal was erased.")
+        expect(g.locator(".toasts").get_by_role("button", name="Copy it")).to_be_visible()
+        screen = subprocess.run([*tmux, "capture-pane", "-p", "-t", "main:queues"], check=True, capture_output=True, text=True).stdout
+        assert "half a thought" not in screen and "Go over it" in screen, screen
+        step("a draft in the terminal can be sent over")
         print("start page errors:", errs)
         b.close()
         sys.exit(bool(errs))

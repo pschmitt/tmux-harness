@@ -288,6 +288,11 @@ embeds a note instead of the page; the Nix package builds both.
   the list, in place (`lib/swipe.ts`). The page follows the finger with the next
   one beside it (`Beside.svelte`) and settles or goes back when it is let go. What scrolls to
   the side itself, and the edges, where the system's back gesture begins, are left out.
+- A swipe to the right on a message quotes it into the prompt (`lib/pull.ts`): a flick, or a
+  pull until the icon beside it lights up. Of an answer over 600 characters it is the
+  paragraph under the finger, and what moves is what is quoted. Pulled further than
+  two fifths of the screen, it is the swipe to the conversation before again. *Swipe a message to
+  the right to quote it* in the settings switches it off.
   On a touch screen the end of both neighbours is loaded once the open one is there, and again
   when their state changes (`lib/near.svelte.ts`); a conversation begins with that, or with
   what it had when it was last open, until its own messages have come.
@@ -824,6 +829,11 @@ working directory, a `/` at the start of the prompt its commands and skills, a
 `/` further in (and Codex's `$`) skills only. `↑` `↓` choose, `Tab` or `Enter`
 insert what the daemon says the agent understands, `Esc` closes. `Enter` sends
 when no list is open, and when the word is complete already.
+
+**A draft in the terminal** that somebody has typed there and not sent holds a
+prompt up: it is shown, and *Erase it and send* sends the prompt over it. What
+was erased can be copied from the notice that follows. A prompt that had waited in
+the browser says so under itself, with the same choice.
 
 **Files** are attached with the paperclip, dropped onto the conversation or
 pasted. Dropped onto a row or a question, they are

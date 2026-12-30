@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ChevronRight, CloudOff, TriangleAlert, Folder, SendHorizontal, SendToBack, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X } from '@lucide/svelte'
+  import { ArrowDown, ChevronRight, CloudOff, Eraser, TextQuote, TriangleAlert, Folder, SendHorizontal, SendToBack, SquareTerminal, Timer, ChevronUp, Pencil, RotateCw, X } from '@lucide/svelte'
   import HostIcon from './HostIcon.svelte'
   import Skeleton from './Skeleton.svelte'
   import { onDestroy, onMount, tick, untrack } from 'svelte'
@@ -27,7 +27,7 @@
   import { says } from './lib/board'
   import SentFile from './SentFile.svelte'
   import { attached, dataUrl, promptText, sentence } from './lib/attachment'
-  import { LOST, type Kept } from './lib/deliver'
+  import { DRAFT, LOST, type Kept } from './lib/deliver'
   import { finding } from './lib/finding.svelte'
   import { hops } from './lib/hop.svelte'
   import { hostOf, windowPlace } from './lib/hosts'
@@ -43,6 +43,7 @@
   import { PanelDock } from './lib/panels.svelte'
   import { motion, prefs } from './lib/prefs.svelte'
   import { sessions } from './lib/sessions.svelte'
+  import { follows, quotable, reach, READY } from './lib/pull'
   import { swipe } from './lib/swipe'
   import { setTasks, taskOf } from './lib/tasks'
   import { outcome, blocks, lasting, shortPath } from './lib/timeline'
@@ -77,16 +78,58 @@
     }, motion(SETTLE))
   }
   const sliding = swipe({
-    // On its way there nothing holds it any more
-    on: () => slide?.then !== 'go',
-    move: (dx) => {
+    on: (target) => {
+      // On its way there nothing holds it any more
+      if (slide?.then === 'go') return false
+      // Without the prompt box there is nothing to quote into
+      held = prefs.swipeQuote && composer.quote ? quotable(target) : undefined
+      return true
+    },
+    move: (far) => {
       clearTimeout(settling)
+      const room = held && far > 0 ? reach(innerWidth) : 0
+      if (room && far < room) {
+        slide = undefined
+        return drag(far)
+      }
+      letGo()
+      const dx = far - room
       const to = neighbour(dx < 0 ? 1 : -1)
       if (to && slide?.to?.id !== to.id) void near.load(to.id, true)
       slide = { dx, to }
     },
-    end: settle,
+    end: (by) => {
+      if (!pull) return settle(by)
+      const quote = pull.ready || by
+      letGo()
+      if (quote) composer.quote?.(quoteOf(held!))
+    },
   })
+
+  /** The message under the finger, which a pull to the right quotes. */
+  let held: ReturnType<typeof quotable>
+  let pull = $state.raw<{ y: number; dx: number; ready: boolean }>()
+  function drag(dx: number) {
+    const { node } = held!
+    const ready = dx >= READY
+    if (ready && !pull?.ready) navigator.vibrate?.(10)
+    node.style.transition = 'none'
+    node.style.translate = `${follows(dx)}px`
+    const [page, all, one] = [scroller!.parentElement!, scroller!, node].map((e) => e.getBoundingClientRect()) as [DOMRect, DOMRect, DOMRect]
+    pull = { y: (Math.max(one.top, all.top) + Math.min(one.bottom, all.bottom)) / 2 - page.top, dx, ready }
+  }
+  function letGo() {
+    if (!pull || !held) return
+    const { style } = held.node
+    pull = undefined
+    style.transition = 'translate 0.2s cubic-bezier(0.2, 0.7, 0.2, 1)'
+    style.translate = ''
+    setTimeout(() => (style.transition = ''), 220)
+  }
+  function quoteOf({ node, whole }: NonNullable<typeof held>) {
+    const item = whole && node.matches('.answer') && talk.items.find((i) => i.id === node.dataset.item)
+    return item && item.kind === 'assistant' ? item.markdown : (node.querySelector<HTMLElement>('[data-text]') ?? node).innerText
+  }
   let here = true
   onDestroy(() => {
     here = false
@@ -357,6 +400,7 @@
 
   {#if find}<FindBar bind:this={bar} {talk} {scroller} text={find.text} onolder={() => older(300)} onshow={() => (follow.atEnd = false)} onclose={endFind} />{/if}
 
+  {#if pull}<span class={['pull', { ready: pull.ready }]} style:top="{pull.y}px" style:opacity={Math.min(1, pull.dx / READY)} aria-hidden="true"><TextQuote /></span>{/if}
   <div class="scroll" {@attach sliding} bind:this={scroller} {@attach follow.attach}>
     <div class={['column', { waiting: talk.loading && !list.length, came: arrived }]}>
       {#if talk.older !== undefined}
@@ -417,6 +461,7 @@
           {#if take}<button class="plain" title="Take this one back into the prompt" disabled={taking || !!moving} onclick={() => void takeQueued(take)}><Pencil />Edit</button>
           {:else if n === talk.lastQueued && talk.pane?.takeBack?.scope === 'all'}<button class="plain" title={n ? `Take all ${n + 1} back into the prompt, as one` : 'Take it back into the prompt'} disabled={taking || !!moving} onclick={() => void takeQueued()}><Pencil />{n ? 'Edit all' : 'Edit'}</button>{/if}
           {#if out?.state === 'unsure' || out?.state === 'failed'}<button class="plain" onclick={() => void outbox.again(out.id)}><RotateCw />Send again</button>{/if}
+          {#if out?.code === DRAFT && out.state === 'failed'}<button class="plain" title="Erases the draft in the terminal and sends this instead" onclick={() => void outbox.again(out.id, undefined, true)}><Eraser />Erase draft and send</button>{/if}
           {#if out?.state === 'unsure'}<button class="plain" onclick={() => void outbox.take(out.id)}><X />Dismiss</button>{/if}
           {#if out?.state === 'waiting' || out?.state === 'failed'}<button class="plain" onclick={() => void takeBack(out.id)}><Pencil />Edit</button>{/if}
           </div>
@@ -513,6 +558,8 @@
   /* The pages lie side by side, with a gap */
   article { --gap: 0.75rem; }
   article.sliding { will-change: translate; }
+  .pull { position: absolute; left: 0.6rem; z-index: 2; display: grid; place-items: center; width: 2.2rem; height: 2.2rem; margin-top: -1.1rem; border-radius: 50%; background: var(--well); color: var(--quiet); pointer-events: none; transition: background 0.12s, color 0.12s, scale 0.12s; scale: 0.85; }
+  .pull.ready { background: var(--link); color: var(--page); scale: 1; }
   article.settling { transition: translate 0.24s cubic-bezier(0.2, 0.7, 0.2, 1); }
   /* What the swipe already showed stands where the end will be, until that is there */
   .column.waiting.came { align-content: end; min-height: 100%; }

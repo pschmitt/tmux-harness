@@ -925,6 +925,9 @@ pub struct SendRequest {
     /// The draft the client showed and replaces (see `SendOptions::replaces`).
     #[serde(default)]
     pub replaces: Option<String>,
+    /// Erase whatever draft is in the composer (see `SendOptions::force`).
+    #[serde(default)]
+    pub force: bool,
     /// Refuse with `not_ready` while the agent still starts (see `SendOptions::when_ready`).
     #[serde(default)]
     pub when_ready: bool,

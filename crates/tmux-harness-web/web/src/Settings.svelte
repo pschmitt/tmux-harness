@@ -11,7 +11,7 @@
   import { app } from './lib/menus'
   import { LARGEST, SMALLEST, STEP } from './lib/pinch'
   import { push } from './lib/push.svelte'
-  import { prefs, promptBoxes, promptBoxNames, schemes, setPromptBox, setScheme, setTextSize, setTheme, setUsage, themeNames, themes } from './lib/prefs.svelte'
+  import { prefs, promptBoxes, promptBoxNames, schemes, setPromptBox, setScheme, setSwipeQuote, setTextSize, setTheme, setUsage, themeNames, themes } from './lib/prefs.svelte'
 
   let { onclose }: { onclose: () => void } = $props()
 
@@ -68,6 +68,7 @@
         </label>
       {/each}
     </fieldset>
+    <label class="check"><input type="checkbox" checked={prefs.swipeQuote} onchange={(e) => setSwipeQuote(e.currentTarget.checked)} />Swipe a message to the right to quote it</label>
     <h3>Usage limits</h3>
     <fieldset class="usage">
       <legend class="sr">How they are shown in the list</legend>

@@ -169,7 +169,7 @@ camelCase keys.
   opened, the stream starts as soon as one appears, with all of its items.
 
 Client to server: `{"type":"draft","text","clearFirst","replaces"}` types into the pane
-without Enter; `{"type":"send","text","images":[ids],"clearFirst","replaces"}` sends
+without Enter; `{"type":"send","text","images":[ids],"clearFirst","replaces","force"}` sends
 (uploaded images as file paths, one per line before the text), refused with
 `modal_open` while a menu is open (a `send` is answered with `sent` or `error`
 once the agent took the prompt, off the connection's loop, so drafts and
@@ -3452,10 +3452,15 @@ it fails. Ideas borrowed from the verified-delivery code of
    external editor. Any other text in the composer
    is a human's draft and is never destroyed: the send fails with
    `foreign_draft` before anything is written, also with `clearFirst`, with
-   two exceptions. A `send` whose text the composer already shows exactly is
+   three exceptions. A `send` whose text the composer already shows exactly is
    submitted with Enter, nothing typed. And `replaces`, the draft the client
    showed the user and the user edited, lets `clearFirst` clear a composer
-   that shows exactly that text, part of it typed in the terminal. Before the
+   that shows exactly that text, part of it typed in the terminal. A client may then offer to
+   send all the same: with `force` any draft is erased, from the cursor in both directions
+   (Ctrl K and Delete, then Ctrl U and Backspace: Claude, Codex, OpenCode and agy know them, and in an
+   empty composer they do nothing). What the screen showed of it comes back as `erased`, in the
+   delivery or in the error of a send that failed after that, so that it is not lost. A prompt
+   that goes through the API of Codex or OpenCode is not in the way of a draft and never erases one. Before the
    new text is typed, each `[Image #N]` in it becomes the path of the image
    that chip shows (the chips of the composer, in order, against the image
    paths the daemon pasted); a chip of an image pasted in the terminal has no
@@ -3514,7 +3519,7 @@ true.
 | `registry_unavailable` | before_write | 503 | The registry could not complete a lookup rescan |
 | `modal_open` | before_write | 409 | a menu or dialog is open |
 | `not_ready` | before_write | 409 | the prompt was sent with `whenReady` and the agent still starts |
-| `foreign_draft` | before_write, or after_write_before_enter when it appeared during the paste | 409 | the composer holds text the daemon did not paste |
+| `foreign_draft` | before_write, or after_write_before_enter when it appeared during the paste | 409 | the composer holds text the daemon did not paste; `force` erases it |
 | `clear_failed` | before_write | 409 | the daemon's own leftover would not clear |
 | `pane_unavailable`, `write_failed` | before_write (`during_write` for a failed paste) | 500 | tmux failed |
 | `paste_unverified` | after_write_before_enter | 500 | the paste did not show in the composer |
@@ -3523,7 +3528,7 @@ true.
 | `send_failed` | before_write, after_enter_unknown | 500 | the agent's own API (Codex app-server, OpenCode) refused the prompt, or gave no answer after it was sent. It is typed into the pane instead only when the API certainly did not take it |
 
 A successful `POST /sessions/{id}/send` answers 200 with `{"delivered":B,
-"confirmedBy":"transcript"|"hook"|"api","queued":B,"steered":B,"verified":B}`
+"confirmedBy":"transcript"|"hook"|"api","queued":B,"steered":B,"verified":B,"erased":S?}`
 (a draft, `submit: false`, answers 204).
 
 ### Sending now

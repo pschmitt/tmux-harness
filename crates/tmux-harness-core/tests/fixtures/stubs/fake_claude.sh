@@ -1,6 +1,6 @@
 # A stand-in for Claude Code's composer, for the send tests: run as `bash fake_claude.sh LOG`.
 # It reads the terminal in raw mode, understands bracketed paste, Enter, Escape (clears the
-# input), Ctrl-U and Backspace, collapses pastes of five lines or more into a
+# input), Ctrl-U, Ctrl-K, Backspace, Delete and Left, collapses pastes of five lines or more into a
 # `[Pasted text #N +M lines]` marker and enters bash mode on a leading `!`. A submitted
 # prompt is appended to LOG, followed by a line `---`.
 #
@@ -20,6 +20,8 @@ stty raw -echo 2>/dev/null
 stty min 1 time 0 2>/dev/null
 real=""
 shown=""
+# What follows the cursor
+after=""
 bash=0
 npaste=0
 pastebuf=""
@@ -51,7 +53,7 @@ op() {
 render() {
   # Also the scrollback, where an old queue banner would linger
   printf '\033[2J\033[3J\033[H'
-  if [ -f "$log.working" ] && [ -n "$shown" ]; then
+  if [ -f "$log.working" ] && [ -n "$shown$after" ]; then
     printf '✻ Cogitating… (3s)\r\n'
   elif [ -f "$log.working" ]; then
     printf '✻ Cogitating… (3s · esc to interrupt)\r\n'
@@ -62,7 +64,7 @@ render() {
   printf '\r\n%s\r\n' "$top"
   prefix='❯'
   [ "$bash" = 1 ] && prefix='!'
-  if [ -z "$shown" ]; then
+  if [ -z "$shown$after" ]; then
     if [ -n "$queued" ]; then
       printf '%s \033[2m\033[7mP\033[27mress up to edit queued messages\033[0m\r\n' "$prefix"
     else
@@ -77,7 +79,7 @@ render() {
       else
         printf '  %s\r\n' "$line"
       fi
-    done <<< "$shown"
+    done <<< "$shown$after"
   fi
   printf '%s\r\n  ? for shortcuts\r\n' "$rule"
 }
@@ -125,6 +127,8 @@ submit() {
       fi
       ;;
   esac
+  real="$real$after"
+  after=""
   [ -z "$real" ] && return
   txt=$real
   [ "$bash" = 1 ] && txt="!$real"
@@ -176,6 +180,12 @@ while :; do
             for item in "${items[@]}"; do op popAll "$item"; done
             items=()
             ;;
+          44)
+            [ -n "$real" ] && after="${real: -1}$after"
+            real=${real%?}
+            shown=${shown%?}
+            ;;
+          337e) after=${after#?} ;;
           3230307e)
             inpaste=1
             pastebuf=""
@@ -199,6 +209,12 @@ while :; do
       [ -z "$real" ] && bash=0
       real=${real%?}
       shown=${shown%?}
+      ;;
+    0b)
+      case $after in
+        *"$nl"*) after="$nl${after#*"$nl"}" ;;
+        *) after="" ;;
+      esac
       ;;
     15)
       last=${real##*"$nl"}
