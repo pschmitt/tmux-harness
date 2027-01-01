@@ -10,5 +10,51 @@
   },
   "nix": {
     "enabled": true
-  }
+  },
+  "packageRules": [
+    {
+      "description": "One pull request for all of them, instead of a run of every test for each",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest"
+      ],
+      "groupName": "web page dependencies"
+    },
+    {
+      "description": "One pull request for all of them, instead of a run of every test for each",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest"
+      ],
+      "groupName": "Rust crates"
+    },
+    {
+      "description": "One pull request for all of them, instead of a run of every test for each",
+      "matchManagers": [
+        "gradle",
+        "gradle-wrapper"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest"
+      ],
+      "groupName": "Android libraries"
+    },
+    {
+      "description": "From 1.20 on it needs SDK 37, and TermuxPP, which has our library in it, is built with 36",
+      "matchPackageNames": [
+        "androidx.core:core-ktx"
+      ],
+      "allowedVersions": "<1.20"
+    }
+  ]
 }

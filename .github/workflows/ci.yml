@@ -1,9 +1,14 @@
 name: CI
 
+# The Android app has workflows of its own, and nothing here reads its files
 on:
   push:
     branches: [main]
+    paths-ignore: &elsewhere
+      - "android/**"
+      - ".github/workflows/android*.yml"
   pull_request:
+    paths-ignore: *elsewhere
   workflow_dispatch:
 
 permissions:
@@ -23,7 +28,10 @@ jobs:
       # toolchain, from the flake's dev shell, the versions the hosts run
       # (Ubuntu's tmux behaves differently with suspended clients)
       - uses: pschmitt/ci-workflows/.github/actions/nix-setup@main
+      # Only main saves one: those of the pull requests pushed it out of the 10 GB there are
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: nix develop --accept-flake-config -c cargo fmt --all --check
       - run: nix develop --accept-flake-config -c cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: nix develop --accept-flake-config -c cargo test --locked --workspace --all-targets
@@ -71,6 +79,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: web-e2e
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: nix develop --accept-flake-config .#web-e2e -c bash -c 'cd crates/tmux-harness-web/web && npm ci && npm run build'
       - run: nix develop --accept-flake-config .#web-e2e -c scripts/web-e2e/run.sh
         env:
@@ -84,25 +93,70 @@ jobs:
           path: web-e2e-out
           retention-days: 7
 
+  # The two jobs below keep what rarely changes in a Nix cache. Without its secrets, as in a
+  # fork, they build everything
+
   # A program of its own, with an engine in C++. No model: the tests have a stand-in
   speech:
     name: Speech to text
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v7
-      - uses: pschmitt/ci-workflows/.github/actions/nix-setup@main
+      - uses: pschmitt/ci-workflows/.github/actions/nix-niks3@main
+        with:
+          s3-store: ${{ secrets.NIKS3_S3_STORE }}
+          s3-access-key: ${{ secrets.NIKS3_S3_ACCESS_KEY }}
+          s3-secret-key: ${{ secrets.NIKS3_S3_SECRET_KEY }}
       - run: nix develop --accept-flake-config -c cargo fmt --manifest-path speech/Cargo.toml --check
       - run: nix develop --accept-flake-config -c cargo clippy --manifest-path speech/Cargo.toml --locked --no-default-features --all-targets -- -D warnings
-      - run: nix build --accept-flake-config -L --no-link .#tmux-harness-speech
+      # With its tests. From the cache when nothing in speech/ and no tool has changed
+      - id: speech
+        run: |
+          out=$(nix build --accept-flake-config -L --no-link --print-out-paths .#tmux-harness-speech)
+          echo "paths=speech $out" >>"$GITHUB_OUTPUT"
+      - uses: pschmitt/ci-workflows/.github/actions/niks3-push@main
+        with:
+          paths: ${{ steps.speech.outputs.paths }}
+          pin-prefix: gh-tmux-harness-main
+          server-url: ${{ vars.NIKS3_SERVER_URL }}
 
   # What the hosts build: its source is a selection of files, and the tests run
   # in the sandbox with the same one
   package:
     name: Nix package
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v7
-      - uses: pschmitt/ci-workflows/.github/actions/nix-setup@main
+      - uses: pschmitt/ci-workflows/.github/actions/nix-niks3@main
+        with:
+          s3-store: ${{ secrets.NIKS3_S3_STORE }}
+          s3-access-key: ${{ secrets.NIKS3_S3_ACCESS_KEY }}
+          s3-secret-key: ${{ secrets.NIKS3_S3_SECRET_KEY }}
+      # The crates it needs. Not the tests' result: they run every time
+      - id: crates
+        run: |
+          {
+            echo 'paths<<EOF'
+            while read -r name what; do
+              echo "$name $(nix build --accept-flake-config -L --no-link --print-out-paths ".#$what")"
+            done <<'END'
+          vendor default.cargoVendorDir
+          crates default.cargoArtifacts
+          test-crates checks.x86_64-linux.tests.cargoArtifacts
+          END
+            echo EOF
+          } >>"$GITHUB_OUTPUT"
+      - uses: pschmitt/ci-workflows/.github/actions/niks3-push@main
+        with:
+          paths: ${{ steps.crates.outputs.paths }}
+          pin-prefix: gh-tmux-harness-main
+          server-url: ${{ vars.NIKS3_SERVER_URL }}
       - run: nix build --accept-flake-config -L --no-link . .#checks.x86_64-linux.tests
       # The NixOS and Home Manager modules; the virtual machines use the package from above
       - run: sudo chmod 666 /dev/kvm
