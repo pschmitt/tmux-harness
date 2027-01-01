@@ -106,7 +106,7 @@ kotlin.compilerOptions {
 
 dependencies {
     implementation(project(":shell"))
-    implementation("androidx.activity:activity-ktx:1.12.4")
+    implementation("androidx.activity:activity-ktx:1.13.1")
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.browser:browser:1.9.0")
     implementation("androidx.webkit:webkit:1.15.0")
