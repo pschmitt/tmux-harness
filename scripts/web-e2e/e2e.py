@@ -6401,14 +6401,22 @@ def look_at_leaving(b, url, errs, expect):
         g.on("pageerror", lambda e: errs.append(str(e)))
         if name == "slim":
             g.add_init_script("localStorage.setItem('sidebar', 'slim')")
-        sockets, snapshot = [], busy(9) | {"shelf": []}
+        sockets, late, snapshot = [], [], busy(9) | {"shelf": []}
         g.route_web_socket(re.compile("/v1/events"), lambda ws: (sockets.append(ws), ws.send(json.dumps(snapshot))))
         gone = lambda i: sockets[-1].send(json.dumps({"type": "session.removed", "id": f"x:{i}"}))
 
         def shelve(route):
             aside = {"id": "x:5", "agent": "claude", "title": "Conversation number 5", "cwd": "/home/me/project-5", "tmuxSession": "main", "shelvedAt": time.time()}
-            gone(5)
-            sockets[-1].send(json.dumps({"type": "shelf.changed", "shelf": [aside]}))
+
+            def tell():
+                gone(5)
+                sockets[-1].send(json.dumps({"type": "shelf.changed", "shelf": [aside]}))
+
+            # The answer may be faster than the events; the row leaves the same way
+            if touch:
+                late.append(tell)
+            else:
+                tell()
             route.fulfill(json=aside)
 
         g.route("**/sessions/*/shelve", shelve)
@@ -6465,6 +6473,8 @@ def look_at_leaving(b, url, errs, expect):
         pace(0.1)
         g.get_by_role("menuitem", name="Shelve").dispatch_event("click")
         expect(side.locator(".parting")).to_have_count(1)
+        for tell in late:
+            tell()
         frames("shelve", 7)
         pace(1)
         expect(rows).to_have_count(many - 2)
@@ -7134,7 +7144,7 @@ def opening(b, url, errs):
     line.wait, line.more = 5, '<meta name="newer"><script src="/assets/newer.js"></script>'
     began = time.time()
     g.goto(line.url, wait_until="commit")
-    there("!document.querySelector('#start') && !!document.querySelector('#app').firstElementChild")
+    there("!document.querySelector('#start') && !!document.querySelector('#app')?.firstElementChild")
     took = time.time() - began
     assert took < 3, f"it waits for a slow server: {took:.1f} s"
     assert not g.locator("meta[name=newer]").count()

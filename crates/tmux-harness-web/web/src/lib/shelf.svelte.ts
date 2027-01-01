@@ -1,4 +1,5 @@
 import { Archive, Undo2 } from '@lucide/svelte'
+import { tick } from 'svelte'
 import { ApiError, call, reason, session as path } from './api'
 import { after, closing } from './closing.svelte'
 import { at, daemon, split } from './hosts'
@@ -44,6 +45,8 @@ class Shelf {
     try {
       const item = await call<Shelved>('POST', `${path(id)}/shelve`, {})
       sessions.remove(id)
+      // The row goes now, if the event has not taken it: how it does so depends on `shelving`
+      await tick()
       const [host] = split(id)
       const shelved = at(host, item.id)
       toast(`Shelved ${item.title}`, { label: 'Undo', icon: Undo2, run: () => void this.resume(shelved) })
