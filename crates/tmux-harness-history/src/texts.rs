@@ -547,6 +547,7 @@ mod tests {
         assert!(place.find("one").is_some());
         let path = place.texts.file_of(&place.transcript()).unwrap();
         let good = fs::read(&path).unwrap();
+        let text = place.kept().unwrap().1;
         let newer = String::from_utf8(good.clone())
             .unwrap()
             .replace("\"v\":1", "\"v\":0");
@@ -559,7 +560,8 @@ mod tests {
         ] {
             fs::write(&path, bad).unwrap();
             assert!(place.find("one").is_some());
-            assert_eq!(fs::read(&path).unwrap(), good);
+            // Not the whole file: it says when it was made
+            assert_eq!(place.kept().unwrap().1, text);
         }
     }
 
