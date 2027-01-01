@@ -7,6 +7,7 @@ on:
     paths-ignore: &elsewhere
       - "android/**"
       - ".github/workflows/android*.yml"
+      - "renovate.json"
   pull_request:
     paths-ignore: *elsewhere
   workflow_dispatch:
