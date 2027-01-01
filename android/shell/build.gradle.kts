@@ -46,7 +46,7 @@ kotlin {
 // No newer than TermuxPP can take: later ones need a higher minSdk than it has. The app itself has newer ones
 dependencies {
     api("androidx.activity:activity-ktx:1.13.1")
-    implementation("androidx.core:core-ktx:1.16.0")
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("androidx.browser:browser:1.9.0")
     implementation("androidx.webkit:webkit:1.14.0")
     testImplementation("junit:junit:4.13.2")
