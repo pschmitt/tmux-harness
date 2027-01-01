@@ -1,6 +1,7 @@
 package dev.pschmitt.tmuxharness
 
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import com.google.mlkit.genai.common.DownloadStatus
 import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.common.audio.AudioSource
@@ -33,10 +34,16 @@ private class GeminiRecognizer : OwnRecognizer {
     /** What was found out, by language, and when: asking takes a while, and who presses the button speaks already. */
     private val known = mutableMapOf<String, Pair<Int, Long>>()
 
-    private fun client(language: String) = SpeechRecognition.getClient(speechRecognizerOptions {
-        locale = Locale.forLanguageTag(language)
-        preferredMode = SpeechRecognizerOptions.Mode.MODE_ADVANCED
-    })
+    /** Null: Google's library does not work here at all. Android's recognizer listens then. */
+    private fun client(language: String): SpeechRecognizer? = try {
+        SpeechRecognition.getClient(speechRecognizerOptions {
+            locale = Locale.forLanguageTag(language)
+            preferredMode = SpeechRecognizerOptions.Mode.MODE_ADVANCED
+        })
+    } catch (broken: RuntimeException) {
+        Log.w("GeminiRecognizer", "ML Kit does not start", broken)
+        null
+    }
 
     override fun languages(wanted: List<String>, then: (Languages) -> Unit) {
         scope.launch {
@@ -49,7 +56,7 @@ private class GeminiRecognizer : OwnRecognizer {
     private suspend fun status(language: String): Int {
         val now = System.nanoTime() / 1_000_000
         known[language]?.let { (status, at) -> if (now - at < FRESH) return status }
-        val client = client(language)
+        val client = client(language) ?: return FeatureStatus.UNAVAILABLE
         return try {
             val status = withTimeoutOrNull(PATIENCE) { client.checkStatus() } ?: return FeatureStatus.UNAVAILABLE
             // The others change while one waits for them
@@ -65,7 +72,7 @@ private class GeminiRecognizer : OwnRecognizer {
     }
 
     override fun fetch(language: String, then: () -> Unit) {
-        val client = client(language)
+        val client = client(language) ?: return then()
         known.remove(language)
         scope.launch {
             try {
@@ -82,6 +89,11 @@ private class GeminiRecognizer : OwnRecognizer {
 
     override fun listen(language: String, sound: ParcelFileDescriptor, heard: OwnRecognizer.Heard): AutoCloseable {
         val client = client(language)
+        if (client == null) {
+            // Not before the caller has what it can close
+            val told = scope.launch { heard.over(failed = true) }
+            return AutoCloseable { told.cancel() }
+        }
         val source = AudioSource.fromPfd(sound, AudioSource.Mode.STREAMING)
         val job = scope.launch { heard.over(failed = !hear(client, source, heard)) }
         job.invokeOnCompletion {

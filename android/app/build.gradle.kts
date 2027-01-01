@@ -119,6 +119,12 @@ dependencies {
     testImplementation("org.json:json:20250517")
 }
 
+// What the shrinker took away is missing only in the release, which no test starts
+val checkStartedByName = tasks.register<Exec>("checkStartedByName") {
+    commandLine(rootProject.file("scripts/check-started-by-name.sh").path, layout.buildDirectory.get().asFile.path)
+}
+tasks.matching { it.name == "assembleRelease" }.configureEach { finalizedBy(checkStartedByName) }
+
 // The release workflow runs it before it publishes anything
 tasks.register<Exec>("checkReleaseVersion") {
     dependsOn("assembleRelease")
