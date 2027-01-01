@@ -109,7 +109,7 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.13.1")
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.browser:browser:1.9.0")
-    implementation("androidx.webkit:webkit:1.15.0")
+    implementation("androidx.webkit:webkit:1.18.0")
     // Updates without a question, for who has it
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
