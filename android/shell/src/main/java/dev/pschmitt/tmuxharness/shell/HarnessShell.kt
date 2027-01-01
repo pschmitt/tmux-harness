@@ -46,7 +46,10 @@ import androidx.core.net.toUri
 import androidx.core.view.updatePadding
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import androidx.webkit.WebViewOutcomeReceiver
 import androidx.webkit.WebViewStartUpConfig
+import androidx.webkit.WebViewStartUpResult
+import androidx.webkit.WebViewStartupException
 import java.io.IOException
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -719,9 +722,14 @@ class HarnessShell(private val activity: ComponentActivity, frame: ViewGroup, pr
             val background = Executors.newSingleThreadExecutor()
             try {
                 val how = WebViewStartUpConfig.Builder(background).setShouldRunUiThreadStartUpTasks(true).build()
-                WebViewCompat.startUpWebView(context.applicationContext, how) { background.shutdown() }
+                val done = object : WebViewOutcomeReceiver<WebViewStartUpResult, WebViewStartupException> {
+                    override fun onResult(result: WebViewStartUpResult) = background.shutdown()
+
+                    // As in works(); the shell itself will tell
+                    override fun onError(error: WebViewStartupException) = background.shutdown()
+                }
+                WebViewCompat.startUpWebView(context.applicationContext, how, done)
             } catch (_: RuntimeException) {
-                // As in works(); the shell itself will tell
                 background.shutdown()
             }
         }
